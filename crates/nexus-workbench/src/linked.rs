@@ -5,6 +5,7 @@
 //! spend cap ([`spend`]). The tests in tests/linked.rs,
 //! tests/linked_results.rs and tests/linked_halts.rs cover each scenario.
 
+pub mod cross_project;
 pub mod halts;
 pub mod handoff;
 pub mod messages;
@@ -145,6 +146,14 @@ pub enum OrchCode {
     UnpricedModel,
     /// The person turned on "Disable cross-agent subsessions": a subsession runs only its parent's agent.
     AgentNotAllowed,
+    /// The project a start names is not open in Nexus, or is archived.
+    ProjectNotOpen,
+    /// The project a start names is not trusted in Nexus.
+    ProjectUntrusted,
+    /// The person turned off "Enable cross-project subsessions".
+    CrossProjectOff,
+    /// A subsession in another project than its parent's tried to start a subsession or to hand off.
+    CrossProject,
     /// This app or host makes no worktrees.
     WorktreesUnavailable,
     BadInput,
@@ -200,6 +209,9 @@ pub struct StartChild {
     /// Never above the parent's; None: the parent's.
     pub permission_mode: Option<PermissionMode>,
     pub key: Option<String>,
+    /// Another project open here, as [`crate::project_lookup::find_project`] reads it; None: the parent's
+    /// ([`cross_project`]).
+    pub project: Option<String>,
 }
 
 /// The session a new one is linked to: its parent, who started it (`agent` or `crew`), and its group: the crew's
@@ -409,13 +421,18 @@ impl Workbench {
     /// A start that fails before the agent runs ends with a failed turn, so a wait on the child ends.
     ///
     /// Refused, in this order: a parent not in this workbench's organization (`org_mismatch`), with orchestration off
-    /// (`off`), or in Plan only (`plan_mode`); a bad prompt, title or key (`bad_input`); past the depth (`depth_limit`),
-    /// the parent's active children or every active linked session (`children_limit`), the parent's worktrees
-    /// (`worktrees_limit`); a paused tree (`paused`) or past the tree's starts (`starts_limit`); another agent than the
-    /// parent's with cross-agent subsessions off (`agent_not_allowed`); a mode the agent does not offer (`bad_input`);
-    /// no list prices at all (`unpriced_model`); no worktrees here (`worktrees_unavailable`). A halt on the parent or on
-    /// any session above it is refused too (`halted`), after its organization, and checked again just before the row is
-    /// saved.
+    /// (`off`), in another project than its own parent's (`cross_project`), or in Plan only (`plan_mode`); a bad
+    /// prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
+    /// active linked session (`children_limit`), the parent's worktrees (`worktrees_limit`); a paused tree (`paused`)
+    /// or past the tree's starts (`starts_limit`); another agent than the parent's with cross-agent subsessions off
+    /// (`agent_not_allowed`); a `project` that is not open or is archived (`project_not_open`), another project with
+    /// cross-project subsessions off (`cross_project_off`) or one not trusted (`project_untrusted`); a mode the agent
+    /// does not offer (`bad_input`); no list prices at all (`unpriced_model`); no worktrees here
+    /// (`worktrees_unavailable`). A halt on the parent or on any session above it is refused too (`halted`), after its
+    /// organization, and checked again just before the row is saved.
+    ///
+    /// A child in another project ([`cross_project`]) runs in its worktree, with its setup script, and in a mode no
+    /// higher than that project's default mode.
     ///
     /// The child has the parent's organization and route (the person's own sign-in for an agent Gateway has no route
     /// for, [`child_via`]), the parent's account when it runs the same agent (else that agent's own login), and the
@@ -542,6 +559,9 @@ impl Workbench {
                 "This session can't start other sessions: its orchestration is off.",
             );
         }
+        if p.cross_project {
+            return refuse(OrchCode::CrossProject, cross_project::NO_START);
+        }
         // The parent and every session above it, nearest first: a child runs under all of them.
         let mut chain = vec![parent.clone()];
         chain.extend(self.ancestors(parent)?);
@@ -635,8 +655,11 @@ impl Workbench {
                 cross_agent_refusal(p.agent, "starts only {agent} subsessions"),
             );
         }
-        let mode = child.permission_mode.unwrap_or(parent_mode).lower(parent_mode);
-        if let Some(refusal) = mode_refusal(child.agent, mode, parent_mode) {
+        let place = self.child_project(p, child.project.as_deref())?;
+        // Another project's default mode is a ceiling too: the agent picked the project, not the person.
+        let ceiling = place.mode.map_or(parent_mode, |mode| parent_mode.lower(mode));
+        let mode = child.permission_mode.unwrap_or(ceiling).lower(ceiling);
+        if let Some(refusal) = mode_refusal(child.agent, mode, ceiling) {
             return refuse(OrchCode::BadInput, refusal);
         }
         let model = child
@@ -664,10 +687,7 @@ impl Workbench {
                 "Linked sessions need worktrees, and they aren't available here.",
             );
         }
-        let project = self
-            .store()
-            .project(&p.project_id)?
-            .ok_or_else(|| "This session's project is no longer open.".to_string())?;
+        let project = place.project;
 
         // Read again: the parent's row was read before this lock, and a halt may have landed since.
         if let Some(refusal) = self.start_refusal(&p.id)? {
@@ -678,7 +698,7 @@ impl Workbench {
             summary: ThreadSummary {
                 name: None,
                 id: id.unwrap_or_else(|| format!("t_{}", short_id())),
-                project_id: p.project_id.clone(),
+                project_id: project.id.clone(),
                 title: title.map_or_else(|| title_of(prompt), |t| t.to_string()),
                 agent: child.agent,
                 model,
@@ -710,6 +730,7 @@ impl Workbench {
                 spawned_by: Some(link.spawned_by),
                 group_id: link.group_id,
                 depth,
+                cross_project: place.cross,
                 // Depth gates the tools at each launch (`arm`, `Limits::depth`), so a change to the limits reaches
                 // this child too.
                 orchestration: true,
@@ -1119,6 +1140,9 @@ impl Workbench {
     /// no tools (`arm`), and a restart for them would only end its work.
     pub(crate) fn check_orchestration(&self, thread_id: &str) -> crate::Result<()> {
         let record = self.record(thread_id)?;
+        if record.summary.cross_project {
+            return Err(cross_project::NO_ORCHESTRATION.into());
+        }
         let deepest = self.config().orchestration.depth();
         if record.summary.depth >= deepest {
             return Err(format!(
@@ -1278,6 +1302,10 @@ mod tests {
             (OrchCode::Paused, "paused"),
             (OrchCode::OrgMismatch, "org_mismatch"),
             (OrchCode::AgentNotAllowed, "agent_not_allowed"),
+            (OrchCode::ProjectNotOpen, "project_not_open"),
+            (OrchCode::ProjectUntrusted, "project_untrusted"),
+            (OrchCode::CrossProjectOff, "cross_project_off"),
+            (OrchCode::CrossProject, "cross_project"),
             (OrchCode::WorktreesUnavailable, "worktrees_unavailable"),
             (OrchCode::BadInput, "bad_input"),
             (OrchCode::NotYourSession, "not_your_session"),
