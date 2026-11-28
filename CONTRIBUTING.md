@@ -71,6 +71,9 @@ Signed-off-by: Your Name <you@example.com>
 ```
 
 Use your real name. A pull request with unsigned commits cannot be merged.
+
+Your commit email is public once the commit is pushed. To keep your address private, set `user.email` to your GitHub
+noreply address (`ID+username@users.noreply.github.com`, shown under GitHub's email settings) before you commit.
 To fix commits you already made, run `git rebase --signoff main` and force-push your branch.
 
 By contributing, you agree that your contribution is licensed under the [MIT license](LICENSE).

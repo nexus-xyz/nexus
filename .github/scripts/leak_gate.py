@@ -2,10 +2,13 @@
 """The leak gate (see .github/oss-leak-gate/README.md). Standard library only.
 
   leak_gate.py tree [--summary FILE]               scan every tracked file: gitleaks, semgrep, trufflehog, blocklist
-  leak_gate.py commits BASE HEAD [--summary FILE]  gitleaks and the blocklist on the lines each commit in BASE..HEAD adds
+  leak_gate.py commits BASE HEAD [--summary FILE]  gitleaks and the blocklist on the lines each commit in BASE..HEAD adds,
+                                                   and on each commit's message, author, committer and trailers
+  leak_gate.py text LABEL [--summary FILE]         gitleaks and the blocklist on stdin (a pull request's title and body)
   leak_gate.py staged                              gitleaks on the staged changes only (the pre-commit hook)
 
 Exit 0 when clean, 1 on a finding that fails, 2 when a tool is missing or fails. Values are never printed.
+In commit metadata and in text, an email address only warns: a contributor's own address is theirs to publish.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ CONFIG = ROOT / ".github" / "oss-leak-gate"
 # by one, so a file someone adds to the folder is scanned like any other.
 OWN_FILES = {f".github/oss-leak-gate/{name}" for name in
              ("blocklist.toml", "gitleaks.toml", "semgrep.yml", "semgrep.rs", "semgrep.ts")}
+# Blocklist rules that only warn when they match commit metadata or text (see the module docstring).
+WARN_RULES = {"staff-email", "personal-email"}
 
 
 def need(*tools: str) -> None:
@@ -119,15 +124,41 @@ def tree(summary: str | None) -> int:
     return report(secrets, refs, summary)
 
 
-def report(secrets: list[dict], refs: list[dict], summary: str | None) -> int:
+def report(secrets: list[dict], refs: list[dict], summary: str | None, warns: list[dict] = ()) -> int:
     text = table("Secrets (fail)", secrets) + "\n" + table("Internal references (fail)", refs)
+    if warns:
+        text += "\n" + table("Email addresses (warning)", warns)
     print(text)
     if summary:
         with open(summary, "a", encoding="utf-8") as out:
             out.write(text + "\n")
     if refs:
         print(f"::error::{len(refs)} internal references (see the summary)")
+    if warns:
+        print(f"::warning::{len(warns)} email addresses in commit metadata or text (see the summary)")
     return 1 if secrets or refs else 0
+
+
+def scan_texts(texts: dict[str, str], tmp: Path) -> tuple[list[dict], list[dict], list[dict]]:
+    """gitleaks and the blocklist on free text, one file per name. Returns (secrets, refs, warns)."""
+    source = tmp / "text"
+    source.mkdir()
+    for name, body in texts.items():
+        (source / name).write_text(body, encoding="utf-8")
+    secrets = relative(gitleaks(source, CONFIG / "gitleaks.toml", tmp / "tg.json"), source)
+    found = relative(gitleaks(source, CONFIG / "blocklist.toml", tmp / "tb.json"), source)
+    return (secrets, [f for f in found if f["rule"] not in WARN_RULES], [f for f in found if f["rule"] in WARN_RULES])
+
+
+def metadata(base: str, head: str) -> dict[str, str]:
+    """Each commit's author, committer and full message (trailers included), keyed commit-<sha>.txt."""
+    out = subprocess.run(["git", "-C", str(ROOT), "log", "-z", "--format=%H%n%an <%ae>%n%cn <%ce>%n%B",
+                          f"{base}..{head}"], capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    texts = {}
+    for entry in filter(None, out.split("\0")):
+        sha, author, committer, message = (entry.lstrip("\n").split("\n", 3) + [""])[:4]
+        texts[f"commit-{sha[:12]}.txt"] = f"author: {author}\ncommitter: {committer}\n\n{message}"
+    return texts
 
 
 def history(config: Path, log_opts: str, report_path: Path) -> list[dict]:
@@ -148,7 +179,19 @@ def commits(base: str, head: str, summary: str | None) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         secrets = history(CONFIG / "gitleaks.toml", f"{base}..{head}", Path(tmp) / "g.json")
         refs = history(CONFIG / "blocklist.toml", f"{base}..{head}", Path(tmp) / "b.json")
-    return report(secrets, refs, summary)
+        meta_secrets, meta_refs, warns = scan_texts(metadata(base, head), Path(tmp))
+    return report(secrets + meta_secrets, refs + meta_refs, summary, warns)
+
+
+def text(label: str, summary: str | None) -> int:
+    """The pull request's title and body: a ticket id or session link there is as public as one in a file."""
+    need("gitleaks")
+    if not re.fullmatch(r"[a-z0-9-]+", label):
+        print("leak gate: LABEL must be lowercase letters, digits and dashes", file=sys.stderr)
+        return 2
+    with tempfile.TemporaryDirectory() as tmp:
+        secrets, refs, warns = scan_texts({f"{label}.txt": sys.stdin.read()}, Path(tmp))
+    return report(secrets, refs, summary, warns)
 
 
 def staged() -> int:
@@ -168,12 +211,17 @@ def main() -> int:
     log.add_argument("base")
     log.add_argument("head")
     log.add_argument("--summary", help="append the markdown tables to this file")
+    txt = sub.add_parser("text")
+    txt.add_argument("label")
+    txt.add_argument("--summary", help="append the markdown tables to this file")
     sub.add_parser("staged")
     args = parser.parse_args()
     if args.mode == "tree":
         return tree(args.summary)
     if args.mode == "commits":
         return commits(args.base, args.head, args.summary)
+    if args.mode == "text":
+        return text(args.label, args.summary)
     return staged()
 
 

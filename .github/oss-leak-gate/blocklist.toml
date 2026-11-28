@@ -12,9 +12,15 @@ keywords = ["eng/factory", "oss/", "factory-release", "services/frontend", "nexu
 
 [[rules]]
 id = "internal-ticket-id"
-description = "An internal tracker id (ENG-n)."
-regex = '''\bENG-[0-9]+\b'''
-keywords = ["eng-"]
+description = "An internal tracker id (ENG-n, INF-n)."
+regex = '''\b(?:ENG|INF)-[0-9]+\b'''
+keywords = ["eng-", "inf-"]
+
+[[rules]]
+id = "agent-session-link"
+description = "A link to a private coding-agent session. Only its owner can open it."
+regex = '''claude\.ai/code/session_[A-Za-z0-9]+'''
+keywords = ["claude.ai/code/session_"]
 
 [[rules]]
 id = "linear-link"
