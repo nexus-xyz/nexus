@@ -139,6 +139,7 @@ impl TryFrom<nexus_agents::Agent> for SessionAgent {
             nexus_agents::Agent::Cursor => Ok(SessionAgent::Cursor),
             #[cfg(feature = "opencode")]
             nexus_agents::Agent::Opencode => Ok(SessionAgent::Opencode),
+            nexus_agents::Agent::Grok => Err(agent),
             #[cfg(not(feature = "cursor"))]
             nexus_agents::Agent::Cursor => Err(agent),
             #[cfg(not(feature = "opencode"))]
@@ -536,6 +537,10 @@ pub struct ThreadSummary {
     /// 0 from an older host: count `background` then.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub background_total: u32,
+    /// A wake-up its running agent set for itself ([`crate::wake`]): it goes on by itself then. Never stored: the
+    /// wake-up lives in the agent's process. An older host omits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<Wake>,
     /// It is at the deepest level linked sessions go: its agent gets no tools, so its orchestration can't be turned
     /// on. Never stored: the limit is the app's setting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -571,7 +576,21 @@ pub struct LiveFields {
     pub in_background: bool,
     pub background: Vec<BackgroundWork>,
     pub background_total: u32,
+    pub wake: Option<Wake>,
     pub at_depth_limit: bool,
+}
+
+/// A wake-up a session's agent set for itself (Claude Code's `ScheduleWakeup`, [`crate::wake`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wake {
+    /// When it is due, epoch milliseconds.
+    pub at: i64,
+    /// When the agent set it, epoch milliseconds.
+    pub set_at: i64,
+    /// Why, in the agent's words: its first line, cut short. Empty when it gave none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
 }
 
 impl ThreadSummary {
@@ -587,6 +606,7 @@ impl ThreadSummary {
             in_background: self.in_background,
             background: self.background.clone(),
             background_total: self.background_total,
+            wake: self.wake.clone(),
             at_depth_limit: self.at_depth_limit,
         }
     }
@@ -603,6 +623,7 @@ impl ThreadSummary {
         self.in_background = live.in_background;
         self.background = live.background.clone();
         self.background_total = live.background_total;
+        self.wake = live.wake.clone();
         self.at_depth_limit = live.at_depth_limit;
         if !self.start_choices.is_empty() {
             self.status = ThreadStatus::Approval;
@@ -1250,6 +1271,11 @@ mod tests {
             .filter(|&agent| cfg!(feature = "cursor") || agent != Cursor)
             .filter(|&agent| cfg!(feature = "opencode") || agent != Opencode)
         {
+            if coding.entry().session.platforms.is_empty() {
+                assert_eq!(SessionAgent::try_from(coding), Err(coding));
+                assert_eq!(SessionAgent::parse(coding.as_str()), None);
+                continue;
+            }
             let agent = SessionAgent::try_from(coding).expect("local session agent");
             assert_eq!(agent.coding(), Some(coding));
             assert_eq!(agent.as_str(), coding.as_str());

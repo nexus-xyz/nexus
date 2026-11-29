@@ -8,6 +8,8 @@ const FRESH: Duration = Duration::from_millis(400);
 pub(crate) const ROW: f32 = 34.;
 /// The row's corner radius; a finished row's countdown bar is inset by it.
 pub(crate) const ROW_RADIUS: f32 = 6.;
+/// The space between a row's parts.
+const ROW_GAP: f32 = 8.;
 
 /// What a row needs from the pane besides its command.
 pub(super) struct RowState<'a> {
@@ -40,7 +42,8 @@ impl SharedTerminals {
             list::label(&entry.name, &entry.command)
         };
         let tone = list::tone(entry);
-        let changed = state.motion && self.changed.get(&id).is_some_and(|at| at.elapsed() < FRESH);
+        let changed_at = self.changed.get(&id).copied();
+        let changed = state.motion && changed_at.is_some_and(|at| at.elapsed() < FRESH);
         let row = h_flex()
             .id(SharedString::from(format!("command-row-{id}")))
             .debug_selector({
@@ -52,7 +55,7 @@ impl SharedTerminals {
             .h(px(ROW))
             .flex_none()
             .px(px(8.))
-            .gap(px(8.))
+            .gap(px(ROW_GAP))
             .rounded(px(ROW_RADIUS))
             .cursor_pointer()
             .when(state.cursor, |row| row.bg(palette.selected))
@@ -108,7 +111,7 @@ impl SharedTerminals {
                         .child(format!("+{more}")),
                 )
             })
-            .children(status_word(entry, tone, palette))
+            .children(word(entry, tone, changed_at, state.motion, palette))
             .children(list::age(entry.created_at, state.now_ms).map(|age| {
                 div()
                     .flex_none()
@@ -149,8 +152,15 @@ impl SharedTerminals {
     /// A command's actions at the row's right end, so none needs the row opened. A request shows Decline and Run;
     /// a running command Use shell (the agent's command only) and Stop; an ended one, in History, a Delete icon
     /// that shows on hover or under the keyboard. The last action always ends the row, so it sits in one place down
-    /// the list. While another action applies, they stay in place, dimmed, and take no click.
-    fn render_row_actions(&self, entry: &Entry, cursor: bool, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+    /// the list. While another action applies, they stay in place, dimmed, and take no click. Once the person asks a
+    /// running command to stop, its Use shell and Stop narrow out of the row and take no click.
+    fn render_row_actions(
+        &self,
+        entry: &Entry,
+        cursor: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if self.read_only {
             return None;
         }
@@ -192,12 +202,14 @@ impl SharedTerminals {
                     }))
                 })
             };
-            return Some(actions.child(decline).child(run));
+            return Some(actions.child(decline).child(run).into_any_element());
         }
-        if entry.attached() && entry.status == "running" && !entry.stop_requested {
+        if entry.attached() && entry.status == "running" {
+            // A stop asked keeps the buttons drawn while they narrow out, so the row's words slide instead of jumping.
+            let live = !entry.stop_requested;
             let take = {
                 let id = id.clone();
-                row_button(&id, "take", "Use shell", false, ready, palette).when(ready, |button| {
+                row_button(&id, "take", "Use shell", false, ready, palette).when(ready && live, |button| {
                     button.on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.perform("take", json!({"id": id}), cx);
@@ -206,7 +218,7 @@ impl SharedTerminals {
             };
             let stop = {
                 let id = id.clone();
-                row_button(&id, "stop", "Stop", false, ready, palette).when(ready, |button| {
+                row_button(&id, "stop", "Stop", false, ready, palette).when(ready && live, |button| {
                     button.on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.perform("stop", json!({"id": id}), cx);
@@ -214,7 +226,7 @@ impl SharedTerminals {
                 })
             };
             // An open row with its output in a well can give the well the whole pane.
-            let maximize = (!self.collapsed.contains(&id) && self.outputs.contains_key(&id)).then(|| {
+            let maximize = (live && !self.collapsed.contains(&id) && self.outputs.contains_key(&id)).then(|| {
                 let key = SharedString::from(id.clone());
                 well::maximize_button(&id, self.wells.is_maximized(&id), palette).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -224,12 +236,15 @@ impl SharedTerminals {
                     },
                 ))
             });
-            return Some(
-                actions
-                    .children(maximize)
-                    .when(entry.owner != "user", |actions| actions.child(take))
-                    .child(stop),
-            );
+            let actions = actions
+                .children(maximize)
+                .when(entry.owner != "user", |actions| actions.child(take))
+                .child(stop);
+            return Some(slot(
+                format!("command-run-actions-{id}"),
+                live,
+                Some(actions.into_any_element()),
+            ));
         }
         if !entry.active() && !self.lingering(&entry.id) {
             let delete = div()
@@ -258,7 +273,7 @@ impl SharedTerminals {
                             cx.notify();
                         }))
                 });
-            return Some(actions.child(delete));
+            return Some(actions.child(delete).into_any_element());
         }
         None
     }
@@ -508,6 +523,21 @@ pub(super) fn mark(entry: &Entry, tone: Tone, changed: bool, motion: bool, palet
                 dot.into_any_element()
             }
         }
+        Tone::Stopping => {
+            // The running dot squares off as the stop is asked: a 7px circle becomes an 8px square with 2px corners,
+            // then holds still. The stopped mark is the same square, outlined.
+            use crate::motion::TweenExt as _;
+            let tween = crate::motion::Tween::new(crate::motion::UI_LONG, crate::motion::ease_out);
+            div()
+                .bg(palette.foreground)
+                .with_tween(
+                    SharedString::from(format!("command-stopping-{}", entry.id)),
+                    1.,
+                    if changed { tween.from(0.) } else { tween },
+                    |square, t| square.size(px(7. + t)).rounded(px(3.5 - 1.5 * t)),
+                )
+                .into_any_element()
+        }
         Tone::Pending => div()
             .size(px(8.))
             .rounded_full()
@@ -527,7 +557,8 @@ pub(super) fn mark(entry: &Entry, tone: Tone, changed: bool, motion: bool, palet
         .items_center()
         .justify_center()
         .child(inner);
-    if changed {
+    // The stopping square grows out of the dot, so it needs no fade.
+    if changed && tone != Tone::Stopping {
         crate::motion::fade_in(mark, SharedString::from(format!("command-mark-{}-{tone:?}", entry.id)))
             .into_any_element()
     } else {
@@ -535,11 +566,71 @@ pub(super) fn mark(entry: &Entry, tone: Tone, changed: bool, motion: bool, palet
     }
 }
 
-/// The word after a row's command, only where the mark alone does not say it: "Needs you", "Exit 2", "Stopping".
+/// The word after a row's command, `changed_at` the moment its state last changed. A running row keeps an empty slot
+/// that widens to "Stopping…" when the person stops it, so the row's words slide aside. After `HOLD_OFF` the word
+/// shimmers until the command ends, so a quick stop shows no loop. A word that just changed rises into place.
+fn word(entry: &Entry, tone: Tone, changed_at: Option<Instant>, motion: bool, palette: Palette) -> Option<AnyElement> {
+    if matches!(tone, Tone::Running | Tone::Stopping) {
+        let stopping = tone == Tone::Stopping;
+        let content = stopping.then(|| {
+            let word = div().flex_none().text_size(px(12.)).text_color(palette.muted);
+            if motion && held_off(changed_at, Instant::now()) {
+                word.child(crate::motion::shimmer(
+                    SharedString::from(format!("command-stopping-word-{}", entry.id)),
+                    STOPPING,
+                    palette.muted,
+                    palette.foreground,
+                ))
+                .into_any_element()
+            } else {
+                word.child(STOPPING).into_any_element()
+            }
+        });
+        return Some(slot(format!("command-word-{}", entry.id), stopping, content));
+    }
+    let word = status_word(entry, tone, palette)?;
+    Some(if motion {
+        crate::motion::retitle(word, &entry.status(), changed_at)
+    } else {
+        word.into_any_element()
+    })
+}
+
+/// Whether a stop that began at `since` has waited out `HOLD_OFF` at `now`. A stop the pane found already under way
+/// (no `since`) has.
+fn held_off(since: Option<Instant>, now: Instant) -> bool {
+    since.is_none_or(|at| now.saturating_duration_since(at) >= crate::motion::HOLD_OFF)
+}
+
+/// What a stopping row says while the command winds down.
+const STOPPING: &str = "Stopping…";
+
+/// A part of a row that widens in and narrows out (`motion::reveal_width`). A closed slot also gives back the row's
+/// gap before it, so a row with nothing in the slot lays out as if it had none.
+fn slot(id: String, shown: bool, content: Option<AnyElement>) -> AnyElement {
+    use crate::motion::TweenExt as _;
+    let gap = crate::motion::Tween::new(crate::motion::COLLAPSE, crate::motion::ease_out);
+    div()
+        .flex_none()
+        .child(crate::motion::reveal_width(
+            SharedString::from(id.clone()),
+            shown,
+            content,
+        ))
+        .with_tween(
+            SharedString::from(format!("{id}-gap")),
+            if shown { 1. } else { 0. },
+            gap,
+            |slot, t| slot.ml(px(-ROW_GAP * (1. - t))),
+        )
+        .into_any_element()
+}
+
+/// The word after a row's command, only where the mark alone does not say it: "Needs you", "Exit 2", "Stopped".
 fn status_word(entry: &Entry, tone: Tone, palette: Palette) -> Option<Div> {
     let (text, color, strong) = match tone {
-        // A request's mark and its Decline and Run already say it needs the person.
-        Tone::Done | Tone::Running | Tone::Attention => return None,
+        // A request's mark and its Decline and Run already say it needs the person; a stopping row has its own slot.
+        Tone::Done | Tone::Running | Tone::Stopping | Tone::Attention => return None,
         Tone::Failed => (entry.status(), palette.destructive, false),
         Tone::Pending if entry.status == "providerPending" => ("Pending".into(), palette.muted, false),
         _ => (entry.status(), palette.muted, false),
@@ -620,6 +711,20 @@ mod tests {
         assert!(status_word(&done, Tone::Done, palette).is_none());
         let failed = entry(json!({"status":"failed","exitCode":2}));
         assert!(status_word(&failed, list::tone(&failed), palette).is_some());
+        // A stopping row says it in its own slot, which widens in, not in the plain word.
+        let stopping = entry(json!({"status":"running","exitCode":null,"stopRequested":true}));
+        assert_eq!(list::tone(&stopping), Tone::Stopping);
+        assert!(status_word(&stopping, Tone::Stopping, palette).is_none());
+    }
+
+    #[test]
+    fn a_stop_shimmers_only_after_its_hold_off() {
+        let start = Instant::now();
+        let hold = crate::motion::HOLD_OFF;
+        assert!(!held_off(Some(start), start), "a quick stop shows no loop");
+        assert!(!held_off(Some(start), start + hold - Duration::from_millis(1)));
+        assert!(held_off(Some(start), start + hold));
+        assert!(held_off(None, start), "a stop found under way shimmers at once");
     }
 
     #[test]
