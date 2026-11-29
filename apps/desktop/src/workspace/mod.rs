@@ -98,6 +98,7 @@ mod inbox_view;
 mod interrupt_bars;
 mod issues_connect;
 mod issues_view;
+mod language_picker;
 mod last_place;
 mod library_view;
 mod limit_line;
@@ -3671,6 +3672,9 @@ impl Workspace {
             return;
         }
         if self.artifact_picker_key(keystroke, window, cx) {
+            return;
+        }
+        if self.language_menu_key(keystroke, window, cx) {
             return;
         }
         if self.missing_dialog_key(keystroke, window, cx) {
