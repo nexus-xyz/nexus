@@ -14,6 +14,7 @@ mod assets;
 mod attachments;
 mod backend;
 mod canon_keys;
+mod canon_preview;
 mod catalog;
 mod channel;
 mod chat_bar;

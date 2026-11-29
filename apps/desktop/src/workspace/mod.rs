@@ -185,6 +185,7 @@ mod session_order;
 mod session_peek;
 mod session_peek_background;
 mod session_peek_pull;
+mod session_peek_wake;
 mod session_share;
 mod session_snooze_drops;
 mod session_start;
@@ -192,6 +193,7 @@ mod session_tree;
 mod sessions_list;
 mod settings_access;
 mod settings_registry;
+mod settings_results;
 mod settings_search;
 mod settings_shell;
 mod settings_view;
@@ -199,6 +201,7 @@ mod setup_row;
 mod shell;
 mod shortcuts_page;
 mod side_chat;
+mod side_chat_status;
 mod side_pane;
 mod sidebar;
 mod sidebar_budget;
@@ -1404,6 +1407,7 @@ impl Workspace {
             },
             onboarding: onboarding::Onboarding::new(cx),
         };
+        workspace.side.side_chat_arc = Some(cx.new(|_| side_chat_status::TurningMark));
         if remembered_local
             && matches!(workspace.auth, Auth::Restoring)
             && workspace.gateway.saved_sign_in() == Some(false)
