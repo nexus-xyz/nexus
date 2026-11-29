@@ -53,7 +53,7 @@ const NO_BASELINE: &str = "the conversation's rows before the run are not known"
 pub fn counts_from_conversation(agent: Agent) -> bool {
     match agent {
         Agent::Antigravity => true,
-        Agent::Claude | Agent::Codex | Agent::Cursor | Agent::Opencode => false,
+        Agent::Claude | Agent::Codex | Agent::Cursor | Agent::Opencode | Agent::Grok => false,
     }
 }
 
@@ -728,7 +728,7 @@ mod tests {
         }
     }
 
-    /// The body is the one nexus-gateway's tests/subscription_usage_days.rs posts for "two calls".
+    /// The body is the one Gateway's own tests post for "two calls".
     #[test]
     fn body_is_the_record_gateway_counts() {
         let records = [

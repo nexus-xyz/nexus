@@ -119,6 +119,7 @@ mod navigation;
 mod new_code;
 pub(crate) mod nexus_sign_in;
 mod no_key;
+pub(crate) use new_code::{local_plan_agent, mode_for_agent};
 mod notice_host;
 mod org_menu;
 mod org_scope;
@@ -186,6 +187,7 @@ mod session_order;
 mod session_peek;
 mod session_peek_background;
 mod session_peek_pull;
+mod session_peek_wake;
 mod session_share;
 mod session_snooze_drops;
 mod session_start;
@@ -193,6 +195,7 @@ mod session_tree;
 mod sessions_list;
 mod settings_access;
 mod settings_registry;
+mod settings_results;
 mod settings_search;
 mod settings_shell;
 mod settings_view;
@@ -200,6 +203,7 @@ mod setup_row;
 mod shell;
 mod shortcuts_page;
 mod side_chat;
+mod side_chat_status;
 mod side_pane;
 mod sidebar;
 mod sidebar_budget;
@@ -280,7 +284,7 @@ actions!(workspace, [GoBack, GoForward]);
 // Settings › Preferences from anywhere in the window: Ctrl+, (⌘, on macOS).
 actions!(workspace, [OpenSettings]);
 // The Assistant from anywhere in the window (Cmd+J, or Ctrl+J), as its sidebar row's hint shows.
-actions!(workspace, [OpenAssistant]);
+actions!(workspace, [OpenAssistant, AskAboutNexus]);
 // A new errand from anywhere in the window (Cmd+Shift+J, or Ctrl+Shift+J): Errands with its New errand box.
 actions!(workspace, [NewErrand]);
 /// ⌃⌘O: the account switcher.
@@ -1405,6 +1409,7 @@ impl Workspace {
             },
             onboarding: onboarding::Onboarding::new(cx),
         };
+        workspace.side.side_chat_arc = Some(cx.new(|_| side_chat_status::TurningMark));
         if remembered_local
             && matches!(workspace.auth, Auth::Restoring)
             && workspace.gateway.saved_sign_in() == Some(false)
@@ -4117,8 +4122,8 @@ impl Workspace {
             .when(show_navigation, |head| {
                 head.child(
                     bar_button("toggle-sidebar", Lucide::PanelLeft, palette)
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Toggle sidebar")
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(if open { "Hide sidebar" } else { "Show sidebar" })
                                 .action(&ToggleSidebar, None)
                                 .build(window, cx)
                         })
@@ -4391,6 +4396,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GoForward, window, cx| this.go(1, window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings_from_keys(window, cx)))
             .on_action(cx.listener(Self::on_open_assistant))
+            .on_action(cx.listener(Self::on_ask_about_nexus))
             .on_action(cx.listener(Self::on_switch_account))
             .on_action(cx.listener(Self::on_new_errand))
             // The mouse's back and forward buttons (X11's buttons 8 and 9, Wayland's BTN_SIDE and BTN_EXTRA), as in a

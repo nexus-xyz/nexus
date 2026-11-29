@@ -12,7 +12,7 @@
 mod agents;
 mod entry;
 
-pub use agents::{Antigravity, Claude, Codex, Cursor, Opencode};
+pub use agents::{Antigravity, Claude, Codex, Cursor, Grok, Opencode};
 pub use entry::{AgentEntry, Billing, GatewayBinding, Identity, Install, Platform, Profile, Session, SignIn};
 
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,7 @@ agents! { $
     Antigravity,
     Cursor,
     Opencode,
+    Grok,
 }
 
 /// The trait every coding agent's type implements in this crate (`src/agents/<agent>.rs`): it gives that agent's
@@ -73,6 +74,19 @@ pub const AGENT_LAUNCHERS_HEADER: &str = "x-nexus-agent-launchers";
 impl Agent {
     pub fn entry(self) -> &'static AgentEntry {
         of!(self, dyn AgentT).entry()
+    }
+
+    /// The installer to show a person setting up this machine.
+    pub fn local_install_command(self) -> &'static str {
+        self.install_command_on(Platform::current())
+    }
+
+    fn install_command_on(self, platform: Option<Platform>) -> &'static str {
+        match (self, platform) {
+            // Grok 1.0.92, Getting Started, "Windows (PowerShell)": https://docs.x.ai/build/overview
+            (Self::Grok, Some(Platform::Windows)) => "irm https://x.ai/cli/install.ps1 | iex",
+            _ => self.entry().install.command,
+        }
     }
 
     /// The agent named `id` (`claude`).
@@ -109,7 +123,7 @@ impl Agent {
     pub fn commands(sep: &str) -> String {
         Agent::ALL
             .into_iter()
-            .filter(|agent| agent.entry().session.cli_launcher)
+            .filter(|agent| agent.entry().session.has_cli_launcher())
             .map(Agent::command)
             .collect::<Vec<_>>()
             .join(sep)
@@ -137,6 +151,21 @@ mod tests {
             Agent::Antigravity => 2,
             Agent::Cursor => 3,
             Agent::Opencode => 4,
+            Agent::Grok => 5,
+        }
+    }
+
+    #[test]
+    fn grok_installer_matches_the_local_shell() {
+        assert_eq!(
+            Agent::Grok.install_command_on(Some(Platform::Windows)),
+            "irm https://x.ai/cli/install.ps1 | iex"
+        );
+        for platform in [Platform::MacOs, Platform::Linux] {
+            assert_eq!(
+                Agent::Grok.install_command_on(Some(platform)),
+                "curl -fsSL https://x.ai/cli/install.sh | bash"
+            );
         }
     }
 
@@ -162,7 +191,7 @@ mod tests {
         }
         assert_eq!(
             Agent::ALL.map(Agent::as_str),
-            ["claude", "codex", "antigravity", "cursor", "opencode"]
+            ["claude", "codex", "antigravity", "cursor", "opencode", "grok"]
         );
     }
 
@@ -175,8 +204,8 @@ mod tests {
             assert_eq!(Agent::parse_named(agent.as_str()), Some(agent));
         }
         assert_eq!(Agent::from_command("antigravity"), None);
-        assert_eq!(Agent::ids("|"), "claude|codex|antigravity|cursor|opencode");
-        assert_eq!(Agent::commands("|"), "claude|codex|agy|cursor-agent");
+        assert_eq!(Agent::ids("|"), "claude|codex|antigravity|cursor|opencode|grok");
+        assert_eq!(Agent::commands("|"), "claude|codex|agy|cursor-agent|grok");
     }
 
     /// Each agent's entry states every field in its own file, at every level: no struct update (`..CLAUDE_CODE`), no

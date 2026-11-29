@@ -128,6 +128,7 @@ fn producer() -> Arc<Live> {
             resend: None,
             transcript: None,
             paused: false,
+            wake: None,
         }),
     })
 }
