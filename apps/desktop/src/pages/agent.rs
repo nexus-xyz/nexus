@@ -86,6 +86,7 @@ mod composer;
 mod contact_card;
 mod decisions;
 mod reactions;
+mod remembered;
 mod sign_in;
 mod thread_cards;
 mod thread_layout;
@@ -200,6 +201,9 @@ pub struct AgentPage {
     links: thread_links::Links,
     /// The arc of each card that runs now, by card key: a view each, so only the arc redraws.
     arcs: HashMap<String, Entity<thread_links::TurningArc>>,
+    /// Where each remembered note's Undo stands, by note id, and the forget calls in flight (`remembered.rs`).
+    undos: HashMap<String, nexus_desktop_core::agent_remembered::Undo>,
+    _forgetting: HashMap<String, Task<()>>,
     /// The live step line while Nexus thinks (A1·C b), a view of its own.
     step: Entity<thread_links::StepLine>,
     /// Voice mode's pane while a call is open, and until an answer still coming has landed.
@@ -379,6 +383,8 @@ impl AgentPage {
             _watch_keeps: Vec::new(),
             links: thread_links::Links::default(),
             arcs: HashMap::new(),
+            undos: HashMap::new(),
+            _forgetting: HashMap::new(),
             step: cx.new(|_| thread_links::StepLine::new()),
             voice: None,
             brief: brief::BriefState::default(),
@@ -1745,6 +1751,7 @@ impl AgentPage {
                             }),
                     )
                     .children(self.session_cards(key, palette, cx))
+                    .children(self.remembered_rows(key, palette, cx))
                     .into_any_element()
             }
             Message::Refused { detail, billing_url } => card(palette)
@@ -1776,6 +1783,17 @@ impl AgentPage {
                     .child(self.nexus_bubble(key, line, palette, cx))
                     .child(self.watch_card(key, &proposal, palette, cx))
                     .into_any_element()
+            }
+            Message::Notice { .. }
+                if self
+                    .links
+                    .messages
+                    .get(&key)
+                    .is_some_and(|links| !links.remembered.is_empty()) =>
+            {
+                // "Remembered" with its note: only the quiet row, with Undo.
+                self.remembered_rows(key, palette, cx)
+                    .map_or_else(|| div().into_any_element(), IntoElement::into_any_element)
             }
             Message::Notice { text, .. } => {
                 // The agent opened an errand for a bigger job (A1·5): the board's line, then the errand's card, as

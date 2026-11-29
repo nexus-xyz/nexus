@@ -662,6 +662,10 @@ pub enum Message {
         /// Up to three quick replies, as the API sent them. Read them with `agent_thread::answer_suggestions`.
         #[serde(default)]
         suggestions: Value,
+        /// The notes Nexus learned from this conversation since its last answer, as the API sent them. Read them with
+        /// `agent_remembered::remembered_notes`.
+        #[serde(default)]
+        remembered: Value,
     },
     #[serde(rename_all = "camelCase")]
     Refused {
@@ -710,6 +714,10 @@ pub enum Message {
         /// The proposal of a watch notice (`watches`, `proposed`), which `agent_watches::notice_proposal` reads.
         #[serde(default)]
         watch: Value,
+        /// The note a "Remembered" notice (`memory`, `remembered`) kept, which `agent_remembered::remembered_notes`
+        /// reads. Older servers leave it out.
+        #[serde(default)]
+        note: Value,
     },
     Memories {
         #[serde(default)]
@@ -803,6 +811,7 @@ impl Turn {
             connect: Value::Null,
             sessions: Value::Null,
             suggestions: Value::Null,
+            remembered: Value::Null,
         }
     }
 }
