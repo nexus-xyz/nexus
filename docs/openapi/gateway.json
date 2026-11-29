@@ -1675,7 +1675,7 @@
           "Nexus Gateway › Agents"
         ],
         "operationId": "agentPolicy",
-        "summary": "Deprecated: an alias of `GET /v1/policies/agents/{agent}`. Allowed and default models for each coding agent (`provider/model` ids), as the model policy resolves them. An agent without a Gateway route (such as `antigravity`, `cursor` or `grok`) allows none, and its `defaultModel` is empty.",
+        "summary": "Deprecated: an alias of `GET /v1/policies/agents/{agent}`. Allowed and default models for each coding agent (`provider/model` ids), as the model policy resolves them. An agent without a Gateway route (`antigravity`, `cursor`) allows none, and its `defaultModel` is empty.",
         "responses": {
           "200": {
             "description": "OK",
@@ -1842,7 +1842,7 @@
             }
           },
           "400": {
-            "description": "`agent` is not a catalog agent id, or `allowedModels` (a non-empty list) or `defaultModel` is missing (`invalid_request`); `agent` runs only on the person's own plan (`route_unsupported`); or the rule it makes is not valid (`invalid_policy`).",
+            "description": "`agent` is not `claude`, `codex`, `antigravity` or `cursor`, or `allowedModels` (a non-empty list) or `defaultModel` is missing (`invalid_request`); `agent` runs only on the person's own plan (`route_unsupported`); or the rule it makes is not valid (`invalid_policy`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1904,7 +1904,7 @@
           "Nexus Gateway › Agents"
         ],
         "operationId": "checkAgent",
-        "summary": "May the agent launch on this model (no model: what `nexus/default` resolves to)? The model policy's decision, the same the gateway makes on every call. An agent without a Gateway route (such as `antigravity`, `cursor` or `grok`) is a 400 `route_unsupported`.",
+        "summary": "May the agent launch on this model (no model: what `nexus/default` resolves to)? The model policy's decision, the same the gateway makes on every call. An agent without a Gateway route (`antigravity`, `cursor`) is a 400 `route_unsupported`.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2292,7 +2292,7 @@
             }
           },
           "400": {
-            "description": "The body is not valid: unknown `agent`, `via` not nexus, subscription or ori, `model`, `person` or `cwd` not a string, `team` not a slug, or a bad `Idempotency-Key`; or `via` nexus or ori for an agent that runs only on the person's own plan (`route_unsupported`).",
+            "description": "The body is not valid: `agent` not claude, codex, antigravity or cursor, `via` not nexus, subscription or ori, `model`, `person` or `cwd` not a string, `team` not a slug, or a bad `Idempotency-Key`; or `via` nexus or ori for an agent that runs only on the person's own plan (`route_unsupported`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2300,7 +2300,7 @@
                 },
                 "example": {
                   "error": {
-                    "message": "agent must be one of: claude, codex, antigravity, cursor, opencode, grok",
+                    "message": "agent must be one of: claude, codex, antigravity, cursor",
                     "type": "invalid_request_error",
                     "code": "invalid_request"
                   }
@@ -2733,7 +2733,7 @@
           "Nexus Gateway › Agents"
         ],
         "operationId": "reportAgentSessionUsage",
-        "summary": "Usage from a subscription session as an OpenTelemetry logs export (OTLP/HTTP JSON). Grok and Cursor sessions return 409 `usage_unsupported`. A record whose event.name (else its body) is api_request or claude_code.api_request counts as one model call. A request_id seen among the session's last 512 does not count again. Codex's codex.sse_event for response.completed counts too, once per conversation.id and event.timestamp. Other records are dropped unread. A body without resourceLogs is a 400.",
+        "summary": "Usage from a subscription session as an OpenTelemetry logs export (OTLP/HTTP JSON). Cursor sessions return 409 `usage_unsupported`. A record whose event.name (else its body) is api_request or claude_code.api_request counts as one model call. A request_id seen among the session's last 512 does not count again. Codex's codex.sse_event for response.completed counts too, once per conversation.id and event.timestamp. Other records are dropped unread. A body without resourceLogs is a 400.",
         "parameters": [
           {
             "name": "id",
@@ -2814,12 +2814,7 @@
           "Nexus Gateway › Agents"
         ],
         "operationId": "getAgentAccess",
-        "summary": "Routes for the coding agents this client supports: for each agent, the route it takes when you name none (`from`: your preference, the default, or the organization when it turned subscriptions off), each route with who pays (the organization's own key, Nexus, or your plan), whether it can run, and the commands that install and sign in the agent.",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/AgentLaunchers"
-          }
-        ],
+        "summary": "Routes for coding agents with a released Nexus launcher: for each agent, the route it takes when you name none (`from`: your preference, the default, or the organization when it turned subscriptions off), each route with who pays (the organization's own key, Nexus, or your plan), whether it can run, and the commands that install and sign in the agent.",
         "responses": {
           "200": {
             "description": "OK",
@@ -2854,9 +2849,6 @@
         "operationId": "setAgentAccess",
         "summary": "Choose the route each of your coding agents takes when you name none (`nexus agents use`), in every client: `gateway` or `subscription`; null forgets it (the default: subscription, or gateway when the organization turned subscription mode off). Yours in every organization, not audited (each session records its route). 403 `subscriptions_disabled` for a subscription the organization turned off; 400 `route_unsupported` for the gateway route of an agent that runs only on the person's own plan; 400 for a key-only organization key (a route belongs to a person).",
         "parameters": [
-          {
-            "$ref": "#/components/parameters/AgentLaunchers"
-          },
           {
             "$ref": "#/components/parameters/IdempotencyKey"
           }
@@ -2920,17 +2912,6 @@
                       "null"
                     ],
                     "description": "OpenCode uses its configured provider. Gateway refuses `gateway` with `route_unsupported`.",
-                    "enum": [
-                      "subscription",
-                      null
-                    ]
-                  },
-                  "grok": {
-                    "type": [
-                      "string",
-                      "null"
-                    ],
-                    "description": "Grok runs only on the person's Grok plan. Gateway refuses `gateway` with `route_unsupported`.",
                     "enum": [
                       "subscription",
                       null
@@ -16768,168 +16749,6 @@
         "x-nexus-permission": "operator_grants.read"
       }
     },
-    "/v1/marks/organizations/{id}": {
-      "put": {
-        "tags": [
-          "Nexus Gateway › Operator grants"
-        ],
-        "operationId": "setOrganizationMark",
-        "summary": "Mark an organization as Nexus's own (`staff`, `test` or `demo`), or clear its mark with `null`. Only a person with a platform role may. Audited in the organization, so it sees who marked it, and in the operator's. Figures that leave an organization count marked accounts apart.",
-        "x-nexus-permission": "accounts.mark",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9_-]+$"
-            },
-            "description": "The organization's id"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetAccountMarkBody"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccountMarkView"
-                },
-                "example": {
-                  "id": "ten_8Hq2LmP4xRtK",
-                  "mark": "test"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body names no `mark`, an unknown one, or another field (`invalid_mark`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Without a platform role (`operator_required`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such organization (`unknown_organization`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          }
-        }
-      }
-    },
-    "/v1/marks/people/{id}": {
-      "put": {
-        "tags": [
-          "Nexus Gateway › Operator grants"
-        ],
-        "operationId": "setPersonMark",
-        "summary": "Mark a person as one of Nexus's own (`staff`, `test` or `demo`), or clear their mark with `null`. Only a person with a platform role may. Audited in each organization the person is a member of, and in the operator's.",
-        "x-nexus-permission": "accounts.mark",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9_-]+$"
-            },
-            "description": "The person's id"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetAccountMarkBody"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccountMarkView"
-                },
-                "example": {
-                  "id": "usr_Op5sN2kD8wLe",
-                  "mark": "staff"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body names no `mark`, an unknown one, or another field (`invalid_mark`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Without a platform role (`operator_required`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such person (`unknown_person`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          }
-        }
-      }
-    },
     "/v1/search": {
       "get": {
         "tags": [
@@ -18135,7 +17954,7 @@
             }
           },
           "400": {
-            "description": "The path names no coding agent: `agent` must be a catalog agent id (`invalid_request`); or it names one without a Gateway route, which has no model policy (`route_unsupported`).",
+            "description": "The path names no coding agent: `agent` must be `claude`, `codex`, `antigravity` or `cursor` (`invalid_request`); or it names one without a Gateway route, which has no model policy (`route_unsupported`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -18143,7 +17962,7 @@
                 },
                 "example": {
                   "error": {
-                    "message": "agent must be one of: claude, codex, antigravity, cursor, opencode, grok",
+                    "message": "agent must be one of: claude, codex, antigravity, cursor",
                     "type": "invalid_request_error",
                     "code": "invalid_request"
                   }
@@ -18469,7 +18288,7 @@
             }
           },
           "400": {
-            "description": "A field has the wrong type or value: `agent` is not a catalog agent id, `surface` is not one of its values, or `as`, `team` or `model` is not a string (`invalid_request`); or `agent` has no Gateway route (`route_unsupported`).",
+            "description": "A field has the wrong type or value: `agent` is not `claude`, `codex`, `antigravity` or `cursor`, `surface` is not one of its values, or `as`, `team` or `model` is not a string (`invalid_request`); or `agent` has no Gateway route (`route_unsupported`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -37177,122 +36996,6 @@
         }
       }
     },
-    "/v1/desktop/revocations": {
-      "get": {
-        "tags": [
-          "Nexus Gateway › Operator grants"
-        ],
-        "operationId": "getDesktopRevocations",
-        "summary": "The desktop app versions this Gateway refuses: a minimum (every older version is refused) and a list of exact versions. Only a person with a platform role may read them.",
-        "x-nexus-permission": "desktop.revoke",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DesktopRevocations"
-                },
-                "example": {
-                  "minimum": null,
-                  "versions": [
-                    "0.9.0",
-                    "0.10.0-internal.376"
-                  ],
-                  "reason": "Withdrawn: keeps connections open after sign-out",
-                  "changedBy": "usr_Op5sN2kD8wLe",
-                  "changedAt": "2026-11-06T21:00:00.000Z"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Without a platform role (`operator_required`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          }
-        }
-      },
-      "put": {
-        "tags": [
-          "Nexus Gateway › Operator grants"
-        ],
-        "operationId": "setDesktopRevocations",
-        "summary": "Replace the desktop app versions this Gateway refuses. A call whose `x-nexus-client` names a refused `desktop/<version>` then answers 426 `desktop_revoked` on every `/v1` path except device sign-in, sign-out and `/v1/desktop/download-access`, so the build can still update. Takes effect on every Gateway copy within seconds, with no deploy. Only a person with a platform role may. Audited in the operator's organization (`desktop.revocations_changed`).",
-        "x-nexus-permission": "desktop.revoke",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetDesktopRevocations"
-              },
-              "example": {
-                "minimum": null,
-                "versions": [
-                  "0.9.0",
-                  "0.10.0-internal.376"
-                ],
-                "reason": "Withdrawn: keeps connections open after sign-out"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DesktopRevocations"
-                },
-                "example": {
-                  "minimum": null,
-                  "versions": [
-                    "0.9.0",
-                    "0.10.0-internal.376"
-                  ],
-                  "reason": "Withdrawn: keeps connections open after sign-out",
-                  "changedBy": "usr_Op5sN2kD8wLe",
-                  "changedAt": "2026-11-06T21:00:00.000Z"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body misses `minimum`, `versions` or `reason`, holds another field (`invalid_desktop_revocations`), or a version that is not `MAJOR.MINOR.PATCH[-prerelease]` (`invalid_desktop_version`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Without a platform role (`operator_required`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          }
-        }
-      }
-    },
     "/v1/billing/operations/{operationId}": {
       "get": {
         "tags": [
@@ -43480,8 +43183,7 @@
           "codex",
           "antigravity",
           "cursor",
-          "opencode",
-          "grok"
+          "opencode"
         ]
       },
       "AgentPolicy": {
@@ -43547,20 +43249,6 @@
                 }
               },
               "opencode": {
-                "type": "object",
-                "properties": {
-                  "allowedModels": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "defaultModel": {
-                    "type": "string"
-                  }
-                }
-              },
-              "grok": {
                 "type": "object",
                 "properties": {
                   "allowedModels": {
@@ -56464,62 +56152,6 @@
           }
         }
       },
-      "AccountMark": {
-        "type": "string",
-        "enum": [
-          "staff",
-          "test",
-          "demo"
-        ],
-        "description": "Why an organization or a person is Nexus's own: `staff`, `test` or `demo`"
-      },
-      "AccountMarkView": {
-        "type": "object",
-        "required": [
-          "id",
-          "mark"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "mark": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "enum": [
-              "staff",
-              "test",
-              "demo",
-              null
-            ],
-            "description": "The mark now; null for a customer's account"
-          }
-        }
-      },
-      "SetAccountMarkBody": {
-        "type": "object",
-        "required": [
-          "mark"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "mark": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "enum": [
-              "staff",
-              "test",
-              "demo",
-              null
-            ],
-            "description": "The mark, or null to clear it"
-          }
-        }
-      },
       "BillingPlan": {
         "type": "object",
         "description": "A plan's subscription as Stripe keeps it",
@@ -63507,86 +63139,6 @@
           }
         }
       },
-      "DesktopRevocations": {
-        "type": "object",
-        "required": [
-          "minimum",
-          "versions",
-          "reason",
-          "changedBy",
-          "changedAt"
-        ],
-        "description": "The desktop app versions this Gateway refuses with 426 `desktop_revoked`. With nothing set, `minimum`, `reason`, `changedBy` and `changedAt` are null and `versions` is empty.",
-        "properties": {
-          "minimum": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Every version older than this one is refused."
-          },
-          "versions": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "These exact versions are refused."
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "changedBy": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The operator's user id."
-          },
-          "changedAt": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      },
-      "SetDesktopRevocations": {
-        "type": "object",
-        "required": [
-          "minimum",
-          "versions",
-          "reason"
-        ],
-        "additionalProperties": false,
-        "description": "The whole setting, in place of the one before. Send `null` and `[]` to refuse nothing.",
-        "properties": {
-          "minimum": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Refuse every version older than this one, such as `0.9.1`; `null` for no minimum."
-          },
-          "versions": {
-            "type": "array",
-            "maxItems": 100,
-            "items": {
-              "type": "string",
-              "maxLength": 64
-            },
-            "description": "Refuse these exact versions, such as `0.9.0` or `0.10.0-internal.376`."
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 500,
-            "description": "Why, for the audit log: an issue id, say."
-          }
-        }
-      },
       "Heartbeat": {
         "type": "object",
         "required": [
@@ -65172,15 +64724,6 @@
       }
     },
     "parameters": {
-      "AgentLaunchers": {
-        "name": "x-nexus-agent-launchers",
-        "in": "header",
-        "required": false,
-        "description": "Comma-separated executable names this client supports (for example, `claude,codex,agy,cursor-agent,grok`). The response lists matching setup entries. Without the header it lists Claude Code, Codex and Antigravity.",
-        "schema": {
-          "type": "string"
-        }
-      },
       "IdempotencyKey": {
         "name": "Idempotency-Key",
         "in": "header",
@@ -65337,7 +64880,7 @@
         "name": "agent",
         "in": "query",
         "required": false,
-        "description": "A coding agent id from the catalog.",
+        "description": "`claude`, `codex`, `antigravity` or `cursor`",
         "schema": {
           "$ref": "#/components/schemas/AgentId"
         }
