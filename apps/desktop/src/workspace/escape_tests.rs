@@ -122,6 +122,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
         Overlay::ImageViewer(ImageViewer::sample()),
         Overlay::Feedback,
         Overlay::AssistantMenu,
+        Overlay::ConversationList,
     ];
     let mut kinds: Vec<usize> = every.iter().map(kind).collect();
     kinds.sort();
@@ -130,7 +131,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
     every
 }
 
-const KINDS: usize = 22;
+const KINDS: usize = 23;
 
 fn kind(overlay: &Overlay) -> usize {
     match overlay {
@@ -156,6 +157,7 @@ fn kind(overlay: &Overlay) -> usize {
         Overlay::Feedback => 19,
         Overlay::AssistantMenu => 20,
         Overlay::TeamSharing => 21,
+        Overlay::ConversationList => 22,
     }
 }
 

@@ -21,6 +21,7 @@ use super::{View, Workspace};
 use crate::pages::PageId;
 use crate::pages::agent::{AgentPage, Reactions, RowState};
 use crate::pages::assistant_views::ErrandsPage;
+use nexus_desktop_core::agent_conversations::Seen;
 
 /// The page while it lives, and the account it belongs to.
 struct Kept {
@@ -37,7 +38,7 @@ pub(super) struct Assistant {
     pub(super) row: RowState,
     /// The account whose marks `row` and `marks` hold.
     scope: Option<String>,
-    marks: Marks,
+    pub(super) marks: Marks,
     /// The Assistant's name for this account: the person's own agent profile's, Nexus until it is read or
     /// without one. The chat and the views beside it use it.
     pub(super) name: Option<SharedString>,
@@ -66,13 +67,16 @@ pub(super) struct Assistant {
     /// The person paused the Assistant (A11·b): the row says Paused.
     pub(super) paused: bool,
     _pause: Option<Task<()>>,
+    /// The conversations list under the title over the thread (`assistant_conversations.rs`).
+    pub(super) conversations: super::assistant_conversations::Conversations,
 }
 
 /// The person's agent profiles, whose own one names the Assistant (`nexus_desktop_core::agent_cards::assistant_name_of`).
 const PROFILES_PATH: &str = "/v1/agents/profiles";
 
-/// What is kept on disk for an account: the thread's conversation, the replies not seen yet, and the tapbacks on each
-/// conversation's bubbles (`pages/agent/reactions.rs`), which name a bubble by its place, never by its words.
+/// What is kept on disk for an account: the thread's conversation, the replies not seen yet, the tapbacks on each
+/// conversation's bubbles (`pages/agent/reactions.rs`), which name a bubble by its place, never by its words, and when
+/// each listed conversation was last seen here, by id.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Marks {
     #[serde(default)]
@@ -81,14 +85,18 @@ pub(super) struct Marks {
     pub unread: u32,
     #[serde(default, skip_serializing_if = "Reactions::is_empty")]
     pub reactions: Reactions,
+    #[serde(default, skip_serializing_if = "Seen::is_empty")]
+    pub seen: Seen,
 }
 
 impl Marks {
-    fn of(page: &AgentPage) -> Marks {
+    /// The page's marks, with the seen marks the workspace keeps.
+    fn of(page: &AgentPage, seen: Seen) -> Marks {
         Marks {
             conversation: page.conversation().map(String::from),
             unread: page.row().unread,
             reactions: page.reactions().clone(),
+            seen,
         }
     }
 }
@@ -162,6 +170,7 @@ impl Workspace {
             self.assistant.scope = Some(scope);
             self.read_assistant_name(cx);
             self.refresh_errands(cx);
+            self.read_conversations(None, cx);
             self.read_pause(cx);
         }
         cx.notify();
@@ -328,14 +337,9 @@ impl Workspace {
     fn assistant_changed(&mut self, page: &Entity<AgentPage>, cx: &mut Context<Self>) {
         let (row, marks) = {
             let page = page.read(cx);
-            (page.row(), Marks::of(page))
+            (page.row(), Marks::of(page, self.assistant.marks.seen.clone()))
         };
-        if marks != self.assistant.marks {
-            if let Some(scope) = &self.assistant.scope {
-                save(scope, &marks);
-            }
-            self.assistant.marks = marks;
-        }
+        self.keep_marks(marks);
         if row != self.assistant.row {
             // An answer ended: it may have opened or changed an errand ("On it. New errand: …").
             if self.assistant.row.thinking && !row.thinking {
@@ -345,6 +349,24 @@ impl Workspace {
             self.note_account_state();
             cx.notify();
         }
+    }
+
+    /// Keep `marks` for the account, on disk too, when they changed.
+    fn keep_marks(&mut self, marks: Marks) {
+        if marks != self.assistant.marks {
+            if let Some(scope) = &self.assistant.scope {
+                save(scope, &marks);
+            }
+            self.assistant.marks = marks;
+        }
+    }
+
+    /// Change the marks of what was seen in the conversations list, and keep them.
+    pub(super) fn keep_seen(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Seen)) {
+        let mut marks = self.assistant.marks.clone();
+        change(&mut marks.seen);
+        self.keep_marks(marks);
+        cx.notify();
     }
 
     /// Tell the kept page whether the person looks at it, at each frame of the window: looking reads its replies.

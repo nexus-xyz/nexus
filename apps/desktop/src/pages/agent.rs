@@ -410,6 +410,18 @@ impl AgentPage {
         (self.pane.sent, self.pane.offline)
     }
 
+    /// The thread's entries, for the view tests.
+    #[cfg(test)]
+    pub fn entries(&self) -> &[Entry] {
+        &self.pane.entries
+    }
+
+    /// Whether the composer has the keys, for the view tests.
+    #[cfg(test)]
+    pub fn composer_focused(&self, window: &Window, cx: &App) -> bool {
+        self.composer.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     /// The Assistant's name, as the page draws it.
     #[cfg(test)]
     pub fn name(&self) -> &SharedString {
@@ -872,9 +884,25 @@ impl AgentPage {
         !self.pane.entries.is_empty() && !self.pane.busy()
     }
 
+    /// `+` in the title bar, or ⇧⌘J over the thread: a new, empty conversation with the composer focused. A thread
+    /// that is already new only takes the keys. False while an answer streams or a call is open.
+    pub fn new_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.can_switch(cx) {
+            return false;
+        }
+        if self.pane.entries.is_empty() && self.pane.conversation.is_none() {
+            self.focus_composer(window, cx);
+            return true;
+        }
+        self.start_over(window, cx);
+        true
+    }
+
     /// New conversation, from the title bar's ⋯ (A24·c draws no link in the composer).
     pub fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pane.start_over() {
+            // A read-back still under way belongs to the conversation left.
+            self._reading = None;
             self.answers.clear();
             self.decisions.clear();
             self.edit_boxes = EditBoxes::default();
@@ -888,6 +916,53 @@ impl AgentPage {
             self.composer.update(cx, |state, cx| state.focus(window, cx));
             cx.notify();
         }
+    }
+
+    /// Whether the thread can move to another conversation now: no answer streams and no call is open.
+    pub fn can_switch(&self, cx: &App) -> bool {
+        !self.pane.busy() && !self.in_call(cx)
+    }
+
+    /// Open `conversation` from the list: the thread reads it back and the composer takes the keys. The one open now
+    /// only takes the keys. False while an answer streams or a call is open, or for an id the API could not have
+    /// written.
+    pub fn open_conversation(&mut self, conversation: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.can_switch(cx) {
+            return false;
+        }
+        if self.pane.conversation.as_deref() == Some(conversation) {
+            self.focus_composer(window, cx);
+            return true;
+        }
+        let (mut pane, read) = Pane::new(Some(conversation));
+        let Some(call) = read else { return false };
+        pane.surface = self.pane.surface;
+        self.pane = pane;
+        self.answers.clear();
+        self.draft = None;
+        self.asking = None;
+        self.decisions.clear();
+        self.edit_boxes = EditBoxes::default();
+        self._deciding.clear();
+        self._resend = None;
+        self.arrivals = Arrivals::default();
+        self.receipt_was = None;
+        self.picking = None;
+        self.watch_stands.clear();
+        self.relayout(cx);
+        self._reading = Some(self.run(call, Kind::Read, window, cx));
+        self.placeholder(window, cx);
+        self.focus_composer(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// The person's first message in the thread, for the title over it while the list has none.
+    pub fn first_message(&self) -> Option<&str> {
+        self.pane.entries.iter().find_map(|entry| match entry {
+            Entry::User(text) => Some(text.as_str()),
+            _ => None,
+        })
     }
 
     /// Put the keys in the message box: the page shows again, ready for typing.

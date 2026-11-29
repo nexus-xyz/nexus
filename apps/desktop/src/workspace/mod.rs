@@ -14,6 +14,7 @@ mod approval_keys;
 mod archive;
 mod artifact_picker;
 mod assistant;
+mod assistant_conversations;
 mod assistant_errands;
 mod assistant_title;
 mod backdrop;
@@ -3613,7 +3614,8 @@ impl Workspace {
         self.open_agent(None, window, cx);
     }
 
-    /// Cmd+Shift+J (Ctrl+Shift+J): a new errand. Over typed text in the palette, the box holds that text.
+    /// Cmd+Shift+J (Ctrl+Shift+J): a new errand. Over typed text in the palette, the box holds that text. Over the
+    /// Assistant's thread, a new conversation.
     /// ⌃⌘O (Ctrl+Alt+O): open the account switcher, or close it, as the sidebar's header does.
     fn on_switch_account(&mut self, _: &SwitchAccount, _: &mut Window, cx: &mut Context<Self>) {
         if self.panel || !matches!(self.auth, Auth::SignedIn) {
@@ -3626,6 +3628,11 @@ impl Workspace {
     fn on_new_errand(&mut self, _: &NewErrand, window: &mut Window, cx: &mut Context<Self>) {
         if !self.assistant_available() {
             cx.propagate();
+            return;
+        }
+        // Over the thread, the key starts a new conversation. Over the palette or anywhere else, a new errand.
+        if matches!(self.view, View::Page(crate::pages::PageId::Agent)) && self.overlay.palette().is_none() {
+            self.new_assistant_conversation(window, cx);
             return;
         }
         let mut text = String::new();

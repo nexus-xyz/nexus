@@ -38,6 +38,10 @@ pub enum Call {
     Read {
         path: String,
     },
+    /// `GET /agent/conversations?limit=&before=`: one page of the person's conversations, from [`Call::conversations`].
+    Conversations {
+        path: String,
+    },
     /// `GET /agent/intro`: the first open.
     Intro,
     /// `POST /agent/intro/seen`: the first open showed, so no app shows it again.
@@ -162,6 +166,11 @@ pub enum Call {
 /// The native views' calls. Each checks its id and body with the core's rules and
 /// allowlist, so a call the agent API could not have asked for is never made.
 impl Call {
+    /// One page of the conversations list, after `before`; None for a cursor the list would refuse.
+    pub fn conversations(before: Option<&str>) -> Option<Call> {
+        nexus_desktop_core::agent_conversations::list_path(before).map(|path| Call::Conversations { path })
+    }
+
     pub fn errand(id: &str) -> Option<Call> {
         rules::errand_one_path(id).map(|path| Call::Errand { path })
     }
@@ -353,7 +362,7 @@ impl Call {
             Call::SaveModel { body } => (Method::PUT, composer::MODEL_PATH.into(), Some(body.clone())),
             Call::Context => (Method::GET, composer::CONTEXT_PATH.into(), None),
             Call::Ask { body } => (nexus_client::Method::POST, rules::ASK_PATH.into(), Some(body.clone())),
-            Call::Read { path } => (nexus_client::Method::GET, path.clone(), None),
+            Call::Read { path } | Call::Conversations { path } => (nexus_client::Method::GET, path.clone(), None),
             Call::Intro => (nexus_client::Method::GET, rules::INTRO_PATH.into(), None),
             Call::IntroSeen => (nexus_client::Method::POST, rules::INTRO_SEEN_PATH.into(), None),
             Call::Decide { path, body } => (nexus_client::Method::POST, path.clone(), Some(body.clone())),
@@ -661,6 +670,8 @@ impl Pane {
         self.entries.clear();
         self.times.clear();
         self.conversation = None;
+        self.read = None;
+        self.loading = false;
         self.problem = None;
         self.sent = None;
         self.offline = false;
@@ -1053,6 +1064,31 @@ mod tests {
         assert!(pane.start_over());
         assert!(pane.empty());
         assert_eq!((pane.conversation.as_deref(), pane.status), (None, "New conversation."));
+    }
+
+    /// A new conversation while an old one is read back: what the read still sends never lands in the new thread.
+    #[test]
+    fn a_new_conversation_drops_the_read_back_under_way() {
+        let (mut pane, read) = Pane::new(Some("c1"));
+        assert!(read.is_some() && pane.loading);
+        assert!(pane.start_over());
+        assert!(pane.empty() && !pane.loading);
+        pane.read_chunk(head(200, "application/json"));
+        pane.read_chunk(Chunk::Data(br#"{"turns":[{"role":"user","text":"old"}]}"#.to_vec()));
+        pane.read_chunk(Chunk::End);
+        assert!(pane.entries.is_empty());
+    }
+
+    #[test]
+    fn the_list_call_asks_one_page_and_refuses_a_bad_cursor() {
+        let first = Call::conversations(None).expect("the first page");
+        assert_eq!(
+            first.request(),
+            (nexus_client::Method::GET, "/agent/conversations?limit=50".into(), None)
+        );
+        let next = Call::conversations(Some("c9")).expect("the next page");
+        assert_eq!(next.request().1, "/agent/conversations?limit=50&before=c9");
+        assert_eq!(Call::conversations(Some("not one")), None);
     }
 
     /// A text thread's line under the person's last message: Delivered, then Read and the time once
