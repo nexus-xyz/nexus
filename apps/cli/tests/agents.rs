@@ -2040,7 +2040,17 @@ fn nexus_agents_lists_antigravity_with_its_gateway_route_unavailable() {
         .iter()
         .filter_map(|entry| entry["agent"].as_str())
         .collect();
-    assert_eq!(ids, ["claude", "codex", "antigravity", "cursor", "grok"]);
+    assert_eq!(
+        ids,
+        [
+            "claude",
+            "codex",
+            "antigravity",
+            "cursor",
+            #[cfg(feature = "grok")]
+            "grok"
+        ]
+    );
     let antigravity = &printed["agents"][2];
     assert_eq!(antigravity["routes"][0]["available"], false);
     assert!(antigravity["routes"][0].get("provider").is_none());
@@ -4423,6 +4433,7 @@ fn codex_model_auto_on_gateway_routes_through_agents_route() {
     assert!(agent.contains("--model gpt-6.1-sol"), "{agent}");
 }
 
+#[cfg(feature = "grok")]
 #[test]
 fn grok_checks_the_effective_config_before_launch_with_or_without_a_nexus_account() {
     let home = Home::new();

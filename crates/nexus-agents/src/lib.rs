@@ -20,8 +20,10 @@ use serde::{Deserialize, Serialize};
 /// Declares the agents from one list: the [`Agent`] enum, [`Agent::ALL`] in the list's order, and the [`of!`] macro
 /// with one arm per agent. Each name is both a variant and the agent's type in `agents/`, so no list can leave one
 /// out. The leading `$` is passed in as a token, so this macro can write the metavariables of the `of!` it declares.
+/// A `#[cfg(...)]` before a name applies to its place in [`Agent::ALL`] only: the variant, its type and its `of!` arm
+/// stay, so stored rows and every domain's dispatch still name it.
 macro_rules! agents {
-    ($d:tt $($agent:ident,)+) => {
+    ($d:tt $($(#[$listed:meta])* $agent:ident,)+) => {
         /// A coding agent, as `nexus <agent>` names it. Its id ([`Agent::as_str`]) names it in the API, in policies,
         /// in sessions and in stored rows, and serde writes the same id. A session's agent is the workbench's
         /// `SessionAgent` (`nexus-workbench/src/event.rs`). It adds Nexus's own agent, which only sessions run.
@@ -32,8 +34,10 @@ macro_rules! agents {
         }
 
         impl Agent {
-            /// Every agent, in the order Gateway's catalog lists them.
-            pub const ALL: [Agent; [$(stringify!($agent)),+].len()] = [$(Agent::$agent),+];
+            /// Every agent this build offers, in the order Gateway's catalog lists them. [`Agent::parse`],
+            /// [`Agent::from_command`], [`Agent::ids`] and [`Agent::commands`] read this list, so an agent left out of it
+            /// is not offered, listed or launched.
+            pub const ALL: [Agent; [$($(#[$listed])* stringify!($agent)),+].len()] = [$($(#[$listed])* Agent::$agent),+];
         }
 
         /// The value of a domain's trait for an agent: `of!(agent, dyn GatewayAgent)` is the
@@ -58,6 +62,8 @@ agents! { $
     Antigravity,
     Cursor,
     Opencode,
+    // Grok is listed only with the `grok` feature (Cargo.toml), until the Gateway that accepts its sessions is live.
+    #[cfg(feature = "grok")]
     Grok,
 }
 
@@ -191,7 +197,15 @@ mod tests {
         }
         assert_eq!(
             Agent::ALL.map(Agent::as_str),
-            ["claude", "codex", "antigravity", "cursor", "opencode", "grok"]
+            [
+                "claude",
+                "codex",
+                "antigravity",
+                "cursor",
+                "opencode",
+                #[cfg(feature = "grok")]
+                "grok"
+            ]
         );
     }
 
@@ -204,8 +218,18 @@ mod tests {
             assert_eq!(Agent::parse_named(agent.as_str()), Some(agent));
         }
         assert_eq!(Agent::from_command("antigravity"), None);
-        assert_eq!(Agent::ids("|"), "claude|codex|antigravity|cursor|opencode|grok");
-        assert_eq!(Agent::commands("|"), "claude|codex|agy|cursor-agent|grok");
+        #[cfg(feature = "grok")]
+        {
+            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|cursor|opencode|grok");
+            assert_eq!(Agent::commands("|"), "claude|codex|agy|cursor-agent|grok");
+        }
+        #[cfg(not(feature = "grok"))]
+        {
+            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|cursor|opencode");
+            assert_eq!(Agent::commands("|"), "claude|codex|agy|cursor-agent");
+            assert_eq!(Agent::parse("grok"), None);
+            assert_eq!(Agent::from_command("grok"), None);
+        }
     }
 
     /// Each agent's entry states every field in its own file, at every level: no struct update (`..CLAUDE_CODE`), no
@@ -257,6 +281,8 @@ mod tests {
             }
             assert_eq!(parts, [1; PARTS.len()], "each part once in {}", path.display());
         }
-        assert_eq!(read, Agent::ALL.len(), "one file per agent in {}", dir.display());
+        // Grok keeps its file without the `grok` feature, which only leaves it out of `ALL`.
+        let agents = Agent::ALL.len() + usize::from(!cfg!(feature = "grok"));
+        assert_eq!(read, agents, "one file per agent in {}", dir.display());
     }
 }

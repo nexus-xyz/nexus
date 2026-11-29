@@ -42,7 +42,9 @@ pub(crate) fn accepts(choices: &[AgentChoices], agent: SessionAgent, selection: 
 pub(super) fn phone_offers(agent: SessionAgent) -> bool {
     match agent {
         SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus => true,
-        SessionAgent::Antigravity | SessionAgent::Grok => false,
+        SessionAgent::Antigravity => false,
+        #[cfg(feature = "grok")]
+        SessionAgent::Grok => false,
         #[cfg(feature = "cursor")]
         SessionAgent::Cursor => false,
         #[cfg(feature = "opencode")]

@@ -210,7 +210,7 @@ pub async fn prepare_with_auto(
             )
         });
     }
-    if agent == SessionAgent::Grok {
+    if agent.coding() == Some(nexus_agents::Agent::Grok) {
         if request.provider.is_some() {
             return Err("Grok runs on your local subscription only.".into());
         }
@@ -1048,6 +1048,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(feature = "grok")]
     #[tokio::test]
     async fn grok_config_refusal_precedes_the_gateway_session_record() {
         nexus_client::install_tls();

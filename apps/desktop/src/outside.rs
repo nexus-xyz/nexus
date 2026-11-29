@@ -397,6 +397,7 @@ mod tests {
         assert!(!choose(&Asked::default(), &remembered, false, Some(&none), false).worktree);
     }
 
+    #[cfg(feature = "grok")]
     #[test]
     fn a_fresh_local_grok_start_uses_ask_and_observes_organization_policy() {
         let asked = Asked {

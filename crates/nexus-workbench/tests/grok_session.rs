@@ -1,4 +1,5 @@
 //! The Grok 1.0.92 ACP handshake, exercised through the same Workbench used by Desktop.
+#![cfg(feature = "grok")]
 mod support;
 
 use nexus_workbench::NewThread;

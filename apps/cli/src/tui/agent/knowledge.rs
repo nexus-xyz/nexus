@@ -111,12 +111,28 @@ fn filled(text: &str, places: &[(&'static str, String)]) -> String {
         .fold(text.to_string(), |text, (place, value)| text.replace(place, value))
 }
 
+/// The text without its `## Grok` sections when this build does not list Grok (nexus-agents' `grok` feature).
+fn unlisted_out(text: String) -> String {
+    if Agent::ALL.contains(&Agent::Grok) {
+        return text;
+    }
+    let mut skipping = false;
+    text.split_inclusive('\n')
+        .filter(|line| {
+            if line.starts_with("## ") {
+                skipping = line.trim_end() == "## Grok";
+            }
+            !skipping
+        })
+        .collect()
+}
+
 macro_rules! topic {
     ($places:expr, $name:literal, $covers:expr) => {
         Topic {
             name: $name,
             covers: String::from($covers),
-            text: filled(include_str!(concat!("knowledge/", $name, ".md")), $places),
+            text: unlisted_out(filled(include_str!(concat!("knowledge/", $name, ".md")), $places)),
         }
     };
 }
@@ -697,12 +713,21 @@ mod tests {
                 }
             }
         }
+        // Grok is listed only with nexus-agents' `grok` feature.
+        let grok = Agent::ALL.contains(&Agent::Grok);
+        let plan_agents = if grok {
+            "Antigravity, Cursor, OpenCode and Grok"
+        } else {
+            "Antigravity, Cursor and OpenCode"
+        };
+        assert_eq!(read("plan-agents", &offline).1.contains("## Grok"), grok);
         let index = index();
         for line in [
-            "- coding-agents: Claude Code and Codex through Nexus: their two routes, a run, `nexus agents` and `nexus mcp`",
-            "- plan-agents: Antigravity, Cursor, OpenCode and Grok without Gateway",
+            "- coding-agents: Claude Code and Codex through Nexus: their two routes, a run, `nexus agents` and `nexus mcp`"
+                .to_string(),
+            format!("- plan-agents: {plan_agents} without Gateway"),
         ] {
-            assert!(index.contains(line), "{index}");
+            assert!(index.contains(&line), "{index}");
         }
         assert!(
             read("coding-agents", &offline)
@@ -712,17 +737,21 @@ mod tests {
         assert!(
             read("plan-agents", &offline)
                 .1
-                .starts_with("# Antigravity, Cursor, OpenCode and Grok without Gateway\n")
+                .starts_with(&format!("# {plan_agents} without Gateway\n"))
         );
         assert!(
             read("models", &offline)
                 .1
                 .contains("for each coding agent (`claude`, `codex`).")
         );
-        assert!(read("overview", &offline).1.contains(
+        let overview = if grok {
             "| Claude Code, Codex, Antigravity, Cursor, OpenCode and Grok | Coding agents. For CLI sessions, use `nexus claude`, \
              `nexus codex`, `nexus agy`, `nexus cursor-agent` and `nexus grok`. |"
-        ));
+        } else {
+            "| Claude Code, Codex, Antigravity, Cursor and OpenCode | Coding agents. For CLI sessions, use `nexus claude`, \
+             `nexus codex`, `nexus agy` and `nexus cursor-agent`. |"
+        };
+        assert!(read("overview", &offline).1.contains(overview));
         assert!(
             read("skills", &offline)
                 .1

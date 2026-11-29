@@ -659,16 +659,20 @@ mod tests {
     #[test]
     fn help_names_each_launcher_and_its_plan() {
         let help = agents_help(&Style::new(false)).join("\n");
-        assert!(
-            help.contains(
-                "how nexus claude, nexus codex, nexus agy, nexus cursor-agent and nexus grok reach their models"
-            ),
-            "{help}"
-        );
-        assert!(
-            help.contains("on your own Claude, ChatGPT, Google AI, Cursor or Grok plan"),
-            "{help}"
-        );
+        // Grok is listed only with nexus-agents' `grok` feature.
+        let (launchers, plans) = if Agent::ALL.contains(&Agent::Grok) {
+            (
+                "nexus claude, nexus codex, nexus agy, nexus cursor-agent and nexus grok",
+                "Claude, ChatGPT, Google AI, Cursor or Grok",
+            )
+        } else {
+            (
+                "nexus claude, nexus codex, nexus agy and nexus cursor-agent",
+                "Claude, ChatGPT, Google AI or Cursor",
+            )
+        };
+        assert!(help.contains(&format!("how {launchers} reach their models")), "{help}");
+        assert!(help.contains(&format!("on your own {plans} plan")), "{help}");
         assert_eq!(prose_list(&["a".into()], "or"), "a");
         assert_eq!(prose_list(&[], "or"), "");
     }

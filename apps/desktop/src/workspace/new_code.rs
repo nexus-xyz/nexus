@@ -3441,7 +3441,8 @@ pub(crate) fn mode_for_agent(agent: SessionAgent, picked: Option<PermissionMode>
 }
 
 pub(crate) fn local_plan_agent(agent: SessionAgent) -> bool {
-    matches!(agent, SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Grok)
+    matches!(agent, SessionAgent::Claude | SessionAgent::Codex)
+        || agent.coding() == Some(nexus_client::agent_entries::Agent::Grok)
 }
 
 pub(super) fn plan_only(agent: SessionAgent) -> bool {
@@ -3460,6 +3461,7 @@ pub(super) fn agent_maker(agent: SessionAgent) -> &'static str {
         SessionAgent::Claude => "anthropic",
         SessionAgent::Antigravity => "google",
         SessionAgent::Cursor => "cursor",
+        #[cfg(feature = "grok")]
         SessionAgent::Grok => "xai",
         SessionAgent::Opencode => "opencode",
         _ => "nexus",
@@ -3799,6 +3801,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "grok")]
     #[test]
     fn grok_can_start_on_its_own_local_plan() {
         use super::*;

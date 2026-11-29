@@ -5192,7 +5192,7 @@ impl Workbench {
                 return Err(error);
             }
         };
-        let grok_checked = if agent == SessionAgent::Grok {
+        let grok_checked = if agent.coding() == Some(nexus_agents::Agent::Grok) {
             if record.summary.via != Via::Subscription || record.summary.provider.is_some() {
                 Err("Grok runs on your local subscription only.".to_string())
             } else {
