@@ -112,6 +112,8 @@ pub(super) fn status_of(mark: Mark) -> Status {
         Mark::Idle => Status::Idle,
         Mark::Background => Status::Background,
         Mark::BackgroundUnread => Status::BackgroundUnread,
+        Mark::Scheduled => Status::Scheduled,
+        Mark::ScheduledUnread => Status::ScheduledUnread,
     }
 }
 
@@ -119,7 +121,8 @@ impl Workspace {
     /// A Code session row's mark: what it needs from the person first, else how it stands. The open session is read as
     /// it happens, so it is never unread. A pull request that needs the person fills the dot of any other session
     /// (`pr_watch::needs_you`), as the Nexus app's sidebar does. Work its agent left running shows over an unread
-    /// reply or a failed turn (`attention::with_background`), so a session that still works never looks stopped.
+    /// reply or a failed turn (`attention::with_background`), so a session that still works never looks stopped. A
+    /// wake-up its agent set does too, under that work (`attention::with_wake`).
     pub(super) fn session_mark(&self, session: &CodeSession, cx: &App) -> Status {
         let activity = &session.activity;
         let open = matches!(&self.view, View::Code(view) if view.id == session.id);
@@ -130,10 +133,12 @@ impl Workspace {
             attention::attention_of(activity, session.limited, seen_at(&session.id, cx), pull_needs_you)
         };
         let mark = attention::mark_of(Some(activity.status), attention);
-        status_of(attention::with_background(mark, attention, session.background_busy))
+        let mark = attention::with_background(mark, attention, session.background_busy);
+        status_of(attention::with_wake(mark, attention, session.wake.is_some()))
     }
 
     /// The sessions were read again: each one seen for the first time counts as seen, and the open one is seen now.
+    /// Side chats count as sessions here, so a side chat the person has on screen is seen too.
     pub(super) fn note_seen(&self, cx: &mut App) {
         init(cx);
         let open = match &self.view {
@@ -142,20 +147,58 @@ impl Workspace {
                 .map(|session| (session.id.clone(), session.updated_at)),
             _ => None,
         };
+        let side = self.shown_side_chat();
         let sessions = self
             .projects
             .iter()
             .flat_map(|project| project.sessions.iter())
             .chain(self.archived_code.iter())
-            .map(|session| (session.id.as_str(), session.updated_at));
+            .flat_map(|session| {
+                std::iter::once((session.id.as_str(), session.updated_at)).chain(
+                    session
+                        .side_chats
+                        .iter()
+                        .map(|side| (side.id.as_str(), side.activity.updated_at)),
+                )
+            });
         let marked = cx.update_global::<SeenMarks, _>(|marks, _| {
             let first = marks.seen.baseline(sessions);
             let open = open.is_some_and(|(id, at)| marks.seen.mark(&id, at));
-            first || open
+            let side = side.is_some_and(|(id, at)| marks.seen.mark(&id, at));
+            first || open || side
         });
         if marked {
             changed(cx);
         }
+    }
+
+    /// The side chat on screen was seen now: called as it opens, between the sessions' reads.
+    pub(super) fn note_side_chat_seen(&self, cx: &mut App) {
+        let Some((id, at)) = self.shown_side_chat() else {
+            return;
+        };
+        init(cx);
+        if cx.update_global::<SeenMarks, _>(|marks, _| marks.seen.mark(&id, at)) {
+            changed(cx);
+        }
+    }
+
+    /// When the person last saw side chat `id`; None when never, or before the marks are read.
+    pub(super) fn side_chat_seen_at(id: &str, cx: &App) -> Option<i64> {
+        seen_at(id, cx)
+    }
+
+    /// The side chat on screen, and the `updated_at` the last read gave it.
+    fn shown_side_chat(&self) -> Option<(String, i64)> {
+        let View::Code(view) = &self.view else {
+            return None;
+        };
+        if !(self.side.open && self.side.side_chat_visible) {
+            return None;
+        }
+        let id = self.side.side_chat_for.get(&view.id)?;
+        let side = self.session_by_id(&view.id)?.side_chat_activity(id)?;
+        Some((side.id.clone(), side.activity.updated_at))
     }
 }
 
@@ -173,6 +216,8 @@ mod tests {
         assert_eq!(status_of(Mark::Idle), Status::Idle);
         assert_eq!(status_of(Mark::Background), Status::Background);
         assert_eq!(status_of(Mark::BackgroundUnread), Status::BackgroundUnread);
+        assert_eq!(status_of(Mark::Scheduled), Status::Scheduled);
+        assert_eq!(status_of(Mark::ScheduledUnread), Status::ScheduledUnread);
     }
 
     #[test]
