@@ -11,6 +11,7 @@ import {
   plainSummary,
   serverIn,
   sessionOutput,
+  sessionTab,
   updatedWords,
 } from "./session-output";
 
@@ -248,6 +249,15 @@ describe("when the Summary shows", () => {
     expect(outputShown(true, [{ kind: "turnStart" }])).toBe(false);
     expect(outputShown(true, [{ kind: "turnStart" }, end(), { kind: "user", text: "more" }])).toBe(false);
     expect(outputShown(true, [])).toBe(false);
+  });
+});
+
+describe("the screen's two halves", () => {
+  it("open on Summary when it shows, keep the person's pick, and are one transcript otherwise", () => {
+    expect(sessionTab(true, null)).toBe("summary");
+    expect(sessionTab(true, "transcript")).toBe("transcript");
+    expect(sessionTab(false, "summary")).toBeNull();
+    expect(sessionTab(false, null)).toBeNull();
   });
 });
 

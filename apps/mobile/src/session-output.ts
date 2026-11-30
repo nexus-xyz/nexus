@@ -183,6 +183,16 @@ export function outputShown(running: boolean, events: readonly SessionEvent[]): 
   return ended >= 0 && ended > started;
 }
 
+export type SessionTab = "summary" | "transcript";
+
+/**
+ * Which half of a session's screen shows (DESIGN.md, A session): with output at rest, Summary and Transcript under one
+ * control, on Summary unless the person picked Transcript; otherwise no control, the transcript alone (null).
+ */
+export function sessionTab(summaryShown: boolean, picked: SessionTab | null): SessionTab | null {
+  return summaryShown ? picked ?? "summary" : null;
+}
+
 // The preview.
 
 // The desktop's rules for opening a preview on its own (`apps/desktop/src/side/browser/auto_preview.rs`), so both
