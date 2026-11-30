@@ -18,6 +18,7 @@ import {
   type PullRequest,
   type SessionOutput,
 } from "@/session-output";
+import { PreviewProblem } from "@/session-preview";
 import { font, mono, text, useTheme, type Theme } from "@/theme";
 
 /**
@@ -165,6 +166,7 @@ function PreviewCard({ preview, open, thumbnail, theme }: { preview: Preview; op
 }
 
 function previewProblem(error: unknown): string {
+  if (error instanceof PreviewProblem) return error.message;
   if (error instanceof CoreError && error.code === "cloud_trial_no_links") return "The cloud trial can't open previews.";
   if (error instanceof CoreError && error.status === 503) return "The machine is still starting. Try again in a moment.";
   return "The preview didn't open. Try again.";

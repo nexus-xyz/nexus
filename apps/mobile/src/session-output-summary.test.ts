@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CoreError } from "@nexus/kit";
 import { ASK_FOR_PULL, ASK_TO_FIX, type SessionOutput } from "./session-output";
 import { SessionOutputSummary } from "./session-output-summary";
+import { PreviewProblem } from "./session-preview";
 
 // The Summary on a finished session's screen: what it shows, and what each control opens.
 
@@ -115,6 +116,9 @@ describe("the Summary", () => {
     await press("Open preview");
     expect(fixture.browse).not.toHaveBeenCalled();
     expect(host.textContent).toContain("The cloud trial can't open previews.");
+    await render({ openPreview: async () => Promise.reject(new PreviewProblem("This session's machine is gone.")) });
+    await press("Open preview");
+    expect(host.textContent).toContain("This session's machine is gone.");
   });
 
   it("without a link, says the preview runs on the computer", async () => {
