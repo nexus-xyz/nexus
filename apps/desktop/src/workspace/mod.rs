@@ -707,6 +707,8 @@ pub struct Workspace {
     model_older: bool,
     model_cursor: usize,
     model_cursor_on_open: bool,
+    /// The model panel row whose Who pays select is open; `None` when it is closed.
+    who_pays_open: Option<new_code::LaunchRow>,
     model_visible_rows: Vec<String>,
     model_scroll: ScrollHandle,
     /// The search palette's state ([`search`]).
@@ -1329,6 +1331,7 @@ impl Workspace {
             model_older: false,
             model_cursor: 0,
             model_cursor_on_open: false,
+            who_pays_open: None,
             model_visible_rows: Vec::new(),
             model_scroll: ScrollHandle::new(),
             sidebar_filter,
