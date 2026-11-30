@@ -19,6 +19,7 @@ import {
   SIGN_IN_STEP_MS,
   withDeadline,
 } from "./app-sign-in";
+import { forgetAssistantNames } from "./assistant-name";
 import { BUILD_HOSTS } from "./build-hosts";
 import { forgetImages } from "./chat-images";
 import { forgetDeviceKey } from "./device-key";
@@ -148,6 +149,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // goes with the sign-in.
     forgetAll();
     forgetImages();
+    forgetAssistantNames();
     await shareInbox.setAccount(null);
     await shareInbox.clear();
     setSaved(null);
