@@ -1357,6 +1357,11 @@ mod tests {
         cx.run_until_parked();
         let builds = DIFF_BUILDS.with(|builds| builds.get());
         assert!(builds > 0, "the diff shows");
+        // The first key after the mouse turns the window to keyboard input, and GPUI draws the whole window once
+        // for that (focus rings, hover), past every view's cache. A key before the box has focus makes that turn
+        // here, so the count below is what each key in the message costs.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
         let message = changes.read_with(cx, |changes, _| changes.message.clone());
         cx.update(|window, cx| message.update(cx, |input, cx| input.focus(window, cx)));
         cx.run_until_parked();
