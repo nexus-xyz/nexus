@@ -25,6 +25,7 @@ mod code_media;
 mod code_run;
 mod command_tray;
 mod computer_name;
+mod connectivity;
 mod connector_gap;
 mod crash;
 mod crew_route;

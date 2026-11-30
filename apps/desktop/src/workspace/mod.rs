@@ -174,6 +174,7 @@ pub(crate) use first_connection::tests as first_connection_tests;
 #[cfg(test)]
 mod live_fields_tests;
 mod local_mode;
+mod offline_strip;
 mod onboarding;
 mod queue_drag;
 mod queue_hold;
@@ -556,6 +557,8 @@ pub struct Workspace {
     update_toast: update_toast::UpdateToast,
     /// The notice for a withdrawn build, in an app window (`revoked_notice.rs`).
     revoked_notice: revoked_notice::RevokedNotice,
+    /// The one offline strip under the title bar (`offline_strip.rs`).
+    offline_strip: offline_strip::OfflineStrip,
     update_restart: update_restart::UpdateRestart,
     /// The notice at the foot of the window, with Undo after an archive (`notice_host.rs`).
     notices: notice_host::NoticeState,
@@ -870,6 +873,7 @@ impl Workspace {
         let sign_in_url = gateway.url().to_string();
         let update_toast = update_toast::UpdateToast::new(panel, cx);
         let revoked_notice = revoked_notice::RevokedNotice::new(panel, gateway.revoked(), cx);
+        let offline_strip = offline_strip::OfflineStrip::new(panel, cx);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(PLACEHOLDER)
@@ -1226,6 +1230,7 @@ impl Workspace {
             feedback: Default::default(),
             update_toast,
             revoked_notice,
+            offline_strip,
             update_restart: Default::default(),
             notices: Default::default(),
             notice_motion: Default::default(),
@@ -4443,6 +4448,7 @@ impl Render for Workspace {
             .child(self.usage_listener(window))
             .child(crate::selection::release_ends_selection())
             .child(self.render_title_bar(side_head, side_maximized, show_navigation, palette, cx))
+            .children(self.render_offline_strip(palette))
             .child(div().flex_1().min_h(px(0.)).child(body))
             .when(
                 self.overlay.model_menu()

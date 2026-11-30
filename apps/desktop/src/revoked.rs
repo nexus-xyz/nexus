@@ -116,6 +116,8 @@ impl Latch {
     pub fn observer(self: &Arc<Self>) -> nexus_client::Observer {
         let latch = Arc::downgrade(self);
         nexus_client::Observer::new(move |answer| {
+            // Any answer shows Gateway is reachable (`connectivity.rs`).
+            crate::connectivity::answered();
             let Some(latch) = latch.upgrade() else {
                 return;
             };
@@ -126,6 +128,7 @@ impl Latch {
                 latch.note(revoked);
             }
         })
+        .on_unreachable(crate::connectivity::failed)
     }
 }
 
