@@ -50,12 +50,12 @@ forward and only over the generation it read, so neither can take it back, but a
 
 ## Release on request
 
-"Run workflow" on `release.yml`, from `main`, starts a run with no tag. [ON-DEMAND-RELEASE.md](ON-DEMAND-RELEASE.md)
-has the design and the settings each part needs.
+"Run workflow" on `release.yml`, from `main`, starts a run with no tag. Anyone with write access to this repository
+can use it. [ON-DEMAND-RELEASE.md](ON-DEMAND-RELEASE.md) has the design and the settings each part needs.
 
 | Channel | What a request does |
 | --- | --- |
-| `internal` | Builds `<version>-internal.<run number>` and publishes `desktop/internal/`, for Nexus staff. No second person, no tag, no GitHub release. Off until the repository variable `DESKTOP_INTERNAL_RELEASES` is `true`. The requester must be in the team `release-desktop`. |
+| `internal` | Builds `<version>-internal.<run number>` and publishes `desktop/internal/`, for Nexus staff. No second person, no tag, no GitHub release. Off until the repository variable `DESKTOP_INTERNAL_RELEASES` is `true`. |
 | `rehearsal` | Builds `0.0.0-test.<run number>` with no environment and no secret. It publishes nothing and keeps the `rehearsal` artifact. |
 | `beta`, `stable` | With `dry_run` only: they publish from a tag. |
 
@@ -75,9 +75,6 @@ only. Its secrets are the Apple ones and `BRAND_ASSETS_KEY` from the table below
 | `DOWNLOADS_BUCKET` | variable | The bucket that `downloads.nexus.inc` serves `desktop/internal/` from. |
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | variable | The identity provider that trusts this repository's `release` job in `release-internal`. |
 | `GCP_INTERNAL_SERVICE_ACCOUNT` | variable | The account that writes `desktop/internal/` only. |
-
-The environment `release-request` holds `RELEASE_TEAM_APP_ID` and `RELEASE_TEAM_APP_PRIVATE_KEY`: a GitHub App that
-reads the organization's team memberships. The `plan` job uses it to check the requester.
 
 ## Rehearse
 

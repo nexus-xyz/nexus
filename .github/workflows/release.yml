@@ -32,11 +32,13 @@
 #   internal    `<app version>-internal.<run number>`, for Nexus staff: `desktop/internal/`. It needs no second person:
 #               its secrets are in the environment `release-internal`, which has no reviewer and its own publisher.
 #               It has no tag and no GitHub release. Off until the repository variable DESKTOP_INTERNAL_RELEASES is
-#               `true`; the requester must be in the team `release-desktop`.
+#               `true`.
 #   rehearsal   as a `v0.0.0-test.<N>` tag, with no environment: it reads no secret and publishes nothing.
 #   beta, stable  with `dry_run` only, for now: they publish from a tag.
 # `dry_run` runs `plan` alone: it says who asked, which commit and which version, and builds nothing. The commit is
 # on main and its `desktop` run there is green; empty takes the newest such commit.
+# Who may ask: anyone with write access to this repository, which is what GitHub asks for "Run workflow". A request
+# builds only a commit that a pull request merged, and stable keeps the second person of `release`.
 # The schedule is the daily internal build. It builds only when main has a green commit newer than the last internal
 # build, and it does nothing while DESKTOP_INTERNAL_RELEASES is not `true`.
 #
@@ -89,11 +91,6 @@ jobs:
     if: github.event_name != 'schedule' || vars.DESKTOP_INTERNAL_RELEASES == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Only a request that publishes reads a secret here: the App that reads the org's teams, in `release-request`.
-    # The name appears only while the internal channel is on, so GitHub never creates the environment by itself.
-    environment: >-
-      ${{ github.event_name == 'workflow_dispatch' && inputs.channel == 'internal' && !inputs.dry_run
-      && vars.DESKTOP_INTERNAL_RELEASES == 'true' && 'release-request' || '' }}
     permissions:
       contents: read
       actions: read # the `desktop` runs on main, for a request's commit
@@ -180,8 +177,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Version $version, channel $channel, publish: $publish, $(wc -w <<< "$keys") update key(s)." >> "$GITHUB_STEP_SUMMARY"
 
-      # A request that publishes: the internal channel only, and only once a person turned it on. Before the token
-      # below, so a refused request never names an environment that does not exist.
+      # A request that publishes: the internal channel only, and only once a person turned it on. GitHub creates a
+      # missing environment the first time a job names it, so `release-internal` is named only after this passes.
       - name: The channel takes requests
         if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.channel != 'rehearsal'
         env:
@@ -196,31 +193,6 @@ jobs:
             echo "::error title=Internal channel off::The repository variable DESKTOP_INTERNAL_RELEASES is not true. ON-DEMAND-RELEASE.md lists what the channel needs first. Nothing was built."
             exit 1
           fi
-      # The workflow's own token cannot read team memberships.
-      - name: A token that reads the org's teams
-        id: team
-        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.channel != 'rehearsal'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          app-id: ${{ secrets.RELEASE_TEAM_APP_ID }}
-          private-key: ${{ secrets.RELEASE_TEAM_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          permission-members: read
-      # GitHub counts the members of child teams. It answers 404 for a person who is not a member and for a team the
-      # App cannot see: both refuse, and so does a check that cannot run.
-      - name: Who asked
-        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.channel != 'rehearsal'
-        env:
-          GH_TOKEN: ${{ steps.team.outputs.token }}
-          ORG: ${{ github.repository_owner }}
-          LOGIN: ${{ github.triggering_actor }}
-        run: |
-          state="$(gh api "orgs/$ORG/teams/release-desktop/memberships/$LOGIN" --jq .state 2> /dev/null || true)"
-          if [[ "$state" != active ]]; then
-            echo "::error title=Not in release-desktop::$LOGIN is not an active member of the team release-desktop. Nothing was built."
-            exit 1
-          fi
-          echo "- Asked by $LOGIN, a member of release-desktop." >> "$GITHUB_STEP_SUMMARY"
 
       # A request or the daily build: the commit, the version and what the run may do.
       - name: Check the request

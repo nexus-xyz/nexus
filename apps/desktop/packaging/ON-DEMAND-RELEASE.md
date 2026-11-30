@@ -6,8 +6,8 @@ who release Nexus for desktop and for the people who set up the repository. The 
 
 ## Conclusion
 
-- A member of the team `release-desktop` starts a release with "Run workflow" on `release.yml`, from `main`. Nobody
-  needs an admin right or a tag.
+- Anyone with write access to this repository starts a release with "Run workflow" on `release.yml`, from `main`.
+  Nobody needs an admin right, a tag or a new team.
 - An internal build needs no second person. It has its own environment, `release-internal`, with no reviewer, its own
   publisher account, no tag and no GitHub release.
 - Stable keeps its second person: the `release` environment and its reviewers do not change.
@@ -15,6 +15,7 @@ who release Nexus for desktop and for the people who set up the repository. The 
   commit that is newer than the last internal build.
 - The app already reads an internal feed. Nothing in this repository published one until now.
 - The work has two stages. Stage 1 needs no settings change to merge. Stage 2 lets a request publish beta and stable.
+- Until stage 2, one ruleset change lets a person with write access push a stable tag. The second person still approves.
 
 | Channel | By request, stage 1 | By request, stage 2 | By tag | Second person | Environment |
 | --- | --- | --- | --- | --- | --- |
@@ -25,6 +26,23 @@ who release Nexus for desktop and for the people who set up the repository. The 
 
 A tag works as before in both stages.
 
+## Who can do what
+
+| Action | Who | What limits it |
+| --- | --- | --- |
+| Ask for a `dry_run` or a rehearsal | Anyone with write access | It reads no secret and publishes nothing |
+| Ask for an internal build | Anyone with write access | The commit is on `main` and green. The files go to Nexus staff only |
+| Run the daily internal build | Nobody: the schedule | The same checks |
+| Start a stable or beta release | Today a repository admin, with a tag. See "Tags" | The `release` environment waits for a reviewer |
+| Approve a stable or beta release | A reviewer of `release` who did not start the run | GitHub refuses the person who started it |
+
+There is no team check. GitHub lets only people with write access use "Run workflow", and a request builds only a
+commit that a pull request merged. The second person of `release` is the control on stable.
+
+A person who starts a stable release cannot approve it. So the app's owner can start one, and another reviewer
+approves. Add the owner to the reviewers of `release` only if the owner must also approve a run that another person
+starts.
+
 ## How a request runs
 
 The inputs are the channel, the commit (`sha`) and `dry_run`. The `plan` job does these checks in order. A refused
@@ -33,21 +51,18 @@ request builds nothing.
 1. The request runs from `main`. The workflow that reads a secret is always code that a pull request merged.
 2. The channel takes requests. Internal is off until the repository variable `DESKTOP_INTERNAL_RELEASES` is `true`.
    In stage 1, a request for beta or stable must set `dry_run`.
-3. The requester is an active member of the team `release-desktop`. The check uses a GitHub App that reads team
-   memberships, because the workflow's own token cannot. Its secrets are in the environment `release-request`. A check
-   that cannot run refuses the request.
-4. The commit is on `main`, and its `desktop` run on `main` is green. An empty `sha` takes the newest such commit.
+3. The commit is on `main`, and its `desktop` run on `main` is green. An empty `sha` takes the newest such commit.
    `main` cancels a run when the next merge lands, so the head of `main` is often not green.
-5. The version comes from `apps/desktop/Cargo.toml` at that commit. An internal build is
+4. The version comes from `apps/desktop/Cargo.toml` at that commit. An internal build is
    `<version>-internal.<run number>`. The run number only grows, so a later build is always the newer version.
-6. `dry_run` stops here. The run's summary says who asked, which commit, which version and which channel. It costs
+5. `dry_run` stops here. The run's summary says who asked, which commit, which version and which channel. It costs
    about one minute.
-7. The builds run, then the `release` job runs in the channel's environment.
-8. One internal run publishes at a time. A second one waits. The feed moves only forward.
-9. After the feed moves, the job records the build as a deployment on its commit. The daily build reads that record.
+6. The builds run, then the `release` job runs in the channel's environment.
+7. One internal run publishes at a time. A second one waits. The feed moves only forward.
+8. After the feed moves, the job records the build as a deployment on its commit. The daily build reads that record.
 
-A requested rehearsal does steps 1, 4, 5 and 7 with no environment. It reads no secret and publishes nothing, so it
-needs no team check and no second person. It signs the macOS app ad hoc and uses a throwaway updater key.
+A requested rehearsal does steps 1, 3, 4 and 6 with no environment. It reads no secret and publishes nothing, so it
+needs no second person. It signs the macOS app ad hoc and uses a throwaway updater key.
 
 ## What keeps internal and stable apart
 
@@ -116,17 +131,23 @@ What is missing:
 An internal build has no tag, so the tag ruleset does not change. This is the option with the fewest settings.
 
 A stable or beta release needs a `v*` tag, because a GitHub release is a tag. The ruleset "release tags" lets only
-repository admins create one. Stage 2 has three options:
+repository admins create one. The options, shortest first:
 
 | Option | How the tag is made | Settings it needs |
 | --- | --- | --- |
-| A, proposed | The requested run goes on from `main`. After the approval, the `release` job creates the tag with a GitHub App's token. | `release` takes the branch `main`. The App has Contents write on this repository, and is a bypass actor of the ruleset. Its two secrets are in `release`. |
-| B, rejected | The request pushes the tag with the App's token, and the tag starts the release as today. | The App and the ruleset bypass, as for A. |
-| C, not verified | The `release` job creates the tag with the workflow's own token. | `release` takes `main`, and the ruleset lets GitHub Actions bypass it. We did not verify that a ruleset accepts GitHub Actions as a bypass actor. |
+| A, proposed now | A person with write access pushes the tag, as an admin does today. No workflow change. | Remove the rule "restrict creations" from "release tags". Keep the rules on updates and deletions. |
+| B, proposed for stage 2 | The requested run goes on from `main`. After the approval, the `release` job creates the tag with the workflow's own token. | Option A's change, and `release` takes the branch `main`. |
+| C, rejected | A GitHub App pushes or creates the tag. | The App on this repository, a ruleset bypass for it, and its secrets in an environment. |
 
-Option B loses the second person. The tag's run belongs to the App, so GitHub lets the requester approve their own
-release. In option A, a tag made with an App's token starts this workflow again. `plan` must skip a tag that the App
-pushed.
+Option A is safe because a tag only starts a run. The `plan` job refuses a tag that is not on `main`, and a stable tag
+that does not match the app's version. The `release` environment then waits for a second person. A wrong tag stays,
+because only an admin deletes one: tag the next number.
+
+The ruleset also covers `cli-v*` and `mobile-v*`. Their environments have reviewers too. To change only the desktop,
+move `v*` to a ruleset of its own.
+
+Option C needs the most settings. If the App pushes the tag, the run belongs to the App, and GitHub then lets the
+requester approve their own release.
 
 ## Rollback
 
@@ -134,7 +155,7 @@ The app never installs an older version than the one it runs. So a rollback has 
 
 - **Stop the spread.** Move `latest.json` back to the previous version's own `latest.json`, which its folder keeps.
   People who did not update yet stay on the good version. The workflow moves a feed only forward today, so this needs
-  a new action that may move it back, with the same team check and, for stable, the second person.
+  a new action that may move it back, with the second person for stable.
 - **Bring people back.** Release the last good commit again under a newer version. People who took the bad version
   then update to good code.
 
@@ -149,7 +170,9 @@ gets a higher run number. It is refused only when that commit's app version is l
 - A separate workflow file for internal builds. It would copy the build, sign and publish steps of `release.yml`.
 - Internal builds from `v<x.y.z>-internal.<N>` tags. Each build would need an admin or a ruleset bypass, and would
   leave a public tag.
-- A reviewer team on `release-internal` as the team check. The daily build has no person to approve it.
+- A team `release-desktop` and a check of the requester. GitHub already asks write access for "Run workflow". The
+  check would need a GitHub App that reads teams, its secrets and one more environment.
+- Reviewers on `release-internal`. The daily build has no person to approve it.
 - A separate updater key for internal builds now. Stable installs of employees read the internal feed and trust only
   the stable key, so they would stop updating.
 - A full build for `dry_run`. The `rehearsal` channel does that. `dry_run` answers in one minute.
@@ -158,15 +181,14 @@ gets a higher run number. It is refused only when that commit's app version is l
 
 ## Settings
 
-Stage 1 merges with none of these. Each one turns a part on.
+Stage 1 merges with none of these. The first four turn the internal channel on. The others are for stable.
 
 | Setting | Value | Without it |
 | --- | --- | --- |
-| Team `release-desktop` | The people who may publish a desktop build | Every request that publishes is refused |
-| Environment `release-request` | Branch `main` only, no reviewer. Secrets `RELEASE_TEAM_APP_ID` and `RELEASE_TEAM_APP_PRIVATE_KEY`: an App installed on the organization with Members read | The team check cannot run, so every request that publishes is refused |
-| Environment `release-internal` | Branch `main` only, no reviewer. Secrets and variables: see [RELEASE.md](RELEASE.md), "What the release needs" | An internal build stops at "Check the environment", before it signs anything |
+| Environment `release-internal` | Branch `main` only, no reviewer. Secrets and variables: see [RELEASE.md](RELEASE.md), "Release on request" | An internal build stops at "Check the environment", before it signs anything |
 | The internal publisher | A service account that may write `desktop/internal/` only, and that the identity provider lets sign in only from `release-internal` | The upload fails, and nothing is published |
 | The earlier internal pipeline | Off | Two pipelines write `desktop/internal/` |
 | Repository variable `DESKTOP_INTERNAL_RELEASES` | `true`, set last | Requests for internal are refused, and the daily build does nothing |
+| Ruleset "release tags" | Remove "restrict creations" | Only an admin starts a stable or beta release |
 | Stage 2: `release` deployment branches | Add the branch `main` | A requested stable run cannot enter `release` |
-| Stage 2: the tag App | Contents write on this repository, bypass actor of "release tags", its secrets in `release` | The `release` job cannot create the tag |
+| Optional: reviewers of `release` | Add the app's owner | The owner starts stable releases, and cannot approve one that another person starts |
