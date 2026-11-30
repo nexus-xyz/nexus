@@ -1,4 +1,4 @@
-//! The committed `commands.json` is uses the CLI catalog with SEMVER alone and includes staff commands.
+//! The committed `commands.json` uses the CLI catalog with SEMVER alone and includes staff commands.
 //! Docs read it through `@nexus/cli/commands.json`; commands, flags, examples and their order must stay current.
 
 use nexus_cli::catalog::command_catalog;
