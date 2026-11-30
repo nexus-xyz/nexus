@@ -1,6 +1,9 @@
 //! A sub-agent's own view: one sub-agent or background command of the open Code session, in the main area in place of
-//! the conversation. Breadcrumbs lead back up to the conversation. Under them: its
-//! task, its own work (`model::activity`), how it stands and how it ended. The Agents tab stays beside it with this
+//! the conversation. Breadcrumbs lead back up to the conversation. Under them, a sub-agent in the transcript reads as
+//! the session does: the session's own transcript, showing only its part (`CodeView::focus`), with the lead's message
+//! to it and its report back as one agent's words to another (`session_message.rs`). A command, or an agent the
+//! transcript does not hold: its task, its own work (`model::activity`), how it stands and how it ended. The Agents
+//! tab stays beside it with this
 //! agent marked. Sub-agents take no messages, so the dock's composer writes to the lead. Approvals are answered only in
 //! the conversation.
 #[path = "agent_view/model.rs"]
@@ -97,36 +100,58 @@ impl Workspace {
         let controllable = self.runs(&state.id).is_some();
         let caps: Option<&AgentCapabilities> = state.summary.as_ref().and_then(|s| s.capabilities.as_deref());
         let controls = crew_fold::controls_of(node, caps);
-        page.child(self.render_agent_bar(node, crew, &controls, controllable, p, cx))
-            .child(
-                div()
-                    .id(SharedString::from(format!("agent-view-{}", node.id)))
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(self.column_width()))
-                            .mx_auto()
-                            .px(px(24.))
-                            .py(px(20.))
-                            .gap_3()
-                            .text_size(px(13.))
-                            .child(self.render_agent_head(node, &controls, controllable, p, cx))
-                            .child(self.render_agent_work(node, crew, p, cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(self.composer_width()))
-                    .mx_auto()
-                    .px(px(24.))
-                    .pb(px(28.))
-                    .child(self.render_agent_dock(view, &controls, controllable, p, cx)),
-            )
-            .into_any_element()
+        let page = page.child(self.render_agent_bar(node, crew, &controls, controllable, p, cx));
+        // A sub-agent in the transcript reads as the session does: the session's own transcript, showing only its
+        // part (`CodeView::focus`). A command, or an agent the transcript does not hold, keeps the activity below.
+        if view.focus.is_some() && view.focus == node.call_id {
+            let errors = [&state.error, &state.action_error]
+                .into_iter()
+                .flatten()
+                .map(|error| div().text_size(px(12.)).text_color(p.destructive).child(error.clone()));
+            return page
+                .child(self.render_transcript_pane(super::super::pane::Region::CodeTranscript))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(self.composer_width()))
+                        .mx_auto()
+                        .px(px(24.))
+                        .pb(px(28.))
+                        .gap_2()
+                        .children(errors)
+                        .child(self.render_agent_dock(view, &controls, controllable, p, cx)),
+                )
+                .into_any_element();
+        }
+        page.child(
+            div()
+                .id(SharedString::from(format!("agent-view-{}", node.id)))
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(self.column_width()))
+                        .mx_auto()
+                        .px(px(24.))
+                        .py(px(20.))
+                        .gap_3()
+                        .text_size(px(13.))
+                        .child(self.render_agent_head(node, &controls, controllable, p, cx))
+                        .child(self.render_agent_work(node, crew, p, cx)),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .max_w(px(self.composer_width()))
+                .mx_auto()
+                .px(px(24.))
+                .pb(px(28.))
+                .child(self.render_agent_dock(view, &controls, controllable, p, cx)),
+        )
+        .into_any_element()
     }
 
     /// Breadcrumbs back up to the conversation, then Agent map, Show where it started, Background and Stop.

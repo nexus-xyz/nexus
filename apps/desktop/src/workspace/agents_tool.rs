@@ -396,7 +396,26 @@ impl Workspace {
         self.select_agent(id, cx);
     }
 
+    /// The detail's Open conversation. A sub-agent's or a command's view opens in the main area, in place of the
+    /// conversation. A linked session opens itself. The lead is the conversation.
     fn open_agent_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = self
+            .side
+            .agents
+            .as_ref()
+            .and_then(|state| state.crew.as_ref()?.resolve(state.selected.as_deref()?))
+            .map(|node| node.kind);
+        if matches!(kind, Some(AgentKind::Subagent | AgentKind::Shell)) {
+            if let Some(state) = &mut self.side.agents {
+                state.detail_in_pane = false;
+                state.map = None;
+            }
+            self.side.maximized = false;
+            let _ = self.sync_agent_focus();
+            self.focus_composer(window, cx);
+            cx.notify();
+            return;
+        }
         let linked = self.side.agents.as_ref().and_then(|state| {
             let node = state.crew.as_ref()?.resolve(state.selected.as_deref()?)?;
             (node.kind == AgentKind::Linked)
@@ -621,6 +640,25 @@ impl Workspace {
             state.generation += 1;
         }
         cx.notify();
+    }
+
+    /// The open session's transcript shows only the sub-agent whose view is open (`CodeView::focus_agent`), once its
+    /// row is in the transcript; else the whole session. True when that changed: the transcript draws again.
+    pub(super) fn sync_agent_focus(&mut self) -> bool {
+        let open = self.agent_view_open();
+        let View::Code(view) = &mut self.view else {
+            return false;
+        };
+        let call = self
+            .side
+            .agents
+            .as_ref()
+            .filter(|_| open)
+            .and_then(|state| state.crew.as_ref()?.resolve(state.selected.as_deref()?))
+            .filter(|node| node.kind == AgentKind::Subagent)
+            .and_then(|node| node.call_id.clone())
+            .filter(|call| view.agents.contains_key(call));
+        view.focus_agent(call)
     }
 
     /// Whether the main area shows an agent's view instead of the open Code session's conversation.

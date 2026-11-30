@@ -70,42 +70,88 @@ impl Workspace {
                 .into_any_element(),
             None => card(palette).child(message_body(text.to_string())).into_any_element(),
         };
-        let group: SharedString = format!("session-message-{seq}").into();
         let copied = view.copied == Some(seq);
-        let copy = {
-            let text = text.to_string();
-            div()
-                .id(("session-message-copy", seq as u64))
-                .size(px(24.))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover))
-                .active(|style| style.opacity(0.7))
-                .tooltip(move |window, cx| {
-                    Tooltip::new(if copied { tr("Copied") } else { tr("Copy agent message") }).build(window, cx)
-                })
-                .child(glyph(if copied { Lucide::Check } else { Lucide::Copy }, palette.faint))
-                .on_click(cx.listener(move |this, _, _, cx| this.copy_message(seq, text.clone(), cx)))
-        };
-        v_flex()
-            .group(group.clone())
-            .w_full()
-            .py(px(8.))
-            .child(head)
-            .child(body)
-            .child(
-                h_flex()
-                    .pt(px(4.))
-                    .when(!copied, |row| {
-                        row.opacity(0.).group_hover(group.clone(), |style| style.opacity(1.))
-                    })
-                    .child(copy),
-            )
-            .into_any_element()
+        framed(seq, text, copied, head, body, palette, cx)
     }
+
+    /// In a sub-agent's view (`agent_view.rs`): the lead's message to it (its task), or its report back once it
+    /// ended. Two agents talk, so it draws as a linked session's message does, never as the person's.
+    pub(super) fn render_agent_words(
+        &self,
+        ix: usize,
+        block: &crate::code::Block,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let View::Code(view) = &self.view else {
+            return div().into_any_element();
+        };
+        let (head, text, role) = match block {
+            crate::code::Block::Agent(row) => (
+                tr("Message from the lead"),
+                row.prompt.clone().unwrap_or_else(|| row.title.clone()),
+                row.role.clone(),
+            ),
+            crate::code::Block::AgentEnd(end) => {
+                (tr("Sent to the lead"), end.outcome.clone().unwrap_or_default(), None)
+            }
+            _ => return div().into_any_element(),
+        };
+        // Its own key in the copied slot, apart from the events' seqs and the turns' keys.
+        let key = i64::MIN + ix as i64;
+        let head = from_line(palette)
+            .gap(px(6.))
+            .child(head)
+            .when_some(role, |line, role| line.child(tag(role, palette)));
+        let body = card(palette).child(message_body(text.clone())).into_any_element();
+        framed(key, &text, view.copied == Some(key), head, body, palette, cx)
+    }
+}
+
+/// A message from another agent: who wrote it, its body, and Copy under it, shown on hover.
+fn framed(
+    key: i64,
+    text: &str,
+    copied: bool,
+    head: Div,
+    body: AnyElement,
+    palette: Palette,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    let group: SharedString = format!("session-message-{key}").into();
+    let copy = {
+        let text = text.to_string();
+        div()
+            .id(("session-message-copy", key as u64))
+            .size(px(24.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|style| style.bg(palette.hover))
+            .active(|style| style.opacity(0.7))
+            .tooltip(move |window, cx| {
+                Tooltip::new(if copied { tr("Copied") } else { tr("Copy agent message") }).build(window, cx)
+            })
+            .child(glyph(if copied { Lucide::Check } else { Lucide::Copy }, palette.faint))
+            .on_click(cx.listener(move |this, _, _, cx| this.copy_message(key, text.clone(), cx)))
+    };
+    v_flex()
+        .group(group.clone())
+        .w_full()
+        .py(px(8.))
+        .child(head)
+        .child(body)
+        .child(
+            h_flex()
+                .pt(px(4.))
+                .when(!copied, |row| {
+                    row.opacity(0.).group_hover(group.clone(), |style| style.opacity(1.))
+                })
+                .child(copy),
+        )
+        .into_any_element()
 }
 
 /// One child's report: its title (opening it), agent and how it ended, then its text.
@@ -141,12 +187,17 @@ fn card(palette: Palette) -> Div {
 
 /// The agent a session runs, as a small tag beside its title: a person sees which session is Claude and which Codex.
 fn agent_tag(agent: nexus_workbench::event::SessionAgent, palette: Palette) -> impl IntoElement {
+    tag(super::code_dock::agent_name(agent), palette)
+}
+
+/// A small tag beside who wrote a message: the agent a session runs, or a sub-agent's type.
+fn tag(text: impl Into<SharedString>, palette: Palette) -> impl IntoElement {
     div()
         .px(px(6.))
         .rounded(px(4.))
         .bg(palette.hover)
         .text_color(palette.secondary)
-        .child(super::code_dock::agent_name(agent))
+        .child(text.into())
 }
 
 /// The small muted line over a message or a report (`.wb-session-message-from`).

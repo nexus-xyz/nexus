@@ -47,6 +47,12 @@ impl Workspace {
         let caps = state.summary.as_ref().and_then(|s| s.capabilities.as_deref());
         let controls = crew_fold::controls_of(node, caps);
         let controllable = self.runs(&state.id).is_some();
+        // The lead's detail belongs to the conversation already open: nothing to open.
+        let open_label = match node.kind {
+            AgentKind::Lead => None,
+            AgentKind::Shell => Some("Open output"),
+            AgentKind::Subagent | AgentKind::Linked => Some("Open conversation"),
+        };
         let content = v_flex()
             .id(SharedString::from(format!("agent-panel-activity-{}", node.id)))
             .flex_1()
@@ -66,13 +72,13 @@ impl Workspace {
                 .p_4()
                 .border_t_1()
                 .border_color(p.border)
-                .child(
-                    ui::primary_button("agent-panel-conversation", "Open conversation", p).on_click(cx.listener(
+                .children(open_label.map(|label| {
+                    ui::primary_button("agent-panel-conversation", label, p).on_click(cx.listener(
                         |this, _, window, cx| {
                             this.open_agent_conversation(window, cx);
                         },
-                    )),
-                )
+                    ))
+                }))
                 .child(div().flex_1())
                 .child(
                     div()

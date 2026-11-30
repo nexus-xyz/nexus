@@ -120,6 +120,41 @@ fn agents_ignore_the_workbench_maximize_shortcut(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn open_conversation_shows_a_sub_agent_as_the_session_not_the_list(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        if let View::Code(view) = &mut workspace.view {
+            view.agents.insert(
+                "child".into(),
+                crate::workspace::code_view::AgentAt {
+                    row: 0,
+                    end: 1,
+                    running: false,
+                },
+            );
+        }
+        workspace.open_agent_detail("child".into(), cx);
+        assert!(!workspace.agent_view_open());
+        workspace.open_agent_conversation(window, cx);
+        let state = workspace.side.agents.as_ref().unwrap();
+        assert_eq!(
+            state.selected.as_deref(),
+            Some("child"),
+            "it does not go back to the list"
+        );
+        assert!(!state.detail_in_pane);
+        assert!(workspace.agent_view_open(), "the agent's view takes the main area");
+        assert!(matches!(&workspace.view, View::Code(view) if view.focus.as_deref() == Some("child")));
+        workspace.back_to_agents(window, cx);
+        assert!(
+            workspace.sync_agent_focus(),
+            "back to the conversation shows the whole session"
+        );
+        assert!(matches!(&workspace.view, View::Code(view) if view.focus.is_none()));
+    });
+}
+
+#[gpui_kit::test]
 fn linked_agent_inspection_switches_sessions_only_after_open_conversation(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
     workspace.update_in(cx, |workspace, window, cx| {
