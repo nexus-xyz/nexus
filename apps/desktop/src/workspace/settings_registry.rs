@@ -28,7 +28,6 @@ pub(super) enum Scope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Group {
     Global,
-    Code,
     Account,
     People,
     Controls,
@@ -38,9 +37,8 @@ pub(super) enum Group {
 }
 
 impl Group {
-    pub const ALL: [Group; 8] = [
+    pub const ALL: [Group; 7] = [
         Group::Global,
-        Group::Code,
         Group::Account,
         Group::People,
         Group::Controls,
@@ -53,7 +51,6 @@ impl Group {
     pub fn label(self) -> &'static str {
         match self {
             Group::Global => "",
-            Group::Code => "Code",
             Group::Account => "Account",
             Group::People => "People",
             Group::Controls => "Controls",
@@ -69,7 +66,6 @@ impl Group {
 pub(super) enum Dest {
     Preferences,
     Computer,
-    Subsessions,
     LocalProviders,
     Privacy,
     Subscriptions,
@@ -236,6 +232,7 @@ const COMPUTER_SECTIONS: &[SettingsSection] = &[
     S::Page(PageId::Gateways),
     S::Page(PageId::Worktrees),
     S::Page(PageId::Hooks),
+    S::Page(PageId::Subsessions),
     S::Page(PageId::Servers),
     S::Page(PageId::Cloud),
     S::Page(PageId::DesktopApp),
@@ -247,10 +244,9 @@ const INTEGRATIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Connectors),
 
 impl Dest {
     /// Every destination, in the nav's order.
-    pub const ALL: [Dest; 28] = [
+    pub const ALL: [Dest; 27] = [
         Dest::Preferences,
         Dest::Computer,
-        Dest::Subsessions,
         Dest::LocalProviders,
         Dest::Privacy,
         Dest::Subscriptions,
@@ -283,7 +279,6 @@ impl Dest {
         match self {
             Dest::Preferences => "preferences",
             Dest::Computer => "computer",
-            Dest::Subsessions => "subsessions",
             Dest::Privacy => "privacy",
             Dest::Subscriptions => "subscriptions",
             Dest::ApiKeys => "api-keys",
@@ -330,7 +325,6 @@ impl Dest {
         match self {
             Dest::Preferences => "Preferences",
             Dest::Computer => "Computer",
-            Dest::Subsessions => "Subsessions",
             Dest::Privacy => "Privacy",
             Dest::Subscriptions => "Subscriptions",
             Dest::ApiKeys => "Keys",
@@ -362,7 +356,6 @@ impl Dest {
     pub fn group(self) -> Group {
         match self {
             Dest::Preferences | Dest::Computer | Dest::Privacy | Dest::LocalProviders => Group::Global,
-            Dest::Subsessions => Group::Code,
             Dest::Assistant
             | Dest::Subscriptions
             | Dest::ApiKeys
@@ -381,9 +374,7 @@ impl Dest {
 
     pub fn scope(self) -> Scope {
         match self {
-            Dest::Preferences | Dest::Computer | Dest::Privacy | Dest::LocalProviders | Dest::Subsessions => {
-                Scope::Device
-            }
+            Dest::Preferences | Dest::Computer | Dest::Privacy | Dest::LocalProviders => Scope::Device,
             Dest::Subscriptions
             | Dest::ApiKeys
             | Dest::Developer
@@ -400,8 +391,9 @@ impl Dest {
     pub fn description(self, visibility: &Visibility) -> &'static str {
         match self {
             Dest::Preferences => "How Nexus looks, alerts you and answers your keys on this device.",
-            Dest::Subsessions => "Choose how agents start subsessions and set limits.",
-            Dest::Computer => "Gateways, worktrees, servers, the app and its history, on this computer only.",
+            Dest::Computer => {
+                "Gateways, worktrees, subsessions, servers, the app and its history, on this computer only."
+            }
             Dest::Privacy => "Local conversation discovery, outside access and account privacy controls.",
             Dest::Subscriptions => {
                 "Choose how each coding agent pays, and manage the Claude and ChatGPT accounts on this computer."
@@ -441,7 +433,6 @@ impl Dest {
     pub fn keywords(self) -> &'static [&'static str] {
         match self {
             Dest::Preferences => &["appearance", "accessibility", "shortcuts", "notifications"],
-            Dest::Subsessions => &["subsession", "orchestration", "delegation", "subagent"],
             Dest::Computer => &["this computer", "this mac", "machine", "desktop app"],
             Dest::Privacy => &["private", "isolation", "separate", "permissions"],
             Dest::Subscriptions => &[
@@ -578,7 +569,6 @@ impl Dest {
         match self {
             Dest::Preferences => PREFERENCES_SECTIONS,
             Dest::Computer => COMPUTER_SECTIONS,
-            Dest::Subsessions => &[S::Page(PageId::Subsessions)],
             Dest::Privacy => &[S::Page(PageId::Privacy)],
             Dest::Subscriptions => SUBSCRIPTIONS_SECTIONS,
             Dest::Integrations => INTEGRATIONS_SECTIONS,
@@ -630,13 +620,6 @@ impl Dest {
         let worktrees = S::Page(PageId::Worktrees);
         let app = S::Page(PageId::DesktopApp);
         match self {
-            Dest::Subsessions => vec![field(
-                "Subsessions",
-                "Let agents start subsessions.",
-                "subsessions",
-                &[],
-                S::Page(PageId::Subsessions),
-            )],
             Dest::Preferences => {
                 let mut fields = vec![
                     field(
@@ -785,6 +768,13 @@ impl Dest {
                         "hooks",
                         &["hook", "script", "command", "automation", "event", "shell"],
                         S::Page(PageId::Hooks),
+                    ),
+                    field(
+                        "Subsessions",
+                        "Let agents start their own sessions, and set limits on them.",
+                        "subsessions",
+                        &["subsession", "orchestration", "delegation", "subagent", "limits"],
+                        S::Page(PageId::Subsessions),
                     ),
                     yours(field(
                         "Project setup scripts",
@@ -1336,7 +1326,6 @@ pub(super) fn resolve_local_gateway_link(path: &str) -> Option<SettingsSection> 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Part {
     You,
-    Code,
     Org,
 }
 
@@ -1448,14 +1437,10 @@ pub(super) fn layout(visibility: &Visibility) -> Vec<(Part, Vec<Dest>)> {
             .filter(|dest| *dest == Dest::Account || dest.visible(visibility))
             .collect()
     };
-    [
-        (Part::You, shown(&YOU_ROWS)),
-        (Part::Code, shown(&[Dest::Subsessions])),
-        (Part::Org, shown(&ORG_ROWS)),
-    ]
-    .into_iter()
-    .filter(|(_, rows)| !rows.is_empty())
-    .collect()
+    [(Part::You, shown(&YOU_ROWS)), (Part::Org, shown(&ORG_ROWS))]
+        .into_iter()
+        .filter(|(_, rows)| !rows.is_empty())
+        .collect()
 }
 
 /// The rows of the nav this account sees, group by group; empty groups drop out.
@@ -1490,7 +1475,6 @@ mod tests {
                 | Dest::ConnectorRules
                 | Dest::LocalProviders
                 | Dest::Developer
-                | Dest::Subsessions
         )
     }
 
@@ -1558,14 +1542,10 @@ mod tests {
         let ids = quoted_after(&source, "id: ");
         let ours: Vec<String> = Group::ALL
             .iter()
-            .filter(|group| **group != Group::Code)
             .map(|group| format!("{group:?}").to_lowercase())
             .collect();
         assert_eq!(ours, ids);
-        for group in Group::ALL
-            .into_iter()
-            .filter(|group| !matches!(group, Group::Global | Group::Code))
-        {
+        for group in Group::ALL.into_iter().filter(|group| *group != Group::Global) {
             assert!(
                 source.contains(&format!("label: \"{}\", part: \"account\"", group.label())),
                 "{group:?}"
@@ -1581,7 +1561,7 @@ mod tests {
     }
 
     /// Fields managed by this app.
-    const ONLY_HERE: &[&str] = &["transparency", "language", "shared-memory"];
+    const ONLY_HERE: &[&str] = &["transparency", "language", "shared-memory", "subsessions"];
 
     #[test]
     fn fields_aliases_and_keywords_match_the_nexus_apps_registry() {
@@ -1760,11 +1740,29 @@ mod tests {
                 assert!(
                     super::super::settings_search::search(term, &Visibility::all())
                         .iter()
-                        .any(|hit| hit.dest == Dest::Subsessions),
+                        .any(|hit| hit.dest == Dest::Computer && hit.section == Some(section)),
                     "{term}"
                 );
             }
         });
+    }
+
+    /// Subsessions is a section of This computer, after Hooks: no part of the nav holds it alone, and its old
+    /// address opens it there.
+    #[test]
+    fn subsessions_is_a_section_of_this_computer() {
+        let section = S::Page(PageId::Subsessions);
+        assert_eq!(section.dest(), Dest::Computer);
+        assert_eq!(section.scope(), Scope::Device);
+        assert_eq!(section.anchor(), "subsessions");
+        let sections = Dest::Computer.nav_sections(&Visibility::all());
+        let hooks = sections.iter().position(|s| *s == S::Page(PageId::Hooks)).unwrap();
+        assert_eq!(sections[hooks + 1], section);
+        for path in ["/settings/subsessions", "/settings/computer#subsessions"] {
+            assert_eq!(resolve(path), Some(section), "{path}");
+        }
+        let items = nav_items(&Visibility::all(), Dest::Computer);
+        assert!(items.contains(&NavItem::Section(section)));
     }
 
     #[test]
@@ -1875,8 +1873,7 @@ mod tests {
             let parts = layout(visibility);
             assert_eq!(parts[0].0, Part::You);
             assert_eq!(parts[0].1[0], Dest::Account, "Account is first");
-            assert_eq!(parts[1], (Part::Code, vec![Dest::Subsessions]));
-            assert_eq!(parts[2].0, Part::Org);
+            assert_eq!(parts[1].0, Part::Org);
         }
         let parts = layout(&all);
         assert_eq!(
@@ -1888,8 +1885,8 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(parts[0].1.len(), 10);
-        assert_eq!(parts[2].1.first(), Some(&Dest::General));
-        assert!(parts[2].1.contains(&Dest::Members) && parts[2].1.contains(&Dest::Policy));
+        assert_eq!(parts[1].1.first(), Some(&Dest::General));
+        assert!(parts[1].1.contains(&Dest::Members) && parts[1].1.contains(&Dest::Policy));
         // Hidden-by-permission rows drop out of the default layout, Account stays.
         let hidden = layout(&plain);
         assert!(hidden[0].1.contains(&Dest::Account));
@@ -2103,10 +2100,9 @@ mod local_provider_tests {
         let parts = layout(&signed_in);
         assert_eq!(parts[0].0, Part::You);
         assert!(parts[0].1.contains(&Dest::Integrations), "personal Connections");
-        assert_eq!(parts[1], (Part::Code, vec![Dest::Subsessions]));
-        assert_eq!(parts[2].0, Part::Org);
-        assert!(parts[2].1.contains(&Dest::ConnectorRules), "organization Integrations");
-        assert!(!parts[2].1.contains(&Dest::LocalProviders));
+        assert_eq!(parts[1].0, Part::Org);
+        assert!(parts[1].1.contains(&Dest::ConnectorRules), "organization Integrations");
+        assert!(!parts[1].1.contains(&Dest::LocalProviders));
 
         let rows = nav_items(&signed_in, Dest::LocalProviders);
         assert!(rows.windows(3).any(|rows| rows
