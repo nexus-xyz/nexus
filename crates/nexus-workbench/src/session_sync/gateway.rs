@@ -26,8 +26,8 @@ mod team_policy;
 #[cfg(test)]
 mod trust_mode_tests;
 
-const UNREACHABLE: &str = "session sync: Nexus Gateway is unreachable";
-const NOT_A_PERSON: &str = "session sync: the credential is not a person's";
+pub(crate) const UNREACHABLE: &str = "session sync: Nexus Gateway is unreachable";
+pub(crate) const NOT_A_PERSON: &str = "session sync: the credential is not a person's";
 const POLICY_UNKNOWN: &str = "session sync: the organization's content policy is unknown";
 const NO_CONTENT_KEY: &str = "session sync: this policy takes no content key";
 const INVALID_ANSWER: &str = "session sync: Gateway's answer is not in the expected form";

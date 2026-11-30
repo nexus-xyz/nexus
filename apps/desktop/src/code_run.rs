@@ -1132,7 +1132,8 @@ impl CodeRunner {
     pub fn device_key_changed(&self) -> std::rc::Rc<dyn Fn()> {
         let (api, host, runtime) = (self.api.clone(), self.host.clone(), self.runtime.clone());
         std::rc::Rc::new(move || {
-            host.sync.retry_unavailable();
+            // `renew`, not `retry_unavailable`: a ready backend holds the old key, and its device is revoked or expired.
+            host.sync.renew();
             hand_sign_in(&api, &host, &runtime);
         })
     }
