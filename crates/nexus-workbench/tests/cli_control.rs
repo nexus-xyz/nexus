@@ -231,9 +231,9 @@ async fn a_run_takes_only_its_own_thread_s_commands_and_runs_each_once() {
     let for_a = backend.push(&sync_a, Action::Send { text: "to a".into() });
     let for_b = backend.push(&sync_b, Action::Send { text: "to b".into() });
     let (agent_a, agent_b) = (Recorder::ready(), Recorder::ready());
-    let (mut run_a, mut run_b) = (ThreadControl::new(&local_a), ThreadControl::new(&local_b));
+    let (run_a, run_b) = (ThreadControl::new(&local_a), ThreadControl::new(&local_b));
 
-    s.workbench.control_thread_once(&mut run_a, &agent_a).await;
+    s.workbench.control_thread_once(&run_a, &agent_a).await;
     assert_eq!(agent_a.ran(), [(local_a.clone(), "to a".to_string())]);
     assert_eq!(
         *backend.claims.lock().expect("claims"),
@@ -243,13 +243,13 @@ async fn a_run_takes_only_its_own_thread_s_commands_and_runs_each_once() {
     assert_eq!(backend.result(&for_a), Some(true));
     assert_eq!(backend.result(&for_b), None);
 
-    s.workbench.control_thread_once(&mut run_b, &agent_b).await;
+    s.workbench.control_thread_once(&run_b, &agent_b).await;
     assert_eq!(agent_b.ran(), [(local_b.clone(), "to b".to_string())]);
     assert_eq!(backend.result(&for_b), Some(true));
 
     // Gateway replays both: the receipts keep each from running twice.
-    s.workbench.control_thread_once(&mut run_a, &agent_a).await;
-    s.workbench.control_thread_once(&mut run_b, &agent_b).await;
+    s.workbench.control_thread_once(&run_a, &agent_a).await;
+    s.workbench.control_thread_once(&run_b, &agent_b).await;
     assert_eq!(agent_a.ran().len(), 1);
     assert_eq!(agent_b.ran().len(), 1);
 
@@ -263,7 +263,7 @@ async fn a_run_takes_only_its_own_thread_s_commands_and_runs_each_once() {
             answers: None,
         },
     );
-    s.workbench.control_thread_once(&mut run_a, &agent_a).await;
+    s.workbench.control_thread_once(&run_a, &agent_a).await;
     assert_eq!(backend.result(&expired), Some(false));
     assert_eq!(agent_a.ran().len(), 1);
     s.workbench.shutdown().await;
@@ -277,12 +277,12 @@ async fn the_lease_is_on_only_while_the_run_can_act_and_phone_control_is_on() {
     *s.host.sync.lock().expect("sync") = Some(backend.clone());
     let (local, sync) = cli_thread(&s, &backend, "conversation").await;
     let agent = Recorder::default();
-    let mut run = ThreadControl::new(&local);
+    let run = ThreadControl::new(&local);
     let command = backend.push(&sync, Action::Stop);
 
     // On, but the agent cannot act yet (`nexus codex` with no app-server, or `nexus claude`).
     phone_control(&s, &backend, true);
-    s.workbench.control_thread_once(&mut run, &agent).await;
+    s.workbench.control_thread_once(&run, &agent).await;
     assert_eq!(backend.last_lease(), Some((sync.clone(), false)));
     assert!(!run.enabled());
     assert_eq!(backend.reads.load(Ordering::SeqCst), 0, "no command is read");
@@ -290,17 +290,17 @@ async fn the_lease_is_on_only_while_the_run_can_act_and_phone_control_is_on() {
     // The agent can act, but Phone control is off: off by default, so a person turns it on.
     agent.ready.store(true, Ordering::SeqCst);
     phone_control(&s, &backend, false);
-    s.workbench.control_thread_once(&mut run, &agent).await;
+    s.workbench.control_thread_once(&run, &agent).await;
     assert_eq!(backend.reads.load(Ordering::SeqCst), 0);
     assert_eq!(backend.last_lease(), Some((sync.clone(), false)));
 
     phone_control(&s, &backend, true);
-    s.workbench.control_thread_once(&mut run, &agent).await;
+    s.workbench.control_thread_once(&run, &agent).await;
     assert_eq!(backend.last_lease(), Some((sync.clone(), true)));
     assert!(run.enabled());
     assert_eq!(backend.result(&command), Some(true));
     let leases = backend.leases.lock().expect("leases").len();
-    s.workbench.control_thread_once(&mut run, &agent).await;
+    s.workbench.control_thread_once(&run, &agent).await;
     assert_eq!(
         backend.leases.lock().expect("leases").len(),
         leases,
@@ -308,7 +308,7 @@ async fn the_lease_is_on_only_while_the_run_can_act_and_phone_control_is_on() {
     );
 
     // The terminal closes: its thread reads offline at once.
-    s.workbench.control_thread_end(&mut run).await;
+    s.workbench.control_thread_end(&run).await;
     assert_eq!(backend.last_lease(), Some((sync, false)));
     assert!(!run.enabled());
     s.workbench.shutdown().await;
@@ -325,33 +325,83 @@ async fn a_brief_policy_read_failure_keeps_the_lease_on() {
     let (local, sync) = cli_thread(&s, &backend, "conversation").await;
     phone_control(&s, &backend, true);
     let agent = Recorder::ready();
-    let mut run = ThreadControl::new(&local);
+    let run = ThreadControl::new(&local);
     let set_policy = |policy| *backend.policy.lock().expect("policy") = policy;
     let leases = || backend.leases.lock().expect("leases").len();
     tokio::time::pause();
-    s.workbench.control_thread_once(&mut run, &agent).await;
+    s.workbench.control_thread_once(&run, &agent).await;
     assert_eq!(backend.last_lease(), Some((sync.clone(), true)));
 
     // The settings read fails, and the lease is due again 15 seconds later: it is renewed on.
     set_policy(None);
     tokio::time::advance(Duration::from_secs(15)).await;
     let before = leases();
-    s.workbench.control_thread_once(&mut run, &agent).await;
+    s.workbench.control_thread_once(&run, &agent).await;
     assert_eq!(leases(), before + 1, "the due lease is published");
     assert_eq!(backend.last_lease(), Some((sync.clone(), true)));
     assert!(run.enabled());
 
     // The failure outlasts the grace: off, as an unreadable policy must be.
     tokio::time::advance(POLICY_GRACE).await;
-    s.workbench.control_thread_once(&mut run, &agent).await;
+    s.workbench.control_thread_once(&run, &agent).await;
     assert_eq!(backend.last_lease(), Some((sync.clone(), false)));
 
     // Read again: on. Then a policy that keeps content on this computer: off at once.
     set_policy(Some(ContentPolicy::UserOnly));
-    s.workbench.control_thread_once(&mut run, &agent).await;
+    s.workbench.control_thread_once(&run, &agent).await;
     assert_eq!(backend.last_lease(), Some((sync.clone(), true)));
     set_policy(Some(ContentPolicy::NeverLeaves));
-    s.workbench.control_thread_once(&mut run, &agent).await;
+    s.workbench.control_thread_once(&run, &agent).await;
+    assert_eq!(backend.last_lease(), Some((sync, false)));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A phone command can run for minutes. Meanwhile the run's lease is renewed, so the phone still sees the terminal
+/// online.
+#[tokio::test]
+async fn the_lease_is_renewed_while_a_phone_command_runs() {
+    let s = setup("cli-control-long", bounded());
+    let backend = Inbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local, sync) = cli_thread(&s, &backend, "conversation").await;
+    phone_control(&s, &backend, true);
+    let send = backend.push(
+        &sync,
+        Action::Send {
+            text: "from the phone".into(),
+        },
+    );
+    let agent = Arc::new(Gate::default());
+    let run = Arc::new(ThreadControl::new(&local));
+    let leases = || backend.leases.lock().expect("leases").len();
+    tokio::time::pause();
+    let worker = tokio::spawn({
+        let (workbench, agent, run) = (s.workbench.clone(), agent.clone(), run.clone());
+        async move { workbench.run_thread_control(&run, agent.as_ref()).await }
+    });
+    agent.started.notified().await;
+    assert_eq!(backend.last_lease(), Some((sync.clone(), true)));
+    let before = leases();
+
+    // Paused time runs on while the command waits, past the 15 seconds after which the lease is due again.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(leases(), before + 1, "the lease is renewed while the command runs");
+    assert_eq!(backend.last_lease(), Some((sync.clone(), true)));
+    assert_eq!(backend.result(&send), None, "the command still runs");
+
+    agent.release.notify_one();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while backend.result(&send).is_none() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the command ends once released");
+    assert_eq!(backend.result(&send), Some(true));
+    worker.abort();
+    let _ = worker.await;
+    s.workbench.control_thread_end(&run).await;
     assert_eq!(backend.last_lease(), Some((sync, false)));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
@@ -399,9 +449,9 @@ async fn a_slow_phone_command_does_not_hold_up_its_thread_s_uploads() {
     let before = backend.heads.lock().expect("heads").get(&sync).copied();
     let command = backend.push(&sync, Action::Send { text: "slow".into() });
     let agent = Gate::default();
-    let mut run = ThreadControl::new(&local);
+    let run = ThreadControl::new(&local);
 
-    let control = s.workbench.control_thread_once(&mut run, &agent);
+    let control = s.workbench.control_thread_once(&run, &agent);
     let upload = async {
         agent.started.notified().await;
         // The phone's send is still waiting. The thread's next event uploads anyway.
@@ -445,10 +495,10 @@ async fn a_thread_gateway_does_not_have_yet_gets_no_lease() {
         })
         .expect("thread")
         .expect("bound");
-    let mut run = ThreadControl::new(&thread.id);
-    s.workbench.control_thread_once(&mut run, &Recorder::ready()).await;
+    let run = ThreadControl::new(&thread.id);
+    s.workbench.control_thread_once(&run, &Recorder::ready()).await;
     assert!(backend.leases.lock().expect("leases").is_empty());
-    s.workbench.control_thread_end(&mut run).await;
+    s.workbench.control_thread_end(&run).await;
     assert!(backend.leases.lock().expect("leases").is_empty());
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
