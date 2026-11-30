@@ -234,11 +234,14 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           RUN_NUMBER: ${{ github.run_number }}
           CLIENT_ID: ${{ vars.NEXUS_DESKTOP_CLIENT_ID }}
+          LOGIN: ${{ github.triggering_actor }}
         run: |
           stop() { echo "::error::$1"; exit 1; }
+          asked="Asked by $LOGIN."
           # The daily build is an internal build of the newest green commit.
           if [[ "$EVENT" == schedule ]]; then
             CHANNEL_INPUT=internal SHA_INPUT='' DRY_RUN=false
+            asked="The daily build."
           fi
           [[ "$GITHUB_REF" == refs/heads/main ]] || stop "A request runs from main, not from $GITHUB_REF_NAME."
 
@@ -321,7 +324,7 @@ jobs:
             echo "build=$build"
           } >> "$GITHUB_OUTPUT"
           {
-            echo "Version $version, channel $channel, publish: $publish, $(wc -w <<< "$keys") update key(s)."
+            echo "$asked Version $version, channel $channel, publish: $publish, $(wc -w <<< "$keys") update key(s)."
             echo
             echo "Commit $sha: $(git log -1 --format=%s "$sha")"
             [[ -z "$note" ]] || { echo; echo "$note"; }
