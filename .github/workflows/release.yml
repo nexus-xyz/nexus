@@ -71,9 +71,10 @@ on:
 permissions: {}
 
 # One run per tag, and a second push of the same tag waits: a release is never cancelled halfway. The `release` job
-# also queues on one group for every publishing run, so two tags never race the feed. Requests that publish queue
-# by channel, so the daily build and a requested internal build never run at once. A dry run or a rehearsal publishes
-# nothing and waits for no one.
+# also queues on one group for every publishing run, so two tags never race the feed. Internal builds share one
+# group, so the daily build and a requested internal build never run at once: the second waits. GitHub keeps one
+# waiting run per group, so a third one replaces the one that waits. A dry run or a rehearsal publishes nothing and
+# waits for no one.
 concurrency:
   group: >-
     ${{ github.event_name == 'push' && format('release-{0}', github.ref)

@@ -58,7 +58,8 @@ request builds nothing.
 5. `dry_run` stops here. The run's summary says who asked, which commit, which version and which channel. It costs
    about one minute.
 6. The builds run, then the `release` job runs in the channel's environment.
-7. One internal run publishes at a time. A second one waits. The feed moves only forward.
+7. One internal run builds and publishes at a time. A second one waits, and a third one replaces the one that
+   waits. The feed moves only forward.
 8. After the feed moves, the job records the build as a deployment on its commit. The daily build reads that record.
 
 A requested rehearsal does steps 1, 3, 4 and 6 with no environment. It reads no secret and publishes nothing, so it

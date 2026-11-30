@@ -65,6 +65,9 @@ can use it. [ON-DEMAND-RELEASE.md](ON-DEMAND-RELEASE.md) has the design and the 
 The internal build also runs each day at 08:00 in São Paulo. It builds only when `main` has a green commit newer than
 the last internal build.
 
+One internal build runs at a time, and a second one waits. GitHub keeps one waiting run per group: if a third internal
+build starts while one waits, the waiting one is cancelled. Ask for it again; nothing of it was published.
+
 The environment `release-internal` holds what an internal build needs. It has no reviewer and takes the branch `main`
 only. Its secrets are the Apple ones and `BRAND_ASSETS_KEY` from the table below, with:
 
