@@ -37,6 +37,9 @@ mod claude_trust;
 #[path = "terminal/storage.rs"]
 mod terminal_history;
 
+#[path = "store/linked_reports.rs"]
+mod linked_reports;
+
 pub use crate::page::EventsPage;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -169,6 +172,17 @@ create table if not exists schedules (
   body text not null,
   token text
 );
+create table if not exists rewound_linked_results (
+  thread_id text primary key,
+  seq integer not null
+);
+create table if not exists linked_reports (
+  id integer primary key autoincrement,
+  thread_id text not null,
+  after_seq integer not null,
+  text text not null
+);
+create index if not exists linked_reports_thread on linked_reports (thread_id, id);
 create table if not exists events (
   thread_id text not null,
   seq integer not null,
@@ -202,7 +216,7 @@ const APPEND_EVENT: &str = "insert into events (thread_id, seq, at, body)
 const EVENTS_AFTER: &str = "select seq, at, body from events where thread_id = ?1 and seq > ?2 order by seq";
 /// A session's last two turn ends, newest first: a linked session's result is its log up to the last one.
 const LAST_TURN_ENDS: &str = "select seq, at, body from events
-                 where thread_id = ?1 and json_extract(body, '$.kind') = 'turnEnd' order by seq desc limit 2";
+                 where thread_id = ?1 and seq <= ?2 and json_extract(body, '$.kind') = 'turnEnd' order by seq desc limit 2";
 /// The session's own agent's last text between two events (`?2 < seq < ?3`): a linked session's last message.
 const LAST_TEXT: &str = "select body from events
                  where thread_id = ?1 and seq > ?2 and seq < ?3 and json_extract(body, '$.kind') = 'text'
@@ -531,10 +545,14 @@ impl Reader {
 
     /// The session's last two `TurnEnd` events, newest first.
     pub fn last_turn_ends(&self, thread_id: &str) -> Result<Vec<StoredEvent>> {
+        self.turn_ends_through(thread_id, i64::MAX)
+    }
+
+    pub(crate) fn turn_ends_through(&self, thread_id: &str, through: i64) -> Result<Vec<StoredEvent>> {
         self.with(|db| {
             let mut statement = db.prepare_cached(LAST_TURN_ENDS).map_err(sql)?;
             let rows = statement
-                .query_map([thread_id], |row| {
+                .query_map(params![thread_id, through], |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?))
                 })
                 .map_err(sql)?;
@@ -1271,7 +1289,7 @@ impl Store {
     }
 
     /// Writes back everything but the id, the project, the scope and the creation time. `acted_at` only moves forward:
-    /// a record read before the person's message cannot move it back.
+    /// a record read before the person's message cannot move it back. Receipt updates own `delivered_seq`.
     pub fn save_thread(&self, record: &ThreadRecord) -> Result<()> {
         let s = &record.summary;
         self.db
@@ -1280,11 +1298,11 @@ impl Store {
                    native_started = ?8, nexus_sessions = ?9, context_tokens = ?10, context_window = ?11,
                    updated_at = ?12, archived = ?13, effort = ?14, native_id = ?15, worktree = ?16, account = ?17,
                    fork_from = ?18, seed = ?19, automatic_title = ?20, parent_thread_id = ?21, spawned_by = ?22,
-                   group_id = ?23, depth = ?24, delivered_seq = ?25, orchestration = ?26, halt = ?27,
-                   listed_at = ?28, pinned = ?29, source_thread_id = ?30, limit_stop = ?31, snoozed_until = ?32,
-                   settled_at = ?33, settled_by = ?34, keep_listed = ?35, side_chat = ?36, name = ?37, agent = ?38,
-                   pull_requests = ?39, fast = ?40,
-                   acted_at = nullif(max(coalesce(?41, 0), coalesce(acted_at, 0)), 0), provider = ?42, handoff_from = ?43
+                   group_id = ?23, depth = ?24, orchestration = ?25, halt = ?26,
+                   listed_at = ?27, pinned = ?28, source_thread_id = ?29, limit_stop = ?30, snoozed_until = ?31,
+                   settled_at = ?32, settled_by = ?33, keep_listed = ?34, side_chat = ?35, name = ?36, agent = ?37,
+                   pull_requests = ?38, fast = ?39,
+                   acted_at = nullif(max(coalesce(?40, 0), coalesce(acted_at, 0)), 0), provider = ?41, handoff_from = ?42
                  where id = ?1",
             )
             .map_err(sql)?
@@ -1313,7 +1331,6 @@ impl Store {
                 s.spawned_by,
                 s.group_id,
                 s.depth,
-                record.delivered_seq,
                 s.orchestration,
                 record.halt,
                 s.listed_at,
@@ -1353,6 +1370,10 @@ impl Store {
             .map_err(sql)?;
         tx.execute("delete from terminal_command_events where command_id in (select id from terminal_commands where thread_id = ?1)", [id]).map_err(sql)?;
         tx.execute("delete from terminal_commands where thread_id = ?1", [id])
+            .map_err(sql)?;
+        tx.execute("delete from rewound_linked_results where thread_id = ?1", [id])
+            .map_err(sql)?;
+        tx.execute("delete from linked_reports where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from events where thread_id = ?1", [id])
             .map_err(sql)?;
@@ -1529,12 +1550,28 @@ impl Store {
     /// or with `lower`, lowered to it (a revert, which never raises it). Only that column: the session's other fields
     /// and `updated_at` stay.
     pub fn set_delivered(&self, id: &str, seq: i64, lower: bool) -> Result<()> {
-        let query = if lower {
-            "update threads set delivered_seq = min(delivered_seq, ?2) where id = ?1"
-        } else {
-            "update threads set delivered_seq = max(delivered_seq, ?2) where id = ?1"
-        };
-        self.db.execute(query, params![id, seq]).map_err(sql)?;
+        if lower {
+            let tx = self.db.unchecked_transaction().map_err(sql)?;
+            tx.execute(
+                "insert into rewound_linked_results (thread_id, seq)
+                 select id, delivered_seq from threads where id = ?1 and delivered_seq > ?2
+                 on conflict (thread_id) do update set seq = max(seq, excluded.seq)",
+                params![id, seq],
+            )
+            .map_err(sql)?;
+            tx.execute(
+                "update threads set delivered_seq = min(delivered_seq, ?2) where id = ?1",
+                params![id, seq],
+            )
+            .map_err(sql)?;
+            return tx.commit().map_err(sql);
+        }
+        self.db
+            .execute(
+                "update threads set delivered_seq = max(delivered_seq, ?2) where id = ?1",
+                params![id, seq],
+            )
+            .map_err(sql)?;
         Ok(())
     }
 
@@ -2061,7 +2098,7 @@ mod tests {
         old.summary.group_id = Some("g".into());
         old.summary.depth = 1;
         old.summary.orchestration = true;
-        old.delivered_seq = 7;
+        store.set_delivered("t", 7, false).expect("save receipt");
         old.halt = Some("person".into());
         // The summary reads the row's halt, for the app's chips.
         old.summary.halt = Some("person".into());
@@ -2077,6 +2114,7 @@ mod tests {
             keep_listed: true,
         };
         store.save_thread(&old).unwrap_or_else(|e| panic!("{e}"));
+        old.delivered_seq = 7;
         let saved = store
             .thread("t")
             .unwrap_or_else(|e| panic!("{e}"))

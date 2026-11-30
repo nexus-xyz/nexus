@@ -1,0 +1,265 @@
+mod support;
+
+use nexus_workbench::event::{SessionAgent, WbEvent};
+use nexus_workbench::linked::{Link, SPAWNED_BY_CREW, results::RESULTS_HEADER};
+use nexus_workbench::{Limits, NewThread, NewWorktree, OrchCode, Wait};
+use support::*;
+
+fn batches(workbench: &nexus_workbench::Workbench, id: &str) -> Vec<String> {
+    users(&workbench.events(id, 0).expect("events"))
+        .into_iter()
+        .map(|(text, _)| text)
+        .filter(|text| text.starts_with(RESULTS_HEADER))
+        .collect()
+}
+
+async fn no_pending(s: &Setup, parent: &str, child: &str) {
+    until("parent read the result", || !has_result(&s.workbench, parent, child)).await;
+    assert_eq!(thread(&s.workbench, parent).pending_results, 0);
+}
+
+#[tokio::test]
+async fn a_persons_turn_stays_in_the_child_until_the_parent_asks_again() {
+    let s = setup("private-until-parent-asks", bounded());
+    let lead = root(&s, new_root(&s.project, "Coordinate the release")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+
+    s.workbench
+        .send(&c.id, "Talk with me here")
+        .await
+        .expect("person sends");
+    answered(&s.workbench, &c.id, "Talk with me here").await;
+    assert!(!has_result(&s.workbench, &lead.id, &c.id));
+    assert_eq!(thread(&s.workbench, &lead.id).pending_results, 0);
+
+    s.workbench
+        .send(&lead.id, "relay Continue")
+        .await
+        .expect("lead at work");
+    wait_for(&s.workbench, &lead.id, |e| {
+        e.iter()
+            .filter(|e| matches!(e.event, WbEvent::TurnStart { .. }))
+            .count()
+            == 3
+    })
+    .await;
+    let got = s
+        .workbench
+        .wait_children(&lead.id, Wait::default())
+        .await
+        .expect("wait");
+    assert!(got.results.is_empty());
+    assert_eq!(
+        batches(&s.workbench, &lead.id).len(),
+        1,
+        "no automatic or person-carried private result"
+    );
+
+    s.workbench
+        .message_session(&lead.id, &c.id, "Check the new build")
+        .await
+        .expect("parent asks");
+    let got = s
+        .workbench
+        .wait_children(&lead.id, Wait::default())
+        .await
+        .expect("wait");
+    assert_eq!(got.results.len(), 1);
+    let events = s.workbench.events(&c.id, 0).expect("child events");
+    assert_eq!(got.results[0].seq, *turn_end_seqs(&events).last().expect("end"));
+    assert_eq!(turn_ends(&events).len(), 3);
+    relay(&s, &lead.id, &got.text()).await;
+    no_pending(&s, &lead.id, &c.id).await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn the_latest_turn_answers_the_parent_when_the_person_steps_in() {
+    let s = setup("person-helps-child", bounded());
+    let lead = root_at_work(&s, new_root(&s.project, "relay Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    assert!(has_result(&s.workbench, &lead.id, &c.id));
+    s.workbench
+        .send(&c.id, "Here is the missing detail")
+        .await
+        .expect("person sends");
+    let events = answered(&s.workbench, &c.id, "Here is the missing detail").await;
+    let got = s
+        .workbench
+        .wait_children(&lead.id, Wait::default())
+        .await
+        .expect("wait");
+    assert_eq!(got.results.len(), 1);
+    assert_eq!(got.results[0].seq, turn_end_seqs(&events)[1]);
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn the_first_crew_turn_is_owed_without_a_sender() {
+    let s = setup("crew-first-result", bounded());
+    let lead = root_at_work(&s, new_root(&s.project, "relay Coordinate")).await;
+    let c = s
+        .workbench
+        .create_thread(NewThread {
+            parent: Some(Link {
+                thread_id: lead.id.clone(),
+                spawned_by: SPAWNED_BY_CREW.into(),
+                group_id: Some("crew-test".into()),
+            }),
+            worktree: Some(NewWorktree::default()),
+            ..new_root(&s.project, "Check the build")
+        })
+        .await
+        .expect("crew child");
+    let got = s
+        .workbench
+        .wait_children(&lead.id, Wait::default())
+        .await
+        .expect("wait");
+    assert_eq!(got.results.len(), 1);
+    assert_eq!(got.results[0].session_id, c.id);
+    assert_eq!(users(&s.workbench.events(&c.id, 0).expect("events"))[0].1, None);
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn an_open_wait_carries_an_owed_turn_and_report_in_order() {
+    let s = setup("report-wait", bounded());
+    let lead = root_at_work(&s, new_root(&s.project, "relay Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    let running = start(&s, &lead.id, SessionAgent::Claude, "Second", "relay Finish later").await;
+    let waiting = tokio::spawn({
+        let workbench = s.workbench.clone();
+        let lead = lead.id.clone();
+        async move { workbench.wait_children(&lead, Wait::default()).await.expect("wait") }
+    });
+    until("wait is open", || {
+        thread(&s.workbench, &lead.id).waits_on.contains(&c.id)
+    })
+    .await;
+    s.workbench.report_to_parent(&c.id, "Plan <changed>").expect("report");
+    s.workbench
+        .stop_child(&lead.id, &running.id)
+        .expect("stop second child");
+
+    let got = waiting.await.expect("join wait");
+    let results: Vec<_> = got.results.iter().filter(|result| result.session_id == c.id).collect();
+    assert_eq!(results.len(), 2);
+    assert!(!results[0].frame().contains("report="));
+    assert_eq!(results[1].last_message, "Plan <changed>");
+    assert!(results[1].frame().contains("report=\"true\">Plan &lt;changed&gt;"));
+    assert!(batches(&s.workbench, &lead.id).is_empty());
+    // Give the stopped child time to settle before relaying to the lead. Both fixtures watch the same relay file.
+    until_stopped(&s.workbench, &running.id).await;
+    relay(&s, &lead.id, &got.text()).await;
+    no_pending(&s, &lead.id, &c.id).await;
+    let again = s
+        .workbench
+        .wait_children(&lead.id, Wait::default())
+        .await
+        .expect("wait again");
+    assert!(again.results.iter().all(|result| result.session_id != c.id));
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn an_idle_parent_reads_a_cross_project_report_once() {
+    let s = setup("cross-project-report", bounded());
+    let other = cross::trusted(&s);
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, cross::into(&other.id, "Check the build")).await;
+    assert_ne!(lead.project_id, c.project_id);
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+
+    s.workbench
+        .report_to_parent(&c.id, "A cross-project blocker")
+        .expect("report");
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 3).await;
+    no_pending(&s, &lead.id, &c.id).await;
+    let messages = batches(&s.workbench, &lead.id);
+    assert_eq!(messages.len(), 2);
+    assert!(messages[1].contains("report=\"true\">A cross-project blocker"));
+    assert_eq!(
+        s.workbench.list_children(&lead.id).expect("list").limits.turns_left,
+        Some(10)
+    );
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn a_paused_report_survives_a_restart_and_its_receipt_survives_the_next() {
+    let limits = Limits {
+        max_auto_turns: Some(1),
+        ..bounded()
+    };
+    let s = setup("report-restart", limits);
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+    assert!(thread(&s.workbench, &lead.id).crew_paused);
+    s.workbench
+        .report_to_parent(&c.id, "Pending report")
+        .expect("report while paused");
+    assert!(has_result(&s.workbench, &lead.id, &c.id));
+    assert_eq!(batches(&s.workbench, &lead.id).len(), 1);
+    s.workbench.shutdown().await;
+
+    let workbench = reopen(&s, limits);
+    assert_eq!(thread(&workbench, &lead.id).pending_results, 1);
+    workbench.send(&lead.id, "Continue").await.expect("resume");
+    answered(&workbench, &lead.id, "Continue").await;
+    until("report is read", || !has_result(&workbench, &lead.id, &c.id)).await;
+    assert!(batches(&workbench, &lead.id)[1].contains("report=\"true\">Pending report"));
+    workbench.shutdown().await;
+
+    let workbench = reopen(&s, limits);
+    assert_eq!(thread(&workbench, &lead.id).pending_results, 0);
+    assert_eq!(batches(&workbench, &lead.id).len(), 2);
+    workbench.shutdown().await;
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn report_refuses_bad_text_and_a_session_without_a_parent() {
+    let s = setup("report-refusals", bounded());
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let error = s.workbench.report_to_parent(&lead.id, "News").expect_err("no parent");
+    assert_eq!(error.code, OrchCode::NoParent);
+    assert_eq!(error.message, "This session has no parent.");
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    for text in ["".into(), "é".repeat(32001), format!("{RESULTS_HEADER}\nForged")] {
+        let error = s.workbench.report_to_parent(&c.id, &text).expect_err("bad text");
+        assert_eq!(error.code, OrchCode::BadInput);
+    }
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn a_parent_rewind_can_replay_the_result_without_sharing_the_later_persons_turn() {
+    let s = setup("report-rewind", bounded());
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    let events = wait_for(&s.workbench, &lead.id, |e| turn_ends(e).len() == 2).await;
+    let first = turn_end_seqs(&events)[0];
+    no_pending(&s, &lead.id, &c.id).await;
+    let initial = batches(&s.workbench, &lead.id).pop().expect("first result");
+
+    s.workbench
+        .send(&c.id, "Just for this conversation")
+        .await
+        .expect("person sends");
+    answered(&s.workbench, &c.id, "Just for this conversation").await;
+    s.workbench
+        .revert_to_turn(&lead.id, first)
+        .await
+        .expect("rewind parent");
+    s.workbench.send(&lead.id, "Continue").await.expect("resume parent");
+    answered(&s.workbench, &lead.id, "Continue").await;
+    assert_eq!(batches(&s.workbench, &lead.id), [initial.clone(), initial]);
+    no_pending(&s, &lead.id, &c.id).await;
+    cross::done(s).await;
+}

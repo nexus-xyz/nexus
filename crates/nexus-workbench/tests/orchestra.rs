@@ -630,21 +630,56 @@ async fn app_tool_instructions_and_claude_allowlist_match_discovery() {
     record_launches(&s);
 
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    assert_app_tools(&s, "orchestration on", true).await;
+    assert_app_tools(&s, "orchestration on", true, false).await;
 
     std::fs::remove_file(record(&s)).expect("clear the lead's launch record");
     let child = start(&s, &lead.id, SessionAgent::Claude, "Child", "Check the release").await;
     assert!(thread(&s.workbench, &child.id).at_depth_limit);
-    assert_app_tools(&s, "at the depth limit", false).await;
+    assert_app_tools(&s, "at the depth limit", false, true).await;
 
     std::fs::remove_file(record(&s)).expect("clear the child's launch record");
     let mut standalone = new_root(&s.project, "Check the release");
     standalone.orchestration = false;
     root(&s, standalone).await;
-    assert_app_tools(&s, "orchestration off", false).await;
+    assert_app_tools(&s, "orchestration off", false, false).await;
 
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
+}
+
+#[tokio::test]
+async fn a_codex_child_at_the_depth_limit_can_report_with_no_other_app_tools() {
+    let s = setup("report-only-codex", bounded());
+    record_launches(&s);
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    std::fs::remove_file(record(&s)).expect("clear the lead's launch record");
+    let child = start(&s, &lead.id, SessionAgent::Codex, "Child", "Check the build").await;
+    assert!(thread(&s.workbench, &child.id).at_depth_limit);
+    let launch = launched(&s, |l| endpoint(l).is_some()).await;
+    let at = endpoint(&launch).expect("report-only server in Codex config");
+    let response = rpc(&post(&at, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await);
+    let listed = response["result"]["tools"].as_array().expect("tools");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["name"], "report_to_parent");
+    let response = rpc(&post(
+        &at,
+        &json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "report_to_parent", "arguments": {"text": "Found a blocker"}}
+        }),
+    )
+    .await);
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    let response = rpc(&post(
+        &at,
+        &json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "list_sessions", "arguments": {}}
+        }),
+    )
+    .await);
+    assert_eq!(response["error"]["code"], -32602, "{response}");
+    cross::done(s).await;
 }
 
 /// A subsession in another project gets the subsession tools as any child does, while depth allows.
@@ -663,7 +698,7 @@ async fn a_cross_project_subsession_gets_the_subsession_tools() {
     s.workbench.set_claude_trust(&other.id, true).expect("trusted");
 
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
-    assert_app_tools(&s, "the lead", true).await;
+    assert_app_tools(&s, "the lead", true, false).await;
     std::fs::remove_file(record(&s)).expect("clear the lead's launch record");
     let start = nexus_workbench::StartChild {
         title: Some("Child".into()),
@@ -671,13 +706,13 @@ async fn a_cross_project_subsession_gets_the_subsession_tools() {
         ..child(SessionAgent::Claude, "Check the release")
     };
     let c = s.workbench.start_child(&lead.id, start).await.expect("started");
-    assert_app_tools(&s, "in another project", true).await;
+    assert_app_tools(&s, "in another project", true, true).await;
     assert!(thread(&s.workbench, &c.id).cross_project);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
 
-async fn assert_app_tools(s: &Setup, case: &str, crew: bool) {
+async fn assert_app_tools(s: &Setup, case: &str, crew: bool, report: bool) {
     let launch = launched(s, |l| endpoint(l).is_some()).await;
     let at = endpoint(&launch).expect("nexus_app MCP server");
     let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
@@ -685,6 +720,9 @@ async fn assert_app_tools(s: &Setup, case: &str, crew: bool) {
     let instructions = response["result"]["instructions"].as_str().expect("MCP instructions");
     assert!(instructions.contains("terminal_run"), "{case}");
     assert_eq!(instructions.contains("starting subsessions"), crew, "{case}");
+    assert_eq!(instructions.contains(
+        "When the person talks to you directly, your replies stay here. Call report_to_parent when your parent needs to know."
+    ), report, "{case}");
 
     let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
     let response = rpc(&post(&at, &list).await);
@@ -695,6 +733,7 @@ async fn assert_app_tools(s: &Setup, case: &str, crew: bool) {
         .map(|tool| tool["name"].as_str().expect("MCP tool name"))
         .collect();
     assert!(names.contains(&"terminal_run"), "{case}");
+    assert_eq!(names.contains(&"report_to_parent"), report, "{case}");
     for name in nexus_workbench::orchestra::tools::NAMES {
         assert_eq!(names.contains(&name), crew, "{case}: {name}");
     }
@@ -709,6 +748,18 @@ async fn assert_app_tools(s: &Setup, case: &str, crew: bool) {
     expected.sort_unstable();
     allowed.sort_unstable();
     assert_eq!(allowed, expected, "{case}");
+    if report {
+        let response = rpc(&post(
+            &at,
+            &json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {"name": "report_to_parent", "arguments": {"text": "Found a blocker"}}
+            }),
+        )
+        .await);
+        assert_eq!(response["result"]["isError"], false, "{case}: {response}");
+        assert_eq!(response["result"]["content"][0]["text"], r#"{"status":"queued"}"#);
+    }
 }
 
 #[tokio::test]

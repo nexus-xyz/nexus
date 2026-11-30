@@ -65,3 +65,5 @@ Do this only when you need the result.
 - The person may state a standing preference, such as "always archive" or "never archive".
   Save it with shared memory (`remember`), so every new session follows it.
   If shared memory is unavailable, say so.
+
+Turns the person starts in a subsession stay there. Use `report_to_parent` when the parent needs to know.

@@ -48,6 +48,9 @@ pub const MAX_IN_FLIGHT: usize = 4;
 /// gets the first.
 pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
+const REPORT_INSTRUCTIONS: &str = "When the person talks to you directly, your replies stay here. Call \
+                                   report_to_parent when your parent needs to know.";
+
 const CREW_INSTRUCTIONS: &str = "Nexus's tools for starting subsessions, each in a worktree of its own, and getting \
     their results back. A subsession may run another agent: through Nexus when this session runs through Nexus, else, \
     and always for an agent with no route through Nexus, on the person's own sign-in. A subsession whose agent has these \
@@ -394,6 +397,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 .unwrap_or(&PROTOCOL_VERSIONS[0]);
             let instructions = [
                 grant.toolsets.crew.then_some(CREW_INSTRUCTIONS),
+                grant.toolsets.report.then_some(REPORT_INSTRUCTIONS),
                 grant.toolsets.terminal.then_some(TERMINAL_INSTRUCTIONS),
             ]
             .into_iter()
@@ -413,6 +417,9 @@ async fn answer(checked: Checked) -> Response<Body> {
         "ping" => json_response(&rpc_result(&id, json!({}))),
         "tools/list" => {
             let mut listed = if grant.toolsets.crew { tools::list() } else { Vec::new() };
+            if grant.toolsets.report {
+                listed.push(tools::report_definition());
+            }
             if grant.toolsets.terminal {
                 let steers_mid_turn = workbench.record(&caller).ok().is_some_and(|record| {
                     crate::harness::harness(record.summary.agent)
@@ -449,7 +456,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 }
                 return json_response(&rpc_result(&id, result));
             }
-            let call = if grant.toolsets.crew {
+            let call = if grant.toolsets.crew || (grant.toolsets.report && name == tools::REPORT) {
                 tools::call(&workbench, &caller, name, &args).await
             } else {
                 None

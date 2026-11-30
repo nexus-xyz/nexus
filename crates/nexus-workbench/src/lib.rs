@@ -4405,20 +4405,15 @@ impl Workbench {
                 self.person_turn_begins(thread_id);
             }
             match (first, person, seq, say) {
-                (false, true, Some(seq), Some(Say::Steer { text, images, .. })) if steerable => {
-                    self.person_turn_begins(thread_id);
-                    if let Some(turn) = state.turns.front_mut() {
-                        turn.person = true;
+                (false, person, Some(seq), Some(Say::Steer { text, images, .. })) if steerable => {
+                    if person {
+                        self.person_turn_begins(thread_id);
+                        if let Some(turn) = state.turns.front_mut() {
+                            turn.person = true;
+                        }
                     }
                     state.steering.insert(seq);
-                    let first_in_line = state.line_up(
-                        Some(seq),
-                        Say::Steer {
-                            text,
-                            images,
-                            person: true,
-                        },
-                    );
+                    let first_in_line = state.line_up(Some(seq), Say::Steer { text, images, person });
                     (false, false, Some((seq, first_in_line)))
                 }
                 // Nexus's notice joins the turn under way as the person's message does, but leaves the turn and the

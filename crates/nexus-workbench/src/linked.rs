@@ -9,6 +9,7 @@ pub mod cross_project;
 pub mod halts;
 pub mod handoff;
 pub mod messages;
+mod reports;
 pub mod results;
 pub mod spend;
 pub(crate) mod steer;
@@ -163,6 +164,7 @@ pub enum OrchCode {
     BadInput,
     /// Not a direct child of the caller.
     NotYourSession,
+    NoParent,
     Halted,
     /// The target is busy and cannot take a mid-turn steer.
     Busy,
@@ -1323,6 +1325,7 @@ mod tests {
             (OrchCode::WorktreesUnavailable, "worktrees_unavailable"),
             (OrchCode::BadInput, "bad_input"),
             (OrchCode::NotYourSession, "not_your_session"),
+            (OrchCode::NoParent, "no_parent"),
             (OrchCode::Halted, "halted"),
             (OrchCode::Busy, "busy"),
             (OrchCode::Failed, "failed"),

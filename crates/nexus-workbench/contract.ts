@@ -677,7 +677,7 @@ export interface ThreadSummary {
   orchestration?: boolean;
   /** The linked sessions its agent's open wait covers. Absent: none, or an older core. Never stored. */
   waitsOn?: string[];
-  /** Its linked sessions' results it has not read yet; they go with its next message. Absent: none. Never stored. */
+  /** Number of linked sessions with an unread owed result or explicit report. Absent: none. Never stored. */
   pendingResults?: number;
   /** A choice before a linked session or its worktree exists. Absent from older hosts. */
   startChoices?: SessionStartChoice[];

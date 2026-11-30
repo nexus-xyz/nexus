@@ -110,7 +110,7 @@ async fn codex_hands_back_to_claude() {
 
 #[tokio::test]
 async fn a_worker_that_hands_off_keeps_reporting_to_its_lead_and_a_lead_passes_on_its_workers() {
-    // At the default depth a worker gets no tools at all; one level more gives it its own.
+    // One level above the default depth lets the worker call handoff_session.
     let s = setup(
         "handoff-place",
         Limits {

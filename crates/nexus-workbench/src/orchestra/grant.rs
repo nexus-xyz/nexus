@@ -46,6 +46,7 @@ pub fn hash_token(token: &str) -> String {
 pub struct Toolsets {
     /// The linked-session tools (`start_session` and the rest).
     pub crew: bool,
+    pub report: bool,
     pub browser: bool,
     pub terminal: bool,
 }

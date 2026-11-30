@@ -84,15 +84,31 @@ pub struct SessionResult {
     pub last_message: String,
     pub cost_usd: f64,
     pub branch: Option<String>,
-    /// The `TurnEnd` this reports: the parent's cursor moves to it once the parent read it.
+    /// The turn-end sequence, or the negated queue ID of an explicit report.
     pub seq: i64,
 }
 
+type ResultKey = (String, i64);
+
 impl SessionResult {
+    /// One turn result per child can be on its way. A report has its own queue entry.
+    fn key(&self) -> ResultKey {
+        (self.session_id.clone(), self.seq.min(0))
+    }
+
+    fn report_id(&self) -> Option<i64> {
+        (self.seq < 0).then(|| -self.seq)
+    }
+
     /// The result in its frame. Every value is escaped, so a child's text can't close the frame or open another.
     pub fn frame(&self) -> String {
+        let report = if self.report_id().is_some() {
+            " report=\"true\""
+        } else {
+            ""
+        };
         format!(
-            "<nexus-session-result session=\"{}\" title=\"{}\" agent=\"{}\" status=\"{}\" seq=\"{}\">{}</nexus-session-result>",
+            "<nexus-session-result session=\"{}\" title=\"{}\" agent=\"{}\" status=\"{}\" seq=\"{}\"{report}>{}</nexus-session-result>",
             escape(&self.session_id),
             escape(&self.title),
             self.agent.as_str(),
@@ -289,10 +305,10 @@ struct Slot {
     notify: Arc<Notify>,
 }
 
-/// Results on their way, by child, and each parent's wait. In memory only: a restart starts with nothing on its way.
+/// Results on their way and each parent's wait. In memory only: a restart starts with nothing on its way.
 #[derive(Debug, Default)]
 pub(crate) struct Links {
-    carried: HashMap<String, Carried>,
+    carried: HashMap<ResultKey, Carried>,
     slots: HashMap<String, Slot>,
     next: u64,
     /// What each parent's last answer listed as blocked: a wait returns early on a blocked set only when it changed.
@@ -380,6 +396,8 @@ struct View {
     background: bool,
     approval: bool,
     end: Option<End>,
+    reply_end: Option<End>,
+    report_pending: bool,
 }
 
 impl View {
@@ -388,9 +406,9 @@ impl View {
         !self.live && !self.starting
     }
 
-    /// Finished, with a turn end newer than what the parent read.
+    /// A pending report or an owed result from a finished turn.
     fn unread(&self) -> bool {
-        self.finished && self.end.as_ref().is_some_and(|end| end.seq > self.record.delivered_seq)
+        self.report_pending || self.reply_end.is_some()
     }
 }
 
@@ -622,7 +640,7 @@ impl Drop for WaitGuard {
 pub(crate) struct PersonBatch {
     workbench: Workbench,
     parent: String,
-    children: Vec<String>,
+    keys: Vec<ResultKey>,
     pub(crate) text: String,
     pub(crate) from: Sender,
     kept: bool,
@@ -632,8 +650,8 @@ impl PersonBatch {
     /// The person's row is logged as `row`: a `Read` of it, or its turn ending complete, confirms the batch.
     pub(crate) fn logged(&self, row: i64) {
         let mut links = self.workbench.links();
-        for child in &self.children {
-            if let Some(carried) = links.carried.get_mut(child)
+        for key in &self.keys {
+            if let Some(carried) = links.carried.get_mut(key)
                 && carried.parent == self.parent
                 && carried.way == Way::Message(0)
             {
@@ -651,13 +669,13 @@ impl Drop for PersonBatch {
     fn drop(&mut self) {
         if !self.kept {
             let mut links = self.workbench.links();
-            for child in &self.children {
+            for key in &self.keys {
                 if links
                     .carried
-                    .get(child)
+                    .get(key)
                     .is_some_and(|carried| carried.parent == self.parent && matches!(carried.way, Way::Message(_)))
                 {
-                    links.carried.remove(child);
+                    links.carried.remove(key);
                 }
             }
         }
@@ -671,7 +689,11 @@ impl Workbench {
 
     /// The session's last turn end, with the one before it.
     fn last_end(&self, thread_id: &str) -> crate::Result<Option<End>> {
-        let ends = self.reader().last_turn_ends(thread_id)?;
+        self.turn_end_through(thread_id, i64::MAX)
+    }
+
+    fn turn_end_through(&self, thread_id: &str, through: i64) -> crate::Result<Option<End>> {
+        let ends = self.reader().turn_ends_through(thread_id, through)?;
         let mut ends = ends.into_iter().filter_map(|stored| match stored.event {
             WbEvent::TurnEnd { status, error, .. } => Some((stored.seq, status, error)),
             _ => None,
@@ -701,28 +723,117 @@ impl Workbench {
             }
         };
         let starting = !live && record.summary.status == ThreadStatus::Starting;
+        let finished = !starting && finished_live;
         let end = self.last_end(&record.summary.id)?;
+        let reply_end = if finished {
+            self.reply_end(&record, end.as_ref())?
+        } else {
+            None
+        };
+        let report_pending =
+            record.summary.parent_thread_id.is_some() && self.reader().has_linked_report(&record.summary.id, None)?;
         Ok(View {
             live,
             starting,
-            finished: !starting && finished_live,
+            finished,
             background,
             approval,
             end,
+            reply_end,
+            report_pending,
             record,
         })
     }
 
+    fn reply_end(&self, record: &ThreadRecord, end: Option<&End>) -> crate::Result<Option<End>> {
+        let Some(end) = end.filter(|end| end.seq > record.delivered_seq) else {
+            return Ok(None);
+        };
+        let rewound = self.reader().rewound_result(&record.summary.id)?.unwrap_or(0);
+        if self.reply_owed(record, end.seq, rewound)? {
+            return Ok(Some(end.clone()));
+        }
+        // A rewind can offer a previously read result again. It cannot make a later conversation owed.
+        if rewound > record.delivered_seq {
+            return self.turn_end_through(&record.summary.id, rewound);
+        }
+        Ok(None)
+    }
+
+    /// The first result is owed even for a start without a sender.
+    fn reply_owed(&self, record: &ThreadRecord, end: i64, rewound: i64) -> crate::Result<bool> {
+        let Some(parent) = &record.summary.parent_thread_id else {
+            return Ok(false);
+        };
+        if end <= record.delivered_seq {
+            return Ok(false);
+        }
+        let after = record.delivered_seq.max(rewound);
+        Ok(end == rewound
+            || after == 0
+            || (end > after
+                && self
+                    .reader()
+                    .has_parent_message(&record.summary.id, parent, after, end)?))
+    }
+
+    fn pending_of(&self, view: &View) -> crate::Result<Vec<SessionResult>> {
+        let summary = &view.record.summary;
+        let mut pending = Vec::new();
+        if let Some(end) = &view.reply_end {
+            let result = self.result_of(view, end)?;
+            pending.push((result.seq, result));
+        }
+        if view.report_pending {
+            for report in self.reader().linked_reports(&summary.id)? {
+                pending.push((
+                    report.after_seq,
+                    SessionResult {
+                        session_id: summary.id.clone(),
+                        title: summary.title.clone(),
+                        agent: summary.agent,
+                        status: ResultStatus::Completed,
+                        last_message: cut_message(&report.text),
+                        cost_usd: summary.cost_usd,
+                        branch: summary.worktree.as_ref().map(|worktree| worktree.branch.clone()),
+                        seq: -report.id,
+                    },
+                ));
+            }
+        }
+        // A report follows the events already in the log when it was queued.
+        pending.sort_by_key(|(after, result)| (*after, -result.seq));
+        Ok(pending.into_iter().map(|(_, result)| result).collect())
+    }
+
+    /// Recheck under the links lock, since another path may have confirmed this result since it was collected.
+    fn available(&self, result: &SessionResult, parent_id: &str) -> crate::Result<bool> {
+        let Some(child) = self.reader().thread(&result.session_id)? else {
+            return Ok(false);
+        };
+        if child.summary.parent_thread_id.as_deref() != Some(parent_id) {
+            return Ok(false);
+        }
+        match result.report_id() {
+            Some(id) => self.reader().has_linked_report(&result.session_id, Some(id)),
+            None => {
+                let rewound = self.reader().rewound_result(&result.session_id)?.unwrap_or(0);
+                self.reply_owed(&child, result.seq, rewound)
+            }
+        }
+    }
+
     pub(super) fn settled_peer_result(&self, record: ThreadRecord) -> crate::Result<Option<SessionResult>> {
         let view = self.view(record)?;
-        if view.finished { self.result_of(&view) } else { Ok(None) }
+        view.end
+            .as_ref()
+            .filter(|_| view.finished)
+            .map(|end| self.result_of(&view, end))
+            .transpose()
     }
 
     /// The result a finished child's last turn left.
-    fn result_of(&self, view: &View) -> crate::Result<Option<SessionResult>> {
-        let Some(end) = &view.end else {
-            return Ok(None);
-        };
+    fn result_of(&self, view: &View, end: &End) -> crate::Result<SessionResult> {
         let summary = &view.record.summary;
         let status = ResultStatus::of(end.status);
         let text = match self
@@ -746,7 +857,7 @@ impl Workbench {
                 .unwrap_or_default(),
             None => String::new(),
         };
-        Ok(Some(SessionResult {
+        Ok(SessionResult {
             session_id: summary.id.clone(),
             title: summary.title.clone(),
             agent: summary.agent,
@@ -755,7 +866,7 @@ impl Workbench {
             cost_usd: summary.cost_usd,
             branch: summary.worktree.as_ref().map(|worktree| worktree.branch.clone()),
             seq: end.seq,
-        }))
+        })
     }
 
     /// The id of the root of the session's tree.
@@ -852,7 +963,7 @@ impl Workbench {
         )
     }
 
-    /// The session's children whose last result it has not read, carried or not.
+    /// The session's children with results it has not read, including those on their way.
     fn unread_children(&self, parent_id: &str) -> crate::Result<Vec<View>> {
         let mut unread = Vec::new();
         for child in self.reader().children(parent_id)? {
@@ -880,20 +991,12 @@ impl Workbench {
             return Ok(());
         };
         let children = self.reader().children(parent_id)?;
-        if children.is_empty() || self.tree_paused(&self.root_of(&parent)?) {
+        if children.is_empty() || parent.halt.is_some() || self.tree_paused(&self.root_of(&parent)?) {
             return Ok(());
         }
         let mut ready = Vec::new();
         for child in children {
-            if self.links().carried.contains_key(&child.summary.id) {
-                continue;
-            }
-            let view = self.view(child)?;
-            if view.unread()
-                && let Some(result) = self.result_of(&view)?
-            {
-                ready.push(result);
-            }
+            ready.extend(self.pending_of(&self.view(child)?)?);
         }
         if ready.is_empty() {
             return Ok(());
@@ -904,20 +1007,28 @@ impl Workbench {
             let Links { carried, slots, .. } = &mut *links;
             if let Some(slot) = slots.get_mut(parent_id).filter(|slot| slot.open) {
                 let mut taken = false;
+                let way = Way::Wait(slot.receipt.clone());
                 for result in ready {
-                    if !slot.covered.contains(&result.session_id) || carried.contains_key(&result.session_id) {
+                    let key = result.key();
+                    if !slot.covered.contains(&result.session_id)
+                        || carried.contains_key(&key)
+                        || carried
+                            .iter()
+                            .any(|((child, _), carrying)| child == &result.session_id && carrying.way != way)
+                        || !self.available(&result, parent_id)?
+                    {
                         continue;
                     }
                     let size = result.frame().len() + 1;
                     if !slot.results.is_empty() && slot.used + size > MAX_ANSWER - ANSWER_ROOM {
-                        continue;
+                        break;
                     }
                     carried.insert(
-                        result.session_id.clone(),
+                        key,
                         Carried {
                             parent: parent_id.into(),
                             seq: result.seq,
-                            way: Way::Wait(slot.receipt.clone()),
+                            way: way.clone(),
                         },
                     );
                     slot.used += size;
@@ -966,22 +1077,14 @@ impl Workbench {
                 self.give_back_turn(&root);
                 return Ok(());
             }
-            let free: Vec<SessionResult> = results
-                .into_iter()
-                .filter(|result| !links.carried.contains_key(&result.session_id))
-                .collect();
-            let taken = fitting(free, RESULTS_HEADER.len());
-            for result in &taken {
-                links.carried.insert(
-                    result.session_id.clone(),
-                    Carried {
-                        parent: id.clone(),
-                        seq: result.seq,
-                        way: Way::Message(0),
-                    },
-                );
+            match self.reserve_batch(&mut links, id, results) {
+                Ok(taken) => taken,
+                Err(error) => {
+                    drop(links);
+                    self.give_back_turn(&root);
+                    return Err(error);
+                }
             }
-            taken
         };
         let Some(first) = taken.first() else {
             self.give_back_turn(&root);
@@ -1019,10 +1122,10 @@ impl Workbench {
             for result in &taken {
                 if links
                     .carried
-                    .get(&result.session_id)
+                    .get(&result.key())
                     .is_some_and(|carried| carried.parent == *id && matches!(carried.way, Way::Message(_)))
                 {
-                    links.carried.remove(&result.session_id);
+                    links.carried.remove(&result.key());
                 }
             }
         }
@@ -1054,7 +1157,7 @@ impl Workbench {
     fn set_message_row(&self, parent_id: &str, results: &[SessionResult], row: i64) {
         let mut links = self.links();
         for result in results {
-            if let Some(carried) = links.carried.get_mut(&result.session_id)
+            if let Some(carried) = links.carried.get_mut(&result.key())
                 && carried.parent == parent_id
                 && carried.way == Way::Message(0)
             {
@@ -1063,38 +1166,43 @@ impl Workbench {
         }
     }
 
+    fn reserve_batch(
+        &self,
+        links: &mut Links,
+        parent_id: &str,
+        results: Vec<SessionResult>,
+    ) -> crate::Result<Vec<SessionResult>> {
+        let mut free = Vec::new();
+        for result in results {
+            if !links.carried.keys().any(|(child, _)| child == &result.session_id)
+                && self.available(&result, parent_id)?
+            {
+                free.push(result);
+            }
+        }
+        let taken = fitting(free, RESULTS_HEADER.len());
+        for result in &taken {
+            links.carried.insert(
+                result.key(),
+                Carried {
+                    parent: parent_id.into(),
+                    seq: result.seq,
+                    way: Way::Message(0),
+                },
+            );
+        }
+        Ok(taken)
+    }
+
     /// The pending results of the session's children, for the person's message to it (not a slash command): on their
     /// way, as one batch logged before the message and said in front of it. None when there are none.
     pub(crate) fn results_for_person(&self, parent: &ThreadRecord) -> crate::Result<Option<PersonBatch>> {
         let id = &parent.summary.id;
         let mut ready = Vec::new();
         for view in self.unread_children(id)? {
-            if self.links().carried.contains_key(&view.record.summary.id) {
-                continue;
-            }
-            if let Some(result) = self.result_of(&view)? {
-                ready.push(result);
-            }
+            ready.extend(self.pending_of(&view)?);
         }
-        let taken: Vec<SessionResult> = {
-            let mut links = self.links();
-            let free: Vec<SessionResult> = ready
-                .into_iter()
-                .filter(|result| !links.carried.contains_key(&result.session_id))
-                .collect();
-            let taken = fitting(free, RESULTS_HEADER.len());
-            for result in &taken {
-                links.carried.insert(
-                    result.session_id.clone(),
-                    Carried {
-                        parent: id.clone(),
-                        seq: result.seq,
-                        way: Way::Message(0),
-                    },
-                );
-            }
-            taken
-        };
+        let taken = self.reserve_batch(&mut self.links(), id, ready)?;
         let Some(first) = taken.first() else {
             return Ok(None);
         };
@@ -1106,7 +1214,7 @@ impl Workbench {
                 title: first.title.clone(),
             },
             text: batch_text(&taken),
-            children: taken.into_iter().map(|result| result.session_id).collect(),
+            keys: taken.iter().map(SessionResult::key).collect(),
             kept: false,
         }))
     }
@@ -1114,41 +1222,50 @@ impl Workbench {
     /// The cursor of each child whose result `parent_id` read by `way`: raised to that result, and the result no longer
     /// on its way. The cursor is saved first, so a crash between the two loses nothing.
     fn confirm(&self, parent_id: &str, way: &Way) {
-        let read: Vec<(String, i64)> = self
-            .links()
-            .carried
-            .iter()
-            .filter(|(_, carried)| carried.parent == parent_id && carried.way == *way)
-            .map(|(child, carried)| (child.clone(), carried.seq))
-            .collect();
-        if read.is_empty() {
-            return;
-        }
-        for (child, seq) in &read {
-            if let Err(error) = self.store().set_delivered(child, *seq, false) {
-                eprintln!("nexus-workbench: {child}: {error}");
-                continue;
-            }
+        let read = {
             let mut links = self.links();
-            if links
+            let candidates: Vec<_> = links
                 .carried
-                .get(child)
-                .is_some_and(|carried| carried.parent == parent_id && carried.way == *way)
-            {
-                links.carried.remove(child);
+                .iter()
+                .filter(|(_, carried)| carried.parent == parent_id && carried.way == *way)
+                .map(|(key, carried)| (key.clone(), carried.seq))
+                .collect();
+            if candidates.is_empty() {
+                return;
             }
-        }
-        if let Way::Wait(receipt) = way {
-            let mut links = self.links();
-            if links
-                .slots
-                .get(parent_id)
-                .is_some_and(|slot| !slot.open && slot.receipt == *receipt)
+            let mut read = Vec::new();
+            {
+                let store = self.store();
+                for (key, seq) in candidates {
+                    let child = &key.0;
+                    let confirmed = if seq < 0 {
+                        store.confirm_linked_report(child, -seq)
+                    } else {
+                        store.set_delivered(child, seq, false)
+                    };
+                    if let Err(error) = confirmed {
+                        eprintln!("nexus-workbench: {child}: {error}");
+                        continue;
+                    }
+                    links.carried.remove(&key);
+                    read.push(key.0);
+                }
+            }
+            if let Way::Wait(receipt) = way
+                && !links
+                    .carried
+                    .values()
+                    .any(|carried| carried.parent == parent_id && carried.way == *way)
+                && links
+                    .slots
+                    .get(parent_id)
+                    .is_some_and(|slot| !slot.open && slot.receipt == *receipt)
             {
                 links.slots.remove(parent_id);
             }
-        }
-        for (child, _) in &read {
+            read
+        };
+        for child in &read {
             self.emit_summary(child);
         }
         self.emit_summary(parent_id);
@@ -1318,7 +1435,7 @@ impl Workbench {
     pub(crate) fn forget_links(&self, thread_id: &str) {
         self.cut_ways(thread_id);
         let mut links = self.links();
-        links.carried.remove(thread_id);
+        links.carried.retain(|(child, _), _| child != thread_id);
         links.blocked.remove(thread_id);
     }
 
@@ -1399,7 +1516,7 @@ impl Workbench {
                 .iter()
                 .filter(|(at, _)| *at >= child.summary.created_at)
                 .flat_map(|(_, frames)| frames)
-                .filter(|(session, seq)| session == id && *seq <= last)
+                .filter(|(session, seq)| session == id && *seq > 0 && *seq <= last)
                 .map(|(_, seq)| *seq)
                 .max()
                 .unwrap_or(0);
@@ -1410,11 +1527,33 @@ impl Workbench {
         Ok(())
     }
 
+    /// Finish any receipt saved just before the app closed. Unread reports stay queued.
+    fn recover_report_receipts(&self) -> crate::Result<()> {
+        for parent in self.reader().linked_report_parents()? {
+            let events = self.reader().events_after(&parent, 0)?;
+            let events: Vec<_> = events.iter().collect();
+            for (_, text) in read_in(&events) {
+                for (child, seq) in framed(text).into_iter().filter(|(_, seq)| *seq < 0) {
+                    if self
+                        .reader()
+                        .thread(&child)?
+                        .is_some_and(|record| record.summary.parent_thread_id.as_deref() == Some(parent.as_str()))
+                        && let Some(id) = seq.checked_neg()
+                    {
+                        self.store().confirm_linked_report(&child, id)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// At startup, before anything runs: a linked session whose last message never reached a turn, or that ended no
     /// turn and got no message (it closed before its worktree was made, or before its first prompt was logged), ends
     /// with a failed turn, so its parent's next wait or message has its result. Nothing is on its way after a restart.
     /// Only three seqs per session are read, in SQL, and only its own rows (not a deleted session's under its id).
     pub(crate) fn recover_links(&self) -> crate::Result<()> {
+        self.recover_report_receipts()?;
         let linked = self.store().linked_threads()?;
         for mut record in linked {
             let id = record.summary.id.clone();
@@ -1630,21 +1769,18 @@ impl Workbench {
                 let Some(record) = self.reader().thread(child)? else {
                     continue;
                 };
-                // On its way by a message the person's text carries.
-                if self.links().carried.contains_key(child) {
-                    continue;
-                }
                 let view = self.view(record)?;
                 let block = |reason| Blocked {
                     session_id: child.clone(),
                     reason,
                 };
-                if view.unread() {
+                if self.links().carried.keys().any(|(id, _)| id == child) {
+                    continue;
+                }
+                if let Some(result) = self.pending_of(&view)?.first() {
                     if paused {
                         blocked.push(block(BlockReason::Paused));
-                    } else if self.result_of(&view)?.is_some_and(|result| {
-                        results.is_empty() || used + result.frame().len() < MAX_ANSWER - ANSWER_ROOM
-                    }) {
+                    } else if results.is_empty() || used + result.frame().len() < MAX_ANSWER - ANSWER_ROOM {
                         // It finished since the wait last offered: the next pass carries it.
                         unoffered = true;
                     } else {
