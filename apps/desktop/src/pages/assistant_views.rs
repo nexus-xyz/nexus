@@ -54,8 +54,6 @@ pub use vault::{VaultPage, asks as vault_asks};
 #[derive(Clone, Default)]
 pub struct Moves {
     pub personal: bool,
-    /// The Assistant's name, as the person named it; Nexus when None. Read it with [`Moves::name`].
-    pub name: Option<SharedString>,
     /// The person's display name, for Approvals' two voices.
     pub person: Option<String>,
     pub hand_off: Option<HandOff>,
@@ -101,11 +99,9 @@ pub type Open = Rc<dyn Fn(PageId, Option<String>, &mut Window, &mut App)>;
 pub type Pick = Rc<dyn Fn(PageId, &mut Window, &mut App)>;
 
 impl Moves {
-    /// The Assistant's name: the person's choice, else Nexus.
+    /// The Assistant's name: always Nexus (A17).
     pub fn name(&self) -> SharedString {
-        self.name
-            .clone()
-            .unwrap_or_else(|| nexus_desktop_core::agent_cards::DEFAULT_ASSISTANT_NAME.into())
+        nexus_desktop_core::agent_cards::ASSISTANT_NAME.into()
     }
 
     /// Send `line` to Nexus as the person's message; without a window to hand it to, open the chat.
@@ -464,22 +460,18 @@ mod tests {
         assert_eq!(Gather::default().push(Chunk::End).map(|reply| reply.status), Some(502));
     }
 
-    /// A view names the Assistant as the person named it, and Nexus without a name.
+    /// A view names the Assistant Nexus: the name stays Nexus (A17).
     #[test]
-    fn a_view_names_the_assistant_and_nexus_by_default() {
+    fn a_view_names_the_assistant_nexus() {
         use super::{Moves, Section};
-        assert_eq!(Moves::default().name(), "Nexus");
-        let named = Moves {
-            name: Some("Ada".into()),
-            ..Moves::default()
-        };
-        assert_eq!(named.name(), "Ada");
+        let moves = Moves::default();
+        assert_eq!(moves.name(), "Nexus");
         assert_eq!(
-            Section::Try.lede(&named.name()),
-            "One tap sends the words to Ada. Change them in the chat if you like."
+            Section::Try.lede(&moves.name()),
+            "One tap sends the words to Nexus. Change them in the chat if you like."
         );
         assert_eq!(
-            Section::Teach.lede("Ada"),
+            Section::Teach.lede("Nexus"),
             "It learns as you go. Correct anything in Memory; it forgets at once."
         );
     }

@@ -102,13 +102,11 @@ use thread_cards::connect_card;
 pub use thread_cards::{Approval, Decides, EditBoxes, approval_card};
 pub use thread_layout::{Item, label as time_label};
 
-/// Who the first open greets: the first word of their name, and whether this is their Personal account. `assistant`:
-/// the name they gave their Assistant, Nexus when None.
+/// Who the first open greets: the first word of their name, and whether this is their Personal account.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Person {
     pub first_name: Option<String>,
     pub personal: bool,
-    pub assistant: Option<SharedString>,
 }
 
 /// Which call a stream answers.
@@ -333,10 +331,7 @@ impl AgentPage {
                 }
             }),
         ];
-        let name = person
-            .assistant
-            .clone()
-            .unwrap_or_else(|| cards::DEFAULT_ASSISTANT_NAME.into());
+        let name: SharedString = cards::ASSISTANT_NAME.into();
         let vault = crate::pages::assistant_views::vault_asks(ctx.clone(), window, cx);
         let mut page = AgentPage {
             vault,
@@ -414,14 +409,6 @@ impl AgentPage {
     #[cfg(test)]
     pub fn name(&self) -> &SharedString {
         &self.name
-    }
-
-    /// The person's profile was read (`workspace/assistant.rs`): the page names the Assistant as they named it.
-    pub fn set_name(&mut self, name: SharedString, cx: &mut Context<Self>) {
-        if name != self.name {
-            self.name = name;
-            cx.notify();
-        }
     }
 
     /// How the contact card reaches the Assistant's views (`workspace/assistant_errands.rs`).

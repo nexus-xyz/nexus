@@ -177,14 +177,12 @@ fn the_brief_opens_the_thread_and_why_turns_it_down(cx: &mut TestAppContext) {
     assert!(page.read_with(cx, |page, _| page.brief().is_none()));
 }
 
-/// The dial's lede says the person's name for the Assistant, as the web's, and Nexus without one.
+/// The dial's lede names the Assistant Nexus: the name stays Nexus (A17).
 #[gpui_kit::test]
-fn the_dial_says_the_assistants_own_name(cx: &mut TestAppContext) {
+fn the_dial_says_nexus(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
-    // The person's own agent profile named it Ada: the views opened from now on say so.
-    workspace.update(cx, |workspace, _| workspace.assistant.name = Some("Ada".into()));
     let page = open(&workspace, PageId::AgentApprovals, cx)
         .downcast::<ApprovalsPage>()
         .expect("Approvals");
@@ -199,11 +197,10 @@ fn the_dial_says_the_assistants_own_name(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(
         panel.read_with(cx, |panel, _| panel.lede()),
-        "How often Ada writes first. It writes first only with a reason it can show."
+        "How often Nexus writes first. It writes first only with a reason it can show."
     );
-    // Without a name, Nexus.
     assert_eq!(
         crate::pages::assistant_views::proactivity_lede(&crate::pages::assistant_views::Moves::default().name()),
-        "How often Nexus writes first. It writes first only with a reason it can show."
+        panel.read_with(cx, |panel, _| panel.lede())
     );
 }

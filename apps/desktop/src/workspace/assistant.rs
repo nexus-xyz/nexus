@@ -38,10 +38,6 @@ pub(super) struct Assistant {
     /// The account whose marks `row` and `marks` hold.
     scope: Option<String>,
     marks: Marks,
-    /// The Assistant's name for this account: the person's own agent profile's, Nexus until it is read or
-    /// without one. The chat and the views beside it use it.
-    pub(super) name: Option<SharedString>,
-    _name_read: Option<Task<()>>,
     /// The errands as the agent API listed them last (A12), for the sidebar's rows and the chat's card
     /// (`assistant_errands.rs`).
     pub(super) errands: Vec<nexus_desktop_core::agent_errands::Errand>,
@@ -67,9 +63,6 @@ pub(super) struct Assistant {
     pub(super) paused: bool,
     _pause: Option<Task<()>>,
 }
-
-/// The person's agent profiles, whose own one names the Assistant (`nexus_desktop_core::agent_cards::assistant_name_of`).
-const PROFILES_PATH: &str = "/v1/agents/profiles";
 
 /// What is kept on disk for an account: the thread's conversation, the replies not seen yet, and the tapbacks on each
 /// conversation's bubbles (`pages/agent/reactions.rs`), which name a bubble by its place, never by its words.
@@ -160,35 +153,10 @@ impl Workspace {
                 ..RowState::default()
             };
             self.assistant.scope = Some(scope);
-            self.read_assistant_name(cx);
             self.refresh_errands(cx);
             self.read_pause(cx);
         }
         cx.notify();
-    }
-
-    /// Read the person's agent profiles once per account: their own profile names the Assistant. A Gateway without
-    /// profiles (404) or a failed read keeps Nexus (rule 8).
-    fn read_assistant_name(&mut self, cx: &mut Context<Self>) {
-        let Some(account_gateway) = self.account_gateway() else {
-            return;
-        };
-        if !self.agent {
-            return;
-        }
-        let read = account_gateway.request(crate::gateway::Verb::Get, PROFILES_PATH.into(), None);
-        let scope = self.assistant.scope.clone();
-        self.assistant._name_read = Some(cx.spawn(async move |this, cx| {
-            let body = read.await.ok();
-            let name: SharedString = nexus_desktop_core::agent_cards::assistant_name_of(body.as_ref()).into();
-            this.update(cx, |workspace, cx| {
-                // Another account since: its own read names its Assistant.
-                if workspace.assistant.scope == scope {
-                    workspace.set_assistant_name(name, cx);
-                }
-            })
-            .ok();
-        }));
     }
 
     /// Read whether the person paused the Assistant, for the row. An agent API without the pause (404) leaves it off.
@@ -228,17 +196,6 @@ impl Workspace {
             })
             .ok();
         }));
-    }
-
-    /// The Assistant's name is known: the kept chat names it so, and the views opened from now on.
-    pub(super) fn set_assistant_name(&mut self, name: SharedString, cx: &mut Context<Self>) {
-        if self.assistant.name.as_ref() == Some(&name) {
-            return;
-        }
-        self.assistant.name = Some(name.clone());
-        if let Some(kept) = &self.assistant.kept {
-            kept.page.update(cx, |page, cx| page.set_name(name, cx));
-        }
     }
 
     /// The Assistant thread's conversation: the page's while it lives, else the one kept for the account.
@@ -309,7 +266,6 @@ impl Workspace {
                 .as_ref()
                 .and_then(|account| nexus_desktop_core::agent_cards::first_name_of(&account.name)),
             personal: self.account.as_ref().is_none_or(|account| account.personal),
-            assistant: self.assistant.name.clone(),
         };
         let reactions = self.assistant.marks.reactions.clone();
         let page = crate::pages::agent::build(ctx, conversation, label, person, reactions, window, cx);
@@ -390,7 +346,6 @@ impl Workspace {
         let this = cx.entity().downgrade();
         let moves = crate::pages::assistant_views::Moves {
             personal: self.account.as_ref().is_none_or(|account| account.personal),
-            name: self.assistant.name.clone(),
             person: self
                 .account
                 .as_ref()

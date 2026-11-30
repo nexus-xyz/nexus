@@ -5,7 +5,7 @@
 //! - The Connect card (`kit/src/agent-chat.ts`'s `answerConnects`): a connector the answer needed.
 //! - The approval card (the agent API's `PendingAsk`): what a waiting write shows.
 //! - The first open (`kit/src/agent-intro.ts`): `GET /agent/intro`'s body.
-//! - The Assistant's name (Nexus UI's `lib/assistant-name.ts`): the person's choice, Nexus by default.
+//! - The Assistant's name: always Nexus (board A17: "The name stays Nexus").
 //! - The exact text in its parts and the two voices (the kit's `agent-writes.ts`).
 
 use serde_json::Value;
@@ -14,27 +14,10 @@ use crate::agent::{Message, safe_url};
 
 /* ------------------------------------------------------------ the Assistant's name */
 
-/// The Assistant's name when the person chose none, or the Gateway keeps no profiles.
-pub const DEFAULT_ASSISTANT_NAME: &str = "Nexus";
-
-/// The person's own Assistant's name, from `GET /v1/agents/profiles`'s body, as Nexus UI's `assistantNameOf`: the
-/// `name` of the profile whose owner is the person, trimmed; Nexus without one. "Nexus" stays where it names the
-/// product, not the agent: "Sent using Nexus", "Review in Nexus".
-pub fn assistant_name_of(body: Option<&Value>) -> String {
-    body.and_then(|body| body.get("data"))
-        .and_then(Value::as_array)
-        .and_then(|profiles| {
-            profiles
-                .iter()
-                .find(|profile| profile.get("owner").and_then(Value::as_str) == Some("person"))
-        })
-        .and_then(|profile| profile.get("name"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(DEFAULT_ASSISTANT_NAME)
-        .to_string()
-}
+/// The name the Assistant goes by wherever the person talks to it: the header, its messages and notifications. It
+/// stays Nexus (board A17, "The name stays Nexus"; ASSISTANT.md: "Nexus is the persona"). A name on the person's
+/// agent profile is not read: tone and habits go in *Instructions for Nexus*, not a separate persona.
+pub const ASSISTANT_NAME: &str = "Nexus";
 
 /* ------------------------------------------------------------ the Connect card */
 
@@ -1093,30 +1076,6 @@ mod tests {
         let bare = intro_to_show(200, Some(&bare)).expect("a first open");
         assert!(bare.reads.is_empty() && !bare.accounts);
         assert_eq!(intro_reads(&bare, Some("Acme"), false, "Nexus"), None);
-    }
-
-    /// As Nexus UI's `assistant-name.test.ts`: the person's own profile's name, trimmed; Nexus without one.
-    #[test]
-    fn the_assistants_name_is_the_persons_own_profiles_and_nexus_without_one() {
-        let profiles = |list: Value| json!({ "data": list });
-        let profile = |owner: &str, name: &str| json!({ "id": format!("agp_{owner}"), "owner": owner, "name": name });
-        assert_eq!(
-            assistant_name_of(Some(&profiles(json!([
-                profile("team", "Support Bot"),
-                profile("person", "  Ada ")
-            ])))),
-            "Ada"
-        );
-        assert_eq!(
-            assistant_name_of(Some(&profiles(json!([profile("team", "Support Bot")])))),
-            "Nexus"
-        );
-        assert_eq!(
-            assistant_name_of(Some(&profiles(json!([profile("person", "   ")])))),
-            "Nexus"
-        );
-        assert_eq!(assistant_name_of(Some(&json!({ "error": "not_found" }))), "Nexus");
-        assert_eq!(assistant_name_of(None), DEFAULT_ASSISTANT_NAME);
     }
 
     /// The exact text, as the kit's `writeTextParts` tests: the subject first, the body, and the end apart.
