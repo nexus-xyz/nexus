@@ -507,19 +507,19 @@ pub fn write_decision_problem(status: u16, body: Option<&Value>) -> String {
     }
     let code = text(body.and_then(|body| body.get("error")));
     if status == 410 || code == "expired" {
-        return "This approval expired. Nothing was written. Ask again.".into();
+        return "This approval expired, so I didn't do it. Ask me again.".into();
     }
     if code == "already_decided" {
-        return "This write was already approved or declined.".into();
+        return "This was already approved or declined.".into();
     }
     if status == 404 {
-        return "This write no longer waits. Nothing more happens.".into();
+        return "This isn't waiting for you anymore.".into();
     }
     if status == 403 && code == "person_credential_required" {
         return "Only you can approve this, with your own sign-in.".into();
     }
     match text(body.and_then(|body| body.get("detail"))) {
-        "" => "Nexus could not take your answer. Try again in a moment.".into(),
+        "" => "I couldn't take your answer. Try again in a moment.".into(),
         detail => detail.to_string(),
     }
 }
@@ -699,19 +699,19 @@ pub fn write_edit_problem(status: u16, body: Option<&Value>) -> String {
     }
     let code = text(body.and_then(|body| body.get("error")));
     if status == 410 || code == "expired" {
-        return "This approval expired. Nothing was written. Ask again.".into();
+        return "This approval expired, so I didn't do it. Ask me again.".into();
     }
     if code == "already_decided" || status == 404 {
-        return "This write no longer waits, so it cannot change.".into();
+        return "This isn't waiting for you anymore, so it can't change.".into();
     }
     if code == "not_editable" {
-        return "This write cannot be edited. Decline it and ask again.".into();
+        return "This can't be edited. Decline it and ask me again.".into();
     }
     if status == 403 && code == "person_credential_required" {
         return "Only you can edit this, with your own sign-in.".into();
     }
     match text(body.and_then(|body| body.get("detail"))) {
-        "" => "Nexus could not save your edit. Try again in a moment.".into(),
+        "" => "I couldn't save your edit. Try again in a moment.".into(),
         detail => detail.to_string(),
     }
 }
@@ -1034,12 +1034,15 @@ mod tests {
         assert_eq!(write_decided_of(&Value::Null), None);
         assert!(write_decision_problem(410, Some(&json!({ "error": "expired" }))).contains("expired"));
         assert!(write_decision_problem(409, Some(&json!({ "error": "already_decided" }))).contains("already approved"));
-        assert!(write_decision_problem(404, Some(&json!({ "error": "not_found" }))).contains("no longer waits"));
+        assert!(
+            write_decision_problem(404, Some(&json!({ "error": "not_found" })))
+                .contains("isn't waiting for you anymore")
+        );
         assert_eq!(
             write_decision_problem(500, Some(&json!({ "detail": "Busy." }))),
             "Busy."
         );
-        assert!(write_decision_problem(502, None).starts_with("Nexus could not take your answer"));
+        assert!(write_decision_problem(502, None).starts_with("I couldn't take your answer"));
     }
 
     /// The first open, as the kit's `agent-intro.ts` and Nexus UI's `introToShow`.
@@ -1258,9 +1261,9 @@ mod tests {
             write_edited_of(&json!({ "replaces": "x", "action": answer["action"] })),
             None
         );
-        assert!(write_edit_problem(409, Some(&json!({ "error": "not_editable" }))).contains("cannot be edited"));
-        assert!(write_edit_problem(404, None).contains("no longer waits"));
-        assert!(write_edit_problem(502, None).starts_with("Nexus could not save"));
+        assert!(write_edit_problem(409, Some(&json!({ "error": "not_editable" }))).contains("can't be edited"));
+        assert!(write_edit_problem(404, None).contains("isn't waiting for you anymore"));
+        assert!(write_edit_problem(502, None).starts_with("I couldn't save"));
     }
 
     #[test]

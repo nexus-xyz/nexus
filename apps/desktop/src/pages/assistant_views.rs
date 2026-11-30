@@ -236,7 +236,10 @@ pub fn call<V: 'static>(
     apply: impl FnOnce(&mut V, Reply, &mut Window, &mut Context<V>) + 'static,
 ) -> Task<()> {
     // Read at each call, as the chat reads the setting.
-    let base = nexus_desktop_core::agent::base_url(crate::desktop_settings::load().agents_api_url.as_deref());
+    let base = nexus_desktop_core::agent::base_url(
+        crate::desktop_settings::load().agents_api_url.as_deref(),
+        &crate::gateway::app_gateway_url(),
+    );
     let crate::agent::Stream { mut chunks, _stop } = ctx.gateway.agent(base, call);
     cx.spawn_in(window, async move |this, cx| {
         let _stop = _stop;

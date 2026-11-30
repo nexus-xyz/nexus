@@ -199,7 +199,10 @@ impl Workspace {
         if !self.assistant_available() {
             return;
         }
-        let base = nexus_desktop_core::agent::base_url(crate::desktop_settings::load().agents_api_url.as_deref());
+        let base = nexus_desktop_core::agent::base_url(
+            crate::desktop_settings::load().agents_api_url.as_deref(),
+            &crate::gateway::app_gateway_url(),
+        );
         let call = crate::agent::Call::Privacy(nexus_desktop_core::agent_privacy::Request::Pause);
         let crate::agent::Stream { mut chunks, _stop } = account_gateway.agent(base, call);
         let scope = self.assistant.scope.clone();

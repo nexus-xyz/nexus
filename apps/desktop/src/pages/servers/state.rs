@@ -93,6 +93,9 @@ pub fn row_view(facts: &Facts) -> RowView {
             ..view("Not signed in", Tone::Warn)
         },
         Status::Connected { update, .. } => RowView {
+            // A server added in this visit says once that it is ready, until it has a session.
+            message: (facts.new && facts.busy == 0)
+                .then(|| "Ready. Start a session on it from its + in the sidebar.".to_string()),
             meta: sessions(facts.busy),
             slot: (update.is_some() && facts.busy == 0).then_some(Slot::Update { required: false }),
             update_in_menu: update.is_some() && facts.busy > 0,
@@ -184,6 +187,25 @@ mod tests {
             (again.label, again.meta.as_deref()),
             ("Reconnecting…", Some("attempt 3"))
         );
+    }
+
+    #[test]
+    fn a_server_added_now_says_it_is_ready_until_its_first_session() {
+        let connected = |new, busy| {
+            of(
+                Status::Connected {
+                    host: host(Some("Labs")),
+                    update: None,
+                },
+                busy,
+                new,
+                0,
+            )
+            .message
+        };
+        assert!(connected(true, 0).is_some_and(|message| message.starts_with("Ready.")));
+        assert_eq!(connected(true, 1), None);
+        assert_eq!(connected(false, 0), None);
     }
 
     #[test]

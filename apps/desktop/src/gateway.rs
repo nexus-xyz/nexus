@@ -498,6 +498,19 @@ async fn voice_socket(client: Client) -> Result<Socket, Problem> {
     }
 }
 
+/// The Gateway this app uses: the organization's locked Gateway, else `NEXUS_URL`, else one picked at sign-in on an
+/// internal build, else the Nexus app's choice as its `settings::gateway_url` makes it (the person's, the managed one,
+/// production).
+pub fn app_gateway_url() -> String {
+    let policy = crate::managed::policy();
+    crate::managed::locked_gateway(policy)
+        .or_else(|| std::env::var("NEXUS_URL").ok().filter(|url| !url.is_empty()))
+        .or_else(crate::paths::app_gateway_url)
+        .unwrap_or_else(|| {
+            nexus_desktop_core::settings::gateway_url(&crate::desktop_settings::load(), policy.managed.as_ref())
+        })
+}
+
 impl Gateway {
     /// The Gateway in `NEXUS_URL`, else the Nexus app's, else production, signed out until [`Gateway::restore`].
     pub fn start() -> (Gateway, UnboundedReceiver<Event>) {
@@ -510,25 +523,8 @@ impl Gateway {
         // The runtime lives as long as the process. Tasks hold clones of the Gateway, and a runtime dropped by the
         // last one, on its own worker thread, would panic.
         let runtime = Box::leak(Box::new(runtime)).handle().clone();
-        let env = |name: &str| std::env::var(name).ok();
-        // `NEXUS_URL`, else the Gateway the Nexus app is set to, else production.
-        // The organization's locked Gateway, else `NEXUS_URL`, else one picked at sign-in on an internal build, else
-        // the Nexus app's choice as its `settings::gateway_url` makes it (the person's, the managed one, production).
-        let policy = crate::managed::policy();
-        let (url, from) = crate::managed::locked_gateway(policy)
-            .map(|url| (url, "the organization's policy"))
-            .or_else(|| {
-                env("NEXUS_URL")
-                    .filter(|url| !url.is_empty())
-                    .map(|url| (url, "NEXUS_URL"))
-            })
-            .or_else(|| crate::paths::app_gateway_url().map(|url| (url, "the one picked at sign-in")))
-            .unwrap_or_else(|| {
-                let settings = crate::desktop_settings::load();
-                let url = nexus_desktop_core::settings::gateway_url(&settings, policy.managed.as_ref());
-                (url, "the settings, or production")
-            });
-        log::info!("Gateway {}, from {from}", crate::logging::shown_url(&url));
+        let url = app_gateway_url();
+        log::info!("Gateway {}", crate::logging::shown_url(&url));
         // The usage signals go with the signed-in client of the Gateway in use, after a switch too. Not in
         // the unit tests: their windows start a Gateway each, and the loop would outlive the test binary's last test.
         #[cfg(not(test))]

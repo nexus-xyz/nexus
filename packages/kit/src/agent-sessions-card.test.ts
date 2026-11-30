@@ -11,6 +11,7 @@ const desktop: AgentSession = {
   branch: "decoder-gru",
   url: "nexus://new?prompt=Fix&repo=acme%2Fcortex-sim",
 };
+const cloud: AgentSession = { where: "cloud", state: "running", title: "Fix the flaky login test", repo: "acme/web", detail: "Cloud", url: "https://ui.test/app?next=%2Fsessions%2Fcloud%2Fcs_1", id: "cs_1" };
 const synced: AgentSession = { where: "synced", state: "done", title: "Codex session", detail: "gpt-5.5", url: "https://ui.test/app?next=%2Fsynced%2Ft_1", id: "t_1" };
 
 describe("an answer's session cards (A1)", () => {
@@ -18,9 +19,15 @@ describe("an answer's session cards (A1)", () => {
     expect(answerSessions({ sessions: [desktop, synced, synced] })).toEqual([desktop, synced]);
   });
 
+  it("keeps a cloud session Nexus started, with its page", () => {
+    expect(answerSessions({ sessions: [cloud] })).toEqual([cloud]);
+  });
+
   it("drops an entry with an unknown place or state, no title, or a link it may not open", () => {
     const bad = [
-      { ...synced, where: "cloud" },
+      { ...synced, where: "laptop" },
+      // A cloud session opens its page, never a desktop link.
+      { ...cloud, url: desktop.url },
       { ...synced, state: "queued" },
       { ...synced, title: "  " },
       { ...synced, url: "javascript:alert(1)" },

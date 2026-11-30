@@ -55,7 +55,10 @@ impl Senses for BackendSenses {
 
     fn ask(&self, call: crate::agent::Call) -> crate::agent::Stream {
         // Read at each call, as the Assistant reads the setting.
-        let base = rules::base_url(crate::desktop_settings::load().agents_api_url.as_deref());
+        let base = rules::base_url(
+            crate::desktop_settings::load().agents_api_url.as_deref(),
+            &crate::gateway::app_gateway_url(),
+        );
         self.0.agent(base, call)
     }
 }
