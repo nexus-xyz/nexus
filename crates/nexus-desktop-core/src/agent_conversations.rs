@@ -199,7 +199,7 @@ pub fn merge(now: &[Summary], read: Vec<Summary>) -> Vec<Summary> {
 
 /// Newest activity first; the same time keeps the agent API's order.
 pub fn sort(rows: &mut [Summary]) {
-    rows.sort_by(|a, b| b.updated.cmp(&a.updated));
+    rows.sort_by_key(|row| std::cmp::Reverse(row.updated));
 }
 
 /// The rows whose title holds every word of `query`, in any case. Nothing typed keeps every row.
@@ -217,7 +217,7 @@ pub fn filter<'a>(rows: &'a [Summary], query: &str) -> Vec<&'a Summary> {
 /// after `now` (another clock) is recent.
 pub fn groups<'a>(rows: &[&'a Summary], now: DateTime<Utc>) -> (Vec<&'a Summary>, Vec<&'a Summary>) {
     let mut sorted = rows.to_vec();
-    sorted.sort_by(|a, b| b.updated.cmp(&a.updated));
+    sorted.sort_by_key(|row| std::cmp::Reverse(row.updated));
     sorted.into_iter().partition(|row| now - row.updated < INACTIVE_AFTER)
 }
 
