@@ -225,10 +225,10 @@ fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
     });
 }
 
-/// A1·C: Delivered, then Read once Nexus starts; Not sent when the agent service does not answer, with the offline
-/// line, and the message goes again by itself after a while.
+/// No Read receipts (ASSISTANT.md §2): the message is sent, then started once Nexus starts, with no line under it;
+/// Not sent when the agent service does not answer, with the offline line, and the message goes again by itself.
 #[gpui_kit::test]
-fn the_thread_reads_delivered_read_and_not_sent_and_resends_when_offline(cx: &mut TestAppContext) {
+fn the_thread_shows_not_sent_only_and_resends_when_offline(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
@@ -247,10 +247,7 @@ fn the_thread_reads_delivered_read_and_not_sent_and_resends_when_offline(cx: &mu
         .unbounded_send(sse("started", r#"{"conversation":"c1"}"#))
         .unwrap();
     cx.run_until_parked();
-    assert!(matches!(
-        page.read_with(cx, |page, _| page.sent()),
-        (Some(Sent::Read(_)), false)
-    ));
+    assert_eq!(page.read_with(cx, |page, _| page.sent()), (Some(Sent::Started), false));
     answer(&backend, ANSWER, cx);
 
     // The agent service does not answer: not sent, offline.
@@ -439,11 +436,11 @@ fn the_thread_has_time_lines_keeps_tapbacks_and_opens_the_contact_card(cx: &mut 
     assert!(!row(&workspace, cx).thinking, "the next Esc stops the answer");
 }
 
-/// The Assistant goes by the name the person gave its profile, in the chat and its views.
+/// The name stays Nexus (A17): a name on the person's agent profile is never read or shown.
 /// An email to approve draws its subject, body and signature apart (A7·a), and a written result with a title ends
 /// as its own row with Open (A7·f).
 #[gpui_kit::test]
-fn the_assistant_goes_by_its_name_and_the_card_shows_the_exact_text_in_parts(cx: &mut TestAppContext) {
+fn the_name_stays_nexus_and_the_card_shows_the_exact_text_in_parts(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     *backend.profiles.lock().expect("profiles") = Some(json!({ "data": [
@@ -457,27 +454,21 @@ fn the_assistant_goes_by_its_name_and_the_card_shows_the_exact_text_in_parts(cx:
     });
     cx.run_until_parked();
     assert!(
-        backend
+        !backend
             .reads
             .lock()
             .expect("reads")
             .iter()
             .any(|path| path == "/v1/agents/profiles")
     );
-    let name = workspace.update(cx, |workspace, _| workspace.assistant.name.clone());
-    assert_eq!(name.as_deref(), Some("Ada"));
 
     let page = workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_agent(None, window, cx);
         workspace.assistant.kept.as_ref().expect("kept").page.clone()
     });
     cx.run_until_parked();
-    assert_eq!(page.read_with(cx, |page, _| page.name().clone()), "Ada");
+    assert_eq!(page.read_with(cx, |page, _| page.name().clone()), "Nexus");
     cx.update(|window, cx| window.draw(cx).clear(cx));
-
-    // A name read later reaches the kept chat.
-    workspace.update(cx, |workspace, cx| workspace.set_assistant_name("Cedar".into(), cx));
-    assert_eq!(page.read_with(cx, |page, _| page.name().clone()), "Cedar");
 
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.hand_off("nudge dana about the SOW".into(), window, cx)

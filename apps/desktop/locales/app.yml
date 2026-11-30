@@ -437,6 +437,21 @@ _version: 2
 "Message from ":
   es: "Mensaje de "
   pt-BR: "Mensagem de "
+"Message from the lead":
+  es: "Mensaje del agente principal"
+  pt-BR: "Mensagem do agente principal"
+"Sent to the lead":
+  es: "Enviado al agente principal"
+  pt-BR: "Enviado ao agente principal"
+"Stop this agent":
+  es: "Detener este agente"
+  pt-BR: "Parar este agente"
+"The lead's model and effort":
+  es: "El modelo y el esfuerzo del agente principal"
+  pt-BR: "O modelo e o esforço do agente principal"
+"About {agent}":
+  es: "Sobre {agent}"
+  pt-BR: "Sobre {agent}"
 "Copied":
   es: "Copiado"
   pt-BR: "Copiado"

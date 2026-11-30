@@ -577,7 +577,7 @@ async fn sweep_once(
     let _one = sweeps.running.lock().await;
     let last = sweep_everywhere(api, rules).await;
     for problem in &last.problems {
-        eprintln!("nexus-desktop-gpui: worktree cleanup: {problem}");
+        log::warn!("worktree cleanup: {problem}");
     }
     if !last.removed.is_empty() {
         // The app's reader, which hands it to every window (`windows.rs`).
@@ -799,7 +799,7 @@ impl CodeRunner {
         if let Some(prefix) = &settings.branch_prefix
             && let Err(error) = workbench.set_branch_prefix(prefix)
         {
-            eprintln!("nexus-desktop-gpui: branch prefix {prefix}: {error}");
+            log::warn!("branch prefix {prefix}: {error}");
         }
         apply_accounts(&workbench, &settings);
         let machine = Arc::new(GpuiMachine {
@@ -852,7 +852,7 @@ impl CodeRunner {
                 Some(socket)
             }
             Err(error) => {
-                eprintln!("nexus-desktop-gpui: the built-in server's socket: {error}");
+                log::warn!("the built-in server's socket: {error}");
                 None
             }
         };
@@ -1102,7 +1102,7 @@ impl CodeRunner {
             remote.drop_connection();
             self.runtime.spawn(async move {
                 if let Err(error) = local.stop().await {
-                    eprintln!("nexus-desktop-gpui: background service: {error}");
+                    log::warn!("background service: {error}");
                 }
             });
         }
@@ -1124,7 +1124,7 @@ impl CodeRunner {
             && let Some(local) = self.service.clone()
             && let Err(error) = self.runtime.block_on(async move { local.stop().await })
         {
-            eprintln!("nexus-desktop-gpui: background service: {error}");
+            log::warn!("background service: {error}");
         }
     }
 
@@ -1210,9 +1210,10 @@ impl CodeRunner {
         }
         apply_accounts(workbench, settings);
         if let Err(error) = workbench.set_branch_prefix(&settings.branch_prefix_or_default()) {
-            eprintln!("nexus-desktop-gpui: branch prefix: {error}");
+            log::warn!("branch prefix: {error}");
         }
-        let _ = self.hand_mcp_servers(settings.mcp_servers.clone());
+        // The service on this computer gets the approved plugins too; a server over SSH has none of their folders.
+        let _ = self.hand_mcp_servers(crate::mcp::session_servers(settings));
         self.hand_server_mcp_servers(settings.mcp_servers.clone());
         self.hand_accounts(settings);
     }
@@ -1261,7 +1262,7 @@ impl CodeRunner {
                 return;
             };
             if let Err(error) = remote.call(nexus_desktop_mcp::mcp::SERVICE_CALL, handed).await {
-                eprintln!("nexus-desktop-gpui: could not hand the background service the MCP servers: {error}");
+                log::warn!("could not hand the background service the MCP servers: {error}");
             }
         }))
     }
@@ -2214,7 +2215,7 @@ impl GpuiHost {
         }
         // Settings' MCP servers with their keychain values: the service's agents start with them, as this build's own.
         let settings = crate::desktop_settings::load();
-        sign_in["mcp"] = crate::mcp::for_service(&settings.mcp_servers);
+        sign_in["mcp"] = crate::mcp::for_service(&crate::mcp::session_servers(&settings));
         // Settings' plan accounts: the service's new sessions start on them, as this build's own.
         sign_in["accounts"] = json!(account_choices(&settings));
         Some(sign_in)
@@ -2236,7 +2237,7 @@ impl GpuiHost {
             };
             let settings = crate::desktop_settings::load();
             Some(json!({
-                (mcp_field): crate::mcp::for_service(&settings.mcp_servers),
+                (mcp_field): crate::mcp::for_service(&crate::mcp::session_servers(&settings)),
                 "accounts": account_choices(&settings),
             }))
         })
@@ -2277,7 +2278,7 @@ async fn launch_local(
     match route {
         LocalLaunch::SavedProvider(local) => {
             let settings = nexus_desktop_core::provider_settings::read_for_launch().await?;
-            let servers = crate::desktop_settings::load().mcp_servers;
+            let servers = crate::mcp::session_servers(&crate::desktop_settings::load());
             let values = crate::mcp::values(&servers);
             let exe = std::env::current_exe().ok();
             nexus_workbench::local_provider::prepare(
@@ -2304,7 +2305,7 @@ async fn launch_local(
                 accounts::share(dir, agent, &agent_home(agent, &env));
             }
             nexus_workbench::agent_launch::local_subscription(admission, &request, program, env, |launch| {
-                let servers = crate::desktop_settings::load().mcp_servers;
+                let servers = crate::mcp::session_servers(&crate::desktop_settings::load());
                 let values = crate::mcp::values(&servers);
                 let exe = std::env::current_exe().ok();
                 nexus_workbench::mcp_servers::configure_local(
@@ -2607,7 +2608,7 @@ impl Host for GpuiHost {
             let mut env = agent_env();
             // Read Settings only for agents with an app-tool transport.
             let mut servers = if offers_tools {
-                crate::desktop_settings::load().mcp_servers
+                crate::mcp::session_servers(&crate::desktop_settings::load())
             } else {
                 Default::default()
             };
@@ -2818,7 +2819,7 @@ impl Host for GpuiHost {
             match client.post(&path, body).await {
                 Ok(_) => true,
                 Err(error) => {
-                    eprintln!("nexus-desktop-gpui: could not end agent session {nexus_session}: {error}");
+                    log::warn!("could not end agent session {nexus_session}: {error}");
                     end_refused(&error)
                 }
             }
@@ -3016,7 +3017,7 @@ impl ServiceSink {
                     });
                     let answered = runtime.block_on(remote.call(nexus_desktop_mcp::app_socket::REPLY_CALL, args));
                     if let Err(error) = answered {
-                        eprintln!("nexus-desktop-gpui: could not answer the background service: {error}");
+                        log::warn!("could not answer the background service: {error}");
                     }
                 });
             }
@@ -3102,7 +3103,7 @@ impl nexus_remote::machine::Sink for ServiceSink {
                 }
             }
             Status::NeedsUpdate { error, .. } | Status::Unreachable { error, .. } => {
-                eprintln!("nexus-desktop-gpui: background service: {error}");
+                log::warn!("background service: {error}");
             }
             _ => {}
         }

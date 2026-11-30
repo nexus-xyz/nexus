@@ -706,6 +706,8 @@ impl Driver {
                     output_tokens: tokens("outputTokens"),
                     cache_read_tokens: tokens("cachedReadTokens"),
                     cache_write_tokens: tokens("cachedWriteTokens"),
+                    // ACP reports no cache lifetime: these sessions show no warm-cache timer.
+                    cache_writes: None,
                 },
                 parent: None,
             });

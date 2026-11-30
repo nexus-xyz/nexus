@@ -308,7 +308,7 @@ fn run(rx: mpsc::Receiver<Command>, mut choices: Choices) {
         status.kept = shown;
         status.sessions = choices.sessions.clone();
         if let Err(error) = result {
-            eprintln!("keep awake: {error}");
+            log::warn!("keep awake: {error}");
             status.error = Some(error);
         } else if controller.guard.is_some() || !enabled || busy == Some(false) {
             status.error = None;

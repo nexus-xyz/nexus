@@ -172,6 +172,8 @@ pub(super) struct CodeView {
     pub open_errors: HashSet<String>,
     /// Sub-agent rows the person opened (true) or folded (false), by call. The rest start collapsed.
     pub open_agents: HashMap<String, bool>,
+    /// The sub-agent whose own view shows (`agent_view.rs`), by call: the transcript draws only its part.
+    pub focus: Option<String>,
     /// Each sub-agent in the blocks, by call: where its row and its end are, and whether it runs.
     pub agents: HashMap<String, AgentAt>,
     /// What each running sub-agent is still writing (`stream.rs`), by call: drawn at the end of its open body.
@@ -219,6 +221,8 @@ pub(super) struct CodeView {
     pub messages_turned: HashSet<(i64, Option<usize>)>,
     /// What the turn still running has cost so far: the working line's "$0.84 so far".
     pub turn_cost: Option<f64>,
+    /// How long the session's prompt cache stays warm: the meter's "Cache warm · 4:12 left" (`code_meter.rs`).
+    pub cache: nexus_workbench::prompt_cache::CacheClock,
     /// A turn ended interrupted since the person's last message, and what its crew still runs (`interrupt_bars.rs`).
     pub interrupted: bool,
     pub crew: nexus_workbench::crew_fold::CrewCounts,
@@ -271,6 +275,7 @@ impl CodeView {
             agent_switch: None,
             open_errors: HashSet::new(),
             open_agents: HashMap::new(),
+            focus: None,
             agents: HashMap::new(),
             agent_drafts: Vec::new(),
             open_tools: HashSet::new(),
@@ -294,6 +299,7 @@ impl CodeView {
             thoughts_open: HashSet::new(),
             messages_turned: HashSet::new(),
             turn_cost: None,
+            cache: Default::default(),
             interrupted: false,
             crew: Default::default(),
             continued_at: None,
@@ -374,6 +380,7 @@ impl CodeView {
             start,
             more,
             turn_cost,
+            cache,
             interrupted,
             crew,
             ..
@@ -453,6 +460,7 @@ impl CodeView {
         self.starts = starts;
         self.texts = texts;
         self.turn_cost = turn_cost;
+        self.cache = cache;
         if above > 0 {
             // The places from the last layout sit `above` blocks lower now.
             self.folds.splice(0..0, std::iter::repeat_n(Default::default(), above));
@@ -470,6 +478,23 @@ pub struct AgentAt {
     pub row: usize,
     pub end: usize,
     pub running: bool,
+}
+
+/// Whether `block` draws, and at what depth, when the transcript shows sub-agent `focus`'s part only (None: the whole
+/// session). `open`: whether a sub-agent's row is open. The focused agent's own row is the lead's message to it, at 0.
+pub(super) fn place_in_focus(block: &Block, focus: Option<&str>, open: impl Fn(&str) -> bool) -> Option<usize> {
+    let path = block.path();
+    let Some(focus) = focus else {
+        return path.iter().all(|call| open(call)).then_some(path.len());
+    };
+    if matches!(block.inner(), Block::Agent(row) if row.call_id == focus) {
+        return Some(0);
+    }
+    let at = path.iter().position(|call| call == focus)?;
+    path[at + 1..]
+        .iter()
+        .all(|call| open(call))
+        .then_some(path.len() - at - 1)
 }
 
 /// Every sub-agent in `blocks`, by its call.
@@ -507,6 +532,57 @@ impl CodeView {
     /// Whether `block` shows: every sub-agent row above it is open.
     pub fn shows(&self, block: &Block) -> bool {
         block.path().iter().all(|call| self.agent_open(call))
+    }
+
+    /// Whether `block` draws, and at what depth. In a sub-agent's view only its part draws: its own row (the lead's
+    /// message to it), what it did, and its end, from depth 0.
+    pub fn place_in_view(&self, block: &Block) -> Option<usize> {
+        place_in_focus(block, self.focus.as_deref(), |call| self.agent_open(call))
+    }
+
+    /// Whether `block` is one agent's words to another in the focused sub-agent's view: its own row (the lead's task),
+    /// a later message in its own part (the person never writes there: the lead does), or its end once it reported.
+    pub fn focus_edge(&self, block: &Block) -> bool {
+        let Some(call) = &self.focus else {
+            return false;
+        };
+        match block.inner() {
+            Block::Agent(row) => &row.call_id == call,
+            Block::User { from: None, .. } => block.path().last() == Some(call),
+            // While it runs, or when it handed nothing back, its end draws as in the conversation.
+            Block::AgentEnd(end) => &end.call_id == call && !end.running && end.outcome.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Show only sub-agent `call`'s part of the transcript, or the whole session again (None). Every row is measured
+    /// again, and the list goes to the agent's row: its start in its view, its place in the conversation. True when the
+    /// focus changed.
+    pub fn focus_agent(&mut self, call: Option<String>) -> bool {
+        if self.focus == call {
+            return false;
+        }
+        let shown = call.as_ref().or(self.focus.as_ref()).cloned();
+        self.focus = call;
+        let count = self.list.item_count();
+        self.list.splice(0..count, count);
+        // An open find counts again, in what shows now.
+        if self.find.open {
+            super::code_find::update_matches(self);
+        }
+        let Some(at) = shown.and_then(|call| self.agents.get(&call)).copied() else {
+            return true;
+        };
+        // A running agent's view follows it as the session does.
+        if self.focus.is_some() && at.running {
+            self.list.set_follow_mode(FollowMode::Tail);
+        } else {
+            self.list.scroll_to(ListOffset {
+                item_ix: at.row,
+                offset_in_item: px(0.),
+            });
+        }
+        true
     }
 
     /// Opens or folds sub-agent `call`'s row. Its row and everything under it are measured again.
@@ -1097,6 +1173,19 @@ impl Workspace {
     }
 
     pub(super) fn render_code(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        self.render_code_framed(view, None, None, palette, cx)
+    }
+
+    /// A Code session's view, with `header` over its transcript and `dock` in place of its own: a sub-agent's view
+    /// (`agent_view.rs`) is the session's, with its breadcrumbs and its dock.
+    pub(super) fn render_code_framed(
+        &self,
+        view: &CodeView,
+        header: Option<AnyElement>,
+        dock: Option<AnyElement>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.code_error.is_some()
             && self.code.is_none()
             && !view.is_draft()
@@ -1161,6 +1250,7 @@ impl Workspace {
             .min_w(px(0.))
             .min_h(px(0.))
             .h_full()
+            .children(header)
             // The transcript is a cached view of its own (`pane.rs`): a caret blink in the composer leaves it be.
             .child(self.render_transcript_pane(super::pane::Region::CodeTranscript))
             // Reserve the whole dock below the transcript, including workbench notices.
@@ -1172,7 +1262,7 @@ impl Workspace {
                     .mx_auto()
                     .px(px(24.))
                     .pb(px(28.))
-                    .child(self.render_code_dock(view, palette, cx)),
+                    .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
             )
             .when(
                 view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty(),
@@ -1229,6 +1319,20 @@ impl Workspace {
 
     /// The minimap beside the transcript (`minimap.rs`): a tick per message and per answer.
     fn render_code_minimap(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        // In a sub-agent's view, a tick per message from the lead and per run of its answer.
+        if view.focus.is_some() {
+            let rows = focused_minimap_rows(view);
+            let map = Minimap {
+                id: "code-minimap",
+                list: view.list.clone(),
+                rows: rows.clone(),
+                end: view.blocks.len(),
+                column: self.column_width(),
+                state: &view.minimap,
+                slot: code_minimap,
+            };
+            return self.render_minimap(map, &|row| focused_minimap_preview(view, &rows, row), palette, cx);
+        }
         let rows = minimap_rows(&view.blocks);
         let map = Minimap {
             id: "code-minimap",
@@ -1268,11 +1372,25 @@ impl Workspace {
         let images = self.code_user_images(ix, palette, cx);
         let View::Code(view) = &self.view else { unreachable!() };
         let entry = view.blocks.get(ix);
-        // A folded sub-agent hides all its nested rows, including work-fold headers.
-        if entry.is_some_and(|block| !view.shows(block)) {
+        // A folded sub-agent hides all its nested rows, including work-fold headers. In a sub-agent's view, only its part
+        // draws.
+        let Some(agent_depth) = entry.map_or(Some(0), |block| view.place_in_view(block)) else {
             return div().into_any_element();
+        };
+        // The lead's message to the focused sub-agent and its report back, as one agent's words to another.
+        if let Some(block) = entry.filter(|block| view.focus_edge(block)) {
+            let block = block.inner().clone();
+            let width = self.column_width();
+            return v_flex()
+                .id(("code-row", ix))
+                .w_full()
+                .max_w(px(width))
+                .mx_auto()
+                .px(px(24.))
+                .pt(px(if ix == 0 { 28. } else { 14. }))
+                .child(self.render_agent_words(ix, &block, palette, cx))
+                .into_any_element();
         }
-        let agent_depth = entry.map_or(0, |block| block.path().len());
         let width = self.column_width();
         let make_column = || v_flex().w_full().max_w(px(width)).mx_auto().px(px(24.));
         // Its run's card header and fold row, then its own row unless its card or fold is closed (`code_folds.rs`).
@@ -1463,6 +1581,8 @@ impl Workspace {
                 self.context_link_handler(|href, _, _, cx| crate::external_link::open(href, cx), cx),
                 self.file_chips(palette, cx),
             )),
+            // In a sub-agent's view the tail (the lead's working line) stays out: only the room above the dock.
+            None if view.focus.is_some() => column.pb(px(36.)),
             None => match self.render_code_tail(view, palette, cx) {
                 // The dock reserves its own space below the list.
                 Some(tail) => column.pt(top).pb(px(36.)).child(tail),
@@ -2870,6 +2990,50 @@ pub(super) fn minimap_preview(blocks: &[Block], rows: &[Row], row: usize) -> (&'
         })
     };
     ("Answer", text.or_else(tool).unwrap_or_else(|| "No text".into()))
+}
+
+/// The minimap's rows in a sub-agent's view: each message from the lead, and each run of the agent's answer after it.
+fn focused_minimap_rows(view: &CodeView) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut answering = false;
+    for (item, block) in view.blocks.iter().enumerate() {
+        if view.place_in_view(block).is_none() {
+            continue;
+        }
+        match block.inner() {
+            Block::Agent(_) | Block::User { .. } if view.focus_edge(block) => {
+                rows.push(Row { item, user: true });
+                answering = false;
+            }
+            Block::Tool { name, .. } if hidden_tool(name) => {}
+            _ => {
+                if !answering {
+                    rows.push(Row { item, user: false });
+                }
+                answering = true;
+            }
+        }
+    }
+    rows
+}
+
+/// A row's label and first line in a sub-agent's view: the lead's message, or its answer's, read from what shows.
+fn focused_minimap_preview(view: &CodeView, rows: &[Row], row: usize) -> (&'static str, String) {
+    let start = rows[row].item;
+    let end = rows.get(row + 1).map_or(view.blocks.len(), |next| next.item);
+    let shown: Vec<Block> = view.blocks[start..end.min(view.blocks.len())]
+        .iter()
+        .filter(|block| view.place_in_view(block).is_some())
+        .map(|block| block.inner().clone())
+        .collect();
+    if rows[row].user {
+        let text = shown
+            .first()
+            .and_then(|block| super::code_find::focused_text(block, Some(0)))
+            .unwrap_or_default();
+        return ("Lead", first_line(text, PREVIEW));
+    }
+    minimap_preview(&shown, &[Row { item: 0, user: false }], 0)
 }
 
 /// The transcript's list: it starts at the end, and follows it while the end shows.
@@ -4408,6 +4572,9 @@ mod missing_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "code_focus_tests.rs"]
+mod focus_tests;
 #[cfg(test)]
 #[path = "tool_row_editor_tests.rs"]
 mod tool_row_editor_tests;

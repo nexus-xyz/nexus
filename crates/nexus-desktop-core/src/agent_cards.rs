@@ -5,7 +5,7 @@
 //! - The Connect card (`kit/src/agent-chat.ts`'s `answerConnects`): a connector the answer needed.
 //! - The approval card (the agent API's `PendingAsk`): what a waiting write shows.
 //! - The first open (`kit/src/agent-intro.ts`): `GET /agent/intro`'s body.
-//! - The Assistant's name (Nexus UI's `lib/assistant-name.ts`): the person's choice, Nexus by default.
+//! - The Assistant's name: always Nexus (board A17: "The name stays Nexus").
 //! - The exact text in its parts and the two voices (the kit's `agent-writes.ts`).
 
 use serde_json::Value;
@@ -14,27 +14,10 @@ use crate::agent::{Message, safe_url};
 
 /* ------------------------------------------------------------ the Assistant's name */
 
-/// The Assistant's name when the person chose none, or the Gateway keeps no profiles.
-pub const DEFAULT_ASSISTANT_NAME: &str = "Nexus";
-
-/// The person's own Assistant's name, from `GET /v1/agents/profiles`'s body, as Nexus UI's `assistantNameOf`: the
-/// `name` of the profile whose owner is the person, trimmed; Nexus without one. "Nexus" stays where it names the
-/// product, not the agent: "Sent using Nexus", "Review in Nexus".
-pub fn assistant_name_of(body: Option<&Value>) -> String {
-    body.and_then(|body| body.get("data"))
-        .and_then(Value::as_array)
-        .and_then(|profiles| {
-            profiles
-                .iter()
-                .find(|profile| profile.get("owner").and_then(Value::as_str) == Some("person"))
-        })
-        .and_then(|profile| profile.get("name"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(DEFAULT_ASSISTANT_NAME)
-        .to_string()
-}
+/// The name the Assistant goes by wherever the person talks to it: the header, its messages and notifications. It
+/// stays Nexus (board A17, "The name stays Nexus"; ASSISTANT.md: "Nexus is the persona"). A name on the person's
+/// agent profile is not read: tone and habits go in *Instructions for Nexus*, not a separate persona.
+pub const ASSISTANT_NAME: &str = "Nexus";
 
 /* ------------------------------------------------------------ the Connect card */
 
@@ -753,8 +736,8 @@ pub fn write_to_text(ask: &WriteAsk) -> String {
 
 /* ------------------------------------------------------------ the first open */
 
-/// The most starters a shell shows.
-pub const INTRO_STARTERS: usize = 4;
+/// The most starters a shell shows: three (ASSISTANT.md §2, "one line on what it does, then three starters").
+pub const INTRO_STARTERS: usize = 3;
 /// What "See what I can do" sends: `discover` lists example asks, with no model call.
 pub const DISCOVER_LINE: &str = "discover";
 const MAX_LINE: usize = 300;
@@ -762,8 +745,8 @@ const MAX_STARTER: usize = 300;
 const MAX_READS: usize = 12;
 const MAX_NAME: usize = 60;
 
-/// The first open (the kit's `AgentIntro`): one line, up to four starters, what the agent can read, and whether each
-/// quiet link applies.
+/// The first open (the kit's `AgentIntro`): one line, up to three starters, what the agent can read, and whether each
+/// quiet link applies. The desktop draws no link (ASSISTANT.md §2); the flags stay as the API sends them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Intro {
     pub line: String,
@@ -813,6 +796,12 @@ pub fn intro_to_show(status: u16, body: Option<&Value>) -> Option<Intro> {
         accounts: body.get("accounts") == Some(&Value::Bool(true)),
         discover: body.get("discover") == Some(&Value::Bool(true)),
     })
+}
+
+/// The line under the name in the thread's profile header (ASSISTANT.md §2: "*Nexus*, *Your assistant in Acme*").
+/// `scope`: the organization's name, or Personal.
+pub fn header_line(scope: &str) -> String {
+    format!("Your assistant in {scope}")
 }
 
 /// The first word of a person's name, for the greeting, as `firstNameOf`.
@@ -1045,6 +1034,13 @@ mod tests {
         assert!(write_decision_problem(502, None).starts_with("I couldn't take your answer"));
     }
 
+    /// The profile header says whose assistant it is, in this organization (ASSISTANT.md §2).
+    #[test]
+    fn the_header_line_names_the_organization() {
+        assert_eq!(header_line("Acme"), "Your assistant in Acme");
+        assert_eq!(header_line("Personal"), "Your assistant in Personal");
+    }
+
     /// The first open, as the kit's `agent-intro.ts` and Nexus UI's `introToShow`.
     #[test]
     fn the_first_open_reads_strictly_and_shows_only_with_a_starter() {
@@ -1055,8 +1051,11 @@ mod tests {
             "reads": ["Gmail", "GitHub", "Linear"], "accounts": true, "discover": true
         });
         let intro = intro_to_show(200, Some(&body)).expect("a first open");
-        assert_eq!(intro.starters.len(), INTRO_STARTERS);
-        assert_eq!(intro.starters[1], "Find a dinner spot");
+        assert_eq!(INTRO_STARTERS, 3);
+        assert_eq!(
+            intro.starters,
+            ["Remind me tomorrow at 9", "Find a dinner spot", "Summarise my inbox"]
+        );
         assert!(intro.accounts && intro.discover);
         assert_eq!(
             intro_headline(&intro, first_name_of("Maya Chen").as_deref(), "Nexus"),
@@ -1096,30 +1095,6 @@ mod tests {
         let bare = intro_to_show(200, Some(&bare)).expect("a first open");
         assert!(bare.reads.is_empty() && !bare.accounts);
         assert_eq!(intro_reads(&bare, Some("Acme"), false, "Nexus"), None);
-    }
-
-    /// As Nexus UI's `assistant-name.test.ts`: the person's own profile's name, trimmed; Nexus without one.
-    #[test]
-    fn the_assistants_name_is_the_persons_own_profiles_and_nexus_without_one() {
-        let profiles = |list: Value| json!({ "data": list });
-        let profile = |owner: &str, name: &str| json!({ "id": format!("agp_{owner}"), "owner": owner, "name": name });
-        assert_eq!(
-            assistant_name_of(Some(&profiles(json!([
-                profile("team", "Support Bot"),
-                profile("person", "  Ada ")
-            ])))),
-            "Ada"
-        );
-        assert_eq!(
-            assistant_name_of(Some(&profiles(json!([profile("team", "Support Bot")])))),
-            "Nexus"
-        );
-        assert_eq!(
-            assistant_name_of(Some(&profiles(json!([profile("person", "   ")])))),
-            "Nexus"
-        );
-        assert_eq!(assistant_name_of(Some(&json!({ "error": "not_found" }))), "Nexus");
-        assert_eq!(assistant_name_of(None), DEFAULT_ASSISTANT_NAME);
     }
 
     /// The exact text, as the kit's `writeTextParts` tests: the subject first, the body, and the end apart.

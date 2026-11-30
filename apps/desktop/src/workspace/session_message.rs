@@ -124,39 +124,10 @@ impl Workspace {
                     .when(!open && count > 0, |row| row.child(image_count(count, palette)))
                     .children(age.map(|age| facts(age, palette)))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_message(ix, seq, None, cx)));
-                let preview = (!open).then(|| {
-                    rail(palette)
-                        .child(message_body(text.to_string(), palette.muted).line_clamp(PREVIEW_LINES))
-                        .into_any_element()
-                });
-                let full = open.then(|| {
-                    rail(palette)
-                        .pt(px(4.))
-                        .gap(px(8.))
-                        .child(message_body(text.to_string(), palette.foreground))
-                        .children(images)
-                        .into_any_element()
-                });
-                v_flex()
-                    .w_full()
-                    .child(head)
-                    // The preview gives way to the whole text as the row opens, and comes back as it closes.
-                    .child(motion::reveal(("session-message-preview", seq as u64), !open, preview))
-                    .child(motion::reveal(("session-message-body", seq as u64), open, full))
+                text_fold(seq, head, text, open, images, palette)
             }
         };
-        let message = body.id(("session-message", seq as u64)).w_full().on_hover(cx.listener(
-            move |this, hovered: &bool, _, cx| {
-                if let View::Code(view) = &mut this.view {
-                    if *hovered {
-                        view.hovered_message = Some(seq);
-                    } else if view.hovered_message == Some(seq) {
-                        view.hovered_message = None;
-                    }
-                    cx.notify();
-                }
-            },
-        ));
+        let message = self.track_hover(body, seq, cx);
         // A message that lands while the session is on screen pops in; one that loads with it sits still.
         if arrived_now(at, crate::code::now_ms()) {
             motion::pop(message, ("session-message-pop", seq as u64)).into_any_element()
@@ -263,6 +234,97 @@ impl Workspace {
                 this.copy_message(seq, text.clone(), cx);
             }))
     }
+    /// Track the pointer over message `key`, so its row's actions fade in.
+    fn track_hover(&self, body: Div, key: i64, cx: &mut Context<Self>) -> Stateful<Div> {
+        body.id(("session-message", key as u64))
+            .w_full()
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if let View::Code(view) = &mut this.view {
+                    if *hovered {
+                        view.hovered_message = Some(key);
+                    } else if view.hovered_message == Some(key) {
+                        view.hovered_message = None;
+                    }
+                    cx.notify();
+                }
+            }))
+    }
+
+    /// In a sub-agent's view (`agent_view.rs`): the lead's messages to it (its task, then any later one), or its
+    /// report back once it ended. Two agents talk, so it folds as a linked session's message does, never as the
+    /// person's.
+    pub(super) fn render_agent_words(
+        &self,
+        ix: usize,
+        block: &crate::code::Block,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let View::Code(view) = &self.view else {
+            return div().into_any_element();
+        };
+        let (says, text, role) = match block {
+            crate::code::Block::Agent(row) => (
+                tr("Message from the lead"),
+                row.prompt.clone().unwrap_or_else(|| row.title.clone()),
+                row.role.clone(),
+            ),
+            // A later message in its own part: the lead wrote it (`CodeView::focus_edge`).
+            crate::code::Block::User { text, .. } => (tr("Message from the lead"), text.clone(), None),
+            crate::code::Block::AgentEnd(end) => {
+                (tr("Sent to the lead"), end.outcome.clone().unwrap_or_default(), None)
+            }
+            _ => return div().into_any_element(),
+        };
+        // Its own key in the copied, hovered and opened slots, apart from the events' seqs and the turns' keys.
+        let key = i64::MIN + ix as i64;
+        let open = view.messages_turned.contains(&(key, None));
+        let copied = view.copied == Some(key);
+        let shown = view.hovered_message == Some(key) || copied;
+        let group = format!("session-message-{key}");
+        let head = fold_head(group.clone(), open, palette)
+            .child(label(says, group, palette))
+            .when_some(role, |row, role| row.child(tag(role, palette)))
+            .child(div().flex_1())
+            .child(motion::fade_to(
+                self.copy_button(key, &text, copied, palette, cx),
+                ("session-message-actions", key as u64),
+                if shown { 1. } else { 0. },
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_message(ix, key, None, cx)));
+        let body = text_fold(key, head, &text, open, None, palette);
+        self.track_hover(body, key, cx).into_any_element()
+    }
+}
+
+/// A folded text under its row `head`: two lines of it, or all of it with its `images` once `open`.
+fn text_fold(
+    key: i64,
+    head: Stateful<Div>,
+    text: &str,
+    open: bool,
+    images: Option<AnyElement>,
+    palette: Palette,
+) -> Div {
+    let preview = (!open).then(|| {
+        rail(palette)
+            .child(message_body(text.to_string(), palette.muted).line_clamp(PREVIEW_LINES))
+            .into_any_element()
+    });
+    let full = open.then(|| {
+        rail(palette)
+            .pt(px(4.))
+            .gap(px(8.))
+            .child(message_body(text.to_string(), palette.foreground))
+            .children(images)
+            .into_any_element()
+    });
+    v_flex()
+        .w_full()
+        .child(head)
+        // The preview gives way to the whole text as the row opens, and comes back as it closes.
+        .child(motion::reveal(("session-message-preview", key as u64), !open, preview))
+        .child(motion::reveal(("session-message-body", key as u64), open, full))
 }
 
 /// How soon after it was sent a message still pops in as it draws: later, it loaded with the session or scrolled back
@@ -384,6 +446,11 @@ fn icon_button(id: impl Into<ElementId>, icon: Lucide, tip: SharedString, palett
 
 /// The agent a session runs, as a small tag beside its title: a person sees which session is Claude and which Codex.
 fn agent_tag(agent: SessionAgent, palette: Palette) -> impl IntoElement {
+    tag(super::code_dock::agent_name(agent), palette)
+}
+
+/// A small tag beside who wrote a message: the agent a session runs, or a sub-agent's type.
+fn tag(text: impl Into<SharedString>, palette: Palette) -> impl IntoElement {
     div()
         .flex_none()
         .px(px(6.))
@@ -391,7 +458,7 @@ fn agent_tag(agent: SessionAgent, palette: Palette) -> impl IntoElement {
         .text_size(px(12.))
         .bg(palette.hover)
         .text_color(palette.muted)
-        .child(super::code_dock::agent_name(agent))
+        .child(text.into())
 }
 
 /// The text as written, never as markup.
