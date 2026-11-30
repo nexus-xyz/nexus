@@ -563,6 +563,8 @@ pub struct Workspace {
     closing_notice: Option<nexus_desktop_core::notice::Notice<notice_host::NoticeDo>>,
     /// Projects the person folded in the sidebar.
     folded_projects: HashSet<String>,
+    /// Projects whose session list is expanded past the default five rows (`sidebar.rs`).
+    project_show_all: HashSet<String>,
     /// The person's own projects and where each chat is filed (`sidebar_groups.rs`).
     groups: sidebar_groups::GroupsState,
     project_hover_motion: HashMap<String, folder_motion::Transition>,
@@ -1231,6 +1233,7 @@ impl Workspace {
             notice_motion: Default::default(),
             closing_notice: None,
             folded_projects: HashSet::new(),
+            project_show_all: HashSet::new(),
             groups: Default::default(),
             project_hover_motion: HashMap::new(),
             project_fold_motion: HashMap::new(),

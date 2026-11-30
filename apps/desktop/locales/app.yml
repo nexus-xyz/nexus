@@ -116,6 +116,12 @@ _version: 2
 "Sessions":
   es: "Sesiones"
   pt-BR: "Sessões"
+"Recents":
+  es: "Recientes"
+  pt-BR: "Recentes"
+"Show {hidden} more":
+  es: "Mostrar {hidden} más"
+  pt-BR: "Mostrar mais {hidden}"
 "No matches":
   es: "Sin resultados"
   pt-BR: "Nenhum resultado"

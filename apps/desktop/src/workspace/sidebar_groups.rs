@@ -427,7 +427,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
-            .pl(px(16.))
+            .pl(px(super::sidebar::SESSION_INDENT - 8.))
             .child(self.render_chat_row(chat, false, now, palette, cx))
             .into_any_element()
     }

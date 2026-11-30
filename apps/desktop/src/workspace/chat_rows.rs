@@ -12,7 +12,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use super::code_dock::menu_box;
-use super::sidebar::{ROW, ROW_TEXT, hint, small_button, state_word, thread_row};
+use super::sidebar::{ROW, ROW_TEXT, small_button, state_slot, status_mark, thread_row};
 use super::{View, Workspace, glyph};
 use crate::code::{self, Status};
 use crate::gateway::Verb;
@@ -33,12 +33,14 @@ pub(super) struct RowMenu {
 }
 
 impl Workspace {
-    /// A chat's row: its mark, title and age, with "…" opening beside the age on hover.
+    /// A chat's row: its title, and at the right the arc while it answers; "…" takes that place on hover (canon
+    /// `session_row`: no age, no state word).
     pub(super) fn render_chat_row(
         &self,
         session: &SessionSummary,
         archived: bool,
-        now: i64,
+        // Rows carry no age now (the canon's); callers still pass the time they read.
+        _now: i64,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -108,34 +110,19 @@ impl Workspace {
             Status::Idle
         };
         let actions_open = menu_open || self.hovered_chat.as_deref() == Some(session.id.as_str());
-        let tail = h_flex()
-            .flex_none()
-            .h_full()
-            .items_center()
-            // While the chat answers, the row says so in place of its age. It stays while "…" shows beside it.
-            .children(match state_word(state, palette) {
-                Some(word) => Some(word),
-                None => session
-                    .at_ms
-                    .map(|at| hint(code::age(at, now), palette).into_any_element()),
-            })
-            // Closed, "…" takes no width, so the state rests at the row's right edge.
-            .child(motion::collapse_width(
-                SharedString::from(format!("chat-actions-{}", session.id)),
-                !actions_open,
-                0.,
-                ROW,
-                div().pl(px(4.)).child(more),
-            ));
+        // A chat at rest is done: no mark, as the canon's finished rows.
+        let tail = h_flex().flex_none().h_full().items_center().child(if actions_open {
+            more.into_any_element()
+        } else {
+            state_slot((state == Status::Running).then(|| status_mark(&session.id, state, palette)))
+        });
         let clicked = session.clone();
         thread_row(
             SharedString::from(format!("chat-{}", session.id)),
             session.title.clone().into(),
             None,
             None,
-            // A chat answering, open or in the background, spins as a working Code session. At rest it has no mark,
-            // as the web's session rows have none: marks belong to agent runs.
-            (state == Status::Running).then_some((session.id.as_str(), state)),
+            None,
             selected,
             false,
             true,
@@ -156,7 +143,7 @@ impl Workspace {
         })
         .relative()
         // In the archive group the indent sits inside the row, so its pill runs the full width.
-        .when(archived, |row| row.pl(px(24.)))
+        .when(archived, |row| row.pl(px(super::sidebar::SESSION_INDENT)))
         .child(tail)
         .on_click(cx.listener(move |this, _, window, cx| this.open(&clicked, window, cx)))
         .on_mouse_down(
