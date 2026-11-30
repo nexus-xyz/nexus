@@ -510,7 +510,9 @@ impl Workspace {
                 .cursor_pointer()
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(error.clone()).build(window, cx))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.gateway.list_sessions();
+                    if let Some(account) = this.account_gateway() {
+                        account.list_sessions();
+                    }
                     cx.notify();
                 }))
                 .child(note(tr("Couldn't load your sessions. Try again"), palette.destructive));
