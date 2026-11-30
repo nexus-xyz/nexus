@@ -12,7 +12,7 @@ use nexus_workbench::event::{Decision, TurnStatus, WbEvent};
 use nexus_workbench::session_sync::control::{Action, Command};
 use nexus_workbench::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, Policy};
 use nexus_workbench::store::Store;
-use nexus_workbench::{Config, Result, Workbench};
+use nexus_workbench::{Config, NewThread, NewWorktree, Result, Workbench};
 use support::*;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
@@ -22,6 +22,8 @@ struct Mailbox {
     heads: Mutex<HashMap<String, u64>>,
     commands: Mutex<Vec<Command>>,
     results: Mutex<HashMap<String, bool>>,
+    /// Each published lease: the synced thread, and whether it said enabled.
+    leases: Mutex<Vec<(String, bool)>>,
     reads: AtomicUsize,
     delay: Duration,
     entered: tokio::sync::Notify,
@@ -47,6 +49,7 @@ impl Mailbox {
             heads: Mutex::default(),
             commands: Mutex::default(),
             results: Mutex::default(),
+            leases: Mutex::default(),
             reads: AtomicUsize::new(0),
             delay: Duration::ZERO,
             entered: tokio::sync::Notify::new(),
@@ -103,6 +106,10 @@ impl Backend for Mailbox {
     fn supports_control(&self) -> bool {
         true
     }
+    fn control_lease(&self, thread: &str, enabled: bool) -> BoxFuture<'_, Result<()>> {
+        self.leases.lock().expect("leases").push((thread.into(), enabled));
+        Box::pin(async { Ok(()) })
+    }
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<Command>>> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         let commands = self.commands.lock().expect("commands").clone();
@@ -157,6 +164,82 @@ async fn slow_phone_transport_cannot_starve_session_uploads() {
     })
     .await
     .expect("uploads progress during the 3 second control read");
+    stop.send(true).expect("stop worker");
+    worker.await.expect("worker ends");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A phone Send waits for the worktree's setup script, which can take minutes. Meanwhile the lease is renewed, so
+/// the phone still sees this computer online.
+#[tokio::test]
+async fn the_lease_is_renewed_while_a_phone_command_runs() {
+    let s = setup("phone-control-lease", bounded());
+    let backend = Mailbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let release = s.root.join("release-setup");
+    let script = format!("while [ ! -e '{}' ]; do sleep 0.05; done", release.display());
+    s.workbench
+        .set_project_setup(&s.project, Some(&script))
+        .expect("setup script");
+    let thread = s
+        .workbench
+        .create_thread(NewThread {
+            worktree: Some(NewWorktree::default()),
+            ..new_root(&s.project, "Hello")
+        })
+        .await
+        .expect("create");
+    assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
+    let sync = backend
+        .heads
+        .lock()
+        .expect("heads")
+        .keys()
+        .next()
+        .expect("synced")
+        .clone();
+    s.workbench.set_code_control(true).expect("enable");
+    let send = backend.push(
+        &sync,
+        Action::Send {
+            text: "from the phone".into(),
+        },
+    );
+    let (stop, watch) = tokio::sync::watch::channel(false);
+    let workbench = s.workbench.clone();
+    let worker = tokio::spawn(async move { workbench.run_session_sync(watch).await });
+    // The command runs: its message is logged, and it waits for the setup script.
+    wait_for(&s.workbench, &thread.id, |events| {
+        users(events).iter().any(|(text, _)| text == "from the phone")
+    })
+    .await;
+    let leases = || backend.leases.lock().expect("leases").clone();
+    assert!(leases().contains(&(sync.clone(), true)), "{:?}", leases());
+    let before = leases().len();
+    // Stands for the 15 seconds after which a lease is due again.
+    rusqlite::Connection::open(s.root.join("workbench.sqlite3"))
+        .expect("fixture connection")
+        .execute("update code_control_settings set heartbeat=0", [])
+        .expect("rewind the heartbeat");
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while leases().len() == before {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the lease is renewed while the command runs");
+    assert_eq!(leases().last(), Some(&(sync.clone(), true)));
+    assert_eq!(result(&backend, &send), None, "the command still runs");
+    std::fs::write(&release, "").expect("end the setup");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while result(&backend, &send).is_none() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the command ends after the setup");
+    assert_eq!(result(&backend, &send), Some(true));
     stop.send(true).expect("stop worker");
     worker.await.expect("worker ends");
     s.workbench.shutdown().await;

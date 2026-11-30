@@ -352,15 +352,28 @@ impl Workbench {
                     _ = ticks.tick() => {},
                     () = wake.notified() => {},
                 }
-                self.control_sessions_once().await;
+                self.control_desktop_commands_once().await;
             }
         };
-        // Each worker keeps progressing when the other's Gateway request is slow. Dropping both futures on
+        // Leases renew on their own: a phone command can run for minutes (a Send waits for the worktree's setup).
+        let leases = async {
+            if !control {
+                return std::future::pending::<()>().await;
+            }
+            let mut ticks = tokio::time::interval(CONTROL_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                self.control_leases_once().await;
+            }
+        };
+        // Each worker keeps progressing when another's Gateway request is slow. Dropping the futures on
         // shutdown cancels in-flight requests; durable outboxes and command receipts survive the next launch.
         tokio::select! {
             biased;
             _ = stop.changed() => {},
             _ = uploads => {},
+            _ = leases => {},
             _ = controls => {},
             () = self.watch_control(wake.clone()) => {},
         }
