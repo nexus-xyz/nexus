@@ -89,6 +89,7 @@ impl ServersPage {
     pub(super) fn open_draft(&mut self, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.draft = Some(Draft::Editing);
         self.save_problem = None;
+        self.highlight = None;
         for input in [&self.name, &self.ssh] {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
@@ -113,6 +114,8 @@ impl ServersPage {
         let typed = self.ssh_value(cx);
         self.draft = self.draft.take().map(|draft| draft.edited(&typed));
         self.save_problem = None;
+        // The list matches the new text: a highlight may point past it.
+        self.highlight = None;
         cx.notify();
     }
 
@@ -214,7 +217,11 @@ impl ServersPage {
             .child(
                 ui::field(
                     "SSH host: a Host from ~/.ssh/config, or user@server",
-                    field.when(locked, |field| field.opacity(0.6)),
+                    div()
+                        .capture_key_down(
+                            cx.listener(|this, event: &KeyDownEvent, window, cx| this.host_keys(event, window, cx)),
+                        )
+                        .child(field.when(locked, |field| field.opacity(0.6))),
                     palette,
                 )
                 .children(self.suggestions(draft, &typed, palette, cx)),
@@ -255,12 +262,10 @@ impl ServersPage {
         if !matches!(draft, Draft::Editing) {
             return None;
         }
-        let hosts: Vec<AnyElement> = self
-            .hosts
-            .iter()
-            .filter(|host| typed.is_empty() || (host.contains(typed) && *host != typed))
-            .take(6)
-            .map(|host| {
+        let hosts: Vec<AnyElement> = matching_hosts(&self.hosts, typed)
+            .into_iter()
+            .enumerate()
+            .map(|(ix, host)| {
                 let picked = host.clone();
                 super::super::row::menu_item(
                     SharedString::from(format!("ssh-host-{host}")),
@@ -271,11 +276,8 @@ impl ServersPage {
                 )
                 .font_family(ui::MONO)
                 .text_size(px(12.))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.ssh
-                        .update(cx, |state, cx| state.set_value(picked.clone(), window, cx));
-                    this.check_draft(cx);
-                }))
+                .when(self.highlight == Some(ix), |item| item.bg(palette.selected))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick_host(picked.clone(), window, cx)))
                 .into_any_element()
             })
             .collect();
@@ -357,6 +359,64 @@ impl ServersPage {
                 )
             })
             .child(primary)
+    }
+}
+
+/// How many hosts from ~/.ssh/config the list shows.
+const SHOWN_HOSTS: usize = 6;
+
+/// The hosts from ~/.ssh/config that match what is typed: all of them while nothing is, and never the host typed.
+fn matching_hosts<'a>(hosts: &'a [String], typed: &str) -> Vec<&'a String> {
+    hosts
+        .iter()
+        .filter(|host| typed.is_empty() || (host.contains(typed) && *host != typed))
+        .take(SHOWN_HOSTS)
+        .collect()
+}
+
+/// The highlighted host after ↓ (`down`) or ↑ in a list of `len`: the first or the last from none, wrapping at the
+/// ends.
+fn step(highlight: Option<usize>, len: usize, down: bool) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    Some(match (highlight, down) {
+        (None, true) => 0,
+        (None, false) => len - 1,
+        (Some(at), true) => (at + 1) % len,
+        (Some(at), false) => (at + len - 1) % len,
+    })
+}
+
+impl ServersPage {
+    /// A host picked from the list: it fills the field and is checked at once.
+    fn pick_host(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.highlight = None;
+        self.ssh.update(cx, |state, cx| state.set_value(host, window, cx));
+        self.check_draft(cx);
+    }
+
+    /// The SSH field's keys while the host list shows: ↓ and ↑ move through it, Enter picks the highlighted host, and
+    /// Esc lets go of the highlight. Each key it uses stops there, so the field does not act on it too.
+    pub(super) fn host_keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.draft, Some(Draft::Editing)) {
+            return;
+        }
+        let typed = self.ssh_value(cx);
+        let hosts: Vec<String> = matching_hosts(&self.hosts, &typed).into_iter().cloned().collect();
+        match event.keystroke.key.as_str() {
+            key @ ("down" | "up") if !hosts.is_empty() => {
+                self.highlight = step(self.highlight, hosts.len(), key == "down");
+            }
+            "enter" => match self.highlight.and_then(|at| hosts.get(at)) {
+                Some(host) => self.pick_host(host.clone(), window, cx),
+                None => return,
+            },
+            "escape" if self.highlight.is_some() => self.highlight = None,
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 }
 
@@ -507,6 +567,30 @@ mod tests {
             matches!(checking.edited("other"), Draft::Editing),
             "its answer would be for another host"
         );
+    }
+
+    #[test]
+    fn the_host_list_matches_what_is_typed() {
+        let hosts: Vec<String> = ["kufluid", "kufluid-gpu", "build"].map(String::from).to_vec();
+        assert_eq!(matching_hosts(&hosts, "").len(), 3);
+        assert_eq!(matching_hosts(&hosts, "kuf"), vec!["kufluid", "kufluid-gpu"]);
+        assert_eq!(
+            matching_hosts(&hosts, "kufluid"),
+            vec!["kufluid-gpu"],
+            "never the host typed"
+        );
+        let many: Vec<String> = (0..10).map(|n| format!("host-{n}")).collect();
+        assert_eq!(matching_hosts(&many, "").len(), SHOWN_HOSTS);
+    }
+
+    #[test]
+    fn the_arrows_move_through_the_list_and_wrap() {
+        assert_eq!(step(None, 0, true), None);
+        assert_eq!(step(None, 3, true), Some(0));
+        assert_eq!(step(None, 3, false), Some(2));
+        assert_eq!(step(Some(2), 3, true), Some(0));
+        assert_eq!(step(Some(0), 3, false), Some(2));
+        assert_eq!(step(Some(1), 3, true), Some(2));
     }
 
     #[test]

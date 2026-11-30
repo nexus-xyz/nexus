@@ -95,6 +95,7 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
             ssh,
             draft: None,
             save_problem: None,
+            highlight: None,
             opened: Instant::now(),
             new: HashSet::new(),
             confirm: None,
@@ -174,6 +175,8 @@ struct ServersPage {
     /// The draft row, while a server is being added, and why its save failed.
     draft: Option<add::Draft>,
     save_problem: Option<SharedString>,
+    /// The host highlighted in the draft's ~/.ssh/config list, moved with ↑ and ↓.
+    highlight: Option<usize>,
     /// When the page opened: the skeleton waits out `HOLD_OFF` from here.
     opened: Instant,
     /// Servers added in this visit: their first connection reads "Installing…".
