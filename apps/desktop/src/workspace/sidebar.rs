@@ -6,6 +6,7 @@
 //! scrolled, as Finder and Notes do, so no row is cut against "Artifacts".
 
 use crate::workspace::MenuTrigger;
+use crate::workspace::glass::FloatingGround;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 
@@ -1194,8 +1195,8 @@ impl Workspace {
             .w(px(self.sidebar_width() - 16.))
             .p(px(4.))
             .gap(px(1.))
-            .rounded(px(14.))
-            .bg(palette.pop)
+            .rounded(px(crate::tokens::radius::CARD))
+            .floating_ground(crate::tokens::radius::CARD, palette.pop, true, &palette)
             .border_1()
             .border_color(palette.border)
             .shadow_lg()
