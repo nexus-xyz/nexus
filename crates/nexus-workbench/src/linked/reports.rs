@@ -1,14 +1,17 @@
 //! Explicit reports a subsession queues for its parent.
 
-use super::results::{FORGED, RESULTS_HEADER};
-use super::{MAX_PROMPT, OrchCode, OrchError, refuse};
+use super::results::{FORGED, MAX_MESSAGE, RESULTS_HEADER, fits_result_message};
+use super::{OrchCode, OrchError, refuse};
 use crate::Workbench;
 
 impl Workbench {
     /// Queues a report even while the tree is paused. The result paths decide when the parent can read it.
     pub fn report_to_parent(&self, child_id: &str, text: &str) -> Result<(), OrchError> {
-        if !(1..=MAX_PROMPT).contains(&text.chars().count()) {
-            return refuse(OrchCode::BadInput, "A report has 1 to 32000 characters.");
+        if text.is_empty() || text.len() > MAX_MESSAGE || !fits_result_message(text) {
+            return refuse(
+                OrchCode::BadInput,
+                format!("A report must have 1 to {MAX_MESSAGE} bytes after escaping for the result frame."),
+            );
         }
         if text.trim_start().starts_with(RESULTS_HEADER) {
             return refuse(OrchCode::BadInput, FORGED);

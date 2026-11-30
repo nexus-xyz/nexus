@@ -436,9 +436,13 @@ fn escaped_len(ch: char) -> usize {
     }
 }
 
+pub(super) fn fits_result_message(text: &str) -> bool {
+    text.chars().map(escaped_len).sum::<usize>() <= MAX_MESSAGE
+}
+
 /// `text`, cut with [`CUT_MARK`] so it takes at most [`MAX_MESSAGE`] escaped.
 pub fn cut_message(text: &str) -> String {
-    if text.chars().map(escaped_len).sum::<usize>() <= MAX_MESSAGE {
+    if fits_result_message(text) {
         return text.to_string();
     }
     let room = MAX_MESSAGE - CUT_MARK.len();
@@ -753,6 +757,12 @@ impl Workbench {
         if self.reply_owed(record, end.seq, rewound)? {
             return Ok(Some(end.clone()));
         }
+        // A subscription names one turn even if the child moved on before the parent read it.
+        if let Some(subscribed) = self.reader().child_subscription_end(&record.summary.id)?
+            && subscribed > record.delivered_seq.max(rewound)
+        {
+            return self.turn_end_through(&record.summary.id, subscribed);
+        }
         // A rewind can offer a previously read result again. It cannot make a later conversation owed.
         if rewound > record.delivered_seq {
             return self.turn_end_through(&record.summary.id, rewound);
@@ -793,7 +803,7 @@ impl Workbench {
                         title: summary.title.clone(),
                         agent: summary.agent,
                         status: ResultStatus::Completed,
-                        last_message: cut_message(&report.text),
+                        last_message: report.text,
                         cost_usd: summary.cost_usd,
                         branch: summary.worktree.as_ref().map(|worktree| worktree.branch.clone()),
                         seq: -report.id,
@@ -818,7 +828,9 @@ impl Workbench {
             Some(id) => self.reader().has_linked_report(&result.session_id, Some(id)),
             None => {
                 let rewound = self.reader().rewound_result(&result.session_id)?.unwrap_or(0);
-                self.reply_owed(&child, result.seq, rewound)
+                Ok(self.reply_owed(&child, result.seq, rewound)?
+                    || (result.seq > child.delivered_seq.max(rewound)
+                        && self.reader().child_subscription_end(&result.session_id)? == Some(result.seq)))
             }
         }
     }
@@ -1755,6 +1767,10 @@ impl Workbench {
             Some(slot) if slot.id == id => (true, slot.results.clone(), slot.used),
             _ => (false, Vec::new(), 0),
         };
+        let halted = self
+            .reader()
+            .thread(parent_id)?
+            .is_some_and(|parent| parent.halt.is_some());
         let paused = self.tree_paused(root);
         let mut running = Vec::new();
         let mut blocked = Vec::new();
@@ -1778,7 +1794,9 @@ impl Workbench {
                     continue;
                 }
                 if let Some(result) = self.pending_of(&view)?.first() {
-                    if paused {
+                    if halted {
+                        blocked.push(block(BlockReason::Halted));
+                    } else if paused {
                         blocked.push(block(BlockReason::Paused));
                     } else if results.is_empty() || used + result.frame().len() < MAX_ANSWER - ANSWER_ROOM {
                         // It finished since the wait last offered: the next pass carries it.
@@ -1791,7 +1809,7 @@ impl Workbench {
                 if view.finished || view.terminal() {
                     continue;
                 }
-                if view.record.halt.is_some() {
+                if halted || view.record.halt.is_some() {
                     blocked.push(block(BlockReason::Halted));
                 } else if paused {
                     blocked.push(block(BlockReason::Paused));

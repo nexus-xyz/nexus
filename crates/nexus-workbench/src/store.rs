@@ -176,6 +176,10 @@ create table if not exists rewound_linked_results (
   thread_id text primary key,
   seq integer not null
 );
+create table if not exists linked_subscriptions (
+  thread_id text primary key,
+  after_seq integer not null
+);
 create table if not exists linked_reports (
   id integer primary key autoincrement,
   thread_id text not null,
@@ -1373,6 +1377,8 @@ impl Store {
             .map_err(sql)?;
         tx.execute("delete from rewound_linked_results where thread_id = ?1", [id])
             .map_err(sql)?;
+        tx.execute("delete from linked_subscriptions where thread_id = ?1", [id])
+            .map_err(sql)?;
         tx.execute("delete from linked_reports where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from events where thread_id = ?1", [id])
@@ -1547,8 +1553,7 @@ impl Store {
     }
 
     /// A linked session's last result its parent confirmed it read (`ThreadRecord::delivered_seq`): raised to `seq`,
-    /// or with `lower`, lowered to it (a revert, which never raises it). Only that column: the session's other fields
-    /// and `updated_at` stay.
+    /// or with `lower`, lowered to it. A receipt clears any subscription that this turn answered.
     pub fn set_delivered(&self, id: &str, seq: i64, lower: bool) -> Result<()> {
         if lower {
             let tx = self.db.unchecked_transaction().map_err(sql)?;
@@ -1566,13 +1571,18 @@ impl Store {
             .map_err(sql)?;
             return tx.commit().map_err(sql);
         }
-        self.db
-            .execute(
-                "update threads set delivered_seq = max(delivered_seq, ?2) where id = ?1",
-                params![id, seq],
-            )
-            .map_err(sql)?;
-        Ok(())
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        tx.execute(
+            "update threads set delivered_seq = max(delivered_seq, ?2) where id = ?1",
+            params![id, seq],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "delete from linked_subscriptions where thread_id = ?1 and after_seq < ?2",
+            params![id, seq],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
     }
 
     /// The session's halt (`ThreadRecord::halt`), None to clear it. Only that column: `updated_at` stays.

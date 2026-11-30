@@ -10,15 +10,23 @@ pub(crate) struct LinkedReport {
 }
 
 impl Reader {
-    /// A parent message that reached the child by this turn end and still belongs to its conversation.
+    /// A message from the current parent or a predecessor before it handed off.
     pub(crate) fn has_parent_message(&self, child: &str, parent: &str, after: i64, end: i64) -> Result<bool> {
         self.with(|db| {
             db.prepare_cached(
-                "select exists (
+                "with recursive parents(id, until) as (
+                    values (?2, 9223372036854775807)
+                    union
+                    select json_extract(t.handoff_from, '$.threadId'), min(parents.until, t.created_at)
+                    from parents join threads t on t.id = parents.id where t.handoff_from is not null
+                )
+                select exists (
                     select 1 from events m where m.thread_id = ?1 and m.seq > ?3 and m.seq < ?4
                       and json_extract(m.body, '$.kind') = 'user'
                       and json_extract(m.body, '$.from.kind') = 'session'
-                      and json_extract(m.body, '$.from.threadId') = ?2
+                      and exists (
+                          select 1 from parents where id = json_extract(m.body, '$.from.threadId') and m.at <= until
+                      )
                       and not exists (
                           select 1 from events e where e.thread_id = m.thread_id and e.seq > m.seq
                             and case json_extract(e.body, '$.kind')
@@ -31,6 +39,19 @@ impl Reader {
             )
             .map_err(sql)?
             .query_row(params![child, parent, after, end], |row| row.get(0))
+            .map_err(sql)
+        })
+    }
+
+    pub(crate) fn child_subscription_end(&self, child: &str) -> Result<Option<i64>> {
+        self.with(|db| {
+            db.prepare_cached(
+                "select min(e.seq) from linked_subscriptions s
+                 join events e on e.thread_id = s.thread_id and e.seq > s.after_seq
+                 where s.thread_id = ?1 and json_extract(e.body, '$.kind') = 'turnEnd'",
+            )
+            .map_err(sql)?
+            .query_row([child], |row| row.get(0))
             .map_err(sql)
         })
     }
@@ -92,6 +113,22 @@ impl Reader {
 }
 
 impl Store {
+    /// The next finished turn after the call. A repeated call keeps the same outstanding subscription.
+    pub(crate) fn subscribe_to_child(&self, parent: &str, child: &str) -> Result<bool> {
+        let rows = self
+            .db
+            .execute(
+                "insert into linked_subscriptions (thread_id, after_seq)
+             select id, coalesce((select max(seq) from events
+                 where thread_id = ?2 and json_extract(body, '$.kind') = 'turnEnd'), 0)
+             from threads where id = ?2 and parent_thread_id = ?1
+             on conflict (thread_id) do update set after_seq = linked_subscriptions.after_seq",
+                params![parent, child],
+            )
+            .map_err(sql)?;
+        Ok(rows != 0)
+    }
+
     pub(crate) fn add_linked_report(&self, child: &str, parent: &str, text: &str) -> Result<bool> {
         let rows = self
             .db
@@ -112,6 +149,44 @@ impl Store {
                 params![child, id],
             )
             .map_err(sql)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::{Sender, WbEvent};
+
+    #[test]
+    fn canceled_reverted_and_rewound_parent_messages_do_not_owe_replies() -> Result<()> {
+        let store = Store::in_memory()?;
+        let reader = store.reader();
+        let parent = WbEvent::User {
+            text: "Check the build".into(),
+            images: vec![],
+            from: Some(Sender::Session {
+                thread_id: "parent".into(),
+                title: "Lead".into(),
+            }),
+        };
+        for (child, exclusion) in [
+            ("cancel", WbEvent::QueueCancel { seq: 1 }),
+            ("revert", WbEvent::Revert { turn: 0, files: 0 }),
+            (
+                "rewind",
+                WbEvent::Rewind {
+                    before: 1,
+                    cursor: None,
+                },
+            ),
+        ] {
+            let message = store.append(child, 1, &parent)?;
+            assert_eq!(message.seq, 1);
+            assert!(reader.has_parent_message(child, "parent", 0, 3)?);
+            store.append(child, 2, &exclusion)?;
+            assert!(!reader.has_parent_message(child, "parent", 0, 3)?, "{child}");
+        }
         Ok(())
     }
 }

@@ -11,7 +11,7 @@ use crate::Workbench;
 use crate::event::{Effort, PermissionMode, SessionAgent};
 use crate::harness::harness;
 use crate::linked::handoff::HandOff;
-use crate::linked::results::{Wait, WaitAnswer, WaitMode};
+use crate::linked::results::{MAX_MESSAGE, Wait, WaitAnswer, WaitMode};
 use crate::linked::{OrchCode, OrchError, StartChild, plan_only_labels};
 use crate::schedules::When;
 use crate::schedules::agents::AgentSchedule;
@@ -48,7 +48,7 @@ pub(crate) fn report_definition() -> Value {
         "description": "Use when the person asks you to tell your parent, or your parent needs the news. Do not use for every reply.",
         "inputSchema": {
             "type": "object",
-            "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 32000}},
+            "properties": {"text": {"type": "string", "minLength": 1, "maxLength": MAX_MESSAGE}},
             "required": ["text"],
             "additionalProperties": false
         },
@@ -228,7 +228,7 @@ pub(crate) fn list() -> Vec<Value> {
         }),
         json!({
             "name": SUBSCRIBE, "title": "Subscribe to the next result",
-            "description": format!("Deliver the peer's next completed result when this session is idle. {NOT_THE_PERSON}"),
+            "description": format!("Get a direct child's next finished turn through the usual result path. A peer's next finished result arrives when this session is idle. {NOT_THE_PERSON}"),
             "inputSchema":{"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"idempotentHint":true,"openWorldHint":false}
         }),
@@ -629,7 +629,7 @@ mod tests {
             report["inputSchema"],
             json!({
                 "type": "object",
-                "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 32000}},
+                "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 8192}},
                 "required": ["text"],
                 "additionalProperties": false
             })

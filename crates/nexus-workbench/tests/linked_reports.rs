@@ -263,3 +263,183 @@ async fn a_parent_rewind_can_replay_the_result_without_sharing_the_later_persons
     no_pending(&s, &lead.id, &c.id).await;
     cross::done(s).await;
 }
+
+#[tokio::test]
+async fn a_peer_message_does_not_make_the_reply_owed_to_the_parent() {
+    let s = setup("peer-does-not-owe-parent", bounded());
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let peer = root(&s, new_root(&s.project, "Review")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |events| turn_ends(events).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+
+    s.workbench
+        .message_session(&peer.id, &c.id, "Check the notes")
+        .await
+        .expect("peer sends");
+    answered(&s.workbench, &c.id, "Check the notes").await;
+    s.workbench.send(&lead.id, "relay Continue").await.expect("lead waits");
+    let got = s
+        .workbench
+        .wait_children(&lead.id, Wait::default())
+        .await
+        .expect("wait");
+    assert!(got.results.is_empty());
+    assert_eq!(thread(&s.workbench, &lead.id).pending_results, 0);
+    assert_eq!(batches(&s.workbench, &lead.id).len(), 1);
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn a_parent_steer_makes_a_persons_running_turn_owed() {
+    let s = setup("parent-steers-persons-turn", bounded());
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |events| turn_ends(events).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+
+    s.workbench
+        .send(&c.id, "slow Discuss the build")
+        .await
+        .expect("person starts turn");
+    wait_for(&s.workbench, &c.id, |events| {
+        let first_end = turn_end_seqs(events)[0];
+        events
+            .iter()
+            .any(|event| event.seq > first_end && matches!(event.event, WbEvent::Text { .. }))
+    })
+    .await;
+    s.workbench
+        .message_session(&lead.id, &c.id, "Tell me the blocker")
+        .await
+        .expect("parent steers");
+    let events = wait_for(&s.workbench, &lead.id, |events| turn_ends(events).len() == 3).await;
+    assert_eq!(turn_ends(&s.workbench.events(&c.id, 0).expect("child log")).len(), 2);
+    assert!(users(&events).last().expect("result").0.contains("Tell me the blocker"));
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn subscribing_to_a_child_delivers_the_next_turn_once() {
+    let s = setup("subscribe-to-child", bounded());
+    let lead = root(&s, new_root(&s.project, "Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &lead.id, |events| turn_ends(events).len() == 2).await;
+    no_pending(&s, &lead.id, &c.id).await;
+    for _ in 0..2 {
+        s.workbench.subscribe_session(&lead.id, &c.id).expect("subscribe");
+    }
+    assert!(
+        !has_result(&s.workbench, &lead.id, &c.id),
+        "subscribe must not replay an old turn"
+    );
+    s.workbench.send(&lead.id, "relay Continue").await.expect("lead waits");
+    s.workbench.send(&c.id, "First follow-up").await.expect("person sends");
+    let got = s
+        .workbench
+        .wait_children(&lead.id, Wait::default())
+        .await
+        .expect("wait");
+    assert_eq!(got.results.len(), 1);
+    let child_events = s.workbench.events(&c.id, 0).expect("child log");
+    assert_eq!(got.results[0].seq, turn_end_seqs(&child_events)[1]);
+    relay(&s, &lead.id, &got.text()).await;
+    no_pending(&s, &lead.id, &c.id).await;
+
+    s.workbench.send(&c.id, "Second follow-up").await.expect("person sends");
+    answered(&s.workbench, &c.id, "Second follow-up").await;
+    let again = s
+        .workbench
+        .wait_children(&lead.id, Wait::default())
+        .await
+        .expect("wait");
+    assert!(again.results.is_empty());
+    assert!(!has_result(&s.workbench, &lead.id, &c.id));
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn reports_must_fit_whole_after_escaping() {
+    use nexus_workbench::linked::results::MAX_MESSAGE;
+
+    let s = setup("report-boundaries", bounded());
+    let lead = root_at_work(&s, new_root(&s.project, "relay Coordinate")).await;
+    let c = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    let exact_ascii = "x".repeat(MAX_MESSAGE);
+    let exact_escaped = format!("{}xy", "\"".repeat(MAX_MESSAGE / 6));
+    for exact in [&exact_ascii, &exact_escaped] {
+        s.workbench.report_to_parent(&c.id, exact).expect("accept at the limit");
+        let error = s
+            .workbench
+            .report_to_parent(&c.id, &format!("{exact}x"))
+            .expect_err("reject one over");
+        assert_eq!(error.code, OrchCode::BadInput);
+        assert_eq!(
+            error.message,
+            "A report must have 1 to 8192 bytes after escaping for the result frame."
+        );
+    }
+    let got = s
+        .workbench
+        .wait_children(&lead.id, Wait::default())
+        .await
+        .expect("wait");
+    let reports: Vec<_> = got
+        .results
+        .iter()
+        .filter(|result| result.seq < 0)
+        .map(|result| &result.last_message)
+        .collect();
+    assert_eq!(reports, [&exact_ascii, &exact_escaped]);
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn an_open_wait_reports_a_parent_halt_with_a_pending_result() {
+    use nexus_workbench::{BlockReason, store::Store};
+    use std::time::Duration;
+
+    let s = setup("halted-parent-wait", bounded());
+    let lead = root_at_work(&s, new_root(&s.project, "relay Coordinate")).await;
+    let c = start(&s, &lead.id, SessionAgent::Claude, "Builder", "slow Check the build").await;
+    wait_for(&s.workbench, &c.id, |events| {
+        events.iter().any(|event| matches!(event.event, WbEvent::Text { .. }))
+    })
+    .await;
+    let waiting = tokio::spawn({
+        let workbench = s.workbench.clone();
+        let lead = lead.id.clone();
+        async move {
+            workbench
+                .wait_children(
+                    &lead,
+                    Wait {
+                        timeout: Duration::from_secs(2),
+                        ..Wait::default()
+                    },
+                )
+                .await
+                .expect("wait")
+        }
+    });
+    until("wait is open", || {
+        thread(&s.workbench, &lead.id).waits_on.contains(&c.id)
+    })
+    .await;
+    // Save the halt without cutting the wait to exercise the interval before the interrupt reaches it.
+    Store::open(&s.root.join("workbench.sqlite3"))
+        .expect("store")
+        .set_halt(&lead.id, Some("person"))
+        .expect("halt");
+    s.workbench
+        .report_to_parent(&c.id, "A result is waiting")
+        .expect("report");
+    let got = waiting.await.expect("wait task");
+    assert!(!got.timed_out && !got.superseded);
+    assert!(got.results.is_empty());
+    assert_eq!(got.blocked.len(), 1);
+    assert_eq!(got.blocked[0].session_id, c.id);
+    assert_eq!(got.blocked[0].reason, BlockReason::Halted);
+    assert!(has_result(&s.workbench, &lead.id, &c.id));
+    cross::done(s).await;
+}
