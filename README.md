@@ -12,7 +12,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.png">
-    <img src="docs/assets/readme/hero-light.png" width="830" alt="The Nexus app with a session list, a Claude Code session that fixed a flaky test, and the workbench with the diff, passing checks and a browser preview.">
+    <img src="docs/assets/readme/hero-light.png" width="830" alt="The Nexus app with sessions grouped by project, a Claude Code session that fixed a flaky test, and the workbench with the diff, passing checks and a browser preview.">
   </picture>
 </p>
 
@@ -71,7 +71,7 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 <td width="50%" valign="top">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/workbench-dark.png">
-    <img src="docs/assets/readme/workbench-light.png" width="100%" alt="The workbench beside a session, with Browser, Terminal and Changes tabs, a passing test run and three passing checks.">
+    <img src="docs/assets/readme/workbench-light.png" width="100%" alt="The workbench in a session, with the Browser tab open on the app's checkout page and a passing test run below it.">
   </picture>
   <h3>A workbench beside every session</h3>
   <p>Check the agent's work without leaving the conversation: a browser, terminals, files and changes, and the session's GitHub pull request with its checks, reviews and review threads.</p>
