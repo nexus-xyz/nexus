@@ -98,6 +98,7 @@ mod inbox_view;
 mod interrupt_bars;
 mod issues_connect;
 mod issues_view;
+mod language_picker;
 mod last_place;
 mod library_view;
 mod limit_line;
@@ -174,6 +175,7 @@ mod live_fields_tests;
 mod local_mode;
 mod onboarding;
 mod queue_drag;
+mod queue_hold;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
 mod revoked_notice;
 mod session_drag;
@@ -3672,6 +3674,9 @@ impl Workspace {
             return;
         }
         if self.artifact_picker_key(keystroke, window, cx) {
+            return;
+        }
+        if self.language_menu_key(keystroke, window, cx) {
             return;
         }
         if self.missing_dialog_key(keystroke, window, cx) {

@@ -714,6 +714,7 @@ impl Workspace {
     /// Leave Settings for the last place before it, or a new session when Settings came first.
     pub(super) fn back_to_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.shortcuts.update(cx, |page, cx| page.stop(cx));
+        self.leave_language_setting();
         let before = self.history[..self.history_at]
             .iter()
             .rposition(|place| !matches!(place, Place::Settings(_) | Place::SettingsField(_, _)));
