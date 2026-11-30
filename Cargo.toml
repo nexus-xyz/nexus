@@ -8,7 +8,7 @@ exclude = ["vendor"]
 edition = "2024"
 homepage = "https://nexus.inc"
 publish = false
-repository = "https://github.com/nexus-xyz/nexus-apps"
+repository = "https://github.com/nexus-xyz/nexus"
 rust-version = "1.94"
 version = "0.1.0"
 

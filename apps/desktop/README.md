@@ -321,7 +321,7 @@ The channels are stable (`desktop/stable/`), internal (`desktop/internal/`, Nexu
 (`desktop-oss/beta/`, the `-beta.<N>` releases of this repository). A build stays on its own channel: the beta is
 signed with its own key and a stable or internal build refuses a beta version. To try the beta from a stable or internal
 install, install a beta by hand from this repository's
-[releases](https://github.com/nexus-xyz/nexus-apps/releases); it then updates from the beta feed. A beta whose update
+[releases](https://github.com/nexus-xyz/nexus/releases); it then updates from the beta feed. A beta whose update
 key is broken sends you to that page too, not to the stable download page.
 
 - Linux: the new `.tar.xz` folder is unpacked beside this one and takes its place. The launcher entry still works.

@@ -4231,7 +4231,7 @@ mod tests {
     }
 
     // Quarantine owner: Kristian Sosnin (GitHub: slumber). Expires 2026-12-07.
-    // Failed: https://github.com/nexus-xyz/nexus-apps/actions/runs/46459439529
+    // Failed: https://github.com/nexus-xyz/nexus/actions/runs/46459439529
     #[test]
     #[cfg_attr(windows, ignore = "Flaky: the branch list was empty after 79 seconds on Windows CI")]
     fn new_sessions_branches_use_the_saved_prefix() {

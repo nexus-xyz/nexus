@@ -1,7 +1,7 @@
 # The kit's pinned tarball. Each push to main that changes packages/kit publishes `npm pack` of the kit as
 # the asset `nexus-kit.tgz` of the release `kit-<commit sha>`, so closed repos depend on the kit at a fixed commit:
 #
-#   "@nexus/kit": "https://github.com/nexus-xyz/nexus-apps/releases/download/kit-<commit sha>/nexus-kit.tgz"
+#   "@nexus/kit": "https://github.com/nexus-xyz/nexus/releases/download/kit-<commit sha>/nexus-kit.tgz"
 #
 # A public release asset needs no token to download, so npm, Docker and Vercel builds install it as they are. The
 # consumer's package-lock.json records the asset's integrity, so a replaced asset fails `npm ci`. A release is never
