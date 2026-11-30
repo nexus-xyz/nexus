@@ -257,6 +257,9 @@ fn a_picked_row_carries_the_other_picked_sessions(cx: &mut TestAppContext) {
 fn resting_over_snoozed_shows_its_presets_as_targets(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx);
+    // The presets open with `motion::reveal`, which eases on the wall clock, not the test's: with motion reduced they
+    // open at once, so the pointer finds them where they rest however fast the test runs.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     let from = center(cx, "session-drag-a");
     drag(cx, from, from + point(px(0.), px(40.)));
     cx.executor().advance_clock(crate::motion::COLLAPSE * 2);
