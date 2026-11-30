@@ -123,8 +123,10 @@ pub struct Wait {
 }
 
 impl Wait {
-    pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
-    pub const MAX_TIMEOUT: Duration = Duration::from_secs(600);
+    pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+    /// A wait blocks the person's messages to the waiting agent, so it is short: a longer one ends its turn and gets
+    /// each result as a message.
+    pub const MAX_TIMEOUT: Duration = Duration::from_secs(60);
 }
 
 impl Default for Wait {
@@ -1462,11 +1464,18 @@ impl Workbench {
     ///
     /// Refused: a parent not in this organization (`org_mismatch`), with orchestration off (`off`), halted
     /// (`halted`), or not at work (`failed`: no turn under way and no background sub-agent, so no call can wait); a
-    /// timeout outside 1 to 600 s, or an empty list (`bad_input`); a session that is not its direct child
-    /// (`not_your_session`).
+    /// timeout outside 1 s to [`Wait::MAX_TIMEOUT`], or an empty list (`bad_input`); a session that is not its direct
+    /// child (`not_your_session`).
     pub async fn wait_children(&self, parent_id: &str, wait: Wait) -> Result<WaitAnswer, OrchError> {
         if wait.timeout < Duration::from_secs(1) || wait.timeout > Wait::MAX_TIMEOUT {
-            return refuse(OrchCode::BadInput, "A wait's timeout is 1 to 600 seconds.");
+            return refuse(
+                OrchCode::BadInput,
+                format!(
+                    "A wait's timeout is 1 to {} seconds. For a longer wait, end your turn: each result arrives as a \
+                     message.",
+                    Wait::MAX_TIMEOUT.as_secs()
+                ),
+            );
         }
         let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
             return refuse(

@@ -388,6 +388,7 @@ mod tests {
             agent,
             model: None,
             effort: None,
+            fast: false,
             via,
             account: account.map(String::from),
         }

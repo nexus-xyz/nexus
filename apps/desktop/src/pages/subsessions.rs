@@ -415,13 +415,20 @@ impl Render for SubsessionsPage {
             Some(device) => device.settings_fields.field("subsessions", main_switch, None, cx),
             None => main_switch,
         };
-        // The stored setting is a "disable" flag; the switch says what is allowed, so on means allowed.
         let other_agents = self.on_off(
             "subsessions-cross-agent",
             "Use other agents",
             "Claude Code can start a Codex subsession, and the reverse.",
-            !self.settings.disable_cross_agent_subsessions,
-            |settings, on| settings.disable_cross_agent_subsessions = !on,
+            self.settings.cross_agent_subsessions_on(),
+            Settings::set_cross_agent_subsessions,
+            cx,
+        );
+        let other_projects = self.on_off(
+            "subsessions-cross-project",
+            "Use other projects",
+            "A subsession can run in another open, trusted project.",
+            self.settings.cross_project_subsessions_on(),
+            Settings::set_cross_project_subsessions,
             cx,
         );
         let limits_switch = self.on_off(
@@ -440,6 +447,8 @@ impl Render for SubsessionsPage {
         let dependent = v_flex()
             .child(ui::card_rule(palette))
             .child(other_agents)
+            .child(ui::card_rule(palette))
+            .child(other_projects)
             .child(ui::card_rule(palette))
             .child(limits_switch)
             .into_any_element();

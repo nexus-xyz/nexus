@@ -317,3 +317,48 @@ fn closing_a_session_cancels_its_notices_and_forgets_its_budget() {
     assert_eq!(entry.take_watch_exit(), None);
     assert!(!terminals.watch_budget(|budget| budget.tracks("t")));
 }
+
+#[test]
+fn a_notice_reads_back_as_the_command_and_how_it_ended() {
+    let cases = [
+        (
+            exit("cd /tmp && (bash restack.sh", "completed", Some(0)),
+            WatchEnd::Exited(0),
+        ),
+        (exit("cargo test", "failed", Some(101)), WatchEnd::Exited(101)),
+        (exit("npm run dev", "interrupted", Some(1)), WatchEnd::Stopped),
+        (exit("make", "failed", None), WatchEnd::NoCode),
+        (exit("", "completed", Some(0)), WatchEnd::Exited(0)),
+        (exit("echo \"hi\" (x) ) y", "completed", Some(2)), WatchEnd::Exited(2)),
+        (exit(&"a".repeat(200), "completed", Some(0)), WatchEnd::Exited(0)),
+    ];
+    for (exit, end) in cases {
+        for (text, delivered) in [(format_notice(&exit), true), (undelivered_notice(&exit), false)] {
+            let read = watch_notice(&text).unwrap_or_else(|| panic!("reads {text}"));
+            assert_eq!(
+                read,
+                WatchNotice {
+                    id: exit.id.clone(),
+                    name: exit.name.clone(),
+                    end,
+                    delivered
+                },
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn other_notices_are_not_read_as_a_watched_command() {
+    for text in [
+        "",
+        "Compacted the conversation.",
+        BUDGET_SPENT,
+        "The watched command cmd-1 exited with code x. Read its output with terminal_read.",
+        "The watched command cmd-1 exited with code 0.",
+        "The watched command \"open (cmd-1) exited with code 0. Read its output with terminal_read.",
+    ] {
+        assert_eq!(watch_notice(text), None, "{text}");
+    }
+}

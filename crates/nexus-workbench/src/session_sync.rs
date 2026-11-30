@@ -36,11 +36,13 @@ mod contract;
 pub use contract::*;
 pub mod control;
 pub mod control_loop;
+mod explain;
 mod gateway;
 mod keystore;
 pub mod org_key;
 pub mod slot;
 mod trust;
+pub use explain::explain;
 pub use gateway::GatewayBackend;
 pub use keystore::KeyStore;
 

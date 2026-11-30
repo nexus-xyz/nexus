@@ -62,14 +62,17 @@ pub(crate) fn list() -> Vec<Value> {
             "title": "Start a subsession",
             "description": format!(
                 "Starts a subsession: another session, a direct child of this one, in a worktree of its own on a new \
-                 branch from the default branch. It may run any of these agents: {labels}. {route} Nexus first asks the person where to run it, \
-                 unless they saved a preference. If the answer has choice here, continue the task in this session: no \
-                 subsession exists. Otherwise the subsession works on its own. A {nesting} subsession can start \
-                 subsessions of its own, up to the depth limit. Use wait_sessions to get its result when it finishes. \
-                 A subsession that could not start, such as one whose agent is not signed in, ends with a failed \
-                 result that says why. The subsession can't see this conversation: its prompt must say everything it \
-                 needs. Ask it to end its last message with a line that starts with \"Tests:\" and says which tests \
-                 it ran and how they went. {NOT_THE_PERSON}"
+                 branch from the default branch. It may run any of these agents: {labels}. {route} Nexus first asks \
+                 the person where to run it, unless they saved a preference. If the answer has choice here, continue \
+                 the task in this session: no subsession exists. Otherwise the subsession works on its own. A \
+                 {nesting} subsession can start subsessions of its own, up to the depth limit. With project, it runs \
+                 in another project open in Nexus and trusted there. A subsession in another project can't hand off. \
+                 After you start it, end your turn: its result arrives as a message. Never wait longer than 60 \
+                 seconds. When you replace a subsession with another session, archive the \
+                 old one. A subsession that could not start, such as one whose agent is not signed in, ends with a \
+                 failed result that says why. The subsession can't see this conversation: its prompt must say \
+                 everything it needs. Ask it to end its last message with a line that starts with \"Tests:\" and \
+                 says which tests it ran and how they went. {NOT_THE_PERSON}"
             ),
             "inputSchema": {
                 "type": "object",
@@ -82,7 +85,8 @@ pub(crate) fn list() -> Vec<Value> {
                     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "Never above this session's."},
                     "permission_mode": {"type": "string", "enum": ["plan", "default", "acceptEdits", "auto", "bypassPermissions"],
                         "description": "Never above this session's; default: this session's. An agent that does not offer the mode is refused, with the modes it offers. Antigravity's Auto runs agy's own auto when the account offers it; otherwise it runs as Auto-accept edits, with commands run unasked inside the sandbox."},
-                    "key": {"type": "string", "description": "1 to 64 characters. A retry with the same key returns the same subsession instead of a second one."}
+                    "key": {"type": "string", "description": "1 to 64 characters. A retry with the same key returns the same subsession instead of a second one."},
+                    "project": {"type": "string", "description": "The project to run in: its folder, GitHub owner/repo, id or name. It must be open in Nexus and trusted. Default: this session's project. A subsession in another project can't hand off."}
                 },
                 "required": ["agent", "prompt"],
                 "additionalProperties": false
@@ -95,8 +99,8 @@ pub(crate) fn list() -> Vec<Value> {
             "description": format!(
                 "Starts a turn in a subsession this session started, or in another session from list_sessions with all. \
                  It also reaches a running direct child on Claude Code or Codex at its next step. Other busy sessions \
-                 answer busy: wait for their turn to end, or stop your own subsession first. Its answer comes back through \
-                 wait_sessions. {NOT_THE_PERSON}"
+                 answer busy: wait for their turn to end, or stop your own subsession first. Its answer arrives as a \
+                 message: end your turn. {NOT_THE_PERSON}"
             ),
             "inputSchema": {
                 "type": "object",
@@ -110,8 +114,10 @@ pub(crate) fn list() -> Vec<Value> {
             "name": WAIT,
             "title": "Wait for subsessions",
             "description": format!(
-                "Waits until the subsessions this session started finish (mode all) or until one result comes (mode \
-                 any), or until the timeout. Answers with each finished subsession's last message, or why it failed, \
+                "For a short check only: while it waits, the person's messages can't reach you. Never wait longer \
+                 than 60 seconds; otherwise end your turn, and each result arrives as a message. Waits until the \
+                 subsessions this session started finish (mode all) or until one result comes (mode any), or until \
+                 the timeout. Answers with each finished subsession's last message, or why it failed, \
                  framed in <nexus-session-result> tags, and which ones still run or are blocked. The answer starts \
                  and ends with the same receipt line; keep it whole. Results you got here are not sent again. \
                  {NOT_THE_PERSON}"
@@ -121,7 +127,8 @@ pub(crate) fn list() -> Vec<Value> {
                 "properties": {
                     "session_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1,
                         "description": "The subsessions to wait for; default: every subsession this session started."},
-                    "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600, "default": 300},
+                    "timeout_s": {"type": "integer", "minimum": 1, "maximum": Wait::MAX_TIMEOUT.as_secs(),
+                        "default": Wait::DEFAULT_TIMEOUT.as_secs()},
                     "mode": {"type": "string", "enum": ["all", "any"], "default": "all"}
                 },
                 "additionalProperties": false
@@ -140,8 +147,11 @@ pub(crate) fn list() -> Vec<Value> {
         json!({
             "name": STOP,
             "title": "Stop a subsession",
-            "description": "Stops a subsession this session started, and every subsession below it. Its worktree \
-                            stays, and it can be messaged again later.",
+            "description": "Pauses a subsession this session started, and every subsession below it. Its worktree \
+                            stays, and you can message it again later. Stop only when the work may resume. When it \
+                            was replaced or cancelled by the person, archive it instead. Archive it too when you \
+                            read its result, need nothing more from it, and the person won't need it in the \
+                            sidebar.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"session_id": session_id},
@@ -154,12 +164,16 @@ pub(crate) fn list() -> Vec<Value> {
             "name": HANDOFF,
             "title": "Hand off to a new session",
             "description": format!(
-                "Hands this session's work to a new {labels} session and archives this one. Use it when the person \
-                 asks you to hand off, or to continue in another agent. The new session takes this session's place: \
-                 its worktree with every uncommitted change, its parent, the sessions it started and its name. It \
-                 starts with prompt as its first message and nothing else: it can't see this conversation, so the \
-                 prompt must say the goal, what is done, what is left, the files that matter and how to check the \
-                 work. Call it last, then end your turn: the new session starts once this turn ends."
+                "Hands this session's work to a new {labels} session and archives this one. Use it only when the \
+                 person asks to replace or archive this session, or a saved memory says to always do so. Otherwise \
+                 first commit your work on its branch, then start an independent session with `nexus sessions start \
+                 \"<prompt>\" --project <owner/repo or the project's folder>` and name the branch in its prompt. \
+                 From a worktree, always pass --project. Leave this session as it is. The new session takes this \
+                 session's place: its worktree with every uncommitted change, its parent, the sessions it started \
+                 and its name. It starts with prompt as its first message and nothing else: it can't see this \
+                 conversation, so the prompt must say the goal, what is done, what is left, the files that matter \
+                 and how to check the work. Call it last, then end your turn: the new session starts once this turn \
+                 ends. It is not available in a subsession that runs in another project than its parent's."
             ),
             "inputSchema": {
                 "type": "object",
@@ -179,8 +193,12 @@ pub(crate) fn list() -> Vec<Value> {
             "name": ARCHIVE,
             "title": "Archive a session",
             "description": "Archives a session this one started, which stops first, or this session itself when \
-                            session_id is left out. An archived session leaves the sidebar, and the person can \
-                            restore it. To pass your work on first, use handoff_session instead.",
+                            session_id is left out. Archive a subsession you replaced, or one the person cancelled. \
+                            Archive one whose result you read when you need nothing more from it and the person \
+                            won't need it in the sidebar. Archive this session itself only when the person asks, or \
+                            a saved memory says to always do so. It leaves the sidebar, and the person can restore \
+                            it. Its branch stays. Its worktree stays until the person's worktree cleanup removes it, \
+                            which never drops uncommitted or unpushed work. Tell the person.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"session_id": {"type": "string",
@@ -425,6 +443,7 @@ fn start_args(args: &Map<String, Value>) -> Result<StartChild, OrchError> {
             "default, acceptEdits, auto, plan and bypassPermissions",
         )?,
         key: optional(args, "key")?,
+        project: optional(args, "project")?.filter(|project| !project.trim().is_empty()),
     })
 }
 
@@ -512,9 +531,14 @@ fn wait_args(args: &Map<String, Value>) -> Result<Wait, OrchError> {
     let timeout = match args.get("timeout_s") {
         None | Some(Value::Null) => Wait::DEFAULT_TIMEOUT,
         Some(value) => match value.as_u64() {
-            // The core refuses one outside 1 to 600 s.
+            // The core refuses one outside 1 s to `Wait::MAX_TIMEOUT`.
             Some(seconds) => Duration::from_secs(seconds.min(Wait::MAX_TIMEOUT.as_secs() + 1)),
-            None => return Err(bad("timeout_s is a whole number of seconds, 1 to 600.")),
+            None => {
+                return Err(bad(format!(
+                    "timeout_s is a whole number of seconds, 1 to {}.",
+                    Wait::MAX_TIMEOUT.as_secs()
+                )));
+            }
         },
     };
     let mode = choice(
@@ -611,6 +635,74 @@ mod tests {
         );
     }
 
+    /// A stop is a pause; a replaced, cancelled or finished subsession is archived; this session is archived or handed
+    /// off only when the person asks, and otherwise an independent session starts with the CLI.
+    #[test]
+    fn the_tools_say_when_to_stop_archive_or_hand_off() {
+        let tools = list();
+        let description = |name: &str| {
+            tools
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .and_then(|tool| tool["description"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        };
+        for (name, phrases) in [
+            (
+                START,
+                &[
+                    "When you replace a subsession with another session, archive the old one.",
+                    "After you start it, end your turn: its result arrives as a message.",
+                    "Never wait longer than 60 seconds.",
+                ][..],
+            ),
+            (MESSAGE, &["Its answer arrives as a message: end your turn."][..]),
+            (
+                WAIT,
+                &[
+                    "while it waits, the person's messages can't reach you.",
+                    "Never wait longer than 60 seconds; otherwise end your turn, and each result arrives as a message.",
+                ][..],
+            ),
+            (
+                STOP,
+                &[
+                    "Pauses a subsession this session started",
+                    "Stop only when the work may resume.",
+                    "archive it instead.",
+                    "the person won't need it in the sidebar.",
+                ][..],
+            ),
+            (
+                HANDOFF,
+                &[
+                    "Use it only when the person asks to replace or archive this session, or a saved memory says to \
+                     always do so.",
+                    "Otherwise first commit your work on its branch, then start an independent session with `nexus \
+                     sessions start \"<prompt>\" --project <owner/repo or the project's folder>` and name the branch \
+                     in its prompt.",
+                    "From a worktree, always pass --project.",
+                ][..],
+            ),
+            (
+                ARCHIVE,
+                &[
+                    "Archive a subsession you replaced, or one the person cancelled.",
+                    "the person won't need it in the sidebar.",
+                    "Archive this session itself only when the person asks",
+                    "Its branch stays. Its worktree stays until the person's worktree cleanup removes it, which \
+                     never drops uncommitted or unpushed work. Tell the person.",
+                ][..],
+            ),
+        ] {
+            let text = description(name);
+            for phrase in phrases {
+                assert!(text.contains(phrase), "{name} lacks: {phrase}\n{text}");
+            }
+        }
+    }
+
     #[test]
     fn reads_start_session_and_refuses_bad_input() {
         let child = start_args(&args(json!({"agent": "codex", "prompt": "Build it", "effort": "low",
@@ -643,6 +735,53 @@ mod tests {
                 .unwrap_or_else(|| panic!("took {bad}"));
             assert_eq!(error.code, OrchCode::BadInput);
         }
+    }
+
+    /// `project` names another project to run in; absent or blank, the session's own. The schema says what it takes
+    /// and the limits, and `handoff_session` says a subsession in another project can't use it.
+    #[test]
+    fn start_session_takes_another_project() {
+        let read = |value: Value| start_args(&args(value)).unwrap_or_else(|e| panic!("{e}")).project;
+        assert_eq!(read(json!({"agent": "claude", "prompt": "x"})), None);
+        assert_eq!(read(json!({"agent": "claude", "prompt": "x", "project": "  "})), None);
+        assert_eq!(
+            read(json!({"agent": "claude", "prompt": "x", "project": "acme/site"})),
+            Some("acme/site".into())
+        );
+        let error = start_args(&args(json!({"agent": "claude", "prompt": "x", "project": 7})))
+            .err()
+            .unwrap_or_else(|| panic!("took a number"));
+        assert_eq!(error.code, OrchCode::BadInput);
+
+        let tools = list();
+        let start = tools.iter().find(|tool| tool["name"] == START).expect("start_session");
+        assert_eq!(
+            start["inputSchema"]["properties"]["project"],
+            json!({"type": "string", "description": "The project to run in: its folder, GitHub owner/repo, id or \
+                name. It must be open in Nexus and trusted. Default: this session's project. A subsession in another \
+                project can't hand off."})
+        );
+        assert_eq!(start["inputSchema"]["required"], json!(["agent", "prompt"]));
+        let description = start["description"].as_str().unwrap_or_default();
+        assert!(
+            description.contains(
+                "With project, it runs in another project open in Nexus and trusted there. A subsession in another \
+                 project can't hand off."
+            ),
+            "{description}"
+        );
+        assert!(!description.contains("can't start subsessions"), "{description}");
+        let handoff = tools
+            .iter()
+            .find(|tool| tool["name"] == HANDOFF)
+            .expect("handoff_session");
+        assert!(
+            handoff["description"]
+                .as_str()
+                .unwrap_or_default()
+                .ends_with("It is not available in a subsession that runs in another project than its parent's."),
+            "{handoff}"
+        );
     }
 
     #[test]
@@ -764,6 +903,23 @@ mod tests {
         assert!(wait_args(&args(json!({"timeout_s": -1}))).is_err());
         assert!(wait_args(&args(json!({"session_ids": [1]}))).is_err());
         assert!(wait_args(&args(json!({"mode": "some"}))).is_err());
+    }
+
+    /// A wait blocks the person's messages, so it lasts at most a minute: the schema says so, and a longer timeout
+    /// reaches the core above its maximum, which refuses it.
+    #[test]
+    fn a_wait_lasts_at_most_sixty_seconds() {
+        assert_eq!(Wait::MAX_TIMEOUT, Duration::from_secs(60));
+        assert!(Wait::DEFAULT_TIMEOUT <= Wait::MAX_TIMEOUT);
+        let wait = list()
+            .into_iter()
+            .find(|tool| tool["name"] == WAIT)
+            .unwrap_or_else(|| panic!("no {WAIT}"));
+        let timeout = &wait["inputSchema"]["properties"]["timeout_s"];
+        assert_eq!(timeout["maximum"], 60);
+        assert_eq!(timeout["default"], 60);
+        let past = wait_args(&args(json!({"timeout_s": 600}))).unwrap_or_else(|e| panic!("{e}"));
+        assert!(past.timeout > Wait::MAX_TIMEOUT);
     }
 
     #[test]

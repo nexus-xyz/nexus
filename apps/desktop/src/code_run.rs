@@ -771,6 +771,7 @@ impl CodeRunner {
             subsessions: settings.subsessions_on(),
             subsessions_first_start: settings.subsessions().first_start,
             cross_agent_off: settings.subsessions().cross_agent_off,
+            cross_project_on: settings.subsessions().cross_project_on,
             worktrees: Some(worktrees),
             reviews: Some(reviews),
             accounts: Some(data.join("accounts")),
@@ -1132,7 +1133,8 @@ impl CodeRunner {
     pub fn device_key_changed(&self) -> std::rc::Rc<dyn Fn()> {
         let (api, host, runtime) = (self.api.clone(), self.host.clone(), self.runtime.clone());
         std::rc::Rc::new(move || {
-            host.sync.retry_unavailable();
+            // `renew`, not `retry_unavailable`: a ready backend holds the old key, and its device is revoked or expired.
+            host.sync.renew();
             hand_sign_in(&api, &host, &runtime);
         })
     }

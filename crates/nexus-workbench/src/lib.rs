@@ -101,6 +101,7 @@ mod private_fs;
 pub mod process;
 pub mod project_defaults;
 pub mod project_files;
+pub mod project_lookup;
 pub mod prompt_stash;
 pub mod provider;
 pub mod provision;
@@ -446,9 +447,12 @@ pub struct Config {
     /// `orchestration` column is not read.
     pub subsessions: bool,
     pub subsessions_first_start: session_choice::Preference,
-    /// "Disable cross-agent subsessions" ([`Subsessions::cross_agent_off`]): `start_session` and `schedule_session`
-    /// refuse another agent than the caller's, on every route.
+    /// "Enable cross-agent subsessions" turned off ([`Subsessions::cross_agent_off`]): `start_session` and
+    /// `schedule_session` refuse another agent than the caller's, on every route.
     pub cross_agent_off: bool,
+    /// "Enable cross-project subsessions" ([`Subsessions::cross_project_on`]): `start_session` may start a subsession
+    /// in another project open here ([`linked::cross_project`]). On by default.
+    pub cross_project_on: bool,
     /// The deadlines of the agents' MCP server ([`orchestra`]).
     pub orchestra_timing: orchestra::Timing,
     /// How a wake-up an agent sets for itself is timed ([`wake`]): Claude Code's own limits.
@@ -490,6 +494,7 @@ impl Default for Config {
             subsessions: Subsessions::default().on,
             subsessions_first_start: Subsessions::default().first_start,
             cross_agent_off: Subsessions::default().cross_agent_off,
+            cross_project_on: Subsessions::default().cross_project_on,
             orchestra_timing: orchestra::Timing::default(),
             wake_timing: wake::Timing::default(),
             terminal: false,
@@ -2300,8 +2305,11 @@ impl Workbench {
         self.project(project_id)
     }
 
+    /// Removes the project from the list and archives its sessions. Then a subsession another project's session
+    /// started here stops ([`linked::cross_project`]).
     pub fn remove_project(&self, project_id: &str) -> Result<()> {
-        self.store().remove_project(project_id)?;
+        self.remove_project_row(project_id)?;
+        self.stop_cross_project_children(project_id);
         self.inner.host.emit(Emit::Projects(self.projects()?));
         Ok(())
     }
@@ -2972,6 +2980,7 @@ impl Workbench {
                 spawned_by: new.parent.as_ref().map(|link| link.spawned_by.clone()),
                 group_id: new.parent.and_then(|link| link.group_id),
                 depth,
+                cross_project: false,
                 orchestration: new.orchestration,
                 waits_on: vec![],
                 pending_results: 0,
@@ -3434,6 +3443,7 @@ impl Workbench {
                 spawned_by: None,
                 group_id: None,
                 depth: 0,
+                cross_project: false,
                 orchestration: s.orchestration,
                 waits_on: vec![],
                 pending_results: 0,
@@ -5303,6 +5313,7 @@ impl Workbench {
                 return fail(self, UNSAVED.into(), Some(error));
             }
         }
+        launch.spawn.env.insert("NEXUS_SESSION_ID".into(), thread_id.clone());
         let started = Instant::now();
         let spawned = if live.saved_provider {
             local_provider::while_allowed(self.inner.host.as_ref(), || process::spawn(&launch.spawn))
