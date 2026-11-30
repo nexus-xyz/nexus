@@ -1,5 +1,5 @@
-//! A CLI run's phone control: it takes only its own thread's commands from the shared device inbox, runs
-//! each once, and leases its thread only while it can apply commands and Phone control is on.
+//! A CLI run's phone control: it reads only its own thread's commands, runs each once, and leases its thread only
+//! while it can apply commands and Phone control is on.
 
 mod support;
 
@@ -27,6 +27,8 @@ struct Inbox {
     leases: Mutex<Vec<(String, bool)>>,
     results: Mutex<HashMap<String, bool>>,
     reads: AtomicUsize,
+    /// Each thread inbox read: the synced thread.
+    thread_reads: Mutex<Vec<String>>,
     /// None: the policy read fails, as a Gateway timeout or 5xx does.
     policy: Mutex<Option<ContentPolicy>>,
 }
@@ -54,6 +56,7 @@ impl Inbox {
             leases: Mutex::default(),
             results: Mutex::default(),
             reads: AtomicUsize::new(0),
+            thread_reads: Mutex::default(),
             policy: Mutex::new(Some(ContentPolicy::UserOnly)),
         })
     }
@@ -71,6 +74,10 @@ impl Inbox {
     }
     fn result(&self, id: &str) -> Option<bool> {
         self.results.lock().expect("results").get(id).copied()
+    }
+    /// Reads of either inbox.
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst) + self.thread_reads.lock().expect("thread reads").len()
     }
     fn last_lease(&self) -> Option<(String, bool)> {
         self.leases.lock().expect("leases").last().cloned()
@@ -113,9 +120,19 @@ impl Backend for Inbox {
         self.leases.lock().expect("leases").push((thread.into(), enabled));
         Box::pin(async { Ok(()) })
     }
+    /// As Gateway lists the device inbox: the oldest 20.
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<Command>>> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        let commands = self.commands.lock().expect("commands").clone();
+        let mut commands = self.commands.lock().expect("commands").clone();
+        commands.truncate(20);
+        Box::pin(async move { Ok(commands) })
+    }
+    /// As Gateway lists one thread's inbox: that thread's oldest 20.
+    fn control_thread_commands(&self, thread: &str) -> BoxFuture<'_, Result<Vec<Command>>> {
+        self.thread_reads.lock().expect("thread reads").push(thread.into());
+        let mut commands = self.commands.lock().expect("commands").clone();
+        commands.retain(|command| command.thread_id == thread);
+        commands.truncate(20);
         Box::pin(async move { Ok(commands) })
     }
     // Deliberately lies on replay: the local receipt must still prevent a second run.
@@ -270,6 +287,38 @@ async fn a_run_takes_only_its_own_thread_s_commands_and_runs_each_once() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// Another run's 20 commands fill the one page Gateway lists of the device inbox. This run reads its own thread's
+/// inbox, so its command still runs.
+#[tokio::test]
+async fn another_run_s_commands_cannot_fill_this_run_s_read() {
+    let s = setup("cli-control-thread-inbox", bounded());
+    let backend = Inbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local_a, sync_a) = cli_thread(&s, &backend, "conversation-a").await;
+    let (_, sync_b) = cli_thread(&s, &backend, "conversation-b").await;
+    phone_control(&s, &backend, true);
+    for n in 0..20 {
+        backend.push(
+            &sync_b,
+            Action::Send {
+                text: format!("to b {n}"),
+            },
+        );
+    }
+    let for_a = backend.push(&sync_a, Action::Send { text: "to a".into() });
+    let agent = Recorder::ready();
+    let run = ThreadControl::new(&local_a);
+
+    s.workbench.control_thread_once(&run, &agent).await;
+    assert_eq!(agent.ran(), [(local_a, "to a".to_string())]);
+    assert_eq!(backend.result(&for_a), Some(true));
+    assert_eq!(*backend.claims.lock().expect("claims"), [for_a]);
+    assert_eq!(*backend.thread_reads.lock().expect("thread reads"), [sync_a]);
+    assert_eq!(backend.reads.load(Ordering::SeqCst), 0, "the device inbox is not read");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 #[tokio::test]
 async fn the_lease_is_on_only_while_the_run_can_act_and_phone_control_is_on() {
     let s = setup("cli-control-lease", bounded());
@@ -285,13 +334,13 @@ async fn the_lease_is_on_only_while_the_run_can_act_and_phone_control_is_on() {
     s.workbench.control_thread_once(&run, &agent).await;
     assert_eq!(backend.last_lease(), Some((sync.clone(), false)));
     assert!(!run.enabled());
-    assert_eq!(backend.reads.load(Ordering::SeqCst), 0, "no command is read");
+    assert_eq!(backend.reads(), 0, "no command is read");
 
     // The agent can act, but Phone control is off: off by default, so a person turns it on.
     agent.ready.store(true, Ordering::SeqCst);
     phone_control(&s, &backend, false);
     s.workbench.control_thread_once(&run, &agent).await;
-    assert_eq!(backend.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(backend.reads(), 0);
     assert_eq!(backend.last_lease(), Some((sync.clone(), false)));
 
     phone_control(&s, &backend, true);

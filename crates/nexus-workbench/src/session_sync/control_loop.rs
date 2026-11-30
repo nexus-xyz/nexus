@@ -189,8 +189,8 @@ impl Workbench {
         (target.identity == *backend.identity() && target.confirmed > 0 && !target.deleted).then_some((backend, target))
     }
 
-    /// Delivers waiting results, then, when `enabled`, reads the inbox and runs each command once. With `only`, takes
-    /// only that synced thread's commands and results: another run's command is never claimed.
+    /// Delivers waiting results, then, when `enabled`, reads the inbox and runs each command once. With `only`, reads
+    /// only that synced thread's commands and results: another run's command is never claimed, and cannot fill the read.
     pub(super) async fn control_commands_once(
         &self,
         backend: &dyn Backend,
@@ -203,7 +203,11 @@ impl Workbench {
             return;
         }
         // A failed read is retried on the next pass, as a lease is.
-        let Ok(commands) = remote(backend.control_commands()).await else {
+        let read = match only {
+            Some(thread) => backend.control_thread_commands(thread),
+            None => backend.control_commands(),
+        };
+        let Ok(commands) = remote(read).await else {
             return;
         };
         for command in commands {
