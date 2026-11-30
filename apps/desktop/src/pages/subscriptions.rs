@@ -438,6 +438,12 @@ pub(crate) fn note_chosen(settings: &nexus_desktop_core::settings::Settings) {
     if let Ok(mut chosen) = CHOSEN.lock() {
         chosen.clone_from(&settings.chosen_accounts);
     }
+    if let Ok(mut switching) = SWITCHING.lock() {
+        *switching = crate::agents::plan_agents()
+            .into_iter()
+            .filter(|agent| switches(settings, *agent))
+            .collect();
+    }
     let org = current_org();
     if let Ok(mut claimed) = CLAIMED.lock() {
         *claimed = settings
@@ -446,6 +452,25 @@ pub(crate) fn note_chosen(settings: &nexus_desktop_core::settings::Settings) {
             .filter(|(other, _)| org.as_deref() != Some(other.as_str()))
             .flat_map(|(_, picks)| picks.iter().map(|(agent, pick)| (agent.clone(), pick.clone())))
             .collect();
+    }
+}
+
+/// The agents whose sessions move to the account with the most left near a limit, as the settings last read said.
+static SWITCHING: std::sync::Mutex<Vec<SessionAgent>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether sessions of `agent` switch accounts near a limit, without reading the settings file: the composer's account
+/// menu draws its toggle from it.
+pub(crate) fn switching(agent: SessionAgent) -> bool {
+    SWITCHING.lock().is_ok_and(|switching| switching.contains(&agent))
+}
+
+/// Shows `agent`'s switching as `on` before the save lands, so the toggle moves when it is pressed.
+pub(crate) fn note_switching(agent: SessionAgent, on: bool) {
+    if let Ok(mut switching) = SWITCHING.lock() {
+        switching.retain(|each| *each != agent);
+        if on {
+            switching.push(agent);
+        }
     }
 }
 
@@ -510,14 +535,43 @@ pub(crate) fn choose(
     agent: SessionAgent,
     account: Option<String>,
 ) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
+    save_choice(move |settings| {
+        let root = accounts_root().ok_or("This computer has no app data folder.")?;
+        account_controls::select(settings, &root, agent, account)?;
+        crate::agents::ui(agent).set_switches_accounts(settings, false);
+        Ok(())
+    })
+}
+
+/// The composer's account menu: new sessions of `agent` start on `account` (None: its own login), as the Settings
+/// radio does. Automatic switching stays as it was: the menu shows its toggle beside the accounts.
+pub(crate) fn pick(
+    agent: SessionAgent,
+    account: Option<String>,
+) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
+    save_choice(move |settings| {
+        let root = accounts_root().ok_or("This computer has no app data folder.")?;
+        account_controls::select(settings, &root, agent, account)
+    })
+}
+
+/// The composer's account menu: whether sessions of `agent` move to the account with the most left near a limit.
+pub(crate) fn set_switching(
+    agent: SessionAgent,
+    on: bool,
+) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
+    save_choice(move |settings| {
+        crate::agents::ui(agent).set_switches_accounts(settings, on);
+        Ok(())
+    })
+}
+
+/// Saves a change to the account choices off the UI thread, and keeps what drawing reads of them.
+fn save_choice(
+    change: impl FnOnce(&mut nexus_desktop_core::settings::Settings) -> Result<(), String> + Send + 'static,
+) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
     off_thread(move || {
-        crate::desktop_settings::update(move |settings| {
-            let root = accounts_root().ok_or("This computer has no app data folder.")?;
-            account_controls::select(settings, &root, agent, account)?;
-            crate::agents::ui(agent).set_switches_accounts(settings, false);
-            Ok(())
-        })
-        .map(|(settings, ())| {
+        crate::desktop_settings::update(change).map(|(settings, ())| {
             note_chosen(&settings);
             settings
         })

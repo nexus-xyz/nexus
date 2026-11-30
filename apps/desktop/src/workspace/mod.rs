@@ -4,6 +4,7 @@
 //! The parts draw in their own files: [`sidebar`], [`transcript`] (the messages), [`composer`] (the prompt box
 //! and its model menu) and [`code_view`] (a Code session). This file holds the state they share and what changes it.
 
+mod account_chip;
 mod account_states;
 mod agent_setup;
 mod agents_tool;
