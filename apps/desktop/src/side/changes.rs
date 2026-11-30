@@ -33,6 +33,8 @@ use nexus_workbench::diff_source::{self, COMMIT_LIMIT, DiffTargets};
 use nexus_workbench::find::{ChangesMatch, changes_matches};
 use nexus_workbench::{GitState, git};
 
+use super::diff_pane::DiffPane;
+use super::git_identity::IdentityForm;
 use super::{INSET, Place, empty_state, error_note, field_fill};
 use crate::code::SessionFolder;
 use crate::palette::Palette;
@@ -132,6 +134,8 @@ pub struct Changes {
     /// The picker's menu, while open.
     picking: bool,
     diff: Entity<DiffState>,
+    /// The diff's own cached view (`diff_pane.rs`).
+    diff_pane: Entity<DiffPane>,
     /// Each file's lines, by path, for a comment's quote and range.
     lines: Vec<(SharedString, Vec<DiffLine>)>,
     /// The comment box, while open.
@@ -154,6 +158,10 @@ pub struct Changes {
     /// "Write it" is drafting the message.
     drafting: bool,
     commit_note: Option<SharedString>,
+    /// The last commit failed because git has no name or email (`git::NO_IDENTITY`): the note offers the form.
+    needs_identity: bool,
+    /// The form for git's name and email, while open.
+    identity: Option<IdentityForm>,
     _draft: Option<Task<()>>,
     _load: Option<Task<()>>,
     /// The reload after the agent's last file edit, while it waits.
@@ -175,6 +183,9 @@ impl Changes {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Changes {
+        let this = cx.entity();
+        let diff = cx.new(|cx| DiffState::new(Vec::new(), cx));
+        let diff_pane = cx.new(|cx| DiffPane::new(&this, &diff, cx));
         let mut changes = Changes {
             source: if thread_id.is_some() {
                 Source::Session
@@ -187,7 +198,8 @@ impl Changes {
             ends: None,
             targets: None,
             picking: false,
-            diff: cx.new(|cx| DiffState::new(Vec::new(), cx)),
+            diff,
+            diff_pane,
             lines: Vec::new(),
             comment: None,
             files: 0,
@@ -203,6 +215,8 @@ impl Changes {
             committing: false,
             drafting: false,
             commit_note: None,
+            needs_identity: false,
+            identity: None,
             _draft: None,
             _load: None,
             _edited: None,
@@ -724,6 +738,7 @@ impl Changes {
         }
         self.committing = true;
         self.commit_note = None;
+        self.needs_identity = false;
         cx.emit(ChangesEvent::Commit(message));
         cx.notify();
     }
@@ -790,11 +805,125 @@ impl Changes {
                         });
                         this.message.update(cx, |input, cx| input.set_value("", window, cx));
                     }
-                    Err(error) => this.commit_note = Some(error.into()),
+                    Err(error) => {
+                        this.needs_identity = error == git::NO_IDENTITY;
+                        this.commit_note = Some(error.into());
+                    }
                 }
                 this.refresh(cx);
             });
         }));
+    }
+
+    /// Open the form for git's name and email. Only for a folder on this computer: a server's git is its own.
+    fn open_identity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.identity.is_none() {
+            self.identity = Some(IdentityForm::new(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_identity(&mut self, cx: &mut Context<Self>) {
+        self.identity = None;
+        cx.notify();
+    }
+
+    /// Save the form's name and email, then commit again with the message still in the box.
+    pub(super) fn save_identity(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.identity.as_mut() else {
+            return;
+        };
+        form.save(cx, |this, saved, cx| match saved {
+            Ok(()) => {
+                this.identity = None;
+                this.needs_identity = false;
+                this.commit_note = None;
+                this.commit(cx);
+            }
+            Err(error) => {
+                if let Some(form) = this.identity.as_mut() {
+                    form.failed(error);
+                }
+                cx.notify();
+            }
+        });
+    }
+
+    /// The line under the commit box: git's answer, or with a missing identity, the way to give it.
+    fn render_commit_note(&self, text: SharedString, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let note = div().text_size(px(12.)).text_color(palette.muted).child(text);
+        if !self.needs_identity || !matches!(self.place, Place::Here(_)) {
+            return note.into_any_element();
+        }
+        match &self.identity {
+            Some(form) => v_flex()
+                .gap(px(8.))
+                .child(note)
+                .child(form.render(palette, cx))
+                .into_any_element(),
+            None => h_flex()
+                .gap(px(8.))
+                .child(note.flex_1().min_w(px(0.)))
+                .child(
+                    crate::pages::ui::button("git-identity-open", "Set name and email", palette)
+                        .flex_none()
+                        .on_click(cx.listener(|this, _, window, cx| this.open_identity(window, cx))),
+                )
+                .into_any_element(),
+        }
+    }
+
+    /// The diff, its notes and its find bar: what [`DiffPane`] draws, from its own cached view.
+    pub(super) fn render_diff_body(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(test)]
+        tests::DIFF_BUILDS.with(|builds| builds.set(builds.get() + 1));
+        let palette = cx.global::<crate::pages::Theme>().0;
+        v_flex()
+            .relative()
+            .size_full()
+            .min_h(px(0.))
+            // The person's own scrolling, clicks and keys here pause following the agent's edits.
+            .on_scroll(cx.listener(|this, _, _, cx| this.touched(cx)))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.touched(cx)))
+            .capture_key_down(cx.listener(|this, _, _, cx| this.touched(cx)))
+            .when(self.truncated, |body| {
+                body.child(
+                    div()
+                        .px(px(12.))
+                        .py(px(6.))
+                        .text_size(px(12.))
+                        .text_color(palette.muted)
+                        .child("The diff is too large to show whole; it is cut short."),
+                )
+            })
+            .child({
+                let diff = Diff::new(&self.diff)
+                    .size_full()
+                    .flex_1()
+                    .text_size(px(12.5))
+                    .decorations(self.find_marks());
+                let diff = match self.thread_id.is_some() {
+                    true => {
+                        let this = cx.entity().downgrade();
+                        diff.on_add_annotation(move |range, window, cx| {
+                            let _ = this.update(cx, |this, cx| this.open_comment(range.clone(), window, cx));
+                        })
+                    }
+                    false => diff,
+                };
+                match self.comment_at() {
+                    Some(at) => {
+                        let this = cx.entity().downgrade();
+                        diff.annotations([at]).render_annotation(move |_, _, cx| {
+                            this.update(cx, |this, cx| this.comment_box(palette, cx))
+                                .unwrap_or_else(|_| div().into_any_element())
+                        })
+                    }
+                    None => diff,
+                }
+            })
+            .when(self.find.open, |body| body.child(self.render_find(palette, cx)))
+            .into_any_element()
     }
 
     /// What the picker calls `source`, as the Nexus app's select does.
@@ -1080,52 +1209,7 @@ impl Render for Changes {
             }
             .into_any_element()
         } else {
-            v_flex()
-                .relative()
-                .flex_1()
-                .min_h(px(0.))
-                // The person's own scrolling, clicks and keys here pause following the agent's edits.
-                .on_scroll(cx.listener(|this, _, _, cx| this.touched(cx)))
-                .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.touched(cx)))
-                .capture_key_down(cx.listener(|this, _, _, cx| this.touched(cx)))
-                .when(self.truncated, |body| {
-                    body.child(
-                        div()
-                            .px(px(12.))
-                            .py(px(6.))
-                            .text_size(px(12.))
-                            .text_color(palette.muted)
-                            .child("The diff is too large to show whole; it is cut short."),
-                    )
-                })
-                .child({
-                    let diff = Diff::new(&self.diff)
-                        .size_full()
-                        .flex_1()
-                        .text_size(px(12.5))
-                        .decorations(self.find_marks());
-                    let diff = match self.thread_id.is_some() {
-                        true => {
-                            let this = cx.entity().downgrade();
-                            diff.on_add_annotation(move |range, window, cx| {
-                                let _ = this.update(cx, |this, cx| this.open_comment(range.clone(), window, cx));
-                            })
-                        }
-                        false => diff,
-                    };
-                    match self.comment_at() {
-                        Some(at) => {
-                            let this = cx.entity().downgrade();
-                            diff.annotations([at]).render_annotation(move |_, _, cx| {
-                                this.update(cx, |this, cx| this.comment_box(palette, cx))
-                                    .unwrap_or_else(|_| div().into_any_element())
-                            })
-                        }
-                        None => diff,
-                    }
-                })
-                .when(self.find.open, |body| body.child(self.render_find(palette, cx)))
-                .into_any_element()
+            DiffPane::element(&self.diff_pane)
         };
         let stat = self.uncommitted.as_ref().filter(|stat| stat.files > 0);
         let footer = v_flex()
@@ -1222,9 +1306,11 @@ impl Render for Changes {
                         .child("The Nexus app runs this session: commit from there."),
                 )
             })
-            .when_some(self.commit_note.clone(), |footer, text| {
-                footer.child(div().text_size(px(12.)).text_color(palette.muted).child(text))
-            });
+            .children(
+                self.commit_note
+                    .clone()
+                    .map(|text| self.render_commit_note(text, palette, cx)),
+            );
         v_flex()
             .size_full()
             .key_context("Changes")
@@ -1240,6 +1326,56 @@ impl Render for Changes {
 mod tests {
     use super::{Source, count_label, diff_path_of, source_label, transcript_marks};
     use nexus_workbench::diff_source::{Commit, DiffTargets};
+
+    thread_local! {
+        /// How many times the diff body was built, for the test that guards what a key in the message draws.
+        pub(super) static DIFF_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A key in the commit message drew the whole tab again, diff included, so a burst of keys on a slow
+    /// frame showed seconds late. The diff is its own cached view now: the message box redraws, the diff does not,
+    /// and a change to the tab still redraws it.
+    #[gpui_kit::test]
+    fn a_key_in_the_commit_message_redraws_the_box_not_the_diff(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(crate::pages::Theme(crate::palette::Palette::for_choice(
+                crate::palette::ThemeChoice::Light,
+                gpui_kit::WindowAppearance::Light,
+            )));
+        });
+        let (changes, cx) = cx.add_window_view(|window, cx| {
+            let place = super::Place::Here(Err("test".into()));
+            let mut changes = super::Changes::new(Some("t".into()), place, true, window, cx);
+            changes.error = None;
+            changes.read_once = true;
+            changes.files = 1;
+            let files = super::parse_patch(BLANK_LAST, false).unwrap_or_else(|e| panic!("{e}"));
+            changes.diff.update(cx, |state, cx| state.set_files(files, cx));
+            changes
+        });
+        cx.run_until_parked();
+        let builds = DIFF_BUILDS.with(|builds| builds.get());
+        assert!(builds > 0, "the diff shows");
+        let message = changes.read_with(cx, |changes, _| changes.message.clone());
+        cx.update(|window, cx| message.update(cx, |input, cx| input.focus(window, cx)));
+        cx.run_until_parked();
+        let builds = DIFF_BUILDS.with(|builds| builds.get());
+        cx.simulate_input("Fix");
+        cx.run_until_parked();
+        assert_eq!(message.read_with(cx, |input, _| input.value().to_string()), "Fix");
+        assert_eq!(
+            DIFF_BUILDS.with(|builds| builds.get()),
+            builds,
+            "typing left the diff in the cache"
+        );
+        changes.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(
+            DIFF_BUILDS.with(|builds| builds.get()) > builds,
+            "a change to the tab draws the diff again"
+        );
+    }
 
     #[test]
     fn find_counts_as_the_session_find_does() {
