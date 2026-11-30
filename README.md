@@ -12,7 +12,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.png">
-    <img src="docs/assets/readme/hero-light.png" width="830" alt="The Nexus app with sessions grouped by project, a Claude Code session that fixed a flaky test, and the workbench with the diff, passing checks and a browser preview.">
+    <img src="docs/assets/readme/hero-light.png" width="830" alt="The Nexus desktop app: the sidebar with sessions grouped by project, a Claude Code session that fixed a flaky checkout test, and the workbench showing the uncommitted changes.">
   </picture>
 </p>
 
@@ -61,36 +61,24 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 <table>
 <tr>
 <td width="50%" valign="top">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/agents-dark.png">
-    <img src="docs/assets/readme/agents-light.png" width="100%" alt="A list of four sessions in one project, each run by a different agent: Claude Code, Codex, Cursor and OpenCode, with their state.">
-  </picture>
+  <img src="docs/assets/readme/agents.png" width="100%" alt="The model picker: Auto or a specific agent and model, who pays for the session, the reasoning level and the permissions.">
   <h3>Every agent, one place</h3>
-  <p>Run Claude Code, Codex, Cursor, OpenCode and Antigravity in parallel sessions, grouped by project. See at a glance which one is working, which one is done and which one needs you.</p>
+  <p>Run Claude Code, Codex, Cursor, OpenCode and Antigravity in parallel sessions. Pick the agent and model per session, and choose who pays: your own plan or your team's budget.</p>
 </td>
 <td width="50%" valign="top">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/workbench-dark.png">
-    <img src="docs/assets/readme/workbench-light.png" width="100%" alt="The workbench in a session, with the Browser tab open on the app's checkout page and a passing test run below it.">
-  </picture>
+  <img src="docs/assets/readme/workbench.png" width="100%" alt="The Changes tab of the workbench, showing the uncommitted diff of a test fix.">
   <h3>A workbench beside every session</h3>
   <p>Check the agent's work without leaving the conversation: a browser, terminals, files and changes, and the session's GitHub pull request with its checks, reviews and review threads.</p>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/phone-dark.png">
-    <img src="docs/assets/readme/phone-light.png" width="100%" alt="The phone app showing Codex asking to run a database migration, with Allow once and Deny buttons.">
-  </picture>
-  <h3>Follow your agents from your phone</h3>
-  <p>The phone app lists the same sessions as the desktop. When an agent needs you, answer it, allow a command or send the next step from wherever you are.</p>
+  <img src="docs/assets/readme/sessions.png" width="100%" alt="The sidebar with projects, each listing its sessions, and the team budget left for this month.">
+  <h3>Sessions grouped by project</h3>
+  <p>Every session lives under its project, so you can see at a glance what each agent is working on and pick up where you left off.</p>
 </td>
 <td width="50%" valign="top">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/anywhere-dark.png">
-    <img src="docs/assets/readme/anywhere-light.png" width="100%" alt="The menu that picks where a session runs: this computer or a cloud machine.">
-  </picture>
+  <img src="docs/assets/readme/anywhere.png" width="100%" alt="The menu that picks where a session runs: this computer or a cloud machine.">
   <h3>On your computer or in the cloud</h3>
   <p>Run a session on this computer, with your files and tools, or on a cloud machine that keeps working when your laptop sleeps.</p>
 </td>
@@ -99,6 +87,7 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 
 **Also in the box:**
 
+- **Follow from your phone.** The phone app lists the same sessions as the desktop, so you can answer an agent or allow a command from anywhere.
 - **Sign in once.** A browser-approved device flow, with the token kept in the operating system's credential store.
 - **Chat with models.** Answers stream as Markdown with code highlighting. Pick a model, or leave it on Auto.
 - **Always one shortcut away.** The app lives in the tray or menu bar, and opens a small ask window from a global shortcut.
@@ -201,5 +190,5 @@ Project decisions are described in [GOVERNANCE.md](GOVERNANCE.md).
 Nexus Desktop, the command line and the mobile app are licensed under the [MIT license](LICENSE).
 Third-party code keeps its own license. Its notices are in [NOTICE](NOTICE).
 The Nexus name and logo are not covered by that license. See [TRADEMARKS.md](TRADEMARKS.md).
-The illustrations in `docs/assets/readme/` show other companies' agent logos only to name the agents the app runs.
-Those logos belong to their owners.
+The screenshots in `docs/assets/readme/` use demo data. Where they show other companies' agent logos, it is only to
+name the agents the app runs. Those logos belong to their owners.
