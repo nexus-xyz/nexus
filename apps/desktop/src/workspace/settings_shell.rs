@@ -1426,6 +1426,7 @@ fn dest_icon(dest: Dest) -> Lucide {
         Dest::Assistant => Lucide::BotMessageSquare,
         Dest::Preferences => Lucide::SlidersHorizontal,
         Dest::Computer => Lucide::Laptop,
+        Dest::KeepAwake => Lucide::Clock,
         Dest::Privacy => Lucide::Lock,
         Dest::Subscriptions => Lucide::Bot,
         Dest::ApiKeys => Lucide::KeyRound,

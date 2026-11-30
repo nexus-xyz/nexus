@@ -117,6 +117,41 @@ impl Workspace {
         }
     }
 
+    /// A page card's Share: the Library's Share sheet for page `page_id`, over the conversation. A page the lists have
+    /// not read yet (none read since sign-in, or the page is new) reads them first; the sheet opens when they arrive
+    /// (`share_pending_card`).
+    pub(in crate::workspace) fn share_card_page(&mut self, page_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.card_item(page_id) {
+            Some(row) => {
+                self.library.card_share_pending = None;
+                self.library_action(Action::Share, &row, window, cx);
+                self.library.dialog_from_card = self.library.dialog.is_some();
+            }
+            None => {
+                self.library.card_share_pending = Some(page_id.to_string());
+                self.reload_library();
+            }
+        }
+    }
+
+    /// The lists arrived: open the Share sheet a card asked for, or say why it cannot open.
+    pub(in crate::workspace) fn share_pending_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page_id) = self.library.card_share_pending.take() else {
+            return;
+        };
+        match self.card_share(&page_id) {
+            super::super::page_card::CardShare::Mine(_) => self.share_card_page(&page_id, window, cx),
+            super::super::page_card::CardShare::NotYours => {
+                self.notice = Some(super::super::page_card::NOT_YOURS.into());
+                cx.notify();
+            }
+            super::super::page_card::CardShare::Unknown => {
+                self.notice = Some("This Artifact is not in your Library yet. Try Share again in a moment.".into());
+                cx.notify();
+            }
+        }
+    }
+
     fn library_action(&mut self, action: Action, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
@@ -136,6 +171,7 @@ impl Workspace {
         }
         let row = &row;
         self.library.note = None;
+        self.library.dialog_from_card = false;
         match action {
             Action::Open => self.open_row(row, cx),
             Action::Browser | Action::Access => {
@@ -219,7 +255,8 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn render_library_dialog(&self, cx: &App) -> Option<AnyElement> {
-        if !matches!(self.view, View::Library) && !(self.library.dialog_beside_page && self.page.is_some()) {
+        let beside = self.library.dialog_beside_page && (self.page.is_some() || self.library.dialog_from_card);
+        if !matches!(self.view, View::Library) && !beside {
             return None;
         }
         let sheet = self.library.dialog.as_ref()?;
