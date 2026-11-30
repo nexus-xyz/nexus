@@ -838,10 +838,10 @@ impl Changes {
         let trigger = h_flex()
             .id("changes-source")
             .h(px(26.))
-            .px(px(9.))
+            .px(px(8.))
             .gap(px(4.))
             .rounded(px(6.))
-            .text_size(px(12.5))
+            .text_size(px(12.))
             .cursor_pointer()
             .text_color(palette.foreground)
             .when(self.picking, |trigger| trigger.bg(palette.selected))
@@ -1033,11 +1033,11 @@ impl Render for Changes {
             };
             return v_flex().size_full().child(state).into_any_element();
         }
-        // The chips' text lines up with the pane's first tab: 12px in, less the chip's own 9px.
+        // The chips' text lines up with the pane's first tab: 12px in, less the chip's own 8px.
         let picker = h_flex()
             .flex_none()
             .h(px(40.))
-            .pl(px(INSET - 9.))
+            .pl(px(INSET - 8.))
             .pr(px(INSET - 6.))
             .gap(px(4.))
             .child(self.render_picker(palette, cx))
@@ -1151,7 +1151,7 @@ impl Render for Changes {
                     .when_some(stat, |row, stat| {
                         row.child(
                             div()
-                                .text_color(gpui_kit::rgb(0x3a8f3e))
+                                .text_color(Palette::added())
                                 .child(format!("+{}", stat.insertions)),
                         )
                         .child(
@@ -1173,7 +1173,7 @@ impl Render for Changes {
                                 .px(px(10.))
                                 .flex()
                                 .items_center()
-                                .rounded(px(8.))
+                                .rounded(px(crate::tokens::radius::CONTROL))
                                 .bg(field_fill(palette))
                                 .text_size(px(13.))
                                 .child(Input::new(&self.message).appearance(false)),
@@ -1198,7 +1198,7 @@ impl Render for Changes {
                                 .px(px(12.))
                                 .flex()
                                 .items_center()
-                                .rounded(px(8.))
+                                .rounded(px(crate::tokens::radius::CONTROL))
                                 .bg(palette.primary)
                                 .text_color(palette.primary_foreground)
                                 .text_size(px(13.))

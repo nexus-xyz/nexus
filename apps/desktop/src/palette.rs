@@ -233,6 +233,12 @@ impl Palette {
         rgb(ROUTES[n.saturating_sub(1) % ROUTES.len()]).into()
     }
 
+    /// Added lines in a diff and their "+N" counts: the green of the Changes tab, the git panel and the file tree's
+    /// new files, the same in light and dark.
+    pub fn added() -> Hsla {
+        rgb(0x3a8f3e).into()
+    }
+
     /// Done's dot (`--nx-success`).
     pub fn success() -> Hsla {
         rgb(0x6FD5B0).into()

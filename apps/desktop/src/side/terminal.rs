@@ -38,7 +38,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use crate::palette::Palette;
 use crate::shortcut_label;
 
-const FONT_SIZE: f32 = 12.5;
+const FONT_SIZE: f32 = 12.;
 /// One line of the grid. A Commands well is sized in these (`side::well`).
 pub(crate) const LINE_HEIGHT: f32 = 18.;
 /// The grid's inset from the terminal's top and bottom edges.
@@ -1040,7 +1040,7 @@ impl Render for Terminal {
                         .px(px(PADDING_X))
                         .py(px(8.))
                         .bg(palette.hover)
-                        .text_size(px(12.5))
+                        .text_size(px(12.))
                         .text_color(palette.muted)
                         .child(note),
                 )

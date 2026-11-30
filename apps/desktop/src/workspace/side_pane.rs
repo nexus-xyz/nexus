@@ -2366,7 +2366,7 @@ impl Workspace {
         };
         // Too narrow for every tab's name: the tabs not chosen show their icon only, named by their tooltip, rather
         // than run under the buttons on the right. A named tab is its padding and icon (36px), about 7px a letter at
-        // 12.5px, and 20px more for a ×; the buttons are 28px, all 4px apart, with the header's 10px of padding.
+        // 12px, and 24px more for a ×; the buttons are 28px, all 4px apart, with the header's 10px of padding.
         let pane_width = if frame.kind == Kind::Expanded { full } else { width };
         let plus = !offered.is_empty();
         if !plus {
@@ -2417,7 +2417,7 @@ impl Workspace {
             .map(|tool| {
                 let closable = matches!(tool, Tool::Terminal | Tool::Browser | Tool::Artifacts)
                     && !(*tool == Tool::Terminal && self.side.shows_commands());
-                36. + 7. * tool.label().len() as f32 + if closable { 20. } else { 0. } + 4.
+                36. + 7. * tool.label().len() as f32 + if closable { 24. } else { 0. } + 4.
             })
             .sum();
         let compact = named
@@ -2745,8 +2745,8 @@ impl Workspace {
                 .when(icon_only, |tab| tab.w(px(30.)).justify_center())
                 .when(!icon_only, |tab| tab.pl(px(8.)).pr(px(4.)))
                 .gap(px(6.))
-                .rounded(px(7.))
-                .text_size(px(12.5))
+                .rounded(px(crate::tokens::radius::CONTROL))
+                .text_size(px(12.))
                 .cursor_pointer()
                 .when(selected, |tab| tab.bg(p.selected).text_color(p.foreground))
                 .when(!selected, |tab| {
@@ -2826,17 +2826,21 @@ impl Workspace {
             // Icon only, the tab still grows for its dot and the Agents count: at a fixed 30px they spilled onto the
             // next tab.
             .when(icon_only, |tab| tab.min_w(px(30.)).px(px(8.)).justify_center())
-            .when(!icon_only, |tab| tab.pl(px(8.)).pr(px(if closable { 4. } else { 8. })))
+            .when(!icon_only, |tab| tab.pl(px(8.)).pr(px(if closable { 2. } else { 8. })))
             .gap(px(6.))
-            .rounded(px(7.))
-            .text_size(px(12.5))
+            .rounded(px(crate::tokens::radius::CONTROL))
+            .text_size(px(12.))
             .cursor_pointer()
             .relative()
             // The fill fades under the pointer, as the sidebar's rows; the chosen tab is filled already.
             .when(!chosen, |tab| {
-                tab.child(crate::motion::hover_fill("hover", palette.hover, 7.))
-                    .text_color(palette.muted)
-                    .hover(|style| style.text_color(palette.foreground))
+                tab.child(crate::motion::hover_fill(
+                    "hover",
+                    palette.hover,
+                    crate::tokens::radius::CONTROL,
+                ))
+                .text_color(palette.muted)
+                .hover(|style| style.text_color(palette.foreground))
             })
             .when(chosen, |tab| tab.text_color(palette.foreground))
             // Not on the chosen tab: its pane is already open, and the tooltip would sit over the first rows of it.
@@ -2862,11 +2866,12 @@ impl Workspace {
                 tab.child(
                     div()
                         .id(("side-tab-close", tool as usize))
-                        .size(px(18.))
+                        // 24px: the smallest hit target, 2px in from the tab's top, bottom and right edges.
+                        .size(px(24.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(5.))
+                        .rounded(px(crate::tokens::radius::INLINE))
                         .when(!chosen, |close| {
                             close.invisible().group_hover(group.clone(), |style| style.visible())
                         })

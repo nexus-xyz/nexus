@@ -285,9 +285,8 @@ impl SideChat {
         let column = if rail {
             let depth = agent_depth + usize::from(fold_depth) - 1;
             v_flex()
-                .w_full()
-                .ml(px(INDENT * depth as f32 + 6.5))
-                .pl(px(15.))
+                .ml(px(INDENT * depth as f32 + 7.))
+                .pl(px(14.))
                 .border_l_1()
                 .border_color(p.border)
         } else {

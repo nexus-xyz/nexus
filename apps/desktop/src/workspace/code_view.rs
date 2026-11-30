@@ -1426,12 +1426,11 @@ impl Workspace {
         });
         let indent = super::code_folds::INDENT;
         let column = if rail {
-            // The rail: a 1px line 6.5 in from the head's chevron, the rows 15 past it.
+            // The rail: a 1px line 7 in from the head's chevron, the rows 14 past it (22 with the line, `INDENT`).
             let depth = agent_depth + usize::from(fold_depth) - 1;
             v_flex()
-                .w_full()
-                .ml(px(indent * depth as f32 + 6.5))
-                .pl(px(15.))
+                .ml(px(indent * depth as f32 + 7.))
+                .pl(px(14.))
                 .border_l_1()
                 .border_color(palette.border)
         } else {
@@ -1582,11 +1581,11 @@ impl Workspace {
                 self.file_chips(palette, cx),
             )),
             // In a sub-agent's view the tail (the lead's working line) stays out: only the room above the dock.
-            None if view.focus.is_some() => column.pb(px(36.)),
+            None if view.focus.is_some() => column.pb(px(32.)),
             None => match self.render_code_tail(view, palette, cx) {
                 // The dock reserves its own space below the list.
-                Some(tail) => column.pt(top).pb(px(36.)).child(tail),
-                None => column.pb(px(36.)),
+                Some(tail) => column.pt(top).pb(px(32.)).child(tail),
+                None => column.pb(px(32.)),
             },
         };
         // Under a message, the row of links to what its answer made (`answer_links.rs`).
@@ -3561,10 +3560,10 @@ fn output_box(palette: Palette) -> Div {
         .w_full()
         .px(px(12.))
         .py(px(8.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .bg(palette.raised)
         .font_family("Geist Mono")
-        .text_size(px(11.5))
+        .text_size(px(12.))
         .line_height(px(18.))
         .text_color(palette.muted)
 }
@@ -3682,7 +3681,7 @@ fn render_agent_end(end: &AgentEnd, draft: Option<&str>, palette: Palette) -> An
                     .w_full()
                     .gap(px(4.))
                     .pt(px(4.))
-                    .child(div().text_size(px(11.5)).text_color(palette.faint).child("Result"))
+                    .child(div().text_size(px(11.)).text_color(palette.faint).child("Result"))
                     .child(div().text_color(palette.muted).child(outcome.to_string())),
             )
         })

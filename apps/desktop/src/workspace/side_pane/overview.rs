@@ -249,7 +249,7 @@ impl Workspace {
                     .relative()
                     .text_color(if loud { palette.foreground } else { palette.icon })
                     .group_hover(group, |style| style.text_color(palette.foreground))
-                    .child(Icon::new(entry.icon()).size(px(15.)))
+                    .child(Icon::new(entry.icon()).size(px(16.)))
                     .when(dot && layout == Layout::Icons, |icon| {
                         icon.child(
                             div()

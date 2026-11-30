@@ -1584,7 +1584,7 @@ impl Render for Browser {
                     .h(px(28.))
                     .px(px(10.))
                     .gap(px(8.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::tokens::radius::CONTROL))
                     .bg(super::field_fill(palette))
                     .text_size(px(12.5))
                     // Ctrl+` goes to the terminal from this field as from every other. The key binding does it; this
@@ -1836,7 +1836,7 @@ fn empty(place: Option<&Place>, palette: Palette) -> Div {
                 .text_color(palette.foreground)
                 .child("Nothing open"),
         )
-        .child(div().text_size(px(12.5)).text_color(palette.muted).child(match place {
+        .child(div().text_size(px(12.)).text_color(palette.muted).child(match place {
             Some(Place::Cloud(_)) => "Open a port with Preview under the session's Cloud button, or enter a URL above.",
             Some(Place::Server(_)) => "Type a dev server's address on the server, like localhost:3000, or start one.",
             _ => "Type a URL, or start a dev server and its page opens here.",
