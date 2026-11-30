@@ -442,8 +442,8 @@ pub struct ThreadSummary {
     /// None: the model's default. Sessions saved before effort existed read as None.
     #[serde(default)]
     pub effort: Option<Effort>,
-    /// Claude Code's fast mode (`fastMode`): faster output at a higher price, on the models that have it
-    /// (`fast_mode::supports`). False on sessions saved before it existed; a session without it writes the same bytes.
+    /// Fast mode: Claude Code's `fastMode`, or Codex's `priority` service tier (`driver::fast_allowed`). Faster output
+    /// at a higher price, on the models that have it. False on sessions saved before it existed; a session without it writes the same bytes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fast: bool,
     pub via: Via,
@@ -514,6 +514,11 @@ pub struct ThreadSummary {
     /// 0 for a session the person started, its parent's depth + 1 for a linked one.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub depth: u32,
+    /// A subsession in another project than its parent's (`start_session` with `project`). It can't hand off. Set
+    /// when it is made, like its project, and cleared when a deleted parent frees it. A session that is not one writes
+    /// the same bytes as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cross_project: bool,
     /// Its agent may start, message, wait for and stop linked sessions of its own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub orchestration: bool,
@@ -942,6 +947,16 @@ impl TaskDetail {
     }
 }
 
+/// An agent's conversation as a switch left it, and who paid for it: only the same payer can go on from it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftConversation {
+    pub native_id: String,
+    pub via: Via,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum WbEvent {
@@ -966,6 +981,10 @@ pub enum WbEvent {
         from: SessionAgent,
         to: SessionAgent,
         text: String,
+        /// The conversation `from` leaves behind: a later switch back to `from` goes on from it (agent_switch.rs).
+        /// None: it had not started, or it was logged before switches went back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<LeftConversation>,
     },
     TurnStart {
         turn_id: String,

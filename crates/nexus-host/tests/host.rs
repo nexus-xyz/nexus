@@ -552,6 +552,7 @@ async fn host_status_reports_idle_time() {
     let status = call(&mut connection, "host_status", Value::Null, &mut log).await;
     assert_eq!(status["runningTurns"], 0);
     assert_eq!(status["activeWork"], false);
+    assert_eq!(status["holds"], json!([]));
     let at_start = status["idleSince"].as_i64().unwrap_or_default();
     assert!(at_start >= before_start && at_start <= unix_ms(), "{status}");
     // Older apps read the same fields as before.
@@ -569,6 +570,13 @@ async fn host_status_reports_idle_time() {
     let status = call(&mut connection, "host_status", Value::Null, &mut log).await;
     assert_eq!(status["runningTurns"], 1, "{status}");
     assert_eq!(status["activeWork"], true);
+    // The turn waiting on the person holds the computer awake, as a turn of its session.
+    let holds = status["holds"].as_array().cloned().unwrap_or_default();
+    assert_eq!(holds.len(), 1, "{status}");
+    assert_eq!(
+        (&holds[0]["thread"], &holds[0]["activity"]),
+        (&json!(thread), &json!("turn"))
+    );
     assert!(status["idleSince"].is_null(), "{status}");
     let interacted = status["interactedAt"].as_i64().unwrap_or_default();
     assert!(interacted >= started_at && interacted <= unix_ms(), "{status}");
@@ -605,6 +613,7 @@ async fn host_status_reports_idle_time() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(idle["activeWork"], false);
+    assert_eq!(idle["holds"], json!([]));
     let since = idle["idleSince"].as_i64().unwrap_or_default();
     assert!(
         since >= approved_at && since <= unix_ms(),

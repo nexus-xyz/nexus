@@ -26,6 +26,7 @@ pub mod app_tools;
 pub mod attachment_upload;
 pub mod attachments;
 pub mod attention;
+pub mod awake;
 pub mod browser_routing;
 pub mod changes_source;
 pub mod chat_queue;
@@ -101,11 +102,13 @@ mod private_fs;
 pub mod process;
 pub mod project_defaults;
 pub mod project_files;
+pub mod project_lookup;
 pub mod prompt_stash;
 pub mod provider;
 pub mod provision;
 pub mod pty;
 pub mod pull_link;
+mod queue_hold;
 pub mod queued_delivery;
 pub mod reader;
 pub mod restack;
@@ -445,9 +448,12 @@ pub struct Config {
     /// `orchestration` column is not read.
     pub subsessions: bool,
     pub subsessions_first_start: session_choice::Preference,
-    /// "Disable cross-agent subsessions" ([`Subsessions::cross_agent_off`]): `start_session` and `schedule_session`
-    /// refuse another agent than the caller's, on every route.
+    /// "Enable cross-agent subsessions" turned off ([`Subsessions::cross_agent_off`]): `start_session` and
+    /// `schedule_session` refuse another agent than the caller's, on every route.
     pub cross_agent_off: bool,
+    /// "Enable cross-project subsessions" ([`Subsessions::cross_project_on`]): `start_session` may start a subsession
+    /// in another project open here ([`linked::cross_project`]). On by default.
+    pub cross_project_on: bool,
     /// The deadlines of the agents' MCP server ([`orchestra`]).
     pub orchestra_timing: orchestra::Timing,
     /// How a wake-up an agent sets for itself is timed ([`wake`]): Claude Code's own limits.
@@ -489,6 +495,7 @@ impl Default for Config {
             subsessions: Subsessions::default().on,
             subsessions_first_start: Subsessions::default().first_start,
             cross_agent_off: Subsessions::default().cross_agent_off,
+            cross_project_on: Subsessions::default().cross_project_on,
             orchestra_timing: orchestra::Timing::default(),
             wake_timing: wake::Timing::default(),
             terminal: false,
@@ -582,7 +589,7 @@ pub struct ThreadPatch {
     pub permission_mode: Option<PermissionMode>,
     /// Some(None): back to the model's default.
     pub effort: Option<Option<Effort>>,
-    /// Claude Code's fast mode on or off.
+    /// Fast mode on or off (`driver::fast_allowed`).
     pub fast: Option<bool>,
     pub archived: Option<bool>,
     /// Whether its agent may start linked sessions.
@@ -662,6 +669,8 @@ struct Turn {
     /// A queued message the agent has not been given yet: it gets it once the turn before has ended and its checkpoint
     /// was taken, so the checkpoint never holds this turn's first edits.
     held: Option<Say>,
+    /// The person is rewriting this queued message: the queue does not move on while one is (`queue_hold.rs`).
+    editing: bool,
     /// The person's message that asked for this turn: its `User` event's number. None for a turn the agent started.
     seq: Option<i64>,
     /// Its message is the person's, not a linked session's (`WbEvent::User::from`): a notice that it went unread is
@@ -713,7 +722,7 @@ fn live_status(state: &LiveState) -> Option<ThreadStatus> {
         Some(ThreadStatus::Starting)
     } else if !state.pending.is_empty() {
         Some(ThreadStatus::Approval)
-    } else if !state.turns.is_empty() {
+    } else if !state.turns.is_empty() && !state.paused {
         Some(ThreadStatus::Running)
     } else {
         Some(ThreadStatus::Idle)
@@ -741,6 +750,8 @@ struct LiveState {
     pending: HashMap<String, Asked>,
     /// The turn under way first, then the messages queued behind it.
     turns: VecDeque<Turn>,
+    /// No turn is under way: the queued messages in `turns` wait while the person rewrites one (`queue_hold.rs`).
+    paused: bool,
     /// Work the agent left running past its turn (background shells, sub-agents), by task id: the agent is not idle
     /// while any runs.
     background: HashSet<String>,
@@ -1033,6 +1044,8 @@ struct Inner {
     session_sync: tokio::sync::Mutex<session_sync::Coordinator>,
     session_sync_threads: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     session_sync_stop: watch::Sender<bool>,
+    /// The last content policy Phone control read, for whom, and when: a brief read failure keeps it.
+    control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
     store: Arc<Mutex<Store>>,
     /// Reads that must not wait for the store's lock (the log replayed on open, scope checks on every event).
     reader: Reader,
@@ -1696,20 +1709,26 @@ fn seed_of(events: &[StoredEvent]) -> String {
 /// The person's messages and the agent's answers in `events`, in a `<conversation>` block, newest kept when it is
 /// long ([`MAX_SEED`]).
 fn said_of(events: &[StoredEvent]) -> String {
-    let mut lines: Vec<String> = events
-        .iter()
-        .filter_map(|stored| match &stored.event {
-            // A linked session's message is not the person's.
-            WbEvent::User {
-                text,
-                from: Some(Sender::Session { title, .. }),
-                ..
-            } => Some(format!("Session \"{title}\": {text}")),
-            WbEvent::User { text, .. } => Some(format!("User: {text}")),
-            WbEvent::Text { text, .. } => Some(format!("You: {text}")),
-            _ => None,
-        })
-        .collect();
+    conversation_block(
+        events
+            .iter()
+            .filter_map(|stored| match &stored.event {
+                // A linked session's message is not the person's.
+                WbEvent::User {
+                    text,
+                    from: Some(Sender::Session { title, .. }),
+                    ..
+                } => Some(format!("Session \"{title}\": {text}")),
+                WbEvent::User { text, .. } => Some(format!("User: {text}")),
+                WbEvent::Text { text, .. } => Some(format!("You: {text}")),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// `lines` in a `<conversation>` block, newest kept when it is long ([`MAX_SEED`]).
+fn conversation_block(mut lines: Vec<String>) -> String {
     let mut total = 0;
     let keep = lines
         .iter()
@@ -1754,6 +1773,7 @@ impl Workbench {
                 session_sync: tokio::sync::Mutex::new(session_sync::Coordinator::default()),
                 session_sync_threads: Mutex::new(HashMap::new()),
                 session_sync_stop: watch::channel(false).0,
+                control_policy: Mutex::new(None),
                 reader,
                 store,
                 host,
@@ -2289,8 +2309,11 @@ impl Workbench {
         self.project(project_id)
     }
 
+    /// Removes the project from the list and archives its sessions. Then a subsession another project's session
+    /// started here stops ([`linked::cross_project`]).
     pub fn remove_project(&self, project_id: &str) -> Result<()> {
-        self.store().remove_project(project_id)?;
+        self.remove_project_row(project_id)?;
+        self.stop_cross_project_children(project_id);
         self.inner.host.emit(Emit::Projects(self.projects()?));
         Ok(())
     }
@@ -2961,6 +2984,7 @@ impl Workbench {
                 spawned_by: new.parent.as_ref().map(|link| link.spawned_by.clone()),
                 group_id: new.parent.and_then(|link| link.group_id),
                 depth,
+                cross_project: false,
                 orchestration: new.orchestration,
                 waits_on: vec![],
                 pending_results: 0,
@@ -3423,6 +3447,7 @@ impl Workbench {
                 spawned_by: None,
                 group_id: None,
                 depth: 0,
+                cross_project: false,
                 orchestration: s.orchestration,
                 waits_on: vec![],
                 pending_results: 0,
@@ -4378,31 +4403,28 @@ impl Workbench {
             let message = seq.is_some() || matches!(say, Some(Say::Steer { .. }));
             state.owed = if message { 0 } else { state.owed.saturating_sub(1) };
             let first = state.turns.is_empty();
+            // A paused queue has no turn to steer into: a message joins the queue behind it (`queue_hold.rs`).
+            let steerable = !state.paused;
             if first && person && seq.is_some() {
                 self.person_turn_begins(thread_id);
             }
             match (first, person, seq, say) {
-                (false, true, Some(seq), Some(Say::Steer { text, images, .. })) => {
-                    self.person_turn_begins(thread_id);
-                    if let Some(turn) = state.turns.front_mut() {
-                        turn.person = true;
+                (false, person, Some(seq), Some(Say::Steer { text, images, .. })) if steerable => {
+                    if person {
+                        self.person_turn_begins(thread_id);
+                        if let Some(turn) = state.turns.front_mut() {
+                            turn.person = true;
+                        }
                     }
                     state.steering.insert(seq);
-                    let first_in_line = state.line_up(
-                        Some(seq),
-                        Say::Steer {
-                            text,
-                            images,
-                            person: true,
-                        },
-                    );
+                    let first_in_line = state.line_up(Some(seq), Say::Steer { text, images, person });
                     (false, false, Some((seq, first_in_line)))
                 }
                 // Nexus's notice joins the turn under way as the person's message does, but leaves the turn and the
                 // halt as they are. With no `User` event, `Out::Taken` finds nothing of it in `unread`: a notice that
                 // lands after the turn's last step runs as a turn the agent starts itself (`begin_own_turn`), or as
                 // the one a refused steer reserves (`Out::TurnQueued`, not the person's).
-                (false, false, None, Some(say @ Say::Steer { .. })) => {
+                (false, false, None, Some(say @ Say::Steer { .. })) if steerable => {
                     let first_in_line = state.line_up(None, say);
                     (false, first_in_line, None)
                 }
@@ -4417,6 +4439,7 @@ impl Workbench {
                         started: Instant::now(),
                         stopping: false,
                         held,
+                        editing: false,
                         seq,
                         person,
                         notice,
@@ -4582,7 +4605,7 @@ impl Workbench {
         }
         self.release_message(thread_id, seq);
         self.append(thread_id, WbEvent::QueueCancel { seq })?;
-        Ok(())
+        self.resume_queue(thread_id, &live, false)
     }
 
     /// Rewrites the queued message numbered `seq` before the agent gets it. Its images stay.
@@ -4601,11 +4624,13 @@ impl Workbench {
                 }
                 *said = text.to_string();
             }
+            // The rewrite is saved: it holds the queue no longer (`queue_hold.rs`).
+            state.turns[at].editing = false;
         }
         // The rewritten text no longer holds the results said in front of it.
         self.release_message(thread_id, seq);
         self.append(thread_id, WbEvent::QueueEdit { seq, text: text.into() })?;
-        Ok(())
+        self.resume_queue(thread_id, &live, false)
     }
 
     /// Moves the queued message numbered `seq` to just before the queued message `before`, or to the end of the queue
@@ -4633,6 +4658,18 @@ impl Workbench {
         Ok(())
     }
 
+    /// The queue holds while the person rewrites the queued message numbered `seq` (`on`), or no longer. Paused, it
+    /// moves on once no message is being rewritten (`queue_hold.rs`).
+    pub fn queue_hold(&self, thread_id: &str, seq: i64, on: bool) -> Result<()> {
+        let live = self.live(thread_id).ok_or("That message is no longer waiting.")?;
+        {
+            let mut state = live.state();
+            let at = Self::waiting(&mut state, seq)?;
+            state.turns[at].editing = on;
+        }
+        self.resume_queue(thread_id, &live, false)
+    }
+
     /// Sends the queued message numbered `seq` into the turn under way now, rather than after it ("Send now"): Claude
     /// Code takes it in at its next step, Codex as a steer (`turn/steer`). When the turn has no step left, the agent
     /// runs it as its next turn, ahead of the rest of the queue.
@@ -4648,6 +4685,12 @@ impl Workbench {
                 return Err("The agent is stopping, so that message can't go now.".into());
             }
             let at = Self::waiting(&mut state, seq)?;
+            // A paused queue has no turn to join: the message goes first and starts one (`queue_hold.rs`).
+            if state.paused {
+                queue_hold::to_front(&mut state, at);
+                drop(state);
+                return self.resume_queue(thread_id, &live, true);
+            }
             let Some(Say::User { text, images }) = state.turns.remove(at).and_then(|turn| turn.held) else {
                 return Ok(());
             };
@@ -4842,7 +4885,8 @@ impl Workbench {
             mode: record.summary.permission_mode,
             model: record.summary.model.as_deref(),
             effort: record.summary.effort,
-            fast: record.summary.fast,
+            // A saved flag never reaches a payer that may not use it.
+            fast: record.summary.fast && driver::fast_allowed(record.summary.agent, record.summary.via),
             native_id: fork.unwrap_or(&record.native_id),
             resume: resumed || fork.is_some(),
             fork: fork.is_some(),
@@ -4955,6 +4999,7 @@ impl Workbench {
                 browser: Default::default(),
                 resend: resume_recovery::Resend::keep(agent, resumed || fork.is_some(), sent, seq, person),
                 transcript: None,
+                paused: false,
                 wake: None,
             }),
         });
@@ -5267,6 +5312,7 @@ impl Workbench {
                 return fail(self, UNSAVED.into(), Some(error));
             }
         }
+        launch.spawn.env.insert("NEXUS_SESSION_ID".into(), thread_id.clone());
         let started = Instant::now();
         let spawned = if live.saved_provider {
             local_provider::while_allowed(self.inner.host.as_ref(), || process::spawn(&launch.spawn))
@@ -5929,15 +5975,23 @@ impl Workbench {
                         state.cut_short = true;
                     }
                     let cursor = state.cursor.take();
-                    let next = state.turns.front_mut().map(|t| (t.id.clone(), t.seq, t.held.take()));
+                    // The person is rewriting a queued message: the queue waits for it (`queue_hold.rs`).
+                    let parks = queue_hold::parks(&state);
+                    state.paused = parks;
+                    let next = if parks {
+                        None
+                    } else {
+                        state.turns.front_mut().map(|t| (t.id.clone(), t.seq, t.held.take()))
+                    };
                     // The person's message queued behind it begins: an Interrupt since it was sent holds no longer. Not
                     // when the run is stopping: that message never runs, and a Stop's halt must hold.
-                    if state.stop.is_none() && !state.done && state.turns.front().is_some_and(|t| t.person) {
+                    if !parks && state.stop.is_none() && !state.done && state.turns.front().is_some_and(|t| t.person) {
                         self.person_turn_begins(thread_id);
                     }
                     // A notice's reserved turn begins: no `User` event lifts a halt for it, and a halt or a trip
                     // since it was reserved stops it (`notice_turn_begun`).
-                    if state.stop.is_none()
+                    if !parks
+                        && state.stop.is_none()
                         && !state.done
                         && let Some(turn) = state.turns.front().filter(|t| t.notice)
                     {
@@ -6718,7 +6772,8 @@ impl Workbench {
         // ended, goes out right after the message (below), so it still stops the turn the message starts.
         {
             let state = live.state();
-            if !source.applies_to(state.turns.front()) {
+            // A paused queue has no turn under way to stop (`queue_hold.rs`).
+            if state.paused || !source.applies_to(state.turns.front()) {
                 return Ok(());
             }
             // Not when the run is stopping: that message never runs, and a Stop's halt must hold.
@@ -7138,9 +7193,11 @@ impl Workbench {
         if patch.orchestration == Some(true) {
             self.check_orchestration(thread_id)?;
         }
-        // Codex's service tier is not priced on Gateway yet (`nexus-routing`'s `service_tier` bound).
-        if patch.fast == Some(true) && self.record(thread_id)?.summary.agent != SessionAgent::Claude {
-            return Err("Fast mode is for Claude Code sessions only.".into());
+        if patch.fast == Some(true) {
+            let summary = self.record(thread_id)?.summary;
+            if !driver::fast_allowed(summary.agent, summary.via) {
+                return Err("Fast mode is for Claude Code, and for Codex on your ChatGPT plan.".into());
+            }
         }
         if let Some(Some(name)) = &patch.name {
             self.check_name(name, Some(thread_id))?;

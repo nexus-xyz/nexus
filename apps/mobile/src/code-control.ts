@@ -50,7 +50,14 @@ type Reader = { deviceId: string; holder: DeviceKey };
  * `cancelling`: the person tapped Cancel. It stays set, and the journal keeps it, so this command is never sent again,
  * even when its receipt is missing.
  */
-type Pending = { envelope: CodeCommandEnvelope; action: CodeAction; claimed: boolean; attempts: number; waitsFor?: string; cancelling?: boolean };
+type Pending = { envelope: CodeCommandEnvelope; action: CodeAction; claimed: boolean; claimedAt?: number; attempts: number; waitsFor?: string; cancelling?: boolean };
+
+/**
+ * How long a claimed command may wait for its result before the person may stop checking. The computer runs a claimed
+ * command at once; one that claimed and then crashed or lost its connection may never report. Without this, a message
+ * that waited for a sleeping computer would hold the composer until its 24-hour deadline.
+ */
+export const CLAIM_STALL_MS = 2 * 60_000;
 
 function submissionOf(pending: Pending): Submission {
   return { id: pending.envelope.id, action: pending.action, ...(pending.waitsFor ? { waitsFor: pending.waitsFor } : {}) };
@@ -183,7 +190,10 @@ export class CodeControlSession {
     const pending = this.pending[slot];
     if (!pending || command.id !== pending.envelope.id || command.threadId !== this.threadId) return;
     if (pending.claimed && (command.state === "queued" || command.state === "expired")) return;
-    if (command.state === "claimed") pending.claimed = true;
+    if (command.state === "claimed" && !pending.claimed) {
+      pending.claimed = true;
+      pending.claimedAt = this.now();
+    }
     const kind = command.state;
     this.set(slot, { kind, ...submissionOf(pending) });
     if (kind === "completed" || kind === "rejected" || kind === "expired" || kind === "cancelled") this.keep(slot, undefined);
@@ -212,7 +222,11 @@ export class CodeControlSession {
   readonly attachWaits = (store: CodeWaitStore | undefined): void => {
     if (this.waitStore === store) return;
     this.waitStore = store;
-    if (store) void this.restore(store);
+    if (!store) return;
+    // A message that began waiting before the journal attached is saved now, so an app restart still tracks it.
+    const pending = this.pending.delivery;
+    if (pending?.waitsFor) this.keep("delivery", pending);
+    else void this.restore(store);
   };
 
   private async restore(store: CodeWaitStore): Promise<void> {
@@ -403,12 +417,16 @@ export class CodeControlSession {
   }
 
   /**
-   * Past the deadline, or after a cancel Gateway cannot confirm: the person may stop waiting. The phone then forgets
-   * the command and never sends it again.
+   * Past the deadline, after a cancel Gateway cannot confirm, or when the computer claimed the command and gave no
+   * result for `CLAIM_STALL_MS`: the person may stop waiting. The phone then forgets the command and never sends it
+   * again.
    */
   canStopChecking(slot: Slot = "delivery"): boolean {
     const pending = this.pending[slot];
-    return !!pending && !this.submitting[slot] && (pending.envelope.expiresAt <= this.now() || this.value[slot].kind === "recheck");
+    if (!pending || this.submitting[slot]) return false;
+    const now = this.now();
+    const stalled = pending.claimedAt !== undefined && now - pending.claimedAt >= CLAIM_STALL_MS;
+    return pending.envelope.expiresAt <= now || stalled || this.value[slot].kind === "recheck";
   }
 
   stopChecking(slot: Slot = "delivery"): void {

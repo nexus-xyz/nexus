@@ -36,13 +36,7 @@ impl Workbench {
         if !idle && !state.done {
             return RunningWork::default();
         }
-        let agent = if idle {
-            agent_work(&state.book.running_tasks(), &state.background, |task| {
-                state.book.known(task)
-            })
-        } else {
-            Vec::new()
-        };
+        let agent = if idle { agent_running(&state) } else { Vec::new() };
         let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
         list(terminals, agent, idle && (state.book.agents_running() || owed))
     }
@@ -51,6 +45,18 @@ impl Workbench {
     pub(crate) fn terminals_running(&self) -> bool {
         self.inner.terminals.any_running()
     }
+
+    /// Every shared-terminal command that runs now, in every organization, with its session.
+    pub(crate) fn terminal_commands(&self) -> Vec<(String, BackgroundWork)> {
+        self.inner.terminals.running_everywhere()
+    }
+}
+
+/// What an idle agent left running: its book's tasks, then those its own list names.
+pub(super) fn agent_running(state: &crate::LiveState) -> Vec<BackgroundWork> {
+    agent_work(&state.book.running_tasks(), &state.background, |task| {
+        state.book.known(task)
+    })
 }
 
 fn list(terminals: Vec<BackgroundWork>, agent: Vec<BackgroundWork>, agent_holds: bool) -> RunningWork {
@@ -260,11 +266,18 @@ mod terminal_tests {
         assert!(started.background[0].started_at.is_some());
         assert_eq!(started.background_total, 1);
         assert!(wb.has_active_work(), "only a terminal command runs");
+        let holds = wb.holds();
+        assert_eq!(holds.len(), 1);
+        assert_eq!(
+            (holds[0].thread.as_str(), holds[0].activity, holds[0].title.as_str()),
+            ("t", crate::awake::Activity::Command, "sleep 1")
+        );
 
         let ended = nth(&shown, 1);
         assert!(ended.background.is_empty());
         assert_eq!(ended.background_total, 0);
         assert!(!wb.has_active_work());
+        assert!(wb.holds().is_empty());
         assert_eq!(
             shown.0.lock().expect("shown").len(),
             2,

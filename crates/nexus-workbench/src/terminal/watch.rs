@@ -282,18 +282,82 @@ fn ended(exit: &WatchExit) -> String {
     format!("The watched command {command} {how}.")
 }
 
+/// What the notice the agent gets says after how the command ended.
+const READ_IT: &str = " Read its output with terminal_read.";
+/// What the row for a notice the agent could not take says after how the command ended.
+const NOT_TOLD: &str =
+    " The agent was not told: the session was halted or its agent was not running. Send a message to tell it.";
+
 /// The notice the agent gets: the command's name, id and how it ended, never its output.
 pub(crate) fn format_notice(exit: &WatchExit) -> String {
-    format!("{} Read its output with terminal_read.", ended(exit))
+    format!("{}{READ_IT}", ended(exit))
 }
 
 /// The transcript row for a notice the agent could not take, written for the person. It never matches the notice
 /// texts other readers look for ([`Workbench::steer_notice`]).
 pub(crate) fn undelivered_notice(exit: &WatchExit) -> String {
-    format!(
-        "{} The agent was not told: the session was halted or its agent was not running. Send a message to tell it.",
-        ended(exit)
-    )
+    format!("{}{NOT_TOLD}", ended(exit))
+}
+
+/// How a watched command ended, as its notice says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchEnd {
+    /// It exited with this code.
+    Exited(u32),
+    /// The person stopped it, or the session's scope changed.
+    Stopped,
+    /// Its exit status could not be read.
+    NoCode,
+}
+
+/// A watched command's exit notice, read back from the transcript's `Notice` row, so the app can draw it as a step
+/// and not as the sentence the agent reads. History keeps only the text, so the app reads it here, beside the
+/// functions that write it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchNotice {
+    /// The command's execution id.
+    pub id: String,
+    /// The name the agent saw, cleaned by [`notice_name`]; empty when it had none.
+    pub name: String,
+    pub end: WatchEnd,
+    /// False for the row that says the agent was not told ([`undelivered_notice`]).
+    pub delivered: bool,
+}
+
+/// Reads a notice written by [`format_notice`] or [`undelivered_notice`]; None for any other text.
+pub fn watch_notice(text: &str) -> Option<WatchNotice> {
+    let rest = text.trim().strip_prefix("The watched command ")?;
+    let (rest, delivered) = match rest.strip_suffix(READ_IT) {
+        Some(rest) => (rest, true),
+        None => (rest.strip_suffix(NOT_TOLD)?, false),
+    };
+    let rest = rest.strip_suffix('.')?;
+    // A name never holds a double quote (`notice_name`), so the first one after it closes it.
+    let (name, id, how) = match rest.strip_prefix('"') {
+        Some(quoted) => {
+            let (name, after) = quoted.split_once("\" (")?;
+            let (id, how) = after.split_once(") ")?;
+            (name, id, how)
+        }
+        None => {
+            let (id, how) = rest.split_once(' ')?;
+            ("", id, how)
+        }
+    };
+    if id.is_empty() || id.contains(char::is_whitespace) {
+        return None;
+    }
+    let end = match how {
+        "was stopped" => WatchEnd::Stopped,
+        "ended without an exit code" => WatchEnd::NoCode,
+        how => WatchEnd::Exited(how.strip_prefix("exited with code ")?.parse().ok()?),
+    };
+    Some(WatchNotice {
+        id: id.to_string(),
+        name: name.to_string(),
+        end,
+        delivered,
+    })
 }
 
 impl Execution {

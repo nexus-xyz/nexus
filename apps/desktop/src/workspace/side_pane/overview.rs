@@ -177,7 +177,9 @@ impl Workspace {
                 .absolute()
                 .top(px(TOP))
                 .right(px(RIGHT))
-                .w(px(layout.width()))
+                // At least the layout's width, and wider when a row needs it: the Background tasks row's count
+                // keeps the row's padding to its right instead of running into its hover fill.
+                .min_w(px(layout.width()))
                 .with_tween(
                     "workbench-overview-rows",
                     if showing { 1. } else { 0. },

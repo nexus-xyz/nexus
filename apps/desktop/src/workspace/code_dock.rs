@@ -123,8 +123,8 @@ pub(super) struct Dock {
     questions_for: Option<String>,
     /// The rewrite of a queued message.
     edit: Entity<InputState>,
-    /// The queued message being rewritten (its `seq`).
-    editing: Option<i64>,
+    /// The queued message being rewritten: the queue holds while it is (`queue_hold.rs`).
+    editing: Option<super::queue_hold::QueueHold>,
     /// Queued messages sent now or taken back whose request has not answered: a second press does nothing. A failed
     /// request clears them (`Workspace::on_code_events`).
     pub(super) acting: HashSet<i64>,
@@ -1081,7 +1081,7 @@ impl Workspace {
     }
 
     /// Turn the open session's fast mode on or off (`wb_thread_update`). A running agent takes it at its next model call.
-    fn set_session_fast(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_session_fast(&mut self, on: bool, cx: &mut Context<Self>) {
         if let Some(id) = self.code_session().map(|session| session.id.clone())
             && let Some(runs) = self.runs(&id)
         {
@@ -1097,36 +1097,36 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Whether the session's model has fast mode: the model picked, else the one the agent reported running, else the one
-    /// Default runs. Only Claude Code has it (`AgentUi::fast_mode`).
+    /// Whether the session's model has fast mode (`effort::has_fast`): the model picked, else the one the agent reported
+    /// running, else the one Default runs.
     pub(super) fn session_has_fast(&self, session: &CodeSession) -> bool {
-        if !crate::agents::ui(session.agent).fast_mode() {
-            return false;
-        }
-        let model = session
-            .picker_values()
-            .model
-            .or_else(|| {
-                session
-                    .connection
-                    .as_ref()
-                    .and_then(|connection| connection.model.clone())
-            })
-            .or_else(|| {
-                self.agent_catalog(session.agent)
-                    .iter()
-                    .find(|model| crate::code::is_default_entry(model))
-                    .and_then(|model| model.resolved_id.clone())
-            });
-        model.is_some_and(|model| nexus_workbench::claude::supports_fast(&model))
+        let model = session.picker_values().model.or_else(|| {
+            session
+                .connection
+                .as_ref()
+                .and_then(|connection| connection.model.clone())
+        });
+        effort::has_fast(
+            session.agent,
+            session.via,
+            &self.agent_catalog(session.agent),
+            model.as_deref(),
+        )
     }
 
-    /// Start rewriting queued message `seq` in place.
+    /// Start rewriting queued message `seq` in place. The queue holds until Save or Cancel (`queue_hold.rs`).
     fn edit_queued(&mut self, seq: i64, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let View::Code(view) = &self.view else {
+            return;
+        };
+        let Some(runs) = self.runs(&view.id) else {
+            return;
+        };
+        let thread = view.id.clone();
         let Some(dock) = self.dock_mut() else {
             return;
         };
-        dock.editing = Some(seq);
+        dock.editing = Some(super::queue_hold::QueueHold::new(runs, thread, seq));
         let edit = dock.edit.clone();
         edit.update(cx, |state, cx| {
             state.set_value(text, window, cx);
@@ -1135,28 +1135,23 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Save the rewrite of the queued message; an empty one is not saved (take it back instead).
+    /// Save the rewrite of the queued message; an empty one is not saved (take it back instead). Either way the queue
+    /// goes on: the save lets it go, and an unchanged or empty rewrite drops its hold.
     fn save_queued(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let runs = match &self.view {
-            View::Code(view) => self.runs(&view.id),
-            _ => None,
-        };
         let View::Code(view) = &mut self.view else {
             return;
         };
-        let Some(seq) = view.dock.editing.take() else {
+        let Some(hold) = view.dock.editing.take() else {
             return;
         };
+        let seq = hold.seq();
         let text = view.dock.edit.read(cx).value().to_string();
         let before = view.blocks.iter().find_map(|block| match block {
             Block::Queued { seq: queued, text } if *queued == seq => Some(text.clone()),
             _ => None,
         });
-        if !text.trim().is_empty()
-            && before.is_some_and(|before| before.trim() != text.trim())
-            && let Some(runs) = runs
-        {
-            runs.queue_edit(view.id.clone(), seq, text);
+        if !text.trim().is_empty() && before.is_some_and(|before| before.trim() != text.trim()) {
+            hold.save(text);
         }
         self.focus_composer(window, cx);
         cx.notify();
@@ -1286,14 +1281,25 @@ impl Workspace {
         });
         let thread = view.id.clone();
         let queued_rows = queued.iter().enumerate().map(|(ix, &(seq, text))| {
-            if view.dock.editing == Some(seq) {
+            if view.dock.editing.as_ref().is_some_and(|hold| hold.seq() == seq) {
                 return h_flex()
                     .id(("queued", ix))
                     .w_full()
                     .min_h(px(32.))
                     .gap(px(8.))
                     .text_size(px(13.5))
-                    .child(on_queue_tag(palette))
+                    // "Paused": nothing in the queue goes while the person rewrites (`queue_hold.rs`).
+                    .child(
+                        div()
+                            .id(("queued-paused", ix))
+                            .child(queue_tag(tr("Paused"), palette))
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tr(
+                                    "The queue waits while you edit. Save or Cancel lets it go on.",
+                                ))
+                                .build(window, cx)
+                            }),
+                    )
                     // The rewrite's field: a hairline box, so the row reads as one being edited.
                     .child(
                         div()
@@ -1653,7 +1659,7 @@ impl Workspace {
                     menu_row(
                         "code-speed-fast",
                         "Fast".into(),
-                        Some(fast_hint(on.then_some(off).flatten()).into()),
+                        Some(fast_hint(session.agent, on.then_some(off).flatten()).into()),
                         on,
                         palette,
                     )
@@ -2176,6 +2182,9 @@ fn enter_hint(palette: Palette) -> impl IntoElement {
         .child("↵")
 }
 
+/// A receipt row's line height. Every part aligns to the top of its first line, and the arrow centres in one.
+const RECEIPT_LINE: Pixels = px(20.);
+
 /// "1. Question → answer", wrapping when long (the review and the answered receipt).
 pub(super) fn receipt_row(ix: usize, question: &str, answer: Option<String>, numbered: bool, palette: Palette) -> Div {
     // The number keeps its own narrow column. Beside it, the question wraps inside the card, and "→ answer" follows on
@@ -2200,6 +2209,7 @@ pub(super) fn receipt_row(ix: usize, question: &str, answer: Option<String>, num
         .py(px(5.))
         .rounded(px(8.))
         .text_size(px(13.))
+        .line_height(RECEIPT_LINE)
         .when(numbered, |row| {
             row.child(
                 div()
@@ -2213,7 +2223,7 @@ pub(super) fn receipt_row(ix: usize, question: &str, answer: Option<String>, num
                 .flex_1()
                 .min_w_0()
                 .flex_wrap()
-                .items_baseline()
+                .items_start()
                 .gap_x(px(8.))
                 .gap_y(px(2.))
                 .child(
@@ -2227,9 +2237,19 @@ pub(super) fn receipt_row(ix: usize, question: &str, answer: Option<String>, num
                     h_flex()
                         .debug_selector(|| "receipt-answer".into())
                         .min_w_0()
-                        .items_baseline()
+                        .items_start()
                         .gap_x(px(8.))
-                        .child(glyph(Lucide::ArrowRight, palette.faint).flex_none().size(px(13.)))
+                        .child(
+                            // An icon has no text baseline, so baseline alignment set the arrow on the text's
+                            // baseline, below its middle. A box one line tall centres it on the answer's first line.
+                            div()
+                                .debug_selector(|| "receipt-arrow".into())
+                                .flex_none()
+                                .h(RECEIPT_LINE)
+                                .flex()
+                                .items_center()
+                                .child(glyph(Lucide::ArrowRight, palette.faint).size(px(13.))),
+                        )
                         .child(answer),
                 ),
         )
@@ -2297,13 +2317,18 @@ fn on_queue_row(id: impl Into<ElementId>, text: &str, grip: Option<Stateful<Div>
 }
 
 /// A queued message's first words on one line, or "Image" when it has no text.
-fn queue_line(text: &str) -> String {
+pub(super) fn queue_line(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.is_empty() { tr("Image").to_string() } else { line }
 }
 
 /// "On queue": a small hairline pill, so the row reads as waiting, not as typed text.
 fn on_queue_tag(palette: Palette) -> Div {
+    queue_tag(tr("On queue"), palette)
+}
+
+/// A queued row's small hairline pill: "On queue", or "Paused" while its rewrite holds the queue.
+fn queue_tag(label: SharedString, palette: Palette) -> Div {
     div()
         .flex_none()
         .h(px(20.))
@@ -2317,7 +2342,7 @@ fn on_queue_tag(palette: Palette) -> Div {
         .text_size(px(11.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(palette.muted)
-        .child(tr("On queue"))
+        .child(label)
 }
 
 /// "Queued · 2", then when they go.
@@ -2333,6 +2358,17 @@ pub(super) fn queued_header(count: usize, when: &'static str, palette: Palette) 
 
 /// A queued message's chip: its place in the queue and its first words. Its actions follow.
 pub(super) fn queued_chip(id: impl Into<ElementId>, ix: usize, text: &str, palette: Palette) -> Stateful<Div> {
+    queued_chip_led(id, ix, text, None, palette)
+}
+
+/// A queued chip with `lead` before its number: the side chat's reorder grip (`queue_drag::grip`).
+pub(super) fn queued_chip_led(
+    id: impl Into<ElementId>,
+    ix: usize,
+    text: &str,
+    lead: Option<AnyElement>,
+    palette: Palette,
+) -> Stateful<Div> {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let line = if line.is_empty() { tr("Image").to_string() } else { line };
     h_flex()
@@ -2346,6 +2382,7 @@ pub(super) fn queued_chip(id: impl Into<ElementId>, ix: usize, text: &str, palet
         .border_color(palette.border)
         .bg(palette.raised)
         .text_size(px(13.))
+        .children(lead)
         .child(
             div()
                 .flex_none()
@@ -2579,9 +2616,10 @@ pub(crate) fn menu_label(label: &'static str, palette: Palette) -> impl IntoElem
 
 /// A menu row: its words, a hint under them, and a check when it is the current one.
 /// The Fast row's hint: what it costs, or, when Claude Code reports fast mode is not serving, why (its
-/// `fast_mode_disabled_reason`, `claude::fast_off`).
-fn fast_hint(off: Option<&str>) -> String {
+/// `fast_mode_disabled_reason`, `claude::fast_off`). Codex runs it only on its plan (`driver::fast_allowed`).
+pub(super) fn fast_hint(agent: SessionAgent, off: Option<&str>) -> String {
     match off {
+        None if agent == SessionAgent::Codex => "Faster output; uses more of your ChatGPT plan".into(),
         None => "Faster output at twice the price".into(),
         // Claude Code reports these until the next model call takes the change.
         Some("sdk_opt_in_required" | "pending") => nexus_workbench::picker_values::APPLIES_LATER.into(),
@@ -2792,7 +2830,7 @@ fn render_todo_bar(todos: &[Todo], open: bool, palette: Palette, cx: &mut Contex
 
 #[cfg(test)]
 mod receipt_layout_tests {
-    use super::receipt_row;
+    use super::{RECEIPT_LINE, receipt_row};
     use crate::palette::{Palette, ThemeChoice};
     // GPUI's prelude has a `test` attribute of its own; `#[gpui_kit::test]` expands to the standard one.
     use core::prelude::v1::test;
@@ -2826,10 +2864,19 @@ mod receipt_layout_tests {
         let (_view, cx) = cx.add_window_view(|_, _| card);
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        let answered = cx.debug_bounds("receipt-answer").unwrap();
+        let arrow = cx.debug_bounds("receipt-arrow").unwrap();
+        // The arrow's box is the answer's first line, so the arrow sits on that line's middle, not on its baseline.
+        assert_eq!(
+            arrow.top(),
+            answered.top(),
+            "the arrow starts on the answer's first line"
+        );
+        assert_eq!(arrow.size.height, RECEIPT_LINE, "the arrow centres in one whole line");
         (
             cx.debug_bounds("receipt-card").unwrap(),
             cx.debug_bounds("receipt-question").unwrap(),
-            cx.debug_bounds("receipt-answer").unwrap(),
+            answered,
         )
     }
 
@@ -2862,6 +2909,11 @@ mod receipt_layout_tests {
             "the answer goes under the wrapped question"
         );
         assert!(answered.right() <= card.right());
+        assert_eq!(
+            answered.left(),
+            asked.left(),
+            "a wrapped answer's arrow lines up under the question's first letter"
+        );
     }
 
     #[gpui_kit::test]
@@ -2875,9 +2927,10 @@ mod receipt_layout_tests {
             },
         );
         assert!(answered.right() <= card.right());
-        assert!(
-            answered.top() < asked.bottom(),
-            "a short answer stays on the question's line"
+        assert_eq!(
+            answered.top(),
+            asked.top(),
+            "a short answer stays on the question's line, top to top"
         );
         assert!(answered.left() >= asked.right());
     }
@@ -2890,18 +2943,21 @@ mod receipt_layout_tests {
                 name: "Default".into(),
                 efforts: Vec::new(),
                 resolved_id: Some("claude-opus-5-5".into()),
+                fast: false,
             },
             nexus_workbench::agent_models::Model {
                 id: "opus".into(),
                 name: "Opus 5.5".into(),
                 efforts: Vec::new(),
                 resolved_id: Some("claude-opus-5-5".into()),
+                fast: false,
             },
             nexus_workbench::agent_models::Model {
                 id: "gpt-6.1-sol".into(),
                 name: "GPT-6.1 Sol".into(),
                 efforts: Vec::new(),
                 resolved_id: None,
+                fast: false,
             },
         ];
         assert_eq!(super::session_model_label(&catalog, "claude-opus-5-5"), "Opus 5.5");

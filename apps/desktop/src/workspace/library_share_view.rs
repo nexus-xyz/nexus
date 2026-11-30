@@ -237,14 +237,7 @@ impl LibraryDialog {
     }
 
     fn audience_row(&self, kind: Audience, org: &str, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let (icon, label) = match kind {
-            Audience::Private => (Lucide::Lock, "Only you".to_string()),
-            Audience::Org => (Lucide::Building2, format!("Anyone at {org}")),
-            Audience::Teams => (Lucide::Users, "Teams".to_string()),
-            Audience::People => (Lucide::User, format!("People at {org}")),
-            Audience::External => (Lucide::Mail, format!("People outside {org} by email")),
-            Audience::Public => (Lucide::Link, "Anyone with the link".to_string()),
-        };
+        let (icon, label) = crate::workspace::share_ui::audience_face(kind, org);
         let blocked = self.share.blocked(kind);
         let ink = if blocked.is_some() {
             palette.faint

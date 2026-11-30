@@ -79,6 +79,7 @@ impl Workspace {
             return self.render_handoff(ix, handed, palette, cx);
         }
         let open = view.open_tools.contains(&call.id);
+        let hovered = view.hovered_tool.as_ref() == Some(&call.id);
         let running = self.code_running();
         let background =
             can_background(name, call) && running && self.code_session().is_some_and(|session| session.background);
@@ -89,8 +90,8 @@ impl Workspace {
             .filter(|(id, _)| *id == call.id)
             .map(|(_, error)| error.clone());
         let call_id = call.id.clone();
+        let hover_id = call.id.clone();
         let target = editor_target(name, &call.input);
-        let group: SharedString = format!("tool-row-{ix}").into();
         let counts = edit_counts(name, call);
         let row = tool_row(
             ("tool", ix),
@@ -100,7 +101,6 @@ impl Workspace {
             running && call.output.is_none(),
             palette,
         )
-        .group(group.clone())
         .debug_selector(move || format!("tool-row-{ix}"))
         .cursor_pointer()
         .when_some(counts, |row, (added, removed)| {
@@ -121,15 +121,28 @@ impl Workspace {
                     }),
             )
         })
-        // The row opens to what it did: the chevron says so under the pointer, and stays while open.
-        .child(
+        // The row opens to what it did: the chevron fades in under the pointer over `HOVER`, as the fill does, and
+        // stays while open.
+        .child(crate::motion::fade_to(
             div()
                 .flex_none()
-                .when(!open, |slot| {
-                    slot.opacity(0.).group_hover(group.clone(), |style| style.opacity(1.))
-                })
                 .child(super::disclosure("disclosure", open, palette.faint)),
-        )
+            "chevron",
+            if open || hovered { 1. } else { 0. },
+        ))
+        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            if let View::Code(view) = &mut this.view {
+                let was = view.hovered_tool.as_ref() == Some(&hover_id);
+                if *hovered && !was {
+                    view.hovered_tool = Some(hover_id.clone());
+                } else if !*hovered && was {
+                    view.hovered_tool = None;
+                } else {
+                    return;
+                }
+                cx.notify();
+            }
+        }))
         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
             // Cmd-click (Ctrl off a Mac) on a file's row opens the file in the person's editor, as in the Nexus app.
             if event.modifiers().secondary(cx)
@@ -147,13 +160,19 @@ impl Workspace {
             }
         }));
         let id = call.id.clone();
+        // Each part under the row brings its own 4px above it, so a closed body takes no room.
+        let body = open.then(|| {
+            div()
+                .pt(px(4.))
+                .child(self.tool_body(ix, name, call, view.all_output.contains(&call.id), palette, cx))
+                .into_any_element()
+        });
         v_flex()
             .w_full()
-            .gap(px(4.))
             .child(row)
             .when(background, |column| {
                 column.child(
-                    h_flex().pl(px(22.)).child(
+                    h_flex().pt(px(4.)).pl(px(22.)).child(
                         h_flex()
                             .id(("move-background", ix))
                             .h(px(24.))
@@ -181,9 +200,21 @@ impl Workspace {
                 )
             })
             .when_some(failed, |column, error| {
-                column.child(div().pl(px(30.)).text_size(px(12.)).text_color(palette.destructive).child(error))
+                column.child(
+                    div()
+                        .pt(px(4.))
+                        .pl(px(30.))
+                        .text_size(px(12.))
+                        .text_color(palette.destructive)
+                        .child(error),
+                )
             })
-            .when(open, |column| column.child(self.tool_body(ix, name, call, view.all_output.contains(&call.id), palette, cx)))
+            // The body unfolds and folds over `COLLAPSE`, as the chevron turns (`motion/reveal.rs`).
+            .child(crate::motion::reveal(
+                SharedString::from(format!("tool-body-{}", call.id)),
+                open,
+                body,
+            ))
             .into_any_element()
     }
 

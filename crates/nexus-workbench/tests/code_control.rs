@@ -3,7 +3,7 @@
 mod support;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use nexus_workbench::event::{Decision, TurnStatus, WbEvent};
 use nexus_workbench::session_sync::control::{Action, Command};
 use nexus_workbench::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, Policy};
 use nexus_workbench::store::Store;
-use nexus_workbench::{Config, Result, Workbench};
+use nexus_workbench::{Config, NewThread, NewWorktree, Result, Workbench};
 use support::*;
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
@@ -22,9 +22,14 @@ struct Mailbox {
     heads: Mutex<HashMap<String, u64>>,
     commands: Mutex<Vec<Command>>,
     results: Mutex<HashMap<String, bool>>,
+    /// Each published lease: the synced thread, and whether it said enabled.
+    leases: Mutex<Vec<(String, bool)>>,
     reads: AtomicUsize,
     delay: Duration,
     entered: tokio::sync::Notify,
+    /// The next claim lands but its answer is lost. Gateway then no longer lists the command.
+    lose_claim: AtomicBool,
+    claims: AtomicUsize,
 }
 
 struct Key;
@@ -47,9 +52,12 @@ impl Mailbox {
             heads: Mutex::default(),
             commands: Mutex::default(),
             results: Mutex::default(),
+            leases: Mutex::default(),
             reads: AtomicUsize::new(0),
             delay: Duration::ZERO,
             entered: tokio::sync::Notify::new(),
+            lose_claim: AtomicBool::new(false),
+            claims: AtomicUsize::new(0),
         })
     }
     fn push(&self, thread: &str, action: Action) -> String {
@@ -103,6 +111,10 @@ impl Backend for Mailbox {
     fn supports_control(&self) -> bool {
         true
     }
+    fn control_lease(&self, thread: &str, enabled: bool) -> BoxFuture<'_, Result<()>> {
+        self.leases.lock().expect("leases").push((thread.into(), enabled));
+        Box::pin(async { Ok(()) })
+    }
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<Command>>> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         let commands = self.commands.lock().expect("commands").clone();
@@ -113,8 +125,23 @@ impl Backend for Mailbox {
         })
     }
     // Deliberately lies on replay: the local receipt must still prevent duplicate side effects.
-    fn control_claim(&self, _: &str, _: &str) -> BoxFuture<'_, Result<bool>> {
-        Box::pin(async { Ok(true) })
+    // With `lose_claim`, Gateway claims it for this computer and stops listing it, but the answer never arrives.
+    // A repeat claim then answers as held, which `claim_control` reads as claimed.
+    fn control_claim(&self, _: &str, id: &str) -> BoxFuture<'_, Result<bool>> {
+        self.claims.fetch_add(1, Ordering::SeqCst);
+        let lost = self.lose_claim.swap(false, Ordering::SeqCst);
+        if lost {
+            self.commands
+                .lock()
+                .expect("commands")
+                .retain(|command| command.id != id);
+        }
+        Box::pin(async move {
+            if lost {
+                return Err("the claim's answer was lost".into());
+            }
+            Ok(true)
+        })
     }
     fn control_finish(&self, _: &str, id: &str, completed: bool) -> BoxFuture<'_, Result<()>> {
         self.results.lock().expect("results").insert(id.into(), completed);
@@ -157,6 +184,82 @@ async fn slow_phone_transport_cannot_starve_session_uploads() {
     })
     .await
     .expect("uploads progress during the 3 second control read");
+    stop.send(true).expect("stop worker");
+    worker.await.expect("worker ends");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A phone Send waits for the worktree's setup script, which can take minutes. Meanwhile the lease is renewed, so
+/// the phone still sees this computer online.
+#[tokio::test]
+async fn the_lease_is_renewed_while_a_phone_command_runs() {
+    let s = setup("phone-control-lease", bounded());
+    let backend = Mailbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let release = s.root.join("release-setup");
+    let script = format!("while [ ! -e '{}' ]; do sleep 0.05; done", release.display());
+    s.workbench
+        .set_project_setup(&s.project, Some(&script))
+        .expect("setup script");
+    let thread = s
+        .workbench
+        .create_thread(NewThread {
+            worktree: Some(NewWorktree::default()),
+            ..new_root(&s.project, "Hello")
+        })
+        .await
+        .expect("create");
+    assert!(s.workbench.sync_sessions_once().await.failures.is_empty());
+    let sync = backend
+        .heads
+        .lock()
+        .expect("heads")
+        .keys()
+        .next()
+        .expect("synced")
+        .clone();
+    s.workbench.set_code_control(true).expect("enable");
+    let send = backend.push(
+        &sync,
+        Action::Send {
+            text: "from the phone".into(),
+        },
+    );
+    let (stop, watch) = tokio::sync::watch::channel(false);
+    let workbench = s.workbench.clone();
+    let worker = tokio::spawn(async move { workbench.run_session_sync(watch).await });
+    // The command runs: its message is logged, and it waits for the setup script.
+    wait_for(&s.workbench, &thread.id, |events| {
+        users(events).iter().any(|(text, _)| text == "from the phone")
+    })
+    .await;
+    let leases = || backend.leases.lock().expect("leases").clone();
+    assert!(leases().contains(&(sync.clone(), true)), "{:?}", leases());
+    let before = leases().len();
+    // Stands for the 15 seconds after which a lease is due again.
+    rusqlite::Connection::open(s.root.join("workbench.sqlite3"))
+        .expect("fixture connection")
+        .execute("update code_control_settings set heartbeat=0", [])
+        .expect("rewind the heartbeat");
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while leases().len() == before {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the lease is renewed while the command runs");
+    assert_eq!(leases().last(), Some(&(sync.clone(), true)));
+    assert_eq!(result(&backend, &send), None, "the command still runs");
+    std::fs::write(&release, "").expect("end the setup");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while result(&backend, &send).is_none() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the command ends after the setup");
+    assert_eq!(result(&backend, &send), Some(true));
     stop.send(true).expect("stop worker");
     worker.await.expect("worker ends");
     s.workbench.shutdown().await;
@@ -444,6 +547,50 @@ async fn waited_messages_run_once_in_order_and_a_late_stop_or_answer_is_rejected
     let fresh_stop = backend.push_sent(&sync, Action::Stop, Some(nexus_workbench::now_ms()));
     s.workbench.control_sessions_once().await;
     assert_eq!(result(&backend, &fresh_stop), Some(true));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A claim can land at Gateway while its answer is lost. Gateway then no longer lists the command, so a later pass
+/// never sees it: it is claimed again at once, runs once, and its result is delivered.
+#[tokio::test]
+async fn a_command_whose_claim_answer_was_lost_still_runs_once() {
+    let s = setup("phone-control-lost-claim", bounded());
+    let backend = Mailbox::new();
+    let (thread, sync) = controlled(&s, &backend).await;
+    backend.lose_claim.store(true, Ordering::SeqCst);
+    let send = backend.push(
+        &sync,
+        Action::Send {
+            text: "after a lost claim".into(),
+        },
+    );
+    s.workbench.control_sessions_once().await;
+    assert_eq!(
+        backend.claims.load(Ordering::SeqCst),
+        2,
+        "claimed again after the lost answer"
+    );
+    assert!(
+        backend.commands.lock().expect("commands").is_empty(),
+        "Gateway no longer lists it"
+    );
+    assert_eq!(
+        result(&backend, &send),
+        Some(true),
+        "the claimed command ran and says so"
+    );
+    let events = wait_for(&s.workbench, &thread, |events| users(events).len() == 2).await;
+    assert_eq!(
+        users(&events).into_iter().map(|(text, _)| text).collect::<Vec<_>>(),
+        ["Hello", "after a lost claim"]
+    );
+    s.workbench.control_sessions_once().await;
+    assert_eq!(
+        users(&s.workbench.events(&thread, 0).expect("events")).len(),
+        2,
+        "it runs once"
+    );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }

@@ -771,6 +771,7 @@ impl CodeRunner {
             subsessions: settings.subsessions_on(),
             subsessions_first_start: settings.subsessions().first_start,
             cross_agent_off: settings.subsessions().cross_agent_off,
+            cross_project_on: settings.subsessions().cross_project_on,
             worktrees: Some(worktrees),
             reviews: Some(reviews),
             accounts: Some(data.join("accounts")),
@@ -1132,7 +1133,8 @@ impl CodeRunner {
     pub fn device_key_changed(&self) -> std::rc::Rc<dyn Fn()> {
         let (api, host, runtime) = (self.api.clone(), self.host.clone(), self.runtime.clone());
         std::rc::Rc::new(move || {
-            host.sync.retry_unavailable();
+            // `renew`, not `retry_unavailable`: a ready backend holds the old key, and its device is revoked or expired.
+            host.sync.renew();
             hand_sign_in(&api, &host, &runtime);
         })
     }
@@ -1661,6 +1663,11 @@ impl CodeRunner {
     /// Move a queued message just before the queued message `before`, or last when `before` is None.
     pub fn queue_move(&self, thread_id: String, seq: i64, before: Option<i64>) {
         self.run(move |api| async move { api.queue_move(thread_id, seq, before).await.map(|()| None) });
+    }
+
+    /// Hold the queue while the person rewrites a queued message (`on`), or let it go.
+    pub fn queue_hold(&self, thread_id: String, seq: i64, on: bool) {
+        self.run(move |api| async move { api.queue_hold(thread_id, seq, on).await.map(|()| None) });
     }
 
     /// Send a queued message into the running turn now ("Send now"): the agent reads it at its next step.
@@ -4159,7 +4166,10 @@ mod tests {
         }
     }
 
+    // Quarantine owner: Kristian Sosnin (GitHub: slumber). Expires 2026-12-07.
+    // Failed: https://github.com/nexus-xyz/nexus-apps/actions/runs/46459439529
     #[test]
+    #[cfg_attr(windows, ignore = "Flaky: the branch list was empty after 79 seconds on Windows CI")]
     fn new_sessions_branches_use_the_saved_prefix() {
         let scope = format!("{GATEWAY}|org-prefix");
         let (data, project) = store_with_a_repository("prefix");
