@@ -73,6 +73,16 @@ pub fn status_view(status: &Status) -> StatusView {
 
 /// ssh's and the installer's reasons in plain words, where we know what they mean; as they are otherwise.
 pub fn plain_error(error: &str) -> String {
+    match plain_reason(error) {
+        (Some(reason), raw) => format!("{reason} ({raw})"),
+        (None, raw) => raw.to_string(),
+    }
+}
+
+/// An error split in two: the plain reason, when we know what ssh or the installer meant, and the raw words, without
+/// the `Could not connect to <name>: ` that adds nothing. Settings › Servers shows the reason on the row and the raw
+/// words in its details.
+pub fn plain_reason(error: &str) -> (Option<&'static str>, &str) {
     const REASONS: [(&[&str], &str); 7] = [
         (
             &["permission denied"],
@@ -110,14 +120,14 @@ pub fn plain_error(error: &str) -> String {
         .iter()
         .find(|(patterns, _)| patterns.iter().any(|pattern| lower.contains(pattern)))
     else {
-        return error.to_string();
+        return (None, error);
     };
     // `Could not connect to <name>: ` adds nothing to the reason.
     let raw = match error.strip_prefix("Could not connect to") {
         Some(rest) => rest.split_once(": ").map_or(error, |(_, reason)| reason),
         None => error,
     };
-    format!("{reason} ({raw})")
+    (Some(reason), raw)
 }
 
 /// A server's name from what was typed: the host part of `user@host`, without a port or domain.
@@ -208,6 +218,14 @@ mod tests {
             )
         );
         assert_eq!(plain_error("something else"), "something else");
+        assert_eq!(
+            plain_reason("Could not connect to box: ssh: connect to host box port 22: Connection timed out"),
+            (
+                Some("The server didn't answer. It may be off, asleep, or behind a firewall."),
+                "ssh: connect to host box port 22: Connection timed out"
+            )
+        );
+        assert_eq!(plain_reason("something else"), (None, "something else"));
     }
 
     #[test]

@@ -8,7 +8,11 @@
 //! from here with a device code) and Claude Code and Codex there, with the commands to install or sign them in.
 //! Removing a server only forgets it here: its host and sessions keep running there.
 
+mod server_row;
+mod state;
+
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -22,9 +26,10 @@ use nexus_remote::machine::Status;
 
 use super::desktop_app::{read_only_note, save_settings};
 use super::{Ctx, DeviceCtx, Load, palette, ui};
-use crate::machine_view::{Action, plain_error, status_view, suggested_name};
+use crate::machine_view::{plain_error, status_view, suggested_name};
 use crate::machines::ServerView;
 use crate::palette::Palette;
+use server_row::Confirm;
 
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
@@ -85,18 +90,22 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
             busy: None,
             problem: None,
             added: None,
-            confirm_remove: None,
-            confirm_update: None,
+            new: HashSet::new(),
+            confirm: None,
+            menu: None,
+            seen: HashMap::new(),
+            tick: None,
             saving: false,
             error: None,
             open: HashSet::new(),
             checks: HashMap::new(),
-            acting: HashSet::new(),
+            acting: HashMap::new(),
             problems: HashMap::new(),
             sign_in: None,
             _subscription: subscription,
             _changes: changes,
         };
+        page.note_statuses();
         page.load(cx);
         page.take_sign_in_ask(cx);
         page
@@ -169,15 +178,22 @@ struct ServersPage {
     problem: Option<SharedString>,
     /// The server just added: the form shows its setup until it is connected.
     added: Option<String>,
-    /// The server whose Remove, or Update now with sessions running, was pressed once.
-    confirm_remove: Option<String>,
-    confirm_update: Option<String>,
+    /// Servers added in this visit: their first connection reads "Installing…".
+    new: HashSet<String>,
+    /// The row asking once more before it removes, or updates while sessions run there.
+    confirm: Option<(String, Confirm)>,
+    /// The row whose "…" menu is open.
+    menu: Option<String>,
+    /// Each server's status and when the page saw it arrive, for the "Next try in" countdown.
+    seen: HashMap<String, (nexus_remote::machine::Status, Instant)>,
+    /// Redraws once a second while a countdown shows.
+    tick: Option<Task<()>>,
     saving: bool,
     error: Option<SharedString>,
-    /// Servers whose Sign-ins are open, what each check read, and the servers with an action on its way.
+    /// Servers whose details are open, what each check read, and the servers with an action on its way (since when).
     open: HashSet<String>,
     checks: HashMap<String, Load<ServerCheck>>,
-    acting: HashSet<String>,
+    acting: HashMap<String, Instant>,
     problems: HashMap<String, SharedString>,
     sign_in: Option<SignIn>,
     _subscription: Subscription,
@@ -204,6 +220,57 @@ impl ServersPage {
 
     fn read_machines(&mut self, cx: &mut Context<Self>) {
         self.machines = crate::machines::get().servers();
+        self.note_statuses();
+        cx.notify();
+    }
+
+    /// Notes when each server's status changed, so an offline row counts down from its own arrival.
+    fn note_statuses(&mut self) {
+        let now = Instant::now();
+        for machine in &self.machines {
+            let changed = self
+                .seen
+                .get(&machine.id)
+                .is_none_or(|(status, _)| *status != machine.status);
+            if changed {
+                self.seen.insert(machine.id.clone(), (machine.status.clone(), now));
+            }
+        }
+    }
+
+    /// Redraws once a second while any row counts down; stops when none does.
+    fn keep_ticking(&mut self, cx: &mut Context<Self>) {
+        if self.tick.is_some() {
+            return;
+        }
+        self.tick = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let counting = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.counting_down()
+                });
+                if !counting.unwrap_or(false) {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, _| this.tick = None);
+        }));
+    }
+
+    fn counting_down(&self) -> bool {
+        match &self.servers {
+            Load::Ready(servers) => servers.iter().any(|server| self.view_of(server).2.retry_in.is_some()),
+            _ => false,
+        }
+    }
+
+    /// "Try now" and "Try again": the connection tries at once, and its status says how it goes.
+    fn try_now(&mut self, id: String, cx: &mut Context<Self>) {
+        self.problems.remove(&id);
+        if let Err(error) = crate::machines::get().reconnect(&id) {
+            self.problems.insert(id, plain_error(&error).into());
+        }
         cx.notify();
     }
 
@@ -224,10 +291,13 @@ impl ServersPage {
         save_settings(&self.ctx, cx, change, |this, saved, cx| {
             this.saving = false;
             this.busy = None;
-            this.confirm_remove = None;
+            this.confirm = None;
             match saved {
                 Ok((settings, added)) => {
                     this.servers = Load::Ready(ssh_servers(&settings));
+                    if let Some(added) = &added {
+                        this.new.insert(added.clone());
+                    }
                     if added.is_some() {
                         this.added = added;
                         this.tested = None;
@@ -293,14 +363,10 @@ impl ServersPage {
         }
     }
 
+    /// Forgets server `id`, once its confirm strip's Remove is pressed.
     fn remove(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.confirm_remove.as_deref() != Some(id.as_str()) {
-            self.confirm_remove = Some(id);
-            cx.notify();
-            return;
-        }
         if self.sign_in.as_ref().is_some_and(|sign_in| sign_in.machine == id) {
-            self.sign_in = None;
+            self.cancel_sign_in(cx);
         }
         self.save(move |settings| remove_server(settings, &id).map(|()| None), cx);
     }
@@ -309,23 +375,30 @@ impl ServersPage {
         self.account.is_none() && host_source_requires_account(&crate::machines::host_source())
     }
 
-    /// "Update now": asked once more while sessions run there, since they stop.
+    /// "Update": asked once more while sessions run there, since they stop.
     fn update(&mut self, id: String, cx: &mut Context<Self>) {
         if self.update_requires_sign_in() {
             return;
         }
         let busy = self.machine(&id).map_or(0, |machine| machine.busy);
-        if busy > 0 && self.confirm_update.as_deref() != Some(id.as_str()) {
-            self.confirm_update = Some(id);
+        if busy > 0 {
+            self.confirm = Some((id, Confirm::Update));
             cx.notify();
             return;
         }
-        self.confirm_update = None;
+        self.update_now(id, cx);
+    }
+
+    fn update_now(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.update_requires_sign_in() {
+            return;
+        }
         let answer = crate::machines::get().update(&id);
         self.act(id, answer, |_, _, _| {}, cx);
     }
 
-    /// Runs a server's action: its button waits, and its error shows under the server.
+    /// Runs a server's action: its button waits (its label shimmers after `HOLD_OFF`), and its error shows under the
+    /// server.
     fn act<T: 'static>(
         &mut self,
         id: String,
@@ -333,8 +406,14 @@ impl ServersPage {
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.acting.insert(id.clone());
+        self.acting.insert(id.clone(), Instant::now());
         self.problems.remove(&id);
+        // Draw again once the hold-off is over, so a wait that lasts shows its shimmer.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::motion::HOLD_OFF).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let answer = answer.await.unwrap_or_else(|_| Err("Cancelled.".into()));
             let _ = this.update(cx, |this, cx| {
@@ -462,125 +541,6 @@ impl ServersPage {
         cx.notify();
     }
 
-    fn render_server(&self, server: &MachineSetting, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let editable = crate::desktop_settings::writable() && !self.saving;
-        let confirming = self.confirm_remove.as_deref() == Some(server.id.as_str());
-        let acting = self.acting.contains(&server.id);
-        let machine = self.machine(&server.id);
-        let status = machine.map_or(Status::Closed, |machine| machine.status.clone());
-        let view = status_view(&status);
-        let id = server.id.clone();
-        let remove_id = SharedString::from(format!("server-remove-{}", server.id));
-        let remove = if editable && !acting {
-            ui::danger_button(remove_id, if confirming { "Remove?" } else { "Remove" }, palette)
-                .on_click(cx.listener(move |this, _, _, cx| this.remove(id.clone(), cx)))
-                .into_any_element()
-        } else {
-            ui::disabled_button(remove_id, "Remove", palette).into_any_element()
-        };
-        let update_locked = matches!(view.action, Some(Action::Update)) && self.update_requires_sign_in();
-        let action = match view.action {
-            Some(Action::Update) => {
-                let id = server.id.clone();
-                let label = if self.confirm_update.as_deref() == Some(server.id.as_str()) {
-                    "Update now?"
-                } else {
-                    "Update now"
-                };
-                Some(button_or_wait(
-                    format!("server-update-{}", server.id),
-                    label,
-                    acting || update_locked,
-                    palette,
-                    cx.listener(move |this, _, _, cx| this.update(id.clone(), cx)),
-                ))
-            }
-            Some(Action::Retry) => {
-                let id = server.id.clone();
-                Some(button_or_wait(
-                    format!("server-retry-{}", server.id),
-                    "Retry",
-                    acting,
-                    palette,
-                    cx.listener(move |_, _, _, cx| {
-                        let _ = crate::machines::get().reconnect(&id);
-                        cx.notify();
-                    }),
-                ))
-            }
-            None => None,
-        };
-        let open = self.open.contains(&server.id);
-        let toggle = {
-            let id = server.id.clone();
-            ui::button(
-                SharedString::from(format!("server-sign-ins-{}", server.id)),
-                if open { "Hide" } else { "Sign-ins" },
-                palette,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_sign_ins(id.clone(), cx)))
-        };
-        let busy = machine.map_or(0, |machine| machine.busy);
-        let update_warning = (self.confirm_update.as_deref() == Some(server.id.as_str()) && busy > 0).then(|| {
-            let sessions = if busy == 1 { "1 session is" } else { "sessions are" };
-            let them = if busy == 1 { "it" } else { "them" };
-            let count = if busy == 1 { String::new() } else { format!("{busy} ") };
-            ui::note(
-                format!(
-                    "{count}{sessions} running on {}. Updating stops {them}, as quitting does; each shows Continue \
-                     after. Press Update now? again to go on.",
-                    server.name
-                ),
-                palette,
-            )
-        });
-        v_flex()
-            .child(
-                ui::row(palette)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap(px(2.))
-                            .child(
-                                h_flex()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.))
-                                            .text_color(palette.strong)
-                                            .child(server.name.clone()),
-                                    )
-                                    .child(ui::badge(view.label, palette)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_family(ui::MONO)
-                                    .text_color(palette.faint)
-                                    .truncate()
-                                    .child(server.ssh.clone()),
-                            )
-                            .children(view.detail.clone().map(|detail| ui::note(detail, palette))),
-                    )
-                    .children(action)
-                    .child(toggle)
-                    .child(remove),
-            )
-            .when(update_locked && self.ctx.local_workspace, |server| {
-                server.child(ui::card_row().child(ui::requires_sign_in(palette)))
-            })
-            .children(update_warning)
-            .children(
-                self.problems
-                    .get(&server.id)
-                    .map(|problem| ui::error_line(problem.clone(), palette)),
-            )
-            .when(open, |column| {
-                column.child(self.render_sign_ins(server, &status, palette, cx))
-            })
-    }
-
     /// A server's sign-ins: Nexus (from here), then Claude Code and Codex (commands to run there).
     fn render_sign_ins(
         &self,
@@ -659,7 +619,7 @@ impl ServersPage {
         column.child(h_flex().child(button_or_wait(
             format!("server-boot-{}", server.id),
             "Start on boot",
-            self.acting.contains(&server.id),
+            self.acting.contains_key(&server.id),
             palette,
             cx.listener(move |this, _, _, cx| this.start_on_boot(id.clone(), cx)),
         )))
@@ -1028,6 +988,9 @@ fn command(id: &str, text: &str, palette: Palette, _cx: &mut Context<ServersPage
 impl Render for ServersPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
+        if self.counting_down() {
+            self.keep_ticking(cx);
+        }
         let mut page = v_flex()
             .w_full()
             .child(ui::lead(
@@ -1046,11 +1009,11 @@ impl Render for ServersPage {
                 palette,
             )),
             Load::Ready(servers) => {
-                let rows: Vec<Div> = servers
+                let rows: Vec<Option<AnyElement>> = servers
                     .iter()
-                    .map(|server| self.render_server(server, palette, cx))
+                    .map(|server| Some(self.render_server(server, palette, cx).into_any_element()))
                     .collect();
-                page.children(rows)
+                page.child(ui::group(rows, palette))
             }
         };
         page.child(self.render_add(palette, cx))
