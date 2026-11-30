@@ -37,6 +37,8 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["preserve_order"] }
 tokio = { version = "=1.53.3", features = ["io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 futures = "=0.3.34"
+# A cloud machine's outputs (src/outputs.rs): each file streams to its signed storage link. nexus-client's TLS.
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
 # The WebSocket, over the Unix socket (or the loopback port), and a cloud machine's line out to Gateway (its TLS is
 # nexus-remote's src/relay.rs).
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }

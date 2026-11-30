@@ -40,6 +40,10 @@ pub const WEB_OUTPUT_GUIDANCE: &str = "When asked to build a website or web app,
 /// inline in Nexus ([`crate::output_media`] sets the types and caps named here).
 pub const MEDIA_GUIDANCE: &str = "When the person asks to see the work, such as a screenshot or a video of a feature, save each file under `.nexus/artifacts/` in the project. Before the first file, make sure that the file at `git rev-parse --git-path info/exclude` has the line `.nexus/artifacts/`, so git ignores the folder. Do not change `.gitignore` for this. In your reply, link each file with its path from the folder you started in: `![Login page](.nexus/artifacts/login.png)` for an image, `[Login flow](.nexus/artifacts/login.webm)` for a video. Nexus shows PNG, JPEG, GIF and WebP images up to 10 MB and MP4, WebM and MOV videos up to 50 MB in the reply. Keep each video shorter than 60 seconds. With the Playwright browser tools, give `browser_take_screenshot` a `filename` under `.nexus/artifacts/`. To record when the tools have `browser_start_video`, call it with a `filename` under `.nexus/artifacts/`, do the steps, then call `browser_stop_video`. When `ffmpeg` is available, use it to cut a long video or to make a GIF. Never claim that a file shows the result before you saved it.";
 
+/// Files the person keeps: on a cloud machine the host names a folder in `NEXUS_OUTPUTS_DIR` and copies each file
+/// saved there to Nexus, where the person downloads it from the session after the machine sleeps.
+pub const OUTPUTS_GUIDANCE: &str = "When the variable `NEXUS_OUTPUTS_DIR` is set, save each file the person asked for or should keep, such as a PDF, a report, a data export or a built document, in that folder. Nexus keeps a copy of each file there, and the person downloads it from the session after this machine stops. Keep the source files in the project, and save only the finished files there. Save a file again under the same name to replace it. Files over 1 GB and hidden files are not copied. When you saved a file there, tell the person its name.";
+
 /// A file an answer names opens in the Workbench on a click, and following the agent opens a linked one on its own.
 /// Both read the path from the folder the session started in, so a bare name or a path from another folder opens
 /// "File not found".
@@ -60,7 +64,7 @@ pub fn instructions() -> String {
     let commits = nexus_client::commit_trailer::INSTRUCTIONS;
     let browser = crate::browser_routing::GUIDANCE;
     format!(
-        "{QUESTION_GUIDANCE}\n\n{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{TERMINAL_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
+        "{QUESTION_GUIDANCE}\n\n{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{TERMINAL_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
     )
 }
 
@@ -72,7 +76,7 @@ pub fn session_tool_instructions() -> String {
     let commits = nexus_client::commit_trailer::INSTRUCTIONS;
     let browser = crate::browser_routing::GUIDANCE;
     format!(
-        "{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
+        "{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
     )
 }
 
@@ -550,6 +554,8 @@ mod tests {
         assert!(text.ends_with(PAGE_INSTRUCTIONS));
         assert!(text.contains(WEB_OUTPUT_GUIDANCE));
         assert!(text.contains(MEDIA_GUIDANCE));
+        assert!(text.contains(OUTPUTS_GUIDANCE));
+        assert!(session_tool_instructions().contains(OUTPUTS_GUIDANCE));
         assert!(text.contains(FILE_LINK_GUIDANCE));
         assert!(session_tool_instructions().contains(FILE_LINK_GUIDANCE));
         assert!(text.contains(TERMINAL_GUIDANCE));
