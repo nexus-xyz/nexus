@@ -248,6 +248,22 @@ export interface PageFrame {
 }
 
 /**
+ * Where the fast viewer's `/a/<page id>` takes the caller (`GET /v1/pages/{id}/link`). The page's owner gets `org`, to
+ * open `/app/<org>/pages/<page id>`; anyone else gets the share they may read, to open `/a/<artifactId>`. An older
+ * Gateway does not serve the route and answers 404.
+ */
+export interface PageLink {
+  pageId: string;
+  org?: string;
+  artifactId?: string;
+}
+
+/** A page's id (`pag_…`), which `/a/<key>` also takes. */
+export function isPageId(key: string): boolean {
+  return /^pag_[A-Za-z0-9_-]+$/.test(key);
+}
+
+/**
  * A page's storage: text values by key, which the page's code keeps through Nexus UI. `personal` is the
  * caller's own copy, which no other reader sees; `shared` is one copy for everyone who may open the page.
  */
