@@ -563,6 +563,9 @@ _version: 2
 "Queued · {count}":
   es: "En cola · {count}"
   pt-BR: "Na fila · {count}"
+"The queue waits while you edit. Save or Cancel lets it go on.":
+  es: "La cola espera mientras editas. Guardar o Cancelar la deja seguir."
+  pt-BR: "A fila espera enquanto você edita. Salvar ou Cancelar a deixa seguir."
 "Remove worktree":
   es: "Quitar worktree"
   pt-BR: "Remover worktree"

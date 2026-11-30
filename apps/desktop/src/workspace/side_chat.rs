@@ -4,7 +4,9 @@ mod composer;
 mod controls;
 mod creation;
 mod dock;
+mod echo;
 mod history;
+mod menus;
 mod message_composer;
 mod operations;
 mod partials;
@@ -29,6 +31,8 @@ use std::time::Duration;
 
 pub(super) enum SideEvent {
     Closed(bool),
+    /// A "/" command that opens one of the session's tools (`menus.rs`): the workspace runs it.
+    Slash(super::slash::Action),
 }
 impl EventEmitter<SideEvent> for SideChat {}
 
@@ -66,7 +70,19 @@ pub(super) struct SideChat {
     texts: HashMap<usize, Entity<TextViewState>>,
     streamed: Option<(String, Entity<TextViewState>)>,
     input: Entity<TextareaState>,
+    /// The composer's "/" and "@"/"#" menus (`menus.rs`).
+    menus: super::slash::SlashState,
+    /// The workspace that shows it, for the "@" menu's sessions and folder (`bind_workspace`).
+    workspace: Option<WeakEntity<Workspace>>,
     draft: crate::attachments::Draft,
+    /// Messages sent but not yet handed to the core, oldest first (`commands.rs`, `flush_outbox`).
+    outbox: std::collections::VecDeque<operations::Outgoing>,
+    /// The sent message's files while they go up in pieces (`uploads.rs`).
+    uploading: Option<crate::attachments::Draft>,
+    /// Sent messages the history shows before a read brings them (`echo.rs`).
+    echo: Vec<echo::Echo>,
+    /// Wakes the read loop at once, as a send lands.
+    wake: Option<futures::channel::mpsc::UnboundedSender<()>>,
     answers: Vec<Entity<InputState>>,
     request: Option<String>,
     permission_reason: Entity<InputState>,
@@ -110,7 +126,11 @@ impl SideChat {
                 return;
             }
             match event {
-                InputEvent::PressEnter { .. } => this.send(window, cx),
+                // As the session composer: Enter sends into the running turn, Ctrl+Enter (Cmd+Enter) queues it for after.
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary,
+                } => this.send(*secondary, window, cx),
                 InputEvent::Change => {
                     let text = this.input.read(cx).value().to_string();
                     if text != this.draft_text {
@@ -153,7 +173,13 @@ impl SideChat {
             texts: HashMap::new(),
             streamed: None,
             input,
+            menus: Default::default(),
+            workspace: None,
             draft: Default::default(),
+            outbox: Default::default(),
+            uploading: None,
+            echo: vec![],
+            wake: None,
             answers: vec![],
             request: None,
             permission_reason: cx.new(|cx| InputState::new(window, cx).placeholder("Reason (optional)")),
@@ -185,6 +211,8 @@ impl SideChat {
         if self.poll.is_some() {
             return;
         }
+        let (wake, mut woken) = futures::channel::mpsc::unbounded::<()>();
+        self.wake = Some(wake);
         self.poll = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 let reads = this.update(cx, |this, _| {
@@ -235,7 +263,13 @@ impl SideChat {
                 {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_secs(2)).await;
+                // The next read in two seconds, or at once when a send lands (`wake`).
+                let mut timer = std::pin::pin!(cx.background_executor().timer(Duration::from_secs(2)));
+                if let futures::future::Either::Right((None, _)) =
+                    futures::future::select(timer.as_mut(), futures::StreamExt::next(&mut woken)).await
+                {
+                    timer.await;
+                }
             }
         }));
     }
@@ -323,6 +357,9 @@ impl SideChat {
         self.preserve_gone_rewrite(window, cx);
         self.follow_secret(window, cx);
         self.start_partials(window, cx);
+        self.echo_read();
+        // A restored side chat waits for its first read before its line moves on.
+        self.flush_outbox(window, cx);
     }
 
     fn follow_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -368,7 +405,8 @@ impl SideChat {
     }
 
     fn attach_files(&mut self, files: Vec<crate::attachments::Incoming>, cx: &mut Context<Self>) {
-        if self.retired || !self.pending.valid() || self.sending {
+        // A message in flight has left the composer: files attach for the next one meanwhile.
+        if self.retired || !self.pending.valid() {
             return;
         }
         let work = cx.background_spawn(async move { crate::attachments::prepare(files) });
