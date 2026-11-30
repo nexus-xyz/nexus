@@ -64,13 +64,18 @@ fn first_move(text: &str, line_start: usize, item: &Item, outdent: bool) -> (isi
         }
         return (-((item.indent - parent) as isize), ' ');
     }
-    let Some(above) = line_above(text, line_start).and_then(list_item) else {
-        return (0, ' ');
+    // One level is the marker width of the item above, or of this item when nothing above is a list item. The
+    // first Tab aligns the item under the one above; each further Tab goes one level deeper.
+    let above = line_above(text, line_start).and_then(list_item);
+    let level = above.as_ref().unwrap_or(item);
+    let (step, fill) = if level.tabbed { (1, '\t') } else { (level.width, ' ') };
+    let under_above = above.map_or(0, |above| above.indent + step);
+    let delta = if item.indent < under_above {
+        under_above - item.indent
+    } else {
+        step
     };
-    let step = if above.tabbed { 1 } else { above.width };
-    let fill = if above.tabbed { '\t' } else { ' ' };
-    let deepest = above.indent + step;
-    (deepest.saturating_sub(item.indent) as isize, fill)
+    (delta as isize, fill)
 }
 
 /// Byte offsets match GPUI's text selection. Returns `None` when the key keeps its default
@@ -225,17 +230,27 @@ mod tests {
     }
 
     #[test]
-    fn tab_nests_at_most_one_level_below_the_item_above() {
-        assert_eq!(tab("- a\n  - b|").as_deref(), Some("- a\n  - b|"));
-        assert_eq!(tab("- a\n    - b|").as_deref(), Some("- a\n    - b|"));
+    fn each_further_tab_nests_one_level_deeper() {
+        assert_eq!(tab("- a\n  - b|").as_deref(), Some("- a\n    - b|"));
+        assert_eq!(tab("1. a\n   2. b|").as_deref(), Some("1. a\n      2. b|"));
+        assert_eq!(
+            tab("- a\n - b|").as_deref(),
+            Some("- a\n  - b|"),
+            "it first aligns under the item above"
+        );
     }
 
     #[test]
-    fn the_first_item_and_an_item_after_text_cannot_nest_but_the_key_is_still_handled() {
-        for before in ["- only|", "text\n- item|", "- a\n\n- b|"] {
-            let text = before.replace('|', "");
-            let edit = markdown_indent(&text, text.len(), text.len(), false).expect(before);
-            assert!(edit.range.is_empty() && edit.insert.is_empty(), "{before:?}");
+    fn the_first_item_and_an_item_after_text_nest_by_their_own_marker() {
+        for (before, after) in [
+            ("- only|", "  - only|"),
+            ("-|", "  -|"),
+            ("1. only|", "   1. only|"),
+            ("text\n- item|", "text\n  - item|"),
+            ("- a\n\n- b|", "- a\n\n  - b|"),
+            ("\t- tabbed|", "\t\t- tabbed|"),
+        ] {
+            assert_eq!(tab(before).as_deref(), Some(after), "{before:?}");
         }
     }
 

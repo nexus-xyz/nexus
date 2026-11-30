@@ -87,11 +87,11 @@ fn a_selection_over_several_items_moves_them_together(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn an_item_that_cannot_move_still_takes_the_key_so_no_tab_is_typed(cx: &mut TestAppContext) {
+fn a_lone_item_nests_and_shift_tab_at_the_left_edge_types_no_tab(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(code_view, cx);
     assert_eq!(
         press("- only", 6..6, false, &workspace, cx),
-        (true, "- only".into(), 6..6)
+        (true, "  - only".into(), 8..8)
     );
     assert_eq!(
         press("- only", 6..6, true, &workspace, cx),
