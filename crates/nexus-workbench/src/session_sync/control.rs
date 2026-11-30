@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use futures::future::BoxFuture;
 
 use super::control_loop::Performer;
-use super::{ContentPolicy, remote};
+use super::remote;
 use crate::event::{Decision, WbEvent};
 use crate::{Result, Workbench};
 
@@ -152,10 +152,7 @@ impl Workbench {
             .store()
             .control_enabled_in(backend.identity(), backend.device_trust())
             .unwrap_or(false)
-            && matches!(
-                self.sync_policy(backend.as_ref()).await,
-                Ok(ContentPolicy::UserOnly | ContentPolicy::UserAndOrgAdmins)
-            );
+            && self.control_policy_allows(backend.as_ref()).await;
         if !self.sync_current(backend.as_ref()) {
             return;
         }

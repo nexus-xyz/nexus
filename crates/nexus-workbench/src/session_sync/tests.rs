@@ -270,6 +270,8 @@ fn open(thread: &str, event: &Event) -> Result<Plaintext> {
 }
 #[path = "tests/gateway_trust.rs"]
 mod gateway_trust;
+#[path = "tests/policy_grace.rs"]
+mod policy_grace;
 
 struct TestHost(Mutex<Option<Arc<FakeBackend>>>);
 impl Host for TestHost {

@@ -5,16 +5,23 @@
 //! The desktop takes the commands of every synced thread on this computer (`control_sessions_once`). A CLI run takes
 //! only its own thread's commands ([`ThreadControl`]): two runs share one device inbox, and neither claims the other's.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
+use tokio::time::Instant;
 
 use super::control::{Action, Command};
-use super::{Backend, ContentPolicy, Target, remote};
+use super::{Backend, ContentPolicy, FailureKind, Identity, Target, remote};
 use crate::{Result, Workbench};
 
 /// How often a thread's lease is published again. Gateway keeps one for 45 seconds.
 const RENEW: Duration = Duration::from_secs(15);
+/// How long a failed policy read may use the last policy read. A brief Gateway failure leaves Phone control on; a
+/// lasting one turns it off, since the failure may be a policy this computer cannot read.
+pub const POLICY_GRACE: Duration = Duration::from_secs(120);
+
+/// The last content policy read: for whom, and when.
+pub(crate) type ReadPolicy = (Identity, Instant, ContentPolicy);
 
 /// What a runner does with a verified, reserved command.
 pub trait Performer: Send + Sync {
@@ -68,10 +75,7 @@ impl Workbench {
                 .store()
                 .control_enabled_in(backend.identity(), backend.device_trust())
                 .unwrap_or(false)
-            && matches!(
-                self.sync_policy(backend).await,
-                Ok(ContentPolicy::UserOnly | ContentPolicy::UserAndOrgAdmins)
-            );
+            && self.control_policy_allows(backend).await;
         let due = control
             .leased
             .is_none_or(|(at, was)| was != enabled || at.elapsed() >= RENEW);
@@ -97,6 +101,25 @@ impl Workbench {
         if self.sync_current(backend.as_ref()) && remote(backend.control_lease(&target.sync_id, false)).await.is_ok() {
             control.leased = Some((Instant::now(), false));
         }
+    }
+
+    /// Whether the content policy allows Phone control. A failed read uses the last policy read for the same person
+    /// within [`POLICY_GRACE`]. Every error looks the same here, so a lasting one turns Phone control off.
+    pub(super) async fn control_policy_allows(&self, backend: &dyn Backend) -> bool {
+        let read = self.sync_policy(backend).await;
+        let mut last = self.inner.control_policy.lock().unwrap_or_else(|p| p.into_inner());
+        let policy = match read {
+            Ok(policy) => {
+                *last = Some((backend.identity().clone(), Instant::now(), policy));
+                Some(policy)
+            }
+            Err(FailureKind::IdentityChanged) => None,
+            Err(_) => last
+                .as_ref()
+                .filter(|(identity, at, _)| identity == backend.identity() && at.elapsed() < POLICY_GRACE)
+                .map(|(_, _, policy)| *policy),
+        };
+        matches!(policy, Some(ContentPolicy::UserOnly | ContentPolicy::UserAndOrgAdmins))
     }
 
     /// The run's thread while it is bound to the person signed in now and Gateway has it.
