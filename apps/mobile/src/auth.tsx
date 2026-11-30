@@ -28,6 +28,7 @@ import { useManagedConfig } from "./managed";
 import { needsManagedSwitch } from "./managed-config";
 import { accountKey, shareInbox } from "./share-inbox-native";
 import { forgetAll, forgetCaches, load, remove, save } from "./store";
+import { tokenWatch } from "./token-watch";
 
 const uiOf = (saved: Saved) => saved.ui ?? saved.gateway;
 const CLIENT = "mobile/0.1.1";
@@ -152,9 +153,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSaved(null);
     setNotice(why);
   }, []);
-  // A ref, so the client (memoised on `saved`) always reaches the current `forget`.
-  const unauthorized = useRef(() => {});
-  unauthorized.current = () => void forget(EXPIRED);
+  // A 401 signs out only on a token the app still uses: not on one an organization switch or a sign-out gave up.
+  const [watch] = useState(() => tokenWatch(() => void forget(EXPIRED)));
 
   /**
    * Keeps a new sign-in, first moved to the organization device management pins, when it is another. When
@@ -190,7 +190,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!saved || (saved.org && saved.orgName !== undefined && saved.name !== undefined && saved.user !== undefined)) return;
     let current = true;
     connect(saved.gateway, saved.token, () => {
-      if (current) unauthorized.current();
+      if (current) watch.unauthorized(saved.token);
     })
       .me()
       .then((me) => {
@@ -198,7 +198,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => undefined);
     return () => { current = false; };
-  }, [saved, keep]);
+  }, [saved, keep, watch]);
 
   // The Share extension records who was signed in with each import; signed out, it records no one.
   const [shareAccount, setShareAccount] = useState<string>();
@@ -227,17 +227,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signedGateway = saved?.gateway;
   const signedToken = saved?.token;
   const core = useMemo(
-    () => (!loaded ? undefined : signedGateway && signedToken ? connect(signedGateway, signedToken, () => unauthorized.current()) : null),
-    [loaded, signedGateway, signedToken],
+    () => (!loaded ? undefined : signedGateway && signedToken ? connect(signedGateway, signedToken, () => watch.unauthorized(signedToken)) : null),
+    [loaded, signedGateway, signedToken, watch],
   );
   const artifacts = useMemo(
     () =>
       !loaded
         ? undefined
         : signedGateway && signedToken
-          ? createArtifactsClient({ baseUrl: signedGateway, apiKey: signedToken, ifMatch: true, fetch: watching(() => unauthorized.current()) })
+          ? createArtifactsClient({ baseUrl: signedGateway, apiKey: signedToken, ifMatch: true, fetch: watching(() => watch.unauthorized(signedToken)) })
           : null,
-    [loaded, signedGateway, signedToken],
+    [loaded, signedGateway, signedToken, watch],
   );
 
   const agent = useMemo(() => {
@@ -321,7 +321,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInStatus,
       signIn,
       async signOut() {
-        // Revoke the token on the Gateway; sign out locally even when it cannot be reached.
+        // Revoke the token on the Gateway; sign out locally even when it cannot be reached. A request still in flight
+        // on it then gets a 401, which must not say "Your sign-in expired" on the sign-in screen.
+        if (saved) watch.retire(saved.token);
         await (saved && connect(saved.gateway, saved.token).logout().catch(() => undefined));
         // The device key for synced sessions goes too: the next person to sign in here pairs the phone afresh.
         await forgetDeviceKey().catch(() => undefined);
@@ -340,11 +342,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           orgName: answer.tenant.kind === "personal" ? "Personal" : answer.tenant.name,
           expiresAt: answer.expiresAt,
         });
-        // The old token would stay valid until it expires; nothing uses it any more.
+        // The old token would stay valid until it expires; nothing uses it any more. A request that was in flight on
+        // it gets a 401 once it is revoked: that must not sign the person out of the organization they just chose.
+        watch.retire(saved.token);
         await connect(saved.gateway, saved.token).logout().catch(() => undefined);
       },
     }),
-    [core, artifacts, agent, saved, notice, shareAccount, signInStatus, signIn, keep, forget, connectDevelopment],
+    [core, artifacts, agent, saved, notice, shareAccount, signInStatus, signIn, keep, forget, connectDevelopment, watch],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
