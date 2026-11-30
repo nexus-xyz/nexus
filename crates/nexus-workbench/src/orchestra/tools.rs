@@ -65,8 +65,8 @@ pub(crate) fn list() -> Vec<Value> {
                  branch from the default branch. It may run any of these agents: {labels}. {route} Nexus first asks \
                  the person where to run it, unless they saved a preference. If the answer has choice here, continue \
                  the task in this session: no subsession exists. Otherwise the subsession works on its own. A \
-                 {nesting} subsession can start subsessions of its own, up to the depth limit. Use wait_sessions to \
-                 get its result when it finishes. When you replace a subsession with another session, archive the \
+                 {nesting} subsession can start subsessions of its own, up to the depth limit. After you start it, end \
+                 your turn: its result arrives as a message. Never wait longer than 60 seconds. When you replace a subsession with another session, archive the \
                  old one. A subsession that could not start, such as one whose agent is not signed in, ends with a \
                  failed result that says why. The subsession can't see this conversation: its prompt must say \
                  everything it needs. Ask it to end its last message with a line that starts with \"Tests:\" and \
@@ -96,8 +96,8 @@ pub(crate) fn list() -> Vec<Value> {
             "description": format!(
                 "Starts a turn in a subsession this session started, or in another session from list_sessions with all. \
                  It also reaches a running direct child on Claude Code or Codex at its next step. Other busy sessions \
-                 answer busy: wait for their turn to end, or stop your own subsession first. Its answer comes back through \
-                 wait_sessions. {NOT_THE_PERSON}"
+                 answer busy: wait for their turn to end, or stop your own subsession first. Its answer arrives as a \
+                 message: end your turn. {NOT_THE_PERSON}"
             ),
             "inputSchema": {
                 "type": "object",
@@ -111,8 +111,10 @@ pub(crate) fn list() -> Vec<Value> {
             "name": WAIT,
             "title": "Wait for subsessions",
             "description": format!(
-                "Waits until the subsessions this session started finish (mode all) or until one result comes (mode \
-                 any), or until the timeout. Answers with each finished subsession's last message, or why it failed, \
+                "For a short check only: while it waits, the person's messages can't reach you. Never wait longer \
+                 than 60 seconds; otherwise end your turn, and each result arrives as a message. Waits until the \
+                 subsessions this session started finish (mode all) or until one result comes (mode any), or until \
+                 the timeout. Answers with each finished subsession's last message, or why it failed, \
                  framed in <nexus-session-result> tags, and which ones still run or are blocked. The answer starts \
                  and ends with the same receipt line; keep it whole. Results you got here are not sent again. \
                  {NOT_THE_PERSON}"
@@ -122,7 +124,8 @@ pub(crate) fn list() -> Vec<Value> {
                 "properties": {
                     "session_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1,
                         "description": "The subsessions to wait for; default: every subsession this session started."},
-                    "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600, "default": 300},
+                    "timeout_s": {"type": "integer", "minimum": 1, "maximum": Wait::MAX_TIMEOUT.as_secs(),
+                        "default": Wait::DEFAULT_TIMEOUT.as_secs()},
                     "mode": {"type": "string", "enum": ["all", "any"], "default": "all"}
                 },
                 "additionalProperties": false
@@ -524,9 +527,14 @@ fn wait_args(args: &Map<String, Value>) -> Result<Wait, OrchError> {
     let timeout = match args.get("timeout_s") {
         None | Some(Value::Null) => Wait::DEFAULT_TIMEOUT,
         Some(value) => match value.as_u64() {
-            // The core refuses one outside 1 to 600 s.
+            // The core refuses one outside 1 s to `Wait::MAX_TIMEOUT`.
             Some(seconds) => Duration::from_secs(seconds.min(Wait::MAX_TIMEOUT.as_secs() + 1)),
-            None => return Err(bad("timeout_s is a whole number of seconds, 1 to 600.")),
+            None => {
+                return Err(bad(format!(
+                    "timeout_s is a whole number of seconds, 1 to {}.",
+                    Wait::MAX_TIMEOUT.as_secs()
+                )));
+            }
         },
     };
     let mode = choice(
@@ -639,7 +647,19 @@ mod tests {
         for (name, phrases) in [
             (
                 START,
-                &["When you replace a subsession with another session, archive the old one."][..],
+                &[
+                    "When you replace a subsession with another session, archive the old one.",
+                    "After you start it, end your turn: its result arrives as a message.",
+                    "Never wait longer than 60 seconds.",
+                ][..],
+            ),
+            (MESSAGE, &["Its answer arrives as a message: end your turn."][..]),
+            (
+                WAIT,
+                &[
+                    "while it waits, the person's messages can't reach you.",
+                    "Never wait longer than 60 seconds; otherwise end your turn, and each result arrives as a message.",
+                ][..],
             ),
             (
                 STOP,
@@ -832,6 +852,23 @@ mod tests {
         assert!(wait_args(&args(json!({"timeout_s": -1}))).is_err());
         assert!(wait_args(&args(json!({"session_ids": [1]}))).is_err());
         assert!(wait_args(&args(json!({"mode": "some"}))).is_err());
+    }
+
+    /// A wait blocks the person's messages, so it lasts at most a minute: the schema says so, and a longer timeout
+    /// reaches the core above its maximum, which refuses it.
+    #[test]
+    fn a_wait_lasts_at_most_sixty_seconds() {
+        assert_eq!(Wait::MAX_TIMEOUT, Duration::from_secs(60));
+        assert!(Wait::DEFAULT_TIMEOUT <= Wait::MAX_TIMEOUT);
+        let wait = list()
+            .into_iter()
+            .find(|tool| tool["name"] == WAIT)
+            .unwrap_or_else(|| panic!("no {WAIT}"));
+        let timeout = &wait["inputSchema"]["properties"]["timeout_s"];
+        assert_eq!(timeout["maximum"], 60);
+        assert_eq!(timeout["default"], 60);
+        let past = wait_args(&args(json!({"timeout_s": 600}))).unwrap_or_else(|e| panic!("{e}"));
+        assert!(past.timeout > Wait::MAX_TIMEOUT);
     }
 
     #[test]
