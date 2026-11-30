@@ -192,6 +192,20 @@ describe("a waiting message after an app restart", () => {
     }
   });
 
+  it("is journaled when it began waiting before the journal attached", async () => {
+    const journal = waitJournal();
+    const { session, posts } = await setup({ asleep: true });
+    try {
+      await session.submit({ kind: "send", text: "Sent before the person was known" }, { waits: true });
+      expect(journal.saved()).toBeUndefined();
+      session.attachWaits(journal.store);
+      await vi.waitFor(() => expect(journal.saved()?.envelope.id).toBe(posts[0]!.id));
+      expect(journal.saved()).toMatchObject({ text: "Sent before the person was known", waitsFor: fixtureDevice().name });
+    } finally {
+      session.pause();
+    }
+  });
+
   it("reads as expired when it expired while the app was closed, and is forgotten", async () => {
     const journal = waitJournal();
     const first = await setup({ asleep: true });

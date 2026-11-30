@@ -212,7 +212,11 @@ export class CodeControlSession {
   readonly attachWaits = (store: CodeWaitStore | undefined): void => {
     if (this.waitStore === store) return;
     this.waitStore = store;
-    if (store) void this.restore(store);
+    if (!store) return;
+    // A message that began waiting before the journal attached is saved now, so an app restart still tracks it.
+    const pending = this.pending.delivery;
+    if (pending?.waitsFor) this.keep("delivery", pending);
+    else void this.restore(store);
   };
 
   private async restore(store: CodeWaitStore): Promise<void> {

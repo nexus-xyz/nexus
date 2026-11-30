@@ -6,6 +6,13 @@ import { codeDraftStore, codeWaitStore, restoredDraft, type CodeDraftStore, type
 import { connectionSignal } from "./reconnect";
 
 const SAVE_DELAY_MS = 400;
+const ME_RETRY_MS = 2_000;
+const ME_RETRY_MAX_MS = 30_000;
+
+/** The wait before the person is read again after `attempt` failed reads: 2 s, doubling, at most 30 s. */
+export function meRetryDelay(attempt: number): number {
+  return Math.min(ME_RETRY_MS * 2 ** attempt, ME_RETRY_MAX_MS);
+}
 
 /**
  * The draft store and the waiting-message store for one session, scoped like `ComputerSession` (Gateway,
@@ -17,11 +24,19 @@ export function useCodeStores(core: CoreClient, gateway: string | undefined, thr
   useEffect(() => {
     if (!gateway) return;
     let live = true;
-    core.me(connectionSignal()).then(
-      (me) => { if (live && me.user?.id) setHeld({ core, gateway, scope: { gateway, tenantId: me.tenant.id, personId: me.user.id } }); },
-      () => undefined,
-    );
-    return () => { live = false; };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A failed read is tried again, with a growing wait: until it answers, no draft or waiting message is saved.
+    const read = (attempt: number) => {
+      core.me(connectionSignal()).then(
+        (me) => { if (live && me.user?.id) setHeld({ core, gateway, scope: { gateway, tenantId: me.tenant.id, personId: me.user.id } }); },
+        () => { if (live) timer = setTimeout(() => read(attempt + 1), meRetryDelay(attempt)); },
+      );
+    };
+    read(0);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
   }, [core, gateway]);
   const scope = held?.core === core && held.gateway === gateway ? held.scope : undefined;
   const { deviceId, holder } = reader;
