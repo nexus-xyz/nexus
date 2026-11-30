@@ -453,10 +453,10 @@ mod tests {
         }
     }
 
-    /// A session that waits on the person shows a still blue dot in the list (canon: the same dot on every surface, and
-    /// nothing moves while the app waits on the person), so nothing moves over the sidebar for it.
+    /// The breathing ring is centred on the 8px dot: 1px in from the 16px frame's corner. With no offset it sat at the
+    /// corner, and the dot sat 1px off its middle.
     #[gpui_kit::test]
-    fn a_waiting_mark_is_still(cx: &mut gpui_kit::TestAppContext) {
+    fn a_waiting_marks_ring_is_centred_on_its_dot(cx: &mut gpui_kit::TestAppContext) {
         let (probe, cx) = cx.add_window_view(|_, cx| Probe {
             marks: Marks::new(&ScrollHandle::new(), cx),
             status: Status::NeedsYou,
@@ -471,7 +471,10 @@ mod tests {
                 .map(|placed| placed.bounds)
                 .collect::<Vec<_>>()
         });
-        assert_eq!(placed, vec![]);
+        assert_eq!(
+            placed,
+            vec![Bounds::new(point(px(1.), px(1.)), size(px(BREATH), px(BREATH)))]
+        );
     }
 
     /// A row in a folding group: the group clips and fades it, so its moving mark is drawn there, not over the list.
