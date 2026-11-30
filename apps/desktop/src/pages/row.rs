@@ -99,7 +99,7 @@ pub fn select_button(
         .pl(px(10.))
         .pr(px(8.))
         .gap(px(6.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .bg(if open { palette.selected } else { palette.hover })
         .text_size(px(13.))
         .cursor_pointer()

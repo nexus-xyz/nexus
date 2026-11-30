@@ -740,7 +740,7 @@ impl MembersPage {
                         .ml(px(-8.))
                         .px(px(8.))
                         .gap(px(4.))
-                        .rounded(px(8.))
+                        .rounded(px(crate::tokens::radius::CONTROL))
                         .text_size(px(13.))
                         .text_color(palette.foreground)
                         .cursor_pointer()
@@ -1305,7 +1305,7 @@ fn field_with_access(state: &Entity<InputState>, disabled: bool, palette: Palett
         .min_w(px(0.))
         .h(px(32.))
         .px(px(6.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .bg(palette.hover)
         .text_size(px(13.))
         .child(

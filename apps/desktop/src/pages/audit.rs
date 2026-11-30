@@ -795,7 +795,7 @@ impl AuditPage {
             .h(px(ui::CONTROL_HEIGHT))
             .px(px(10.))
             .gap(px(6.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .bg(palette.hover)
             .text_size(px(13.))
             .child(ui::icon(Lucide::Search, palette.icon))

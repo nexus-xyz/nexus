@@ -94,8 +94,11 @@ impl SettingsState {
         let token_label =
             cx.new(|cx| InputState::new(window, cx).placeholder("Name, such as \u{201c}CI deploy bot\u{201d}"));
         let subscription = cx.subscribe_in(&token_label, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.create_token(window, cx);
+            match event {
+                InputEvent::PressEnter { .. } => this.create_token(window, cx),
+                // Create key waits for a name: each keystroke may turn it on or off.
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }
         });
         let scroll = ScrollHandle::new();
@@ -232,6 +235,10 @@ impl Workspace {
             return;
         }
         let label = self.settings.token_label.read(cx).value().trim().to_string();
+        // Gateway refuses a key with no name (`label is required`): Enter on an empty field does nothing.
+        if label.is_empty() {
+            return;
+        }
         self.settings.creating = true;
         self.settings.token_note = None;
         self.settings.new_token = None;
@@ -985,8 +992,8 @@ fn card_head(title: &'static str, icon: Lucide, place: &'static str, palette: Pa
         .child(
             div()
                 .flex_1()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.muted)
                 .child(title),
         )

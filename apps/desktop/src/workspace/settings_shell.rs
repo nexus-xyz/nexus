@@ -767,8 +767,8 @@ impl Workspace {
             (true, false) => row.title(),
             (false, _) => section.label(),
         };
-        // Header and page share one centred column, as wide as the open section. A row's widest sibling would push
-        // a narrow section's form to the left of its own header (This computer: Projects and History are wide).
+        // Header and page share one column, as wide as the open section, at the pane's left gutter: next to the nav,
+        // as in Amp and Claude desktop.
         let width_cap = px(section.content_width());
         let locked = self.settings_account_status(section).is_some();
         let account_loading = !locked && section.needs_account() && shell.account_ctx.is_none();
@@ -902,7 +902,8 @@ impl Workspace {
                     .w_full()
                     .min_w(px(0.))
                     .max_w(px(each.content_width()))
-                    .pt(px(24.))
+                    // The intro reads as the title's second line, as a place's subtitle does (`ui::place`).
+                    .pt(px(8.))
                     .child(div().w_full().min_w(px(0.)).child(body))
             });
         h_flex()
@@ -940,7 +941,6 @@ impl Workspace {
                         v_flex()
                             .w_full()
                             .max_w(width_cap)
-                            .mx_auto()
                             .child(header)
                             .when(page.is_none() && account_loading, |body| {
                                 body.child(ui::skeleton(3, palette).pt(px(24.)))
