@@ -42,9 +42,14 @@ fn list_item(line: &str) -> Option<Item> {
     })
 }
 
+/// The nearest line above `line_start` that is not blank.
 fn line_above(text: &str, line_start: usize) -> Option<&str> {
     let before = text[..line_start].strip_suffix('\n')?;
-    Some(&before[before.rfind('\n').map_or(0, |at| at + 1)..])
+    before.rsplit('\n').find(|line| !line.trim().is_empty())
+}
+
+fn indent_of(line: &str) -> usize {
+    line.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count()
 }
 
 /// How far the first list line moves: positive to nest it, negative to lift it, and the fill that nests.
@@ -64,14 +69,15 @@ fn first_move(text: &str, line_start: usize, item: &Item, outdent: bool) -> (isi
         }
         return (-((item.indent - parent) as isize), ' ');
     }
-    // One level is the marker width of the item above, or of this item when nothing above is a list item. The
-    // first Tab aligns the item under the one above; each further Tab goes one level deeper.
-    let above = line_above(text, line_start).and_then(list_item);
-    let level = above.as_ref().unwrap_or(item);
+    // The first Tab brings the line to the depth of the line above. At that depth, each Tab goes one level deeper.
+    // One level is the marker width of the item above, or of this item when nothing above is a list item.
+    let above = line_above(text, line_start);
+    let above_indent = above.map_or(0, indent_of);
+    let above_item = above.and_then(list_item);
+    let level = above_item.as_ref().unwrap_or(item);
     let (step, fill) = if level.tabbed { (1, '\t') } else { (level.width, ' ') };
-    let under_above = above.map_or(0, |above| above.indent + step);
-    let delta = if item.indent < under_above {
-        under_above - item.indent
+    let delta = if item.indent < above_indent {
+        above_indent - item.indent
     } else {
         step
     };
@@ -79,7 +85,8 @@ fn first_move(text: &str, line_start: usize, item: &Item, outdent: bool) -> (isi
 }
 
 /// Byte offsets match GPUI's text selection. Returns `None` when the key keeps its default
-/// behaviour: the selection starts in a code fence, or no selected line is a list item.
+/// behaviour: the selection starts in a code fence, or no selected line is a list item (a blank line under a list
+/// item counts as one).
 pub fn markdown_indent(text: &str, start: usize, end: usize, outdent: bool) -> Option<IndentEdit> {
     if end < start || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
         return None;
@@ -103,7 +110,18 @@ pub fn markdown_indent(text: &str, start: usize, end: usize, outdent: bool) -> O
             row
         })
         .collect();
-    let items: Vec<Option<Item>> = lines.iter().map(|(_, line)| list_item(line)).collect();
+    let mut items: Vec<Option<Item>> = lines.iter().map(|(_, line)| list_item(line)).collect();
+    // A blank line under a list item, with the caret in it: Tab indents it before the person types the marker.
+    if let ([(row, line)], [None]) = (lines.as_slice(), items.as_slice())
+        && line.trim().is_empty()
+        && let Some(above) = line_above(text, *row).and_then(list_item)
+    {
+        items[0] = Some(Item {
+            indent: indent_of(line),
+            width: above.width,
+            tabbed: line.contains('\t') || above.tabbed,
+        });
+    }
     let lead = items.iter().position(Option::is_some)?;
     let lead_item = items[lead].as_ref()?;
     let (shift, fill) = first_move(text, lines[lead].0, lead_item, outdent);
@@ -230,14 +248,32 @@ mod tests {
     }
 
     #[test]
-    fn each_further_tab_nests_one_level_deeper() {
-        assert_eq!(tab("- a\n  - b|").as_deref(), Some("- a\n    - b|"));
-        assert_eq!(tab("1. a\n   2. b|").as_deref(), Some("1. a\n      2. b|"));
-        assert_eq!(
-            tab("- a\n - b|").as_deref(),
-            Some("- a\n  - b|"),
-            "it first aligns under the item above"
-        );
+    fn the_first_tab_reaches_the_line_above_and_each_further_tab_goes_one_level_deeper() {
+        for (before, after) in [
+            ("    - a\n- b|", "    - a\n    - b|"),
+            ("    - a\n  - b|", "    - a\n    - b|"),
+            ("- a\n  - b|", "- a\n    - b|"),
+            ("1. a\n   2. b|", "1. a\n      2. b|"),
+        ] {
+            assert_eq!(tab(before).as_deref(), Some(after), "{before:?}");
+        }
+    }
+
+    #[test]
+    fn tab_on_a_blank_line_under_a_list_item_indents_before_the_marker_is_typed() {
+        for (before, after) in [
+            ("- a\n    - b\n|", "- a\n    - b\n    |"),
+            ("- a\n    - b\n    |", "- a\n    - b\n      |"),
+            ("    - b\n  |", "    - b\n    |"),
+            ("- a\n|", "- a\n  |"),
+            ("- a\n\n|", "- a\n\n  |"),
+            ("\t\t- b\n|", "\t\t- b\n\t\t|"),
+        ] {
+            assert_eq!(tab(before).as_deref(), Some(after), "{before:?}");
+        }
+        for before in ["|", "text\n|", "- a\nhello|", "- a\n|hello"] {
+            assert!(tab(before).is_none(), "{before:?}");
+        }
     }
 
     #[test]

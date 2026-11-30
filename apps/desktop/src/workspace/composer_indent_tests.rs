@@ -164,3 +164,28 @@ fn the_tab_and_shift_tab_keys_nest_and_lift_a_bare_marker(cx: &mut TestAppContex
     press_key("shift-tab", cx);
     assert_eq!(text(&workspace, cx), "- first\n-");
 }
+
+/// The real Tab key on a new, blank line under a nested item: the caret lands at that item's depth, before the
+/// person types `-`, and a second Tab goes one level deeper.
+#[gpui_kit::test]
+fn tab_on_a_new_line_lands_at_the_depth_of_the_line_above(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(code_view, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        window.activate_window();
+        workspace.composer.update(cx, |state, cx| {
+            state.set_value("- a\n    - b\n", window, cx);
+            state.focus(window, cx);
+            state.set_selected_range(12..12, cx);
+        });
+    });
+    let state = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            let composer = workspace.composer.read(cx);
+            (composer.value().to_string(), composer.cursor())
+        })
+    };
+    press_key("tab", cx);
+    assert_eq!(state(&workspace, cx), ("- a\n    - b\n    ".into(), 16));
+    press_key("tab", cx);
+    assert_eq!(state(&workspace, cx), ("- a\n    - b\n      ".into(), 18));
+}
