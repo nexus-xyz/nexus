@@ -1,0 +1,128 @@
+//! Tab and Shift+Tab in the Code composer (`Workspace::indent_list_item`): a list item nests and lifts, the caret
+//! and selection follow, and a line that is not a list item, or a view that is not Code, keeps the key's default.
+
+use super::super::code_view::CodeView;
+use super::super::machine_source::MachineSource;
+use super::super::{Auth, View, Workspace};
+use core::prelude::v1::test;
+use gpui_kit::*;
+use std::ops::Range;
+use std::sync::Arc;
+
+fn fixture(
+    view: impl FnOnce(&mut Window, &mut Context<Workspace>) -> View,
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let (gateway, _) = crate::gateway::Gateway::start();
+    let (_, events) = futures::channel::mpsc::unbounded();
+    let (_, arrivals) = futures::channel::mpsc::unbounded();
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::with_machine_source(
+            Arc::new(gateway),
+            events,
+            arrivals,
+            false,
+            MachineSource::isolated(),
+            window,
+            cx,
+        );
+        workspace.auth = Auth::SignedIn;
+        // No store read: the test sets the transcript itself.
+        workspace._code_poll = Task::ready(());
+        workspace.view = view(window, cx);
+        workspace
+    });
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+fn code_view(window: &mut Window, cx: &mut Context<Workspace>) -> View {
+    let mut view = CodeView::new("composer-indent-test".into(), window, cx);
+    view.loaded = true;
+    View::Code(view)
+}
+
+/// Types `text` with the selection on `selection`, presses Tab (or Shift+Tab), and reports whether the key was
+/// taken, the composer's text and its selection.
+fn press(
+    text: &str,
+    selection: Range<usize>,
+    outdent: bool,
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> (bool, String, Range<usize>) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.composer.update(cx, |state, cx| {
+            state.set_value(text, window, cx);
+            state.set_selected_range(selection, cx);
+        });
+        let taken = workspace.indent_list_item(outdent, window, cx);
+        let composer = workspace.composer.read(cx);
+        (taken, composer.value().to_string(), composer.selected_range())
+    })
+}
+
+#[gpui_kit::test]
+fn tab_nests_a_list_item_and_shift_tab_lifts_it_with_the_caret_following(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(code_view, cx);
+    let text = "- first\n- second";
+    assert_eq!(
+        press(text, 16..16, false, &workspace, cx),
+        (true, "- first\n  - second".into(), 18..18)
+    );
+    assert_eq!(
+        press("- first\n  - second", 18..18, true, &workspace, cx),
+        (true, "- first\n- second".into(), 16..16)
+    );
+}
+
+#[gpui_kit::test]
+fn a_selection_over_several_items_moves_them_together(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(code_view, cx);
+    assert_eq!(
+        press("- a\n- b\n- c", 4..11, false, &workspace, cx),
+        (true, "- a\n  - b\n  - c".into(), 4..15)
+    );
+}
+
+#[gpui_kit::test]
+fn an_item_that_cannot_move_still_takes_the_key_so_no_tab_is_typed(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(code_view, cx);
+    assert_eq!(
+        press("- only", 6..6, false, &workspace, cx),
+        (true, "- only".into(), 6..6)
+    );
+    assert_eq!(
+        press("- only", 6..6, true, &workspace, cx),
+        (true, "- only".into(), 6..6)
+    );
+}
+
+#[gpui_kit::test]
+fn text_that_is_not_a_list_keeps_the_default_key(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(code_view, cx);
+    assert_eq!(
+        press("plain text", 10..10, false, &workspace, cx),
+        (false, "plain text".into(), 10..10)
+    );
+    assert_eq!(
+        press("```\n- a\n- b", 11..11, false, &workspace, cx),
+        (false, "```\n- a\n- b".into(), 11..11),
+        "inside a code fence"
+    );
+}
+
+#[gpui_kit::test]
+fn only_a_code_composer_nests_items(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(|_, _| View::NewCode, cx);
+    assert!(
+        press("- a\n- b", 7..7, false, &workspace, cx).0,
+        "a new Code session nests"
+    );
+    workspace.update_in(cx, |workspace, _, _| workspace.view = View::Chat);
+    assert_eq!(
+        press("- a\n- b", 7..7, false, &workspace, cx),
+        (false, "- a\n- b".into(), 7..7)
+    );
+}

@@ -65,6 +65,7 @@ mod code_title;
 mod code_view;
 pub(crate) mod commands_detach;
 mod composer;
+mod composer_indent;
 mod crash_prompt;
 mod crew_line;
 mod cross_project;

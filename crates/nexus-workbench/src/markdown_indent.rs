@@ -1,0 +1,288 @@
+//! Code composer Tab and Shift+Tab: nest a Markdown list item under the one above, or lift it back.
+
+use std::ops::Range;
+
+use crate::markdown_newline::in_fence;
+
+/// `range` is replaced by `insert`, then `selection` is set. An empty `range` with an empty `insert`
+/// means the key was handled and nothing changes, so the caller must not insert a tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndentEdit {
+    pub range: Range<usize>,
+    pub insert: String,
+    pub selection: Range<usize>,
+}
+
+struct Item {
+    indent: usize,
+    /// The marker and one space: how far a child item sits to the right of its parent.
+    width: usize,
+    tabbed: bool,
+}
+
+fn list_item(line: &str) -> Option<Item> {
+    let indent = line.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count();
+    let rest = &line[indent..];
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let marker = if digits > 0 && matches!(rest.as_bytes().get(digits), Some(b'.' | b')')) {
+        digits + 1
+    } else if matches!(rest.as_bytes().first(), Some(b'-' | b'+' | b'*')) {
+        1
+    } else {
+        return None;
+    };
+    if !matches!(rest.as_bytes().get(marker), Some(b' ' | b'\t')) {
+        return None;
+    }
+    Some(Item {
+        indent,
+        width: marker + 1,
+        tabbed: line[..indent].contains('\t'),
+    })
+}
+
+fn line_above(text: &str, line_start: usize) -> Option<&str> {
+    let before = text[..line_start].strip_suffix('\n')?;
+    Some(&before[before.rfind('\n').map_or(0, |at| at + 1)..])
+}
+
+/// How far the first list line moves: positive to nest it, negative to lift it, and the fill that nests.
+fn first_move(text: &str, line_start: usize, item: &Item, outdent: bool) -> (isize, char) {
+    if outdent {
+        let before = text[..line_start].strip_suffix('\n').unwrap_or("");
+        let mut parent = 0;
+        for line in before.rsplit('\n').filter(|line| !line.trim().is_empty()) {
+            match list_item(line) {
+                Some(above) if above.indent < item.indent => {
+                    parent = above.indent;
+                    break;
+                }
+                Some(_) => {}
+                None => break,
+            }
+        }
+        return (-((item.indent - parent) as isize), ' ');
+    }
+    let Some(above) = line_above(text, line_start).and_then(list_item) else {
+        return (0, ' ');
+    };
+    let step = if above.tabbed { 1 } else { above.width };
+    let fill = if above.tabbed { '\t' } else { ' ' };
+    let deepest = above.indent + step;
+    (deepest.saturating_sub(item.indent) as isize, fill)
+}
+
+/// Byte offsets match GPUI's text selection. Returns `None` when the key keeps its default
+/// behaviour: the selection starts in a code fence, or no selected line is a list item.
+pub fn markdown_indent(text: &str, start: usize, end: usize, outdent: bool) -> Option<IndentEdit> {
+    if end < start || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        return None;
+    }
+    let first = text[..start].rfind('\n').map_or(0, |at| at + 1);
+    if in_fence(&text[..first]) {
+        return None;
+    }
+    let mut last = text[..end].rfind('\n').map_or(0, |at| at + 1);
+    // A selection that ends at the start of a line leaves that line out.
+    if end > start && last == end && last > first {
+        last = text[..end - 1].rfind('\n').map_or(0, |at| at + 1);
+    }
+    let block_end = text[last..].find('\n').map_or(text.len(), |at| last + at);
+    let mut at = first;
+    let lines: Vec<(usize, &str)> = text[first..block_end]
+        .split('\n')
+        .map(|line| {
+            let row = (at, line);
+            at += line.len() + 1;
+            row
+        })
+        .collect();
+    let items: Vec<Option<Item>> = lines.iter().map(|(_, line)| list_item(line)).collect();
+    let lead = items.iter().position(Option::is_some)?;
+    let lead_item = items[lead].as_ref()?;
+    let (shift, fill) = first_move(text, lines[lead].0, lead_item, outdent);
+
+    let mut deltas = Vec::with_capacity(lines.len());
+    let mut moved = String::with_capacity(block_end - first + shift.unsigned_abs() * lines.len());
+    for (index, ((_, line), item)) in lines.iter().zip(&items).enumerate() {
+        if index > 0 {
+            moved.push('\n');
+        }
+        let delta = match item {
+            Some(item) if shift < 0 => -(item.indent.min(shift.unsigned_abs()) as isize),
+            Some(_) => shift,
+            None => 0,
+        };
+        if delta >= 0 {
+            moved.extend(std::iter::repeat_n(fill, delta as usize));
+            moved.push_str(line);
+        } else {
+            moved.push_str(&line[delta.unsigned_abs()..]);
+        }
+        deltas.push(delta);
+    }
+    if deltas.iter().all(|delta| *delta == 0) {
+        return Some(IndentEdit {
+            range: start..start,
+            insert: String::new(),
+            selection: start..end,
+        });
+    }
+
+    let map = |pos: usize| -> usize {
+        let before_block = lines
+            .iter()
+            .zip(&deltas)
+            .take_while(|((row, line), _)| pos > row + line.len());
+        let mut moved_by: isize = before_block.map(|(_, delta)| *delta).sum();
+        if let Some(((row, _), delta)) = lines
+            .iter()
+            .zip(&deltas)
+            .find(|((row, line), _)| (*row..=row + line.len()).contains(&pos))
+        {
+            // A position at the start of a line stays there, so a selection keeps the indent it gains.
+            let own = if *delta > 0 && pos == *row {
+                0
+            } else {
+                (*delta).max(-((pos - row) as isize))
+            };
+            moved_by += own;
+        }
+        (pos as isize + moved_by) as usize
+    };
+    Some(IndentEdit {
+        range: first..block_end,
+        insert: moved,
+        selection: map(start)..map(end),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the key with the caret at `|`, or the selection between `«` and `»`, and prints the
+    /// result the same way. (`[` and `]` would clash with task boxes.)
+    fn press(before: &str, outdent: bool) -> Option<String> {
+        let (text, start, end) = if let (Some(open), Some(close)) = (before.find('«'), before.find('»')) {
+            let text = before.replace(['«', '»'], "");
+            (text, open, close - '«'.len_utf8())
+        } else {
+            let at = before.find('|').expect("a caret");
+            (before.replace('|', ""), at, at)
+        };
+        let edit = markdown_indent(&text, start, end, outdent)?;
+        let mut out = text;
+        out.replace_range(edit.range.clone(), &edit.insert);
+        if edit.selection.is_empty() {
+            out.insert(edit.selection.start, '|');
+        } else {
+            out.insert(edit.selection.end, '»');
+            out.insert(edit.selection.start, '«');
+        }
+        Some(out)
+    }
+    fn tab(before: &str) -> Option<String> {
+        press(before, false)
+    }
+    fn shift_tab(before: &str) -> Option<String> {
+        press(before, true)
+    }
+
+    #[test]
+    fn tab_nests_an_item_under_the_item_above_and_keeps_the_caret() {
+        for (before, after) in [
+            ("- first\n- second|", "- first\n  - second|"),
+            ("- first\n- sec|ond", "- first\n  - sec|ond"),
+            ("1. first\n2. second|", "1. first\n   2. second|"),
+            ("10. first\n11. second|", "10. first\n    11. second|"),
+            ("+ a\n+ b|", "+ a\n  + b|"),
+            ("* a\n* b|", "* a\n  * b|"),
+            ("- [ ] a\n- [x] b|", "- [ ] a\n  - [x] b|"),
+            ("- a\n  - b\n  - c|", "- a\n  - b\n    - c|"),
+            ("\t- a\n\t- b|", "\t- a\n\t\t- b|"),
+            ("- café\n- é|", "- café\n  - é|"),
+        ] {
+            assert_eq!(tab(before).as_deref(), Some(after), "{before:?}");
+        }
+    }
+
+    #[test]
+    fn tab_nests_at_most_one_level_below_the_item_above() {
+        assert_eq!(tab("- a\n  - b|").as_deref(), Some("- a\n  - b|"));
+        assert_eq!(tab("- a\n    - b|").as_deref(), Some("- a\n    - b|"));
+    }
+
+    #[test]
+    fn the_first_item_and_an_item_after_text_cannot_nest_but_the_key_is_still_handled() {
+        for before in ["- only|", "text\n- item|", "- a\n\n- b|"] {
+            let text = before.replace('|', "");
+            let edit = markdown_indent(&text, text.len(), text.len(), false).expect(before);
+            assert!(edit.range.is_empty() && edit.insert.is_empty(), "{before:?}");
+        }
+    }
+
+    #[test]
+    fn shift_tab_lifts_an_item_to_its_parents_level() {
+        for (before, after) in [
+            ("- first\n  - second|", "- first\n- second|"),
+            ("- a\n  - b\n    - c|", "- a\n  - b\n  - c|"),
+            ("1. first\n   2. second|", "1. first\n2. second|"),
+            ("\t- a\n\t\t- b|", "\t- a\n\t- b|"),
+            ("  - orphan|", "- orphan|"),
+            ("- a\n  - b|ee", "- a\n- b|ee"),
+        ] {
+            assert_eq!(shift_tab(before).as_deref(), Some(after), "{before:?}");
+        }
+    }
+
+    #[test]
+    fn shift_tab_at_the_left_edge_is_handled_and_changes_nothing() {
+        let edit = markdown_indent("- a", 3, 3, true).expect("handled");
+        assert!(edit.range.is_empty() && edit.insert.is_empty());
+    }
+
+    #[test]
+    fn a_selection_moves_every_list_line_by_the_first_lines_amount() {
+        assert_eq!(tab("- a\n«- b\n- c»").as_deref(), Some("- a\n«  - b\n  - c»"));
+        assert_eq!(shift_tab("- a\n  «- b\n  - c»").as_deref(), Some("- a\n«- b\n- c»"));
+        assert_eq!(
+            tab("- a\n«- b\ntext\n- c»").as_deref(),
+            Some("- a\n«  - b\ntext\n  - c»")
+        );
+    }
+
+    #[test]
+    fn a_selection_ending_at_a_line_start_leaves_that_line_out() {
+        let text = "- a\n- b\n- c";
+        let edit = markdown_indent(text, 4, 8, false).expect("edit");
+        let mut out = text.to_string();
+        out.replace_range(edit.range, &edit.insert);
+        assert_eq!(out, "- a\n  - b\n- c");
+        assert_eq!(edit.selection, 4..10);
+    }
+
+    #[test]
+    fn ordinary_lines_and_code_fences_keep_the_default_key() {
+        for before in [
+            "plain text|",
+            "1.not a list\n1.nope|",
+            "```text\n- a\n- b|",
+            "~~~\n- a\n- b|",
+            "-not a list|",
+        ] {
+            assert!(tab(before).is_none(), "{before:?}");
+            assert!(shift_tab(before).is_none(), "{before:?}");
+        }
+        assert_eq!(
+            tab("```\ncode\n```\n- a\n- b|").as_deref(),
+            Some("```\ncode\n```\n- a\n  - b|")
+        );
+    }
+
+    #[test]
+    fn invalid_offsets_leave_the_input_alone() {
+        assert!(markdown_indent("- é\n- é", 3, 3, false).is_none());
+        assert!(markdown_indent("- a", 3, 1, false).is_none());
+    }
+}
