@@ -31,6 +31,7 @@ pub mod daily_active;
 pub mod device_key;
 pub mod home_bench;
 pub mod hooks;
+pub mod keep_awake;
 pub mod key_bindings;
 pub mod last_path;
 pub mod links;

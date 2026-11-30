@@ -2295,7 +2295,7 @@ impl Workspace {
 
     /// The Nexus app's settings were saved here: the Code sessions this build runs use the new folders and prefix.
     fn settings_saved(&mut self, settings: &nexus_desktop_core::settings::Settings) {
-        crate::keep_awake::configure(settings.keep_awake.unwrap_or(true));
+        crate::keep_awake::configure(settings);
         self.agent = nexus_desktop_core::agent::configured(settings.agents_api_url.as_deref());
         if let Some(account) = self.account_gateway() {
             account.sync_machines(&self.machine_source, settings);
