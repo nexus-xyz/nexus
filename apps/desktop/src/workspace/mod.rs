@@ -209,6 +209,7 @@ mod side_chat;
 mod side_chat_status;
 mod side_pane;
 mod sidebar;
+mod sidebar_awake;
 mod sidebar_budget;
 mod sidebar_edge_cue;
 mod sidebar_filter;
@@ -1032,10 +1033,14 @@ impl Workspace {
             }
         });
         let working_tick = cx.spawn(async move |this, cx| {
+            // The sidebar's Keep awake card follows the worker: redraw when what holds the computer changed.
+            let mut awake_seen = crate::keep_awake::version();
             loop {
                 cx.background_executor()
                     .timer(crate::wakeups::pace(code_view::WORKING_TICK, cx))
                     .await;
+                let awake = crate::keep_awake::version();
+                let awake_changed = std::mem::replace(&mut awake_seen, awake) != awake;
                 let ticked = this.update(cx, |this, cx| {
                     if this.connection_open() {
                         return;
@@ -1050,6 +1055,7 @@ impl Workspace {
                                     || crate::plan_book::changes() != this.plan_book_seen
                             }))
                         || this.crew_clock_shown()
+                        || awake_changed
                     {
                         cx.notify();
                     }

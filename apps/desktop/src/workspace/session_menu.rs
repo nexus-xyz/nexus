@@ -49,6 +49,8 @@ pub(super) enum MenuPage {
     RestartOrchestration,
     MoveWorktree,
     SnoozeCustom,
+    /// Keep awake for this session: Follow settings, For any of its work, or Never.
+    KeepAwake,
     /// "Delete it and its messages?", with Delete and Keep.
     Delete,
 }
@@ -699,7 +701,7 @@ impl Workspace {
             SharedString::from(format!("session-menu-{id}")),
             if matches!(
                 page,
-                MenuPage::Fork | MenuPage::MoveWorktree | MenuPage::RestartOrchestration
+                MenuPage::Fork | MenuPage::MoveWorktree | MenuPage::RestartOrchestration | MenuPage::KeepAwake
             ) {
                 340.
             } else if matches!(page, MenuPage::Snooze | MenuPage::SnoozeCustom) {
@@ -853,6 +855,15 @@ impl Workspace {
                             })),
                         )
                     })
+                    .child(
+                        item("keep-awake", Some(Lucide::Clock), "Keep awake".into())
+                            .child(hint(super::sidebar_awake::choice_label(&id), palette))
+                            .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_menu_page(MenuPage::KeepAwake, cx);
+                            })),
+                    )
                     .when(snoozed, |body| {
                         body.child(
                             item("wake", Some(Lucide::AlarmClockOff), "Unsnooze".into()).on_click(update(UpdateArgs {
@@ -1167,6 +1178,41 @@ impl Workspace {
                         },
                     )));
                 }
+            }
+            MenuPage::KeepAwake => {
+                body = body.child(
+                    item("back", Some(Lucide::ChevronLeft), "Keep awake".into()).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.set_menu_page(MenuPage::Main, cx);
+                        },
+                    )),
+                );
+                let current = super::sidebar_awake::choice(&id);
+                for (key, choice, label, detail) in super::sidebar_awake::CHOICES {
+                    let id = id.clone();
+                    body = body.child(
+                        item(key, None, label.into())
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(detail).build(window, cx)
+                            })
+                            .when(current == choice, |item| {
+                                item.child(glyph(Lucide::Check, palette.foreground).size(px(14.)))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.set_session_awake(id.clone(), choice, cx);
+                            })),
+                    );
+                }
+                body = body.children(super::sidebar_awake::holding_now(&id).map(|line| {
+                    div()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .text_size(px(12.))
+                        .text_color(palette.muted)
+                        .child(line)
+                }));
             }
             MenuPage::Delete => {
                 body = body

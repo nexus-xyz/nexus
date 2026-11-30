@@ -136,6 +136,14 @@ pub struct Settings {
         deserialize_with = "lenient_keep_awake"
     )]
     pub keep_awake_options: Option<crate::keep_awake::KeepAwake>,
+    /// Sessions with their own Keep awake choice, from the session's menu ([`crate::keep_awake::SessionAwake`]), by
+    /// session id. A map that does not read is no map.
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "lenient_keep_awake_sessions"
+    )]
+    pub keep_awake_sessions: std::collections::BTreeMap<String, crate::keep_awake::SessionAwake>,
     /// The Code workbench's remote machines (src/machines.rs): servers reached over SSH, and cloud machines the app
     /// started (src/cloud.rs). "This computer" is not listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -598,6 +606,13 @@ fn lenient_keep_awake<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<crate::keep_awake::KeepAwake>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok().flatten())
+}
+
+fn lenient_keep_awake_sessions<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<String, crate::keep_awake::SessionAwake>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 fn lenient_chat_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<ChatWidth>, D::Error> {

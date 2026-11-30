@@ -75,6 +75,17 @@ impl KeepAwake {
     }
 }
 
+/// One session's own choice, from its menu (`settings.json`'s `keepAwakeSessions`, by session id). A session that has
+/// none follows the activity scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionAwake {
+    /// Every activity of this session holds, even kinds that are off in the scope. General rules and limits still apply.
+    Always,
+    /// This session never holds the computer awake.
+    Never,
+}
+
 /// A limit in minutes for the person: "30 minutes", "2 hours", "No limit".
 pub fn limit_label(minutes: u32) -> String {
     match minutes {
@@ -100,6 +111,14 @@ mod tests {
         let mut options = KeepAwake::default();
         options.set_counts(Activity::Linked, false);
         assert!(!options.linked);
+    }
+
+    #[test]
+    fn a_session_choice_reads_by_name() {
+        let sessions: std::collections::BTreeMap<String, SessionAwake> =
+            serde_json::from_str(r#"{"t_1": "always", "t_2": "never"}"#).unwrap();
+        assert_eq!(sessions["t_1"], SessionAwake::Always);
+        assert_eq!(sessions["t_2"], SessionAwake::Never);
     }
 
     #[test]
