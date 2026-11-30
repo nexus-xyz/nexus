@@ -76,6 +76,9 @@ pub(super) struct SideChat {
     events: Vec<StoredEvent>,
     blocks: Vec<Block>,
     texts: HashMap<usize, Entity<TextViewState>>,
+    /// The parent session's file chips (`file_chips.rs`), while this side chat shows beside it: a file its answers
+    /// name opens in the Workbench, as in the session.
+    files: Option<super::file_chips::FileChips>,
     streamed: Option<(String, Entity<TextViewState>)>,
     input: Entity<TextareaState>,
     /// The composer's "/" and "@"/"#" menus (`menus.rs`).
@@ -194,6 +197,7 @@ impl SideChat {
             events: vec![],
             blocks: vec![],
             texts: HashMap::new(),
+            files: None,
             streamed: None,
             input,
             menus: Default::default(),
