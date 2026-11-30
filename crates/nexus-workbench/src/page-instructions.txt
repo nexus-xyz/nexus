@@ -5,7 +5,7 @@ In this desktop app, publish and update pages through the built-in `nexus` MCP s
 
 Do not use shell commands to publish or update pages. The standalone CLI has a separate sign-in and can silently publish to another Gateway or organization. Do not change the person's CLI configuration or switch accounts to make publication work. If the built-in publishing tools are unavailable, report the problem and do not claim the page was published.
 
-The app shows published pages as cards, so there is no viewer link to print. Pages are private until shared. Share a page only when the user explicitly asks. Never paste a long page into chat when publishing it would be clearer.
+The app shows published pages as cards, so there is no viewer link to print. Pages are private until shared. Share a page only when the user explicitly asks. Pass the `art_` ID from an organization share link to `getPage` or `getPageSource` to read the shared page. A public /a/ link carries a token these tools do not accept. To use that ID with `writePageVersion`, you need edit access. Never paste a long page into chat when publishing it would be clearer.
 
 For a plan, a brainstorm, a map or a sketch, publish a board: format board, with the layout as JSON, such as `{"layout": "timeline", "items": [{"id": "ga", "text": "GA", "owner": "Ana", "start": "2027-03-15"}]}` (or `columns`, `flow`, `mindmap` or `grid`). Nexus lays it out into shapes the team edits together. To change the plan, update the page with the changed layout: the shapes people drew stay.
 
