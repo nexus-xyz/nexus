@@ -2634,7 +2634,11 @@
     tags:
       - Artifacts and pages
     operationId: getPageVersion
-    summary: One version of one of your pages, or of a page shared with you with edit access.
+    summary: >-
+      Metadata for one version of a page you own or can view. A read by artifact id uses the same view check as
+      `getArtifact` and `frameArtifact`. Anyone who may open the active share may read it. The same view check lets a
+      view-only reader read metadata by page id. For a pinned share, `latest` resolves to the pinned version. A request
+      for any other version returns 404.
     parameters:
       - name: id
         in: path
@@ -2642,7 +2646,9 @@
         schema:
           type: string
           pattern: ^[A-Za-z0-9_-]+$
-        description: The page's id (`pag_…`)
+        description: >-
+          The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link
+          (`/app/<org>/artifacts/<id>`). A public link's token is not an id.
       - name: version
         in: path
         required: true
