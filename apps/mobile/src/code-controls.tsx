@@ -7,6 +7,7 @@ import { useAuth } from "./auth";
 import { deliveryPending, deliveryText, slotOf, type ControlState, type Delivery, type Slot } from "./code-control";
 import type { CodeDraftStore } from "./code-draft";
 import { answerReceipt, answerValues, codeAnswers, codeQuestions, type QuestionChoice } from "./code-questions";
+import { canSendLater, showsOwnReceipt } from "./code-send-later";
 import type { ReaderState } from "./code-sessions";
 import { Composer } from "./conversation-composer";
 import { ComposerSend, composerControls, INPUT_PAD } from "./composer-controls";
@@ -114,12 +115,11 @@ export function CodeControlForm({ events, running, unlocked, checkingKey = false
   };
   const problem = failedDelivery(control.delivery);
   // A message that waits, or one just cancelled, says so even while the computer sleeps.
-  const ownReceipt = "waitsFor" in control.delivery && !!control.delivery.waitsFor;
+  const ownReceipt = showsOwnReceipt(control.delivery);
   const status = !unlocked ? checkingKey ? "Opening the session’s key…" : "This phone needs the session’s current key." : control.control.kind !== "ready" && !ownReceipt ? controlText(control.control) : control.delivery.kind === "completed" ? null : receipt;
   const stopStatus = ready && control.stop.kind !== "completed" ? deliveryText(control.stop) : null;
   const stopping = running && !draft.trim() && !asleep;
-  // One waiting message at a time: while one waits, its receipt and Cancel show, not a second "Send when … is back".
-  const sendLater = !ready && !!asleep && !stopping && !ownReceipt;
+  const sendLater = canSendLater({ ready, asleep, stopping, delivery: control.delivery });
 
   return (
     <View style={styles.dock}>
