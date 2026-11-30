@@ -1160,10 +1160,7 @@ impl Render for AgentPage {
             thread = thread.child(self.first_open_view(&intro, palette, cx));
         } else if self.pane.empty() && self.brief.shown.is_none() && self.errands.is_empty() {
             thread = thread.child(div().w_full().text_center().child(ui::note(
-                format!(
-                    "Ask {} anything. It knows the notes it keeps about you and your saved model.",
-                    self.name
-                ),
+                format!("Ask {} anything. It knows your memory and your saved model.", self.name),
                 palette,
             )));
         }
@@ -1809,27 +1806,22 @@ impl AgentPage {
                 None => self.nexus_bubble(key, bubble(palette, tail).child(text.clone()), palette, cx),
             },
             Message::Memories { enabled, notes } => {
+                let heading =
+                    nexus_desktop_core::agent_memory::thread_memory_heading(*enabled, notes.is_empty(), &self.name);
                 let bubble = bubble(palette, tail);
-                let name = &self.name;
-                let bubble = if !enabled {
-                    bubble.child(format!("Notes are off: {name} keeps nothing about you."))
-                } else if notes.is_empty() {
-                    bubble.child(format!("{name} keeps no notes about you yet."))
-                } else {
+                let bubble = if *enabled && !notes.is_empty() {
                     bubble.child(
                         v_flex()
-                            .child(format!("What {name} keeps about you:"))
+                            .child(heading)
                             .children(notes.iter().map(|note| format!("• {}", note.text))),
                     )
+                } else {
+                    bubble.child(heading)
                 };
                 self.nexus_bubble(key, bubble, palette, cx)
             }
             Message::Forgotten { count } => {
-                let text = format!(
-                    "{} forgot {count} {}.",
-                    self.name,
-                    if *count == 1 { "note" } else { "notes" }
-                );
+                let text = nexus_desktop_core::agent_memory::thread_forgotten_text(u64::from(*count));
                 self.nexus_bubble(key, bubble(palette, tail).child(text), palette, cx)
             }
             Message::Error { request_id, cut } => {
@@ -1850,7 +1842,8 @@ impl AgentPage {
 }
 
 /// The header at the top of the thread (A13·e, A22): the mark at 60 px, the Assistant's name at 17 px with a 12 px
-/// chevron, and the scope quietly under it. A click opens its contact card, as ⌘I does.
+/// chevron, and "Your assistant in <scope>" quietly under it (ASSISTANT.md §2). A click opens its contact card, as ⌘I
+/// does.
 fn header(
     name: SharedString,
     scope: SharedString,
@@ -1884,7 +1877,12 @@ fn header(
                                     .text_color(quiet_ink(palette)),
                             ),
                     )
-                    .child(div().text_size(px(12.5)).text_color(quiet_ink(palette)).child(scope)),
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(quiet_ink(palette))
+                            .child(cards::header_line(&scope)),
+                    ),
             ),
     )
 }

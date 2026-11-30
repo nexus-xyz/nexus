@@ -815,6 +815,12 @@ pub fn intro_to_show(status: u16, body: Option<&Value>) -> Option<Intro> {
     })
 }
 
+/// The line under the name in the thread's profile header (ASSISTANT.md §2: "*Nexus*, *Your assistant in Acme*").
+/// `scope`: the organization's name, or Personal.
+pub fn header_line(scope: &str) -> String {
+    format!("Your assistant in {scope}")
+}
+
 /// The first word of a person's name, for the greeting, as `firstNameOf`.
 pub fn first_name_of(name: &str) -> Option<String> {
     name.split_whitespace()
@@ -1040,6 +1046,13 @@ mod tests {
             "Busy."
         );
         assert!(write_decision_problem(502, None).starts_with("Nexus could not take your answer"));
+    }
+
+    /// The profile header says whose assistant it is, in this organization (ASSISTANT.md §2).
+    #[test]
+    fn the_header_line_names_the_organization() {
+        assert_eq!(header_line("Acme"), "Your assistant in Acme");
+        assert_eq!(header_line("Personal"), "Your assistant in Personal");
     }
 
     /// The first open, as the kit's `agent-intro.ts` and Nexus UI's `introToShow`.
