@@ -84,6 +84,8 @@ pub(super) struct SettingsState {
     pub shell: Shell,
     /// Transparency's Fine-tune: open or not, and its sliders (`transparency_tune.rs`).
     pub tune: transparency_tune::Tune,
+    /// Language's picker: its menu, and "Back to …" after a change (`language_picker.rs`).
+    pub language: super::language_picker::Picker,
     _subscription: Subscription,
 }
 
@@ -117,6 +119,7 @@ impl SettingsState {
             shortcuts: cx.new(|cx| super::shortcuts_page::ShortcutsPage::new(window, cx)),
             shell,
             tune: Default::default(),
+            language: Default::default(),
             _subscription: subscription,
         }
     }
@@ -303,25 +306,8 @@ impl Workspace {
     }
 
     /// Language (`i18n.rs`): the interface's language, or the computer's. Kept on this computer, in `settings.json`.
-    /// Each language shows its own name, so a person who cannot read the current one still finds theirs.
+    /// One picker for any number of languages (`language_picker.rs`).
     fn render_language(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let chosen = crate::i18n::chosen();
-        let choices = std::iter::once((None, tr("Same as this computer"))).chain(
-            crate::i18n::LANGUAGES
-                .iter()
-                .map(|&(code, name)| (Some(code), name.into())),
-        );
-        let chips = choices.enumerate().map(|(index, (code, name))| {
-            ui::chip(("settings-language", index), name, chosen.as_deref() == code, palette).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    let status = match crate::i18n::set(code, cx) {
-                        Ok(()) => RowStatus::Saved(std::time::Instant::now()),
-                        Err(error) => RowStatus::Failed(format!("{} {error}", tr("Not changed.")).into()),
-                    };
-                    this.set_row_status("language", status, cx);
-                },
-            ))
-        });
         v_flex()
             .pt(px(14.))
             .gap(px(10.))
@@ -334,7 +320,7 @@ impl Workspace {
                         palette,
                     )),
             )
-            .child(h_flex().flex_wrap().gap(px(8.)).children(chips))
+            .child(self.render_language_picker(palette, cx))
             .children(self.row_status_tag("language", palette))
             .children(self.row_failure("language").map(|why| error_line(why, palette)))
     }

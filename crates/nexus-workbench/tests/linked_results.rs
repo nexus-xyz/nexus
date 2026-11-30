@@ -53,6 +53,13 @@ fn started(events: &[nexus_workbench::event::StoredEvent]) -> bool {
     events.iter().any(|e| matches!(e.event, WbEvent::TurnStart { .. }))
 }
 
+// Workbench logs Session after spawning the process, even if a stop arrived during spawn.
+// These tests have not stopped the child yet, so its process is running.
+// TurnStart comes before spawn. An interrupt at that point cancels the launch in stop_turn.
+fn spawned(events: &[nexus_workbench::event::StoredEvent]) -> bool {
+    events.iter().any(|e| matches!(e.event, WbEvent::Session { .. }))
+}
+
 fn reads(events: &[nexus_workbench::event::StoredEvent]) -> Vec<i64> {
     events
         .iter()
@@ -86,6 +93,8 @@ async fn happy_wait(name: &str, agent: SessionAgent) {
         SessionAgent::Claude => "Message 1 of this session.",
         SessionAgent::Codex => "Message 1 of this thread.",
         // Not among the agents this test runs.
+        #[cfg(feature = "grok")]
+        SessionAgent::Grok => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "cursor")]
         SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "opencode")]
@@ -212,7 +221,7 @@ async fn f5_result_waits_for_the_person() {
         )
         .await;
         let c = start(&s, &lead.id, agent, "Builder", "slow Build it").await;
-        wait_for(&s.workbench, &c.id, started).await;
+        wait_for(&s.workbench, &c.id, spawned).await;
         until("the reaper stops the lead", || {
             s.workbench.reap_idle();
             !s.workbench.is_live(&lead.id)
@@ -348,8 +357,8 @@ async fn u1_dead_wait_is_cut_at_turn_end() {
 
 /// A child's result never joins its lead's turn under way, as Nexus's own notice can (`Workbench::steer_notice`): a
 /// result goes by one way at a time. With no wait open, it stays
-/// pending until the lead's turn ends, then goes in as a message of its own. `message_session` is pinned the same way
-/// by `message_child_refuses_a_busy_child_and_a_session_that_is_not_its_own`.
+/// pending until the lead's turn ends, then goes in as a message of its own. Non-steering `message_session` targets
+/// stay pinned by `message_child_refuses_a_busy_child_and_a_session_that_is_not_its_own`.
 #[tokio::test]
 async fn a_result_never_joins_the_leads_turn_under_way() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {
@@ -700,7 +709,7 @@ async fn revert_waits_for_the_crew_and_resets_the_cursor() {
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let first = last_end(&s, &lead.id);
     let c = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
-    wait_for(&s.workbench, &c.id, started).await;
+    wait_for(&s.workbench, &c.id, spawned).await;
     let refused = s
         .workbench
         .revert_to_turn(&lead.id, first)
@@ -827,7 +836,7 @@ async fn the_reaper_keeps_a_lead_whose_child_runs() {
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let plain = root(&s, new_root(&s.project, "Plan another")).await;
     let c = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
-    wait_for(&s.workbench, &c.id, started).await;
+    wait_for(&s.workbench, &c.id, spawned).await;
     until("the reaper stops the lead with no crew", || {
         s.workbench.reap_idle();
         !s.workbench.is_live(&plain.id)
@@ -840,15 +849,15 @@ async fn the_reaper_keeps_a_lead_whose_child_runs() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// `message_session` answers `busy` while the child has a turn, and `not_your_session` for any session that is not a
-/// direct child; `stop_session` stops a child with no halt, so its parent's next message starts it again.
+/// `message_session` answers `busy` while a non-steering child has a turn, and `not_your_session` for any session
+/// that is not a direct child; `stop_session` stops a child with no halt, so its parent's next message starts it again.
 #[tokio::test]
 async fn message_child_refuses_a_busy_child_and_a_session_that_is_not_its_own() {
     let s = setup("message", bounded());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let other = root(&s, new_root(&s.project, "Plan another")).await;
-    let c = start(&s, &lead.id, SessionAgent::Codex, "Holder", "slow Hold on").await;
-    wait_for(&s.workbench, &c.id, started).await;
+    let c = start(&s, &lead.id, SessionAgent::Antigravity, "Holder", "please run ls").await;
+    approval(&s.workbench, &c.id).await;
     let message = |parent: &str, child: &str| {
         let (workbench, parent, child) = (s.workbench.clone(), parent.to_string(), child.to_string());
         async move {

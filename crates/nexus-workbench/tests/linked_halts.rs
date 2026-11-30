@@ -297,7 +297,11 @@ async fn u2_interrupted_child_runs_no_turn_of_its_own() {
     s.workbench.restart(&lead.id).unwrap_or_else(|e| panic!("{e}"));
     until_stopped(&s.workbench, &lead.id).await;
     let c = start(&s, &lead.id, SessionAgent::Claude, "Surveyor", "slow bgagent Survey it").await;
-    wait_for(&s.workbench, &c.id, started).await;
+    // Wait for the agent to take the prompt before interrupting its turn.
+    wait_for(&s.workbench, &c.id, |events| {
+        events.iter().any(|event| matches!(event.event, WbEvent::Text { .. }))
+    })
+    .await;
     s.workbench.interrupt(&c.id).unwrap_or_else(|e| panic!("{e}"));
     wait_for(&s.workbench, &c.id, |e| turn_ends(e) == [TurnStatus::Interrupted]).await;
     assert_eq!(halt(&s, &c.id), Some(Halt::Person));

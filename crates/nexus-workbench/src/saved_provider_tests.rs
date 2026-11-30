@@ -203,6 +203,7 @@ async fn assert_launches_refused(wb: &Workbench, api: &api::Api, id: &str, reaso
                 effort: None,
                 via: Via::Subscription,
                 account: None,
+                fast: false,
             },
         )
         .await,

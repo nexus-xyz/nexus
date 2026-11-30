@@ -77,7 +77,7 @@ fn catalog_entry(entry: &AgentEntry) -> Value {
 pub fn offline_agent_access() -> Value {
     let agents: Vec<Value> = Agent::ALL
         .into_iter()
-        .filter(|agent| agent.entry().session.cli_launcher)
+        .filter(|agent| agent.entry().session.has_cli_launcher())
         .map(|agent| catalog_entry(agent.entry()))
         .collect();
     json!({ "agentSubscriptions": true, "agents": agents })
@@ -202,7 +202,10 @@ pub fn setup_steps(entry: &Value, route: Route, options: SetupOptions) -> Vec<Se
         "install",
         "you",
         format!("Install {name}"),
-        text(entry, "install").map(String::from),
+        match options.local {
+            Some(local) if local.agent == "grok" => Some(Agent::Grok.local_install_command().into()),
+            _ => text(entry, "install").map(String::from),
+        },
         options.local.map(|local| local.installed),
     ));
     steps.push(step(

@@ -402,6 +402,7 @@ fn outside_access(
     changed: Arc<dyn Fn() + Send + Sync>,
 ) -> Arc<OutsideAccess> {
     let outside_host = Arc::new(crate::outside::GpuiOutside {
+        local_plans: host.local_providers_opt_in.clone(),
         api,
         runtime: runtime.clone(),
         org: {
@@ -435,6 +436,11 @@ fn take_store(data: &Path) -> Result<Option<StoreOwner>, String> {
         Err(error) if error.starts_with("Another Nexus app") => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// What a plan's answer says when the plan was approved but its mode did not take.
+pub(crate) fn plan_mode_error(mode_name: &str) -> String {
+    format!("Plan approved, but the session could not switch to {mode_name}. Pick it from the mode menu.")
 }
 
 /// This build's hold on the Code sessions: the store's lock, the workbench and the commands over it.
@@ -765,6 +771,7 @@ impl CodeRunner {
             subsessions: settings.subsessions_on(),
             subsessions_first_start: settings.subsessions().first_start,
             cross_agent_off: settings.subsessions().cross_agent_off,
+            cross_project_on: settings.subsessions().cross_project_on,
             worktrees: Some(worktrees),
             reviews: Some(reviews),
             accounts: Some(data.join("accounts")),
@@ -1126,7 +1133,8 @@ impl CodeRunner {
     pub fn device_key_changed(&self) -> std::rc::Rc<dyn Fn()> {
         let (api, host, runtime) = (self.api.clone(), self.host.clone(), self.runtime.clone());
         std::rc::Rc::new(move || {
-            host.sync.retry_unavailable();
+            // `renew`, not `retry_unavailable`: a ready backend holds the old key, and its device is revoked or expired.
+            host.sync.renew();
             hand_sign_in(&api, &host, &runtime);
         })
     }
@@ -1602,22 +1610,19 @@ impl CodeRunner {
         });
     }
 
-    /// Implement a plan (`plan-card.tsx`): approve it, then switch the session to Auto-accept edits, Claude Code's own
-    /// first answer to a plan. The plan stays approved when the switch fails; the error says so.
-    pub fn implement_plan(&self, thread_id: String, request_id: String) {
+    /// Implement a plan: approve it, then switch the session to `mode` (named `mode_name` in the error), as Claude Code's
+    /// own answers to a plan do. The plan stays approved when the switch fails; the error says so.
+    pub fn implement_plan(&self, thread_id: String, request_id: String, mode: PermissionMode, mode_name: &'static str) {
         self.run(move |api| async move {
             api.approve(thread_id.clone(), request_id, Decision::Allow, None, None, None)
                 .await?;
             api.thread_update(UpdateArgs {
                 thread_id,
-                permission_mode: Some(PermissionMode::AcceptEdits.as_str().to_string()),
+                permission_mode: Some(mode.as_str().to_string()),
                 ..UpdateArgs::default()
             })
             .await
-            .map_err(|_| {
-                "Plan approved, but the session could not switch to Accept edits. Pick it from the mode menu."
-                    .to_string()
-            })?;
+            .map_err(|_| plan_mode_error(mode_name))?;
             Ok(None)
         });
     }
@@ -1658,6 +1663,11 @@ impl CodeRunner {
     /// Move a queued message just before the queued message `before`, or last when `before` is None.
     pub fn queue_move(&self, thread_id: String, seq: i64, before: Option<i64>) {
         self.run(move |api| async move { api.queue_move(thread_id, seq, before).await.map(|()| None) });
+    }
+
+    /// Hold the queue while the person rewrites a queued message (`on`), or let it go.
+    pub fn queue_hold(&self, thread_id: String, seq: i64, on: bool) {
+        self.run(move |api| async move { api.queue_hold(thread_id, seq, on).await.map(|()| None) });
     }
 
     /// Send a queued message into the running turn now ("Send now"): the agent reads it at its next step.
@@ -2247,12 +2257,12 @@ async fn launch_local(
     check_owner: &(dyn Fn() -> Result<(), String> + Sync),
 ) -> Result<Launch, String> {
     let agent = request.agent;
-    let entry = agent.coding().expect("the local launch gate checked the agent").entry();
+    let coding = agent.coding().expect("the local launch gate checked the agent");
     let program = find(agent).ok_or_else(|| {
         format!(
             "{} is not installed on this computer. Install it with `{}`, then try again.",
             label(agent),
-            entry.install.command,
+            coding.local_install_command(),
         )
     })?;
     let env = agent_env();
@@ -2533,7 +2543,7 @@ impl Host for GpuiHost {
             let Some(program) = find(request.agent) else {
                 return Err(format!(
                     "{agent} is not installed on this computer. Install it with `{}`, then try again.",
-                    client_agent.entry().install.command
+                    client_agent.local_install_command()
                 ));
             };
             // An agent that takes its servers in its session gets them through the launcher, with no app tools.
@@ -4156,7 +4166,10 @@ mod tests {
         }
     }
 
+    // Quarantine owner: Kristian Sosnin (GitHub: slumber). Expires 2026-12-07.
+    // Failed: https://github.com/nexus-xyz/nexus-apps/actions/runs/46459439529
     #[test]
+    #[cfg_attr(windows, ignore = "Flaky: the branch list was empty after 79 seconds on Windows CI")]
     fn new_sessions_branches_use_the_saved_prefix() {
         let scope = format!("{GATEWAY}|org-prefix");
         let (data, project) = store_with_a_repository("prefix");

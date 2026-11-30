@@ -7,8 +7,15 @@ use gpui_kit::{App, SharedString};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
-/// The languages the interface ships in: its locale code, and its name in itself.
-pub const LANGUAGES: [(&str, &str); 3] = [("en", "English"), ("es", "Español"), ("pt-BR", "Português (Brasil)")];
+/// The languages the interface ships in: its locale code, its name in itself, and its name in English.
+pub const LANGUAGES: [(&str, &str, &str); 3] = [
+    ("en", "English", "English"),
+    ("es", "Español", "Spanish"),
+    ("pt-BR", "Português (Brasil)", "Portuguese (Brazil)"),
+];
+
+/// The way back after a change of language (Settings › Appearance), shown in the language the person just left.
+pub const BACK_TO: &str = "Back to {language}";
 
 /// `english` in the current language, else `english`.
 pub fn tr(english: &'static str) -> SharedString {
@@ -28,7 +35,7 @@ fn resolve(chosen: Option<&str>, system: Option<&str>) -> &'static str {
     let shipped = |code: &str| {
         LANGUAGES
             .iter()
-            .map(|&(shipped, _)| shipped)
+            .map(|&(shipped, _, _)| shipped)
             .find(|shipped| shipped.eq_ignore_ascii_case(code))
     };
     if let Some(code) = chosen.and_then(shipped) {
@@ -62,6 +69,48 @@ pub fn chosen() -> Option<String> {
     crate::desktop_settings::load().language
 }
 
+/// The language the interface uses now: the choice, else the computer's (one of [`LANGUAGES`]).
+pub fn current() -> &'static str {
+    resolve(chosen().as_deref(), sys_locale::get_locale().as_deref())
+}
+
+/// The language "Same as this computer" gives on this computer.
+pub fn system_language() -> &'static str {
+    resolve(None, sys_locale::get_locale().as_deref())
+}
+
+/// `code`'s name in itself; the code when this build does not ship it.
+pub fn native_name(code: &str) -> &str {
+    LANGUAGES
+        .iter()
+        .find(|&&(shipped, _, _)| shipped == code)
+        .map_or(code, |&(_, native, _)| native)
+}
+
+/// `english` in `locale`, else `english`: for a line that stays in a language other than the current one.
+pub fn tr_in(locale: &str, english: &'static str) -> SharedString {
+    match _rust_i18n_try_translate(locale, english) {
+        Some(text) => text.into_owned().into(),
+        None => english.into(),
+    }
+}
+
+/// `text` for a search: lowercase, without accents ("Português" reads "portugues").
+pub fn fold(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    text.nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Whether a search finds a language: its name in itself, its English name or its code, in any case and without
+/// accents. An empty search finds every language.
+pub fn language_matches(query: &str, (code, native, english): (&str, &str, &str)) -> bool {
+    let query = fold(query.trim());
+    query.is_empty() || [native, english, code].iter().any(|name| fold(name).contains(&query))
+}
+
 /// Save `code` (None: follow the computer) and redraw every window in it. Text a view built once (an input's
 /// placeholder, a menu) changes when it is built again.
 pub fn set(code: Option<&'static str>, cx: &mut App) -> Result<(), String> {
@@ -85,7 +134,7 @@ mod tests {
         let mut seen = 0;
         for (path, text) in tr_texts(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))) {
             seen += 1;
-            for (code, _) in &LANGUAGES[1..] {
+            for (code, _, _) in &LANGUAGES[1..] {
                 if _rust_i18n_try_translate(code, &text).is_none() {
                     missing.push(format!("{code}: {text:?} ({path})"));
                 }
@@ -113,6 +162,36 @@ mod tests {
         for ((chosen, system), want) in cases {
             assert_eq!(resolve(chosen, system), want, "{chosen:?} {system:?}");
         }
+    }
+
+    /// The way back is read in the language just left, so every language has it.
+    #[test]
+    fn the_way_back_is_in_every_language() {
+        for (code, _, _) in &LANGUAGES[1..] {
+            assert!(_rust_i18n_try_translate(code, BACK_TO).is_some(), "{code}: {BACK_TO:?}");
+        }
+        assert_eq!(tr_in("en", BACK_TO), "Back to {language}");
+        assert_eq!(tr_in("es", BACK_TO), "Volver a {language}");
+    }
+
+    #[test]
+    fn a_search_finds_a_language_by_any_of_its_names() {
+        let portuguese = LANGUAGES[2];
+        for query in ["", "  ", "port", "PORTUGUÊS", "portugues", "brazil", "pt-br", "Brasil"] {
+            assert!(language_matches(query, portuguese), "{query:?}");
+        }
+        for query in ["spanish", "deutsch", "pt-pt"] {
+            assert!(!language_matches(query, portuguese), "{query:?}");
+        }
+        assert!(language_matches("espanol", LANGUAGES[1]));
+        assert!(language_matches("span", LANGUAGES[1]));
+    }
+
+    #[test]
+    fn a_language_is_named_in_itself() {
+        assert_eq!(native_name("es"), "Español");
+        assert_eq!(native_name("pt-BR"), "Português (Brasil)");
+        assert_eq!(native_name("fr"), "fr");
     }
 
     #[test]

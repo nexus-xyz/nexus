@@ -13,6 +13,8 @@ mod antigravity;
 mod claude;
 mod codex;
 mod cursor;
+#[cfg(feature = "grok")]
+mod grok;
 mod nexus;
 mod opencode;
 pub(crate) mod setup;
@@ -34,8 +36,6 @@ pub(crate) trait AgentUi: Sync {
     fn short_name(&self) -> &'static str;
     /// The Stop button's tooltip while a turn runs (`interrupt.ts`'s `interruptTitle`).
     fn interrupt_title(&self) -> &'static str;
-    /// Whether its models may run in fast mode.
-    fn fast_mode(&self) -> bool;
     /// Whether Settings › Subscriptions reads its plan: it has a section there.
     fn reads_plan(&self) -> bool;
     /// What to pick in its sign-in so the login bills the plan.
@@ -83,6 +83,8 @@ pub(crate) fn ui(agent: SessionAgent) -> &'static dyn AgentUi {
         SessionAgent::Nexus => &nexus::Nexus,
         SessionAgent::Antigravity => &antigravity::Antigravity,
         SessionAgent::Cursor => &cursor::Cursor,
+        #[cfg(feature = "grok")]
+        SessionAgent::Grok => &grok::Grok,
         SessionAgent::Opencode => &opencode::Opencode,
     }
 }
@@ -126,7 +128,19 @@ mod tests {
     #[test]
     fn short_names_and_stop_hints() {
         let names: Vec<&str> = SessionAgent::ALL.map(|agent| ui(agent).short_name()).to_vec();
-        assert_eq!(names, ["Claude", "Codex", "Nexus", "Antigravity", "Cursor", "OpenCode"]);
+        assert_eq!(
+            names,
+            [
+                "Claude",
+                "Codex",
+                "Nexus",
+                "Antigravity",
+                "Cursor",
+                "OpenCode",
+                #[cfg(feature = "grok")]
+                "Grok",
+            ]
+        );
         for agent in SessionAgent::ALL {
             let title = ui(agent).interrupt_title();
             if agent == SessionAgent::Codex {
@@ -134,7 +148,6 @@ mod tests {
             } else {
                 assert_eq!(title, "Stop this turn (Esc). The sub-agents it started may stop too.");
             }
-            assert_eq!(ui(agent).fast_mode(), agent == SessionAgent::Claude, "{agent:?}");
         }
     }
 }

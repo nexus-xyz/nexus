@@ -27,6 +27,9 @@ default = []
 staff = []
 # Plans (`src/plans.rs`): `billing plans`, `billing plan` and the "Plan" row. Off: pricing v2.0 sells no plans.
 plans = []
+# Grok (`nexus grok`, `--agent grok`). Off until the Gateway that accepts Grok sessions is live. To ship it, add "grok"
+# to `default` above (or to the release workflow's `--features`).
+grok = ["nexus-workbench/grok"]
 
 [dependencies]
 # Client crates only: tests/dependencies.rs fails if the tree reaches a Gateway server crate.

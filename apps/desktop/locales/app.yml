@@ -20,6 +20,18 @@ _version: 2
 "Language":
   es: "Idioma"
   pt-BR: "Idioma"
+"Search languages":
+  es: "Buscar idiomas"
+  pt-BR: "Buscar idiomas"
+"No language matches “{query}”.":
+  es: "Ningún idioma coincide con “{query}”."
+  pt-BR: "Nenhum idioma corresponde a “{query}”."
+"{language}, from your system":
+  es: "{language}, de tu sistema"
+  pt-BR: "{language}, do seu sistema"
+"Back to {language}":
+  es: "Volver a {language}"
+  pt-BR: "Voltar para {language}"
 "The language of menus, buttons and settings. Agents reply in the language you write in.":
   es: "El idioma de los menús, los botones y la configuración. Los agentes responden en el idioma en que escribes."
   pt-BR: "O idioma dos menus, botões e configurações. Os agentes respondem no idioma em que você escreve."
@@ -188,6 +200,27 @@ _version: 2
 "In background":
   es: "En segundo plano"
   pt-BR: "Em segundo plano"
+"Scheduled":
+  es: "Programada"
+  pt-BR: "Agendada"
+"Also scheduled":
+  es: "También programada"
+  pt-BR: "Também agendada"
+"Wakes at {time} · {left}":
+  es: "Se reanuda a las {time} · {left}"
+  pt-BR: "Retoma às {time} · {left}"
+"Wakes now":
+  es: "Se reanuda ahora"
+  pt-BR: "Retoma agora"
+"in {time}":
+  es: "en {time}"
+  pt-BR: "em {time}"
+"The agent set a wake-up":
+  es: "El agente programó una reanudación"
+  pt-BR: "O agente agendou uma retomada"
+"The agent goes on by itself then.":
+  es: "El agente seguirá solo a esa hora."
+  pt-BR: "O agente continua sozinho nesse horário."
 "Search sessions":
   es: "Buscar sesiones"
   pt-BR: "Buscar sessões"
@@ -530,6 +563,9 @@ _version: 2
 "Queued · {count}":
   es: "En cola · {count}"
   pt-BR: "Na fila · {count}"
+"The queue waits while you edit. Save or Cancel lets it go on.":
+  es: "La cola espera mientras editas. Guardar o Cancelar la deja seguir."
+  pt-BR: "A fila espera enquanto você edita. Salvar ou Cancelar a deixa seguir."
 "Remove worktree":
   es: "Quitar worktree"
   pt-BR: "Remover worktree"

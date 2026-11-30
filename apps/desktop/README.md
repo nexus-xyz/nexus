@@ -43,7 +43,10 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
 - Switch between Claude Code and Codex from a Code session's model picker.
   Confirm which provider receives the original request and recent messages, and who pays for the new agent.
   The old agent and its sub-agents stop. The next message continues in the same thread and worktree.
-  History stays in Nexus. Private reasoning, tool output, and earlier image attachments do not enter the text handoff.
+  History stays in Nexus. The text handoff carries shell commands with the end of their output, and changed files.
+  Private reasoning, what the agents read, other tool output, and earlier image attachments stay out.
+  Switching back to an agent the session used continues that agent's own conversation, told only what it missed.
+  It starts fresh instead after a payer change, a revert of turns it saw, or a move to a new worktree.
   Independently started ChatGPT app runs do not publish their live activity into this session.
 - The session's three-dot menu opens Fork: "Fork from which point?" lists each recorded turn, the latest first.
   The latest turn can also go to another signed-in local subscription, which carries recent conversation text into a
@@ -277,7 +280,7 @@ pwsh packaging/package.ps1  # Windows (x86_64)
 The scripts build with the `dist` profile in `Cargo.toml`: thin LTO and no symbols.
 It builds slower than `release`, so build it only to ship.
 Set `NO_BUILD=1` to package the `dist` binaries you already built.
-The package lands in `target/package/`:
+The package lands in the workspace's `target/package/` at the repository root:
 
 - Linux: a `.tar.xz` folder. CEF's files sit beside the binary, which finds them through its `$ORIGIN` rpath.
   Run `install.sh` in the folder to add the app to the launcher.
@@ -386,7 +389,7 @@ These choices describe the current implementation and its remaining tradeoffs.
   Longbridge's `gpui-kit` pins a matching set of GPUI snapshots (`gpui-pre` 0.3.11) and adds the components: text
   input, Markdown view, buttons and the title bar. Bump the pin on purpose, because any snapshot can change GPUI's
   API.
-- **Its own Cargo workspace.** The rs workspace never builds GPUI.
+- **Member of the root Cargo workspace.** The app builds in the repository's root workspace with the CLI and shared crates.
 - **The shared keychain entry.** An older Nexus install (0.10.x and before) and this app use the same sign-in.
 - **Colors copied by hand.** The palettes currently duplicate the brand tokens across CSS and Rust.
 - **Esc and Tab through a keystroke interceptor.** GPUI runs keybindings before key listeners, and the composer binds

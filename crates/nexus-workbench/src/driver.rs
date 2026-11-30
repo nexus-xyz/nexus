@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use crate::event::{
-    AgentCapabilities, Effort, Image, PLAN_TOOL, PermissionMode, QUESTION_TOOL, SessionAgent, Usage, WbEvent,
+    AgentCapabilities, Effort, Image, PLAN_TOOL, PermissionMode, QUESTION_TOOL, SessionAgent, Usage, Via, WbEvent,
 };
 use crate::harness::{RunFacts, harness};
 
@@ -48,9 +48,11 @@ pub const FILE_LINK_GUIDANCE: &str = "Nexus opens each file your reply links or 
 /// Commands use the desktop's execution broker even when they need no approval.
 pub const TERMINAL_GUIDANCE: &str = include_str!("terminal/instructions.txt").trim_ascii_end();
 
-/// How an agent reaches another of the app's sessions by its name: the `nexus` CLI's `sessions` commands, through the
-/// app's Outside access. No tool of its own.
-pub const SESSIONS_GUIDANCE: &str = "To reach another Nexus for desktop session, run `nexus sessions list` to find its name, then `nexus sessions send <name> \"<message>\"`.";
+/// How an agent reaches another of the app's sessions by its name, and starts an independent one: the `nexus` CLI's
+/// `sessions` commands, through the app's Outside access. No tool of its own. Said to every agent whose prompt the
+/// workbench builds, with or without the subsession tools; an agent with its own prompt (`Instructions::OwnPrompt`:
+/// OpenCode, Cursor, Nexus) does not get it. When to archive or hand off is in the subsession tools' own text.
+pub const SESSIONS_GUIDANCE: &str = "To reach another session: `nexus sessions list`, then `nexus sessions send <name> \"<message>\"`. Use start_session for coordinated work, even if the person says \"new session\", and in another trusted project. If it refuses the project, tell the person why and wait. Without start_session, or for a session the person owns, run `nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`. From a worktree, always pass --project. Before a hand-over, first commit your work on its branch and name the branch in its prompt. For its result, ask for a report to `$NEXUS_SESSION_ID` or run `nexus sessions wait <id>`.";
 
 /// What the workbench adds to every agent's system prompt: Claude Code's `--append-system-prompt`, Codex's
 /// `developerInstructions`. The commit trailer's note holds with or without the hook (only some accounts get it), so every session gets it.
@@ -176,7 +178,8 @@ pub enum Say {
         request: String,
         effort: Option<Effort>,
     },
-    /// Claude Code's fast mode on or off ([`crate::claude::set_fast`]). Only a Claude Code session is sent one.
+    /// Fast mode on or off: Claude Code's ([`crate::claude::set_fast`]) or Codex's service tier. Only a session
+    /// [`fast_allowed`] is sent one.
     Fast {
         request: String,
         on: bool,
@@ -335,7 +338,7 @@ pub struct Start<'a> {
     pub mode: PermissionMode,
     pub model: Option<&'a str>,
     pub effort: Option<Effort>,
-    /// Claude Code's fast mode ([`crate::event::ThreadSummary::fast`]).
+    /// Fast mode ([`crate::event::ThreadSummary::fast`]).
     pub fast: bool,
     /// The agent's own id for the conversation.
     pub native_id: &'a str,
@@ -399,6 +402,16 @@ pub(crate) fn check_mode(agent: SessionAgent, mode: PermissionMode) -> Result<()
 /// The agent as people name it.
 pub fn label(agent: SessionAgent) -> &'static str {
     harness(agent).label()
+}
+
+/// Whether a session of `agent` paid `via` may run in fast mode: Claude Code always; Codex only on the person's plan,
+/// because Gateway has no price for its `priority` service tier yet.
+pub fn fast_allowed(agent: SessionAgent, via: Via) -> bool {
+    match agent {
+        SessionAgent::Claude => true,
+        SessionAgent::Codex => via == Via::Subscription,
+        _ => false,
+    }
 }
 
 /// Whether the workbench answers an ask about `tool` without the person. It answers only Nexus's own agent's
@@ -512,6 +525,24 @@ mod tests {
         );
     }
 
+    /// A long command in the workbench is watched, not polled or checked with a wake-up: the hook comes first, and a
+    /// wake-up is the fallback for what Nexus cannot watch. The sentence names `watch` only as `terminal_run` offers it,
+    /// so an agent whose `terminal_run` has none (`terminal::definitions`) is not told to use it.
+    #[test]
+    fn sessions_are_told_to_watch_a_long_command_and_keep_wake_ups_for_the_rest() {
+        let text = instructions();
+        let watch = TERMINAL_GUIDANCE
+            .lines()
+            .find(|line| line.starts_with("When terminal_run offers watch,"))
+            .expect("the watch guidance");
+        assert!(text.contains(watch));
+        assert!(watch.contains("watch set to true"));
+        assert!(watch.contains("do not schedule a wake-up to check on it"));
+        assert!(watch.contains("only for what Nexus cannot watch"));
+        // An agent with no shared terminal is not told about it.
+        assert!(!session_tool_instructions().contains("terminal_run"));
+    }
+
     #[test]
     fn every_session_is_told_about_pages() {
         let text = instructions();
@@ -562,6 +593,33 @@ mod tests {
         for command in ["nexus sessions list", "nexus sessions send"] {
             assert!(text.contains(command), "the instructions lack `{command}`");
         }
+    }
+
+    /// Every agent whose prompt the workbench builds, with or without the subsession tools, is told how to start an
+    /// independent session, hand work over without replacing its own, and get the result. Agents that take their
+    /// servers in the session get the same words. Archiving is not here: such an agent may have no tool for it.
+    #[test]
+    fn every_agent_is_told_how_to_start_an_independent_session_and_get_its_result() {
+        for phrase in [
+            "Use start_session for coordinated work, even if the person says \"new session\", and in another trusted \
+             project.",
+            "If it refuses the project, tell the person why and wait.",
+            "Without start_session, or for a session the person owns, run `nexus sessions start \"<prompt>\" --project",
+            "Before a hand-over, first commit your work on its branch",
+            "ask for a report to `$NEXUS_SESSION_ID`",
+            "`nexus sessions wait <id>`",
+        ] {
+            assert!(SESSIONS_GUIDANCE.contains(phrase), "SESSIONS_GUIDANCE lacks: {phrase}");
+        }
+        for word in ["archive", "remember"] {
+            assert!(!SESSIONS_GUIDANCE.contains(word), "SESSIONS_GUIDANCE names {word}");
+        }
+        for text in [instructions(), session_tool_instructions()] {
+            assert!(text.contains(SESSIONS_GUIDANCE));
+        }
+        // It is in many agents' prompts: keep it short.
+        let words = SESSIONS_GUIDANCE.split_whitespace().count();
+        assert!(words <= 100, "SESSIONS_GUIDANCE holds {words} words");
     }
 
     #[test]

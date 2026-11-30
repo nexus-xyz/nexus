@@ -16749,168 +16749,6 @@
         "x-nexus-permission": "operator_grants.read"
       }
     },
-    "/v1/marks/organizations/{id}": {
-      "put": {
-        "tags": [
-          "Nexus Gateway › Operator grants"
-        ],
-        "operationId": "setOrganizationMark",
-        "summary": "Mark an organization as Nexus's own (`staff`, `test` or `demo`), or clear its mark with `null`. Only a person with a platform role may. Audited in the organization, so it sees who marked it, and in the operator's. Figures that leave an organization count marked accounts apart.",
-        "x-nexus-permission": "accounts.mark",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9_-]+$"
-            },
-            "description": "The organization's id"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetAccountMarkBody"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccountMarkView"
-                },
-                "example": {
-                  "id": "ten_8Hq2LmP4xRtK",
-                  "mark": "test"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body names no `mark`, an unknown one, or another field (`invalid_mark`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Without a platform role (`operator_required`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such organization (`unknown_organization`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          }
-        }
-      }
-    },
-    "/v1/marks/people/{id}": {
-      "put": {
-        "tags": [
-          "Nexus Gateway › Operator grants"
-        ],
-        "operationId": "setPersonMark",
-        "summary": "Mark a person as one of Nexus's own (`staff`, `test` or `demo`), or clear their mark with `null`. Only a person with a platform role may. Audited in each organization the person is a member of, and in the operator's.",
-        "x-nexus-permission": "accounts.mark",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9_-]+$"
-            },
-            "description": "The person's id"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetAccountMarkBody"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccountMarkView"
-                },
-                "example": {
-                  "id": "usr_Op5sN2kD8wLe",
-                  "mark": "staff"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body names no `mark`, an unknown one, or another field (`invalid_mark`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Without a platform role (`operator_required`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No such person (`unknown_person`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          }
-        }
-      }
-    },
     "/v1/search": {
       "get": {
         "tags": [
@@ -22037,7 +21875,7 @@
           "Nexus Gateway › Pages"
         ],
         "operationId": "getPage",
-        "summary": "One of your pages and its versions, newest first. Each version lists its title and size, not its content: read the content with getPageSource.",
+        "summary": "A page and its versions, newest first. Each version lists its title and size. Read its content with `getPageSource`.",
         "parameters": [
           {
             "name": "id",
@@ -22047,7 +21885,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`)"
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           }
         ],
         "responses": {
@@ -22075,7 +21913,9 @@
             }
           }
         },
-        "x-nexus-permission": "chat.use"
+        "x-nexus-permission": "chat.use",
+        "x-nexus-untrusted-answer": true,
+        "description": "A read by artifact id uses the same view check as `getArtifact` and `frameArtifact`. Anyone who may open the active share may read it. A pinned share returns only its pinned version."
       },
       "delete": {
         "tags": [
@@ -22132,7 +21972,7 @@
           "Nexus Gateway › Pages"
         ],
         "operationId": "writePageVersion",
-        "summary": "Write the next version of one of your pages, or of a page shared with you with edit access (a viewer gets 403 page_read_only). With `baseVersion`, refused with 409 `page_version_conflict` when that is no longer the latest. Audited as page.version_written.",
+        "summary": "Write the next version of a page you own or have edit access to (403 `page_read_only` without edit access). With `baseVersion`, refused with 409 `page_version_conflict` when that is no longer the latest. Audited as page.version_written.",
         "parameters": [
           {
             "name": "id",
@@ -22142,7 +21982,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`)"
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           },
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -22183,7 +22023,8 @@
             }
           }
         },
-        "x-nexus-permission": "chat.use"
+        "x-nexus-permission": "chat.use",
+        "description": "To write by artifact id, you must own the page or have access through an active share with the `edit` role."
       }
     },
     "/v1/pages/{id}/restore": {
@@ -22252,7 +22093,7 @@
           "Nexus Gateway › Pages"
         ],
         "operationId": "getPageVersion",
-        "summary": "One version of one of your pages, or of a page shared with you with edit access.",
+        "summary": "Metadata for one version of a page you own or can view. A read by artifact id uses the same view check as `getArtifact` and `frameArtifact`. Anyone who may open the active share may read it. The same view check lets a view-only reader read metadata by page id. For a pinned share, `latest` resolves to the pinned version. A request for any other version returns 404.",
         "parameters": [
           {
             "name": "id",
@@ -22262,7 +22103,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`)"
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           },
           {
             "name": "version",
@@ -22367,7 +22208,7 @@
           "Nexus Gateway › Pages"
         ],
         "operationId": "getPageSource",
-        "summary": "A version's source as written, as plain text: the HTML, Markdown or JSX to edit and write back with writePageVersion. Use version `latest` for the newest. It is never rendered on the API's origin.",
+        "summary": "A version's source as written, as plain text: the HTML, Markdown or JSX to edit and write back with writePageVersion. It is never rendered on the API's origin.",
         "parameters": [
           {
             "name": "id",
@@ -22377,7 +22218,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`)"
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           },
           {
             "name": "version",
@@ -22416,7 +22257,9 @@
           }
         },
         "x-nexus-permission": "chat.use",
-        "x-nexus-mcp-answer-chars": 200000
+        "x-nexus-mcp-answer-chars": 200000,
+        "x-nexus-untrusted-answer": true,
+        "description": "A read by artifact id uses the same view check as `getArtifact` and `frameArtifact`. Anyone who may open the active share may read it. The same view check lets a view-only reader read source by page id. Use `latest` for the newest version. For a pinned share, `latest` resolves to the pinned version. A request for any other version returns 404."
       }
     },
     "/v1/pages/{id}/events": {
@@ -22873,7 +22716,8 @@
             }
           }
         },
-        "x-nexus-permission": "artifacts.read"
+        "x-nexus-permission": "artifacts.read",
+        "x-nexus-untrusted-answer": true
       },
       "post": {
         "tags": [
@@ -37154,122 +36998,6 @@
           },
           "409": {
             "description": "Stale generation, disabled/offline computer, expired admission, immutable body conflict, unavailable content policy or full bounded mailbox."
-          }
-        }
-      }
-    },
-    "/v1/desktop/revocations": {
-      "get": {
-        "tags": [
-          "Nexus Gateway › Operator grants"
-        ],
-        "operationId": "getDesktopRevocations",
-        "summary": "The desktop app versions this Gateway refuses: a minimum (every older version is refused) and a list of exact versions. Only a person with a platform role may read them.",
-        "x-nexus-permission": "desktop.revoke",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DesktopRevocations"
-                },
-                "example": {
-                  "minimum": null,
-                  "versions": [
-                    "0.9.0",
-                    "0.10.0-internal.376"
-                  ],
-                  "reason": "Withdrawn: keeps connections open after sign-out",
-                  "changedBy": "usr_Op5sN2kD8wLe",
-                  "changedAt": "2026-11-06T21:00:00.000Z"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Without a platform role (`operator_required`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          }
-        }
-      },
-      "put": {
-        "tags": [
-          "Nexus Gateway › Operator grants"
-        ],
-        "operationId": "setDesktopRevocations",
-        "summary": "Replace the desktop app versions this Gateway refuses. A call whose `x-nexus-client` names a refused `desktop/<version>` then answers 426 `desktop_revoked` on every `/v1` path except device sign-in, sign-out and `/v1/desktop/download-access`, so the build can still update. Takes effect on every Gateway copy within seconds, with no deploy. Only a person with a platform role may. Audited in the operator's organization (`desktop.revocations_changed`).",
-        "x-nexus-permission": "desktop.revoke",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetDesktopRevocations"
-              },
-              "example": {
-                "minimum": null,
-                "versions": [
-                  "0.9.0",
-                  "0.10.0-internal.376"
-                ],
-                "reason": "Withdrawn: keeps connections open after sign-out"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DesktopRevocations"
-                },
-                "example": {
-                  "minimum": null,
-                  "versions": [
-                    "0.9.0",
-                    "0.10.0-internal.376"
-                  ],
-                  "reason": "Withdrawn: keeps connections open after sign-out",
-                  "changedBy": "usr_Op5sN2kD8wLe",
-                  "changedAt": "2026-11-06T21:00:00.000Z"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "The body misses `minimum`, `versions` or `reason`, holds another field (`invalid_desktop_revocations`), or a version that is not `MAJOR.MINOR.PATCH[-prerelease]` (`invalid_desktop_version`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Without a platform role (`operator_required`)",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
           }
         }
       }
@@ -56430,62 +56158,6 @@
           }
         }
       },
-      "AccountMark": {
-        "type": "string",
-        "enum": [
-          "staff",
-          "test",
-          "demo"
-        ],
-        "description": "Why an organization or a person is Nexus's own: `staff`, `test` or `demo`"
-      },
-      "AccountMarkView": {
-        "type": "object",
-        "required": [
-          "id",
-          "mark"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "mark": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "enum": [
-              "staff",
-              "test",
-              "demo",
-              null
-            ],
-            "description": "The mark now; null for a customer's account"
-          }
-        }
-      },
-      "SetAccountMarkBody": {
-        "type": "object",
-        "required": [
-          "mark"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "mark": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "enum": [
-              "staff",
-              "test",
-              "demo",
-              null
-            ],
-            "description": "The mark, or null to clear it"
-          }
-        }
-      },
       "BillingPlan": {
         "type": "object",
         "description": "A plan's subscription as Stripe keeps it",
@@ -63470,86 +63142,6 @@
             "type": "integer",
             "minimum": 1,
             "description": "The maximum number of rewarded referrals per account, currently 10."
-          }
-        }
-      },
-      "DesktopRevocations": {
-        "type": "object",
-        "required": [
-          "minimum",
-          "versions",
-          "reason",
-          "changedBy",
-          "changedAt"
-        ],
-        "description": "The desktop app versions this Gateway refuses with 426 `desktop_revoked`. With nothing set, `minimum`, `reason`, `changedBy` and `changedAt` are null and `versions` is empty.",
-        "properties": {
-          "minimum": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Every version older than this one is refused."
-          },
-          "versions": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "These exact versions are refused."
-          },
-          "reason": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "changedBy": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The operator's user id."
-          },
-          "changedAt": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      },
-      "SetDesktopRevocations": {
-        "type": "object",
-        "required": [
-          "minimum",
-          "versions",
-          "reason"
-        ],
-        "additionalProperties": false,
-        "description": "The whole setting, in place of the one before. Send `null` and `[]` to refuse nothing.",
-        "properties": {
-          "minimum": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Refuse every version older than this one, such as `0.9.1`; `null` for no minimum."
-          },
-          "versions": {
-            "type": "array",
-            "maxItems": 100,
-            "items": {
-              "type": "string",
-              "maxLength": 64
-            },
-            "description": "Refuse these exact versions, such as `0.9.0` or `0.10.0-internal.376`."
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 500,
-            "description": "Why, for the audit log: an issue id, say."
           }
         }
       },
