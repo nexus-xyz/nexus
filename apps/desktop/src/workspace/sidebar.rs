@@ -1,6 +1,6 @@
 //! The sidebar, as the Nexus app draws it (Nexus UI's `shell.tsx` with the desktop's `DesktopSidebar`, v5 tokens in
 //! `ui/src/app/app/v5/shell.css`): the organization, the places (the Assistant first with an agent API, then New
-//! session, Inbox and Artifacts), the projects and Recents (`sidebar_groups.rs`), and the person at the foot.
+//! session, Search, Inbox and Artifacts), the projects and Recents (`sidebar_groups.rs`), and the person at the foot.
 //! It is a card on the window's ground, 8 px in from the window's edges (Frost, `frost.rs`), with no border, and slides
 //! shut and open (Cmd+B, or Ctrl+B). A hairline sets the groups off from the places only while the groups are
 //! scrolled, as Finder and Notes do, so no row is cut against "Artifacts".
@@ -39,6 +39,8 @@ pub(super) const CHILD_INDENT: f32 = 30.;
 
 /// The new-chat shortcut as this platform writes it.
 const NEW_HINT: &str = if cfg!(target_os = "macos") { "⌘ N" } else { "Ctrl N" };
+/// The search palette's shortcut as this platform writes it (`FindChat`).
+const SEARCH_HINT: &str = if cfg!(target_os = "macos") { "⌘ K" } else { "Ctrl K" };
 /// The Assistant's shortcut as this platform writes it (`main.rs` binds it to `OpenAssistant`).
 pub(super) const ASSISTANT_HINT: &str = if cfg!(target_os = "macos") { "⌘ J" } else { "Ctrl J" };
 /// A new errand's shortcut (`main.rs` binds it to `NewErrand`).
@@ -217,6 +219,18 @@ impl Workspace {
                             None => row.child(shortcut_hint(NEW_HINT, palette)),
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.start_new_session(window, cx))),
+                    )
+                    // Search, third among the places; the same palette the head's icon opens.
+                    .child(
+                        place_row(
+                            "search",
+                            Lucide::Search,
+                            tr("Search"),
+                            self.overlay.palette().is_some(),
+                            palette,
+                        )
+                        .child(shortcut_hint(SEARCH_HINT, palette))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
                     )
                     .children(self.account_gateway().is_some().then(|| {
                         place_row(
@@ -490,7 +504,17 @@ impl Workspace {
         if let Some(error) = self.sessions_error.clone()
             && self.sessions.is_empty()
         {
-            return Some(group.child(note(error, palette.destructive)).into_any_element());
+            // The Gateway's own words stay on hover; the line says what failed and offers the retry.
+            let retry = div()
+                .id("sessions-retry")
+                .cursor_pointer()
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(error.clone()).build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.gateway.list_sessions();
+                    cx.notify();
+                }))
+                .child(note(tr("Couldn't load your sessions. Try again"), palette.destructive));
+            return Some(group.child(retry).into_any_element());
         }
         // Loading, or nothing in no project: no head, as the projects' own groups carry the list.
         if !self.sessions_loaded || matches.is_empty() {
@@ -962,7 +986,7 @@ impl Workspace {
                     column.child(
                         div()
                             .pl(px(SESSION_INDENT - 8.))
-                            .child(note(tr("No sessions yet"), palette.faint)),
+                            .child(note(tr("No sessions yet. + starts one here."), palette.faint)),
                     )
                 });
             let foot = self.drop_zone(
@@ -1937,6 +1961,8 @@ mod tests {
     fn shortcut_hints_have_no_space_between_keys() {
         assert_eq!(compact_keys("⌘ J"), "⌘J");
         assert_eq!(compact_keys("⌘ N"), "⌘N");
+        assert_eq!(compact_keys("⌘ K"), "⌘K");
+        assert_eq!(compact_keys("Ctrl K"), "Ctrl+K");
         assert_eq!(compact_keys("⇧ ⌘ J"), "⇧⌘J");
         assert_eq!(compact_keys("Ctrl J"), "Ctrl+J");
         assert_eq!(compact_keys("Ctrl Shift J"), "Ctrl+Shift+J");

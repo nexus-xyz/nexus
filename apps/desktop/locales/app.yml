@@ -104,6 +104,9 @@ _version: 2
 "New session":
   es: "Nueva sesión"
   pt-BR: "Nova sessão"
+"Search":
+  es: "Buscar"
+  pt-BR: "Pesquisar"
 "Inbox":
   es: "Bandeja de entrada"
   pt-BR: "Caixa de entrada"
@@ -128,6 +131,12 @@ _version: 2
 "No sessions yet":
   es: "Todavía no hay sesiones"
   pt-BR: "Ainda não há sessões"
+"Couldn't load your sessions. Try again":
+  es: "No se pudieron cargar tus sesiones. Reintentar"
+  pt-BR: "Não foi possível carregar suas sessões. Tentar de novo"
+"No sessions yet. + starts one here.":
+  es: "Todavía no hay sesiones. + abre una aquí."
+  pt-BR: "Ainda não há sessões. + inicia uma aqui."
 "Sessions in no project show here":
   es: "Las sesiones sin proyecto aparecen aquí"
   pt-BR: "As sessões sem projeto aparecem aqui"
