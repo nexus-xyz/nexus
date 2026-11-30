@@ -113,12 +113,13 @@ export interface AgentConnect {
 /**
  * One of the person's coding sessions, as the A1 link card shows it: a bigger job handed to a session, or a
  * session the answer read. `where`: `synced` (it syncs end-to-end encrypted; its title and repository stay sealed, so
- * `title` names its agent) or `desktop` (set up for the desktop app, not started). `state` is drawn by shape: running,
+ * `title` names its agent), `desktop` (set up for the desktop app, not started) or `cloud` (a cloud session Nexus
+ * started, whose page in Nexus UI follows it). `state` is drawn by shape: running,
  * done ✓, failed ✕, stopped, or ready. `url` is Open: Nexus UI's page, or the desktop's `nexus://new?…` link, which
  * fills a draft and never sends it.
  */
 export interface AgentSession {
-  where: "synced" | "desktop";
+  where: "synced" | "desktop" | "cloud";
   state: AgentSessionState;
   title: string;
   repo?: string;
@@ -668,7 +669,7 @@ export function answerSessions(message: object): AgentSession[] {
   for (const item of sessions) {
     const entry = item as Partial<Record<keyof AgentSession, unknown>> | null;
     if (!entry || typeof entry !== "object") continue;
-    const where = entry.where === "synced" || entry.where === "desktop" ? entry.where : undefined;
+    const where = entry.where === "synced" || entry.where === "desktop" || entry.where === "cloud" ? entry.where : undefined;
     const state = AGENT_SESSION_STATES.find((known) => known === entry.state);
     const title = cardText(entry.title);
     const url = where && sessionUrl(entry.url, where);
