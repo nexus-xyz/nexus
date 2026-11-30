@@ -31,7 +31,8 @@ fn list_item(line: &str) -> Option<Item> {
     } else {
         return None;
     };
-    if !matches!(rest.as_bytes().get(marker), Some(b' ' | b'\t')) {
+    // A marker at the end of the line is an empty item (CommonMark), the moment a person presses Tab after `-`.
+    if !matches!(rest.as_bytes().get(marker), None | Some(b' ' | b'\t')) {
         return None;
     }
     Some(Item {
@@ -140,8 +141,8 @@ pub fn markdown_indent(text: &str, start: usize, end: usize, outdent: bool) -> O
             .zip(&deltas)
             .find(|((row, line), _)| (*row..=row + line.len()).contains(&pos))
         {
-            // A position at the start of a line stays there, so a selection keeps the indent it gains.
-            let own = if *delta > 0 && pos == *row {
+            // A selection that starts a line keeps the indent it gains. A caret moves with its text.
+            let own = if *delta > 0 && pos == *row && start != end {
                 0
             } else {
                 (*delta).max(-((pos - row) as isize))
@@ -204,6 +205,22 @@ mod tests {
             ("- café\n- é|", "- café\n  - é|"),
         ] {
             assert_eq!(tab(before).as_deref(), Some(after), "{before:?}");
+        }
+    }
+
+    #[test]
+    fn a_bare_marker_is_an_empty_item_that_nests_and_lifts() {
+        for (before, after) in [
+            ("-\n-|", "-\n  -|"),
+            ("- a\n-|", "- a\n  -|"),
+            ("1.\n2.|", "1.\n   2.|"),
+            ("-\n|-", "-\n  |-"),
+        ] {
+            assert_eq!(tab(before).as_deref(), Some(after), "{before:?}");
+        }
+        assert_eq!(shift_tab("-\n  -|").as_deref(), Some("-\n-|"));
+        for text in ["---|", "--|", "-x|", "1.5|"] {
+            assert!(tab(text).is_none(), "{text:?}");
         }
     }
 

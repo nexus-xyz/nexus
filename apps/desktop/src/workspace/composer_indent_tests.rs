@@ -126,3 +126,41 @@ fn only_a_code_composer_nests_items(cx: &mut TestAppContext) {
         (false, "- a\n- b".into(), 7..7)
     );
 }
+
+/// Sends `key` as the platform sends a real key press, not through `simulate_keystrokes`, whose simulated IME types
+/// Tab and Shift+Tab as text.
+fn press_key(key: &'static str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let keystroke = Keystroke::parse(key).unwrap();
+        let down = KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+        window.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+    });
+}
+
+/// The real keys, through the app's key bindings: on a bare `-` (an empty item), Tab reaches the focused composer
+/// and nests it, and Shift+Tab lifts it. Before the fix, Tab typed a tab character after the `-`.
+#[gpui_kit::test]
+fn the_tab_and_shift_tab_keys_nest_and_lift_a_bare_marker(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(code_view, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        window.activate_window();
+        workspace.composer.update(cx, |state, cx| {
+            state.set_value("- first\n-", window, cx);
+            state.focus(window, cx);
+            state.set_selected_range(9..9, cx);
+        });
+    });
+    let text = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.update(cx, |workspace, cx| workspace.composer.read(cx).value().to_string())
+    };
+    press_key("tab", cx);
+    assert_eq!(text(&workspace, cx), "- first\n  -");
+    press_key("shift-tab", cx);
+    assert_eq!(text(&workspace, cx), "- first\n-");
+}
