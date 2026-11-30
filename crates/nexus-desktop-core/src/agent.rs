@@ -1060,41 +1060,13 @@ pub fn model_name(model: &str) -> &str {
     }
 }
 
-/// Dollars as Nexus UI's `usd`: cents when whole, else four places, six under a cent.
-pub fn usd(value: f64) -> String {
-    let abs = value.abs();
-    if abs == 0. {
-        return "$0.00".into();
-    }
-    if abs >= 100. || (value * 100. - (value * 100.).round()).abs() < 1e-9 {
-        let cents = format!("{abs:.2}");
-        let (whole, fraction) = cents.split_once('.').unwrap_or((&cents, "00"));
-        let mut grouped = String::new();
-        for (ix, digit) in whole.chars().enumerate() {
-            if ix > 0 && (whole.len() - ix).is_multiple_of(3) {
-                grouped.push(',');
-            }
-            grouped.push(digit);
-        }
-        let sign = if value < 0. { "-" } else { "" };
-        return format!("{sign}${grouped}.{fraction}");
-    }
-    if abs >= 0.01 {
-        format!("${value:.4}")
-    } else {
-        format!("${value:.6}")
-    }
-}
-
-/// The line under an answer (Nexus UI's `answerFooter`): the model, why it ran, the cost, the notes it used and the
-/// conversation's total.
+/// The line under an answer: the model, why it ran and the notes it used. Usage never shows as money (ASSISTANT.md
+/// §3): the answer's cost and the conversation's total stay on the wire and are not drawn.
 pub fn answer_footer(message: &Message) -> Vec<String> {
     let Message::Answer {
         model,
-        cost_usd,
         choice,
         notes_used,
-        conversation,
         ..
     } = message
     else {
@@ -1115,16 +1087,10 @@ pub fn answer_footer(message: &Message) -> Vec<String> {
     let notes = notes_used
         .filter(|count| *count > 0)
         .map(|count| format!("{count} {} about you", if count == 1 { "note" } else { "notes" }));
-    let total = conversation
-        .as_ref()
-        .filter(|conversation| conversation.answers > 1)
-        .map(|conversation| format!("{} in this conversation", usd(conversation.cost_usd)));
     [
         (!model.is_empty()).then(|| model_name(model).to_string()),
         why.map(String::from),
-        cost_usd.filter(|cost| cost.is_finite()).map(usd),
         notes,
-        total,
     ]
     .into_iter()
     .flatten()
@@ -1673,25 +1639,17 @@ mod tests {
         assert_eq!(notice_for(&reply(vec![answer]), LONG_ANSWER_MS), Some("answer"));
     }
 
+    /// Usage never shows as money (ASSISTANT.md §3): an answer with a cost and a conversation total shows neither.
     #[test]
-    fn the_footer_reads_as_nexus_uis() {
+    fn the_footer_names_the_model_and_never_an_amount() {
         let answer: Message = serde_json::from_value(json!({
             "kind": "answer", "text": "x", "model": "anthropic/claude-sonnet", "costUsd": 0.0123,
             "choice": { "keyword": "fast" }, "notesUsed": 1, "conversation": { "answers": 2, "costUsd": 1234.5 }
         }))
         .expect("an answer");
-        assert_eq!(
-            answer_footer(&answer),
-            [
-                "claude-sonnet",
-                "you asked for fast",
-                "$0.0123",
-                "1 note about you",
-                "$1,234.50 in this conversation"
-            ]
-        );
-        assert_eq!(usd(0.5), "$0.50");
-        assert_eq!(usd(0.000_12), "$0.000120");
+        let footer = answer_footer(&answer);
+        assert_eq!(footer, ["claude-sonnet", "you asked for fast", "1 note about you"]);
+        assert!(footer.iter().all(|part| !part.contains('$')));
     }
 
     /// A notification names the Assistant as the person named it, and the app as Nexus.

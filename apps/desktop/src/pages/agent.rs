@@ -9,8 +9,8 @@
 //!
 //! It reads as a text thread with Nexus (brand v5 A1, A13): a header with the Nexus mark at 60 px, "Nexus" and the
 //! scope (Personal or the organization), condensed into one line at the top once the thread scrolls under it; Nexus's
-//! replies in bubbles beside its 28 px mark, which breathes while it thinks; the person's own bubbles with Delivered,
-//! Read or Not sent under the last one; and a line when the app is offline. The workspace keeps the page while the
+//! replies in bubbles beside its 28 px mark, which breathes while it thinks; the person's own bubbles, with Not sent
+//! under the last one when it failed (no Read receipts, ASSISTANT.md §2); and a line when the app is offline. The workspace keeps the page while the
 //! person is elsewhere (`workspace/assistant.rs`), so an answer goes on streaming and the sidebar row can say so.
 //!
 //! The first time the person opens it, the empty chat is the first open (A19): under the header, one warm line, what
@@ -24,7 +24,7 @@
 //! right, Nexus's in the select tone on the left with its avatar, and each reply has its time under it in mono. A
 //! centered time line comes before the first message and after 15 quiet minutes or on a new day (`thread_layout.rs`).
 //! Before its first word Nexus types: three pulsing dots in its bubble. A sent bubble rises from the composer, a reply
-//! pops in, and a receipt cross-fades into the next one; under less motion they show in place. A soft sound plays on
+//! pops in; under less motion they show in place. A soft sound plays on
 //! send and on a reply (`sounds.rs`). Hovering a bubble offers the six tapbacks; the one picked sits in a 22 px pill on
 //! its corner (`reactions.rs`).
 //!
@@ -172,8 +172,6 @@ pub struct AgentPage {
     items: Vec<Item>,
     /// What arrived just now, so it moves once: a sent bubble, a reply, the typing bubble.
     arrivals: Arrivals,
-    /// The receipt under the person's last message before it changed, and when: the two cross-fade.
-    receipt_was: Option<(Sent, Instant)>,
     /// The typing bubble's dots, a view of their own so their frames redraw only them.
     typing: Entity<crate::motion::TypingDots>,
     /// Nexus's contact card is open (the header, or ⌘I).
@@ -364,7 +362,6 @@ impl AgentPage {
             unread: 0,
             items: Vec::new(),
             arrivals: Arrivals::default(),
-            receipt_was: None,
             typing: cx.new(|_| crate::motion::TypingDots),
             card_open: false,
             picking: None,
@@ -755,7 +752,6 @@ impl AgentPage {
         let now = Instant::now();
         self.arrivals.sent = Some((self.pane.entries.len().saturating_sub(1), now));
         self.arrivals.typing = Some(now);
-        self.receipt_was = None;
         self.picking = None;
         self.relayout(cx);
         self.placeholder(window, cx);
@@ -881,7 +877,6 @@ impl AgentPage {
             self._deciding.clear();
             self._resend = None;
             self.arrivals = Arrivals::default();
-            self.receipt_was = None;
             self.picking = None;
             self.relayout(cx);
             self.placeholder(window, cx);
@@ -905,15 +900,9 @@ impl AgentPage {
     fn ask_chunk(&mut self, chunk: Chunk, window: &mut Window, cx: &mut Context<Self>) {
         let replies = self.replies();
         let entries = self.pane.entries.len();
-        let sent = self.pane.sent;
         // A reply streamed into the typing bubble is already on screen; one that came whole pops in.
         let streamed = self.pane.draft.as_ref().is_some_and(|draft| !draft.text.is_empty());
         let effects = self.pane.ask_chunk(chunk, Instant::now());
-        if let Some(was) = sent
-            && self.pane.sent != sent
-        {
-            self.receipt_was = Some((was, Instant::now()));
-        }
         if self.pane.entries.len() != entries {
             if self.replies() > replies && !streamed {
                 self.arrivals.received = Some((self.pane.entries.len() - 1, Instant::now()));
@@ -1168,7 +1157,7 @@ impl Render for AgentPage {
             )));
         }
         let entries = self.pane.entries.clone();
-        // Delivered, Read or Not sent goes under the person's last message only.
+        // Not sent goes under the person's last message only.
         let last_user = entries.iter().rposition(|entry| matches!(entry, Entry::User(_)));
         let items = self.items.clone();
         for item in &items {
@@ -1456,52 +1445,26 @@ impl AgentPage {
             .items_end()
             .gap(px(4.))
             .child(self.reactable(reactions::key(ix, None), ix * 100, Side::Person, bubble, palette, cx))
-            .children(sent.map(|sent| self.receipt(sent, palette, cx)))
+            .children((sent == Some(Sent::NotSent)).then(|| self.not_sent(palette, cx)))
     }
 
-    /// The receipt under the person's last message: Delivered, Read and the time, or Not sent with Retry. When it
-    /// changes, the old one fades out as the new one fades in.
-    fn receipt(&self, sent: Sent, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// Not sent with Retry, under the person's last message when the ask failed. No Read receipts (ASSISTANT.md §2):
+    /// nothing shows while it is sent or answered.
+    fn not_sent(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         // A1·C: 11 px in the quiet ink, 4 px in from the right; Retry reads as the rest of the line.
-        let quiet = |line: Div| line.pr(px(4.)).text_size(px(11.)).text_color(quiet_ink(palette));
-        let line = match sent {
-            Sent::NotSent => quiet(h_flex())
-                .child("Not sent · ")
-                .child(
-                    div()
-                        .id("agent-retry")
-                        .cursor_pointer()
-                        .hover(|style| style.underline())
-                        .on_click(cx.listener(|this, _, window, cx| this.retry(window, cx)))
-                        .child("Retry"),
-                )
-                .into_any_element(),
-            sent => quiet(div()).child(sent.line()).into_any_element(),
-        };
-        let Some((was, _)) = self.receipt_was.filter(|(_, since)| since.elapsed() < FRESH) else {
-            return line;
-        };
-        let id = {
-            use std::hash::{Hash as _, Hasher as _};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            sent.line().hash(&mut hasher);
-            hasher.finish()
-        };
-        div()
-            .relative()
-            .child(crate::motion::fade_in(
-                div().child(line),
-                ElementId::NamedInteger("agent-receipt".into(), id),
-            ))
-            .child(crate::motion::fade_out(
-                quiet(div())
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .whitespace_nowrap()
-                    .child(was.line()),
-                ElementId::NamedInteger("agent-receipt-was".into(), id),
-            ))
+        h_flex()
+            .pr(px(4.))
+            .text_size(px(11.))
+            .text_color(quiet_ink(palette))
+            .child("Not sent · ")
+            .child(
+                div()
+                    .id("agent-retry")
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .on_click(cx.listener(|this, _, window, cx| this.retry(window, cx)))
+                    .child("Retry"),
+            )
             .into_any_element()
     }
 
@@ -1969,8 +1932,8 @@ pub(crate) fn bubble(palette: Palette, tail: bool) -> Div {
         .text_color(palette.foreground)
 }
 
-/// The time under a reply (A1·A): mono 11 px, quiet, 4 px in. Its model and cost, when the answer has them, show on
-/// hover; a reply read back without a time shows them in its place.
+/// The time under a reply (A1·A): mono 11 px, quiet, 4 px in. Its model, when the answer has one, shows on hover; a
+/// reply read back without a time shows it in its place. Never an amount (ASSISTANT.md §3).
 pub(crate) fn reply_time(
     ix: usize,
     at: Option<chrono::DateTime<chrono::Local>>,

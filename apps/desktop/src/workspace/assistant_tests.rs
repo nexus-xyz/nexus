@@ -225,10 +225,10 @@ fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
     });
 }
 
-/// A1·C: Delivered, then Read once Nexus starts; Not sent when the agent service does not answer, with the offline
-/// line, and the message goes again by itself after a while.
+/// No Read receipts (ASSISTANT.md §2): the message is sent, then started once Nexus starts, with no line under it;
+/// Not sent when the agent service does not answer, with the offline line, and the message goes again by itself.
 #[gpui_kit::test]
-fn the_thread_reads_delivered_read_and_not_sent_and_resends_when_offline(cx: &mut TestAppContext) {
+fn the_thread_shows_not_sent_only_and_resends_when_offline(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
@@ -247,10 +247,7 @@ fn the_thread_reads_delivered_read_and_not_sent_and_resends_when_offline(cx: &mu
         .unbounded_send(sse("started", r#"{"conversation":"c1"}"#))
         .unwrap();
     cx.run_until_parked();
-    assert!(matches!(
-        page.read_with(cx, |page, _| page.sent()),
-        (Some(Sent::Read(_)), false)
-    ));
+    assert_eq!(page.read_with(cx, |page, _| page.sent()), (Some(Sent::Started), false));
     answer(&backend, ANSWER, cx);
 
     // The agent service does not answer: not sent, offline.
