@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
+use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, OutdentInline, Textarea};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -672,11 +672,18 @@ impl Workspace {
                     cx.stop_propagation();
                 }
             }))
+            // Tab takes a menu's pick first; otherwise it nests a list item, and Shift+Tab lifts one.
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                 if this.chat_skill_complete(window, cx)
                     || this.slash_complete_active(false, window, cx)
                     || this.mention_pick_active(window, cx)
+                    || this.indent_list_item(false, window, cx)
                 {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+                if this.indent_list_item(true, window, cx) {
                     cx.stop_propagation();
                 }
             }))

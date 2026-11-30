@@ -162,6 +162,26 @@ impl Performer for Recorder {
     }
 }
 
+/// A stand-in agent whose action waits until the test releases it, as a send waits for a setup script.
+#[derive(Default)]
+struct Gate {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl Performer for Gate {
+    fn ready(&self) -> bool {
+        true
+    }
+    fn perform<'a>(&'a self, _: &'a str, _: Option<i64>, _: Action) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(())
+        })
+    }
+}
+
 /// A CLI conversation's thread, synced once: its local and synced ids.
 async fn cli_thread(s: &Setup, backend: &Inbox, native: &str) -> (String, String) {
     let cwd = s.root.join("repo");
@@ -365,6 +385,44 @@ async fn a_live_event_is_logged_and_keeps_the_transcript_s_mark() {
         .expect("bound");
     assert_eq!(again.read_to, 1, "the transcript is read from where it was");
     assert!(s.workbench.cli_events("t_gone", &[]).is_err());
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+#[tokio::test]
+async fn a_slow_phone_command_does_not_hold_up_its_thread_s_uploads() {
+    let s = setup("cli-control-slow", bounded());
+    let backend = Inbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local, sync) = cli_thread(&s, &backend, "conversation").await;
+    phone_control(&s, &backend, true);
+    let before = backend.heads.lock().expect("heads").get(&sync).copied();
+    let command = backend.push(&sync, Action::Send { text: "slow".into() });
+    let agent = Gate::default();
+    let mut run = ThreadControl::new(&local);
+
+    let control = s.workbench.control_thread_once(&mut run, &agent);
+    let upload = async {
+        agent.started.notified().await;
+        // The phone's send is still waiting. The thread's next event uploads anyway.
+        let user = WbEvent::User {
+            text: "typed here".into(),
+            images: vec![],
+            from: None,
+        };
+        s.workbench
+            .cli_append(&local, &[(nexus_workbench::now_ms(), user)], 2)
+            .expect("append");
+        let pass = tokio::time::timeout(std::time::Duration::from_secs(5), s.workbench.sync_sessions_once()).await;
+        agent.release.notify_one();
+        pass
+    };
+    let ((), pass) = tokio::join!(control, upload);
+    let report = pass.expect("the upload pass waited for the phone's command");
+    assert!(report.failures.is_empty());
+    let head = |sync: &str| backend.heads.lock().expect("heads").get(sync).copied();
+    assert!(head(&sync) > before, "the new event was uploaded");
+    assert_eq!(backend.result(&command), Some(true));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }

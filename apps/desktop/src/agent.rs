@@ -9,9 +9,9 @@
 //! Decline reach the agent API with the person's own token (`POST /agent/writes/{card}/approve|decline`), and the agent
 //! API writes it once Policy has their approval. A write the card cannot approve here opens its page in the browser.
 //!
-//! It reads like a text thread: under the person's last message, "Delivered", then "Read" and the
-//! time once Nexus starts answering, or "Not sent" with Retry when the ask failed first ([`Sent`]). An ask that could
-//! not reach the agent service at all also says the app is offline ([`Pane::offline`]), and the view sends it again.
+//! It shows no Read receipts (ASSISTANT.md §2: an agent has nothing to read). Under the person's last message only
+//! "Not sent" with Retry shows, when the ask failed before Nexus started answering ([`Sent`]). An ask that could not
+//! reach the agent service at all also says the app is offline ([`Pane::offline`]), and the view sends it again.
 //!
 //! The first time the person opens it, the empty chat is the first open, as on the web: the pane asks
 //! `GET /agent/intro`, and once it shows tells the API with `POST /agent/intro/seen`. The words and the strict read are
@@ -423,24 +423,23 @@ impl Draft {
     }
 }
 
-/// Where the person's last message stands, as a text thread says it under the message.
+/// Where the person's last message stands. Only a failure shows under it: no Read receipts (ASSISTANT.md §2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Sent {
-    /// Asked; Nexus has not started answering.
+    /// Asked; Nexus has not started answering. A failure now makes it Not sent.
     Delivered,
-    /// Nexus started answering at this local time.
-    Read(chrono::NaiveTime),
+    /// Nexus started answering: a failure from now on leaves the message as sent.
+    Started,
     /// The ask failed before Nexus started answering. Retry asks it again.
     NotSent,
 }
 
 impl Sent {
-    /// The line under the message: "Delivered", "Read 08:02", "Not sent · Retry".
-    pub fn line(&self) -> String {
+    /// The line under the message: "Not sent · Retry" when it failed, else nothing.
+    pub fn line(&self) -> Option<&'static str> {
         match self {
-            Sent::Delivered => "Delivered".into(),
-            Sent::Read(at) => format!("Read {}", at.format("%H:%M")),
-            Sent::NotSent => "Not sent · Retry".into(),
+            Sent::NotSent => Some("Not sent · Retry"),
+            Sent::Delivered | Sent::Started => None,
         }
     }
 }
@@ -748,9 +747,9 @@ impl Pane {
     }
 
     fn on_event(&mut self, event: Event, elapsed_ms: u128) -> Vec<Effect> {
-        // Nexus's first word of any kind: the person's message was read.
+        // Nexus's first word of any kind: the message reached it.
         if self.sent == Some(Sent::Delivered) {
-            self.sent = Some(Sent::Read(chrono::Local::now().time()));
+            self.sent = Some(Sent::Started);
         }
         match event {
             Event::Started { conversation } => self.conversation = Some(conversation),
@@ -1091,26 +1090,24 @@ mod tests {
         assert_eq!(Call::conversations(Some("not one")), None);
     }
 
-    /// A text thread's line under the person's last message: Delivered, then Read and the time once
-    /// Nexus starts answering; Not sent when the ask fails first, with the offline line when nothing answered.
+    /// No Read receipts (ASSISTANT.md §2): nothing shows under the person's last message while it is sent or answered;
+    /// Not sent shows when the ask fails before Nexus starts, with the offline line when nothing answered.
     #[test]
-    fn the_last_message_reads_delivered_then_read_or_not_sent() {
+    fn the_last_message_shows_only_not_sent() {
         let now = Instant::now();
         let (mut pane, _) = Pane::new(None);
         pane.ask("hi", now);
         assert_eq!(pane.sent, Some(Sent::Delivered));
-        assert_eq!(pane.sent.unwrap().line(), "Delivered");
+        assert_eq!(pane.sent.unwrap().line(), None);
         // The head alone is not Nexus answering.
         pane.ask_chunk(head(200, "text/event-stream"), now);
         assert_eq!(pane.sent, Some(Sent::Delivered));
         pane.ask_chunk(sse("started", r#"{"conversation":"c1"}"#), now);
-        let Some(Sent::Read(at)) = pane.sent else {
-            panic!("read once Nexus starts: {:?}", pane.sent)
-        };
-        assert_eq!(Sent::Read(at).line(), format!("Read {}", at.format("%H:%M")));
-        // A failure after Nexus started leaves it read.
+        assert_eq!(pane.sent, Some(Sent::Started));
+        assert_eq!(pane.sent.unwrap().line(), None);
+        // A failure after Nexus started leaves it sent.
         pane.ask_chunk(Chunk::Broken, now);
-        assert!(matches!(pane.sent, Some(Sent::Read(_))));
+        assert_eq!(pane.sent, Some(Sent::Started));
         assert!(!pane.offline);
 
         // Refused before Nexus started: not sent, and not offline.
@@ -1123,7 +1120,7 @@ mod tests {
         );
         pane.ask_chunk(Chunk::End, now);
         assert_eq!(pane.sent, Some(Sent::NotSent));
-        assert_eq!(pane.sent.unwrap().line(), "Not sent · Retry");
+        assert_eq!(pane.sent.unwrap().line(), Some("Not sent · Retry"));
         assert!(!pane.offline);
 
         // Nothing answered: not sent, and the thread says the app is offline.

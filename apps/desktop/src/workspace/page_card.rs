@@ -1,9 +1,12 @@
-//! A page's card, under a chat answer that wrote it or in a Code session: its icon, title and quiet line, then Open and
-//! Share as icons, each with a tooltip. Share has the page header's faces (`share_ui::share_face`): a lock while only
-//! you can open the page, people once someone else can. It opens the Library's Share sheet for the page.
+//! A page's card, under a chat answer that wrote it or in a Code session: its icon, title and quiet line, then Open,
+//! Share and More as icons, each with a tooltip. Share has the page header's faces (`share_ui::share_face`): a lock while
+//! only you can open the page, people once someone else can. It opens the Library's Share sheet for the page. More
+//! lists the Library's other actions for it (`card_menu`).
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::h_flex;
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
@@ -13,6 +16,10 @@ use super::share_ui::{share_face, share_tip};
 use super::{Workspace, glyph};
 use crate::library::{Action, Lists, Row};
 use crate::palette::Palette;
+
+/// What More leaves out of the Library's menu: what the card already has (Open, Share), and what ends access (Stop
+/// sharing, Delete), which stays in the Library.
+pub(super) const MORE_SKIPS: [Action; 4] = [Action::Open, Action::Share, Action::Revoke, Action::Delete];
 
 /// Share's tooltip on someone else's page.
 pub(super) const NOT_YOURS: &str = "Only its owner can share this Artifact";
@@ -144,7 +151,8 @@ impl Workspace {
                     .flex_none()
                     .gap(px(4.))
                     .child(self.card_open_button(id.clone(), open, opening, palette, on_open))
-                    .child(self.card_share_button(child("share"), &page_id, palette, cx)),
+                    .child(self.card_share_button(child("share"), &page_id, palette, cx))
+                    .child(card_more(child("more"), page_id, cx)),
             )
             .into_any_element()
     }
@@ -211,6 +219,24 @@ impl Workspace {
             }))
             .into_any_element()
     }
+}
+
+/// More: the Library's other actions for the page (`card_menu`), in a menu under the button, right-aligned.
+fn card_more(id: ElementId, page_id: String, cx: &mut Context<Workspace>) -> AnyElement {
+    let workspace = cx.entity().downgrade();
+    Button::new(id)
+        .icon(Lucide::Ellipsis)
+        .ghost()
+        .w(px(28.))
+        .h(px(28.))
+        .tooltip("More actions")
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+            let Some(workspace) = workspace.upgrade() else {
+                return menu;
+            };
+            workspace.update(cx, |this, cx| this.card_menu(menu, &page_id, cx))
+        })
+        .into_any_element()
 }
 
 /// A card's 28 px icon button on the `hover` fill, as Open was.

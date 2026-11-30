@@ -45,12 +45,9 @@ impl Workspace {
         }
     }
 
-    /// The Assistant's name in the crumb: the person's choice, else Nexus.
+    /// The Assistant's name in the crumb: always Nexus (A17).
     fn assistant_name(&self) -> SharedString {
-        self.assistant
-            .name
-            .clone()
-            .unwrap_or_else(|| nexus_desktop_core::agent_cards::DEFAULT_ASSISTANT_NAME.into())
+        nexus_desktop_core::agent_cards::ASSISTANT_NAME.into()
     }
 
     /// The thread's title, `+` and ⋯, or an errand's crumb.

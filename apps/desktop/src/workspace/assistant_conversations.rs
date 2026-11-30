@@ -64,7 +64,10 @@ impl Workspace {
         let Some(call) = Call::conversations(before.as_deref()) else {
             return;
         };
-        let base = nexus_desktop_core::agent::base_url(crate::desktop_settings::load().agents_api_url.as_deref());
+        let base = nexus_desktop_core::agent::base_url(
+            crate::desktop_settings::load().agents_api_url.as_deref(),
+            &crate::gateway::app_gateway_url(),
+        );
         let crate::agent::Stream { mut chunks, _stop } = account_gateway.agent(base, call);
         let scope = self.assistant_scope();
         self.assistant.conversations._read = Some(cx.spawn(async move |this, cx| {

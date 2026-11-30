@@ -122,7 +122,10 @@ impl ChatBar {
         self.started = Some(Instant::now());
         self.answer.update(cx, |state, cx| state.set_text("", cx));
         // Read at each call, as the thread does.
-        let base = rules::base_url(crate::desktop_settings::load().agents_api_url.as_deref());
+        let base = rules::base_url(
+            crate::desktop_settings::load().agents_api_url.as_deref(),
+            &crate::gateway::app_gateway_url(),
+        );
         let Stream { mut chunks, _stop } = self.gateway.agent(base, call);
         self.asking = Some(cx.spawn_in(window, async move |this, cx| {
             // Held until the bar drops this task: then the call stops.

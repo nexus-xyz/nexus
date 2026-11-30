@@ -380,7 +380,7 @@ fn agent_item(
 }
 
 /// One item: its mark, its title over `body`, and at most one action at the right.
-fn item(tone: Tone, key: &str, title: &str, body: Div, action: Option<AnyElement>, palette: Palette) -> Div {
+pub(super) fn item(tone: Tone, key: &str, title: &str, body: Div, action: Option<AnyElement>, palette: Palette) -> Div {
     let mark: AnyElement = match tone {
         Tone::Ok => ui::icon(Lucide::Check, Palette::success())
             .size(px(14.))
@@ -419,12 +419,12 @@ fn item(tone: Tone, key: &str, title: &str, body: Div, action: Option<AnyElement
 }
 
 /// An item's line of text.
-fn sub(text: impl Into<SharedString>, palette: Palette) -> Div {
+pub(super) fn sub(text: impl Into<SharedString>, palette: Palette) -> Div {
     div().text_size(px(12.)).text_color(palette.muted).child(text.into())
 }
 
 /// An error's own words, in mono.
-fn raw_text(text: &str, palette: Palette) -> Div {
+pub(super) fn raw_text(text: &str, palette: Palette) -> Div {
     div()
         .text_size(px(11.5))
         .font_family(ui::MONO)
@@ -437,7 +437,7 @@ fn dimmed(row: Div, dim: bool) -> Div {
 }
 
 /// A command to run in a terminal, in a code well with Copy.
-fn command(id: &str, text: &str, palette: Palette, _cx: &mut Context<ServersPage>) -> Div {
+pub(super) fn command(id: &str, text: &str, palette: Palette, _cx: &mut Context<ServersPage>) -> Div {
     let copied = text.to_string();
     h_flex()
         .mt(px(6.))
