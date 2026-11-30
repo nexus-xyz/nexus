@@ -10,8 +10,8 @@ repository.workspace = true
 homepage.workspace = true
 
 [features]
-# Lists Grok in `Agent::ALL`, so clients offer and launch it. Off until the Gateway that accepts Grok sessions is live.
-# Its variant and entry stay either way. Apps turn it on through their own `grok` feature (apps/desktop, apps/cli).
+# Lists Grok in `Agent::ALL`, so clients offer and launch it.
+# Desktop and the CLI enable this feature by default. The variant and entry are always available.
 grok = []
 
 [dependencies]

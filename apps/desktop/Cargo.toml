@@ -19,8 +19,8 @@ name = "nexus-desktop-gpui-helper"
 path = "src/helper.rs"
 
 [features]
-# Grok is off until the Gateway that accepts Grok sessions is live. To offer it, add "grok" here: default = ["grok"].
-default = []
+# Offer Grok on the person's subscription.
+default = ["grok"]
 grok = ["nexus-workbench/grok"]
 
 [dependencies]

@@ -3,8 +3,7 @@
 //! them; this module is the CLI side of that: `billing plans`, `billing plan <name>` (Stripe Checkout, then wait until
 //! Stripe starts it), `billing plan change` and the "Plan" row of `nexus billing`.
 //!
-//! To bring plans back: build with the feature, and generate commands.json with it too: `interfaces/scripts/commands.mjs`
-//! builds the catalog without features. The TypeScript CLI needs the same (`interfaces/src/plans.ts`).
+//! To bring plans back, enable the feature and regenerate the catalog with the `commands` example.
 
 use serde_json::{Value, json};
 

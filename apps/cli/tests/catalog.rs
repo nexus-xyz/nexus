@@ -1,4 +1,4 @@
-//! The committed `commands.json` is generated from the Rust CLI's default catalog, with SEMVER alone.
+//! The committed `commands.json` is generated from the default CLI catalog, with SEMVER alone.
 //! Docs read it through `@nexus/cli/commands.json`; commands, flags, examples and their order must stay current.
 
 use nexus_cli::catalog::command_catalog;
@@ -10,16 +10,18 @@ const COMMANDS_JSON: &str = include_str!("fixtures/interfaces/commands.json");
 
 #[test]
 fn the_catalog_is_commands_json() {
-    let catalog = with_staff(without_plans(without_grok(command_catalog(nexus_cli::SEMVER))));
-    let generated = format!("{}\n", pretty(&catalog));
-    if generated != COMMANDS_JSON {
-        let expected: serde_json::Value = serde_json::from_str(COMMANDS_JSON).expect("commands.json");
-        assert_eq!(
-            catalog, expected,
-            "the catalog differs from tests/fixtures/interfaces/commands.json, which Nexus maintains"
-        );
-        panic!("same content, different bytes than tests/fixtures/interfaces/commands.json, which Nexus maintains");
-    }
+    let catalog = without_plans(command_catalog(nexus_cli::SEMVER));
+    #[cfg(feature = "staff")]
+    let catalog = without_staff(catalog);
+    let fixture: serde_json::Value = serde_json::from_str(COMMANDS_JSON).expect("commands.json");
+    assert_eq!(format!("{}\n", pretty(&fixture)), COMMANDS_JSON, "fixture formatting");
+    #[cfg(not(feature = "grok"))]
+    let fixture = without_grok(fixture);
+    assert_eq!(
+        catalog, fixture,
+        "regenerate commands.json with cargo run --locked -p nexus-cli --example commands"
+    );
+    assert_eq!(pretty(&catalog), pretty(&fixture), "catalog order");
 }
 
 /// `commands.json` is the default CLI's: a build with plans (`--features plans`) lists the dormant plan commands too, and
@@ -42,9 +44,8 @@ fn without_plans(catalog: serde_json::Value) -> serde_json::Value {
     catalog
 }
 
-/// `commands.json` is the default CLI's: a build with Grok (`--features grok`) lists `nexus grok`, its variable and
-/// Grok among the agents too, and the rest must still match.
-#[cfg(feature = "grok")]
+/// Remove Grok from the default catalog for a build without the feature.
+#[cfg(not(feature = "grok"))]
 fn without_grok(mut catalog: serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
     fn strip(value: &mut Value) {
@@ -62,31 +63,14 @@ fn without_grok(mut catalog: serde_json::Value) -> serde_json::Value {
     catalog
 }
 
-#[cfg(not(feature = "grok"))]
-fn without_grok(catalog: serde_json::Value) -> serde_json::Value {
-    catalog
-}
-
-/// `commands.json` is the shipped CLI's, with the staff-only commands (`staff`, a default feature). The open-source
-/// build (`--no-default-features`) lists none of them, and the rest must still match.
+/// Remove staff commands before comparing with the default catalog.
 #[cfg(feature = "staff")]
-fn with_staff(catalog: serde_json::Value) -> serde_json::Value {
-    catalog
-}
-
-#[cfg(not(feature = "staff"))]
-fn with_staff(catalog: serde_json::Value) -> serde_json::Value {
-    let mut expected: serde_json::Value = serde_json::from_str(COMMANDS_JSON).expect("commands.json");
-    let commands = expected["commands"].as_array_mut().expect("commands");
+fn without_staff(mut catalog: serde_json::Value) -> serde_json::Value {
+    let commands = catalog["commands"].as_array_mut().expect("commands");
     let before = commands.len();
     commands.retain(|command| command["name"] != "triage");
-    assert_eq!(before - commands.len(), 1, "commands.json lists triage");
-    assert_eq!(
-        catalog, expected,
-        "the open build's catalog is commands.json without triage"
-    );
-    // The comparison above is done: hand back commands.json so the caller's byte check passes too.
-    serde_json::from_str(COMMANDS_JSON).expect("commands.json")
+    assert_eq!(before - commands.len(), 1, "the staff catalog lists triage");
+    catalog
 }
 
 #[test]
@@ -107,25 +91,11 @@ fn help_separates_session_agents_from_launchers() {
         .filter(|agent| agent.entry().session.has_cli_launcher())
         .map(|agent| agent.command())
         .collect();
-    // commands.json is the default build's, which does not list Grok (the `grok` feature).
-    let grok = nexus_client::agent_entries::Agent::Grok.command();
-    let default_build = |names: &[&str]| -> Vec<String> {
-        names
-            .iter()
-            .filter(|name| **name != grok)
-            .map(|name| name.to_string())
-            .collect()
-    };
-    for listed in [
-        format!("<{}>", default_build(&launchers).join("|")),
-        format!("({})", default_build(&ids).join(" or ")),
-    ] {
-        assert!(
-            COMMANDS_JSON.contains(&listed),
-            "commands.json lists the agents as {listed}"
-        );
-    }
     let catalog = command_catalog(nexus_cli::SEMVER);
+    let generated = pretty(&catalog);
+    for listed in [format!("<{}>", launchers.join("|")), format!("({})", ids.join(" or "))] {
+        assert!(generated.contains(&listed), "the catalog lists the agents as {listed}");
+    }
     let names: Vec<&str> = catalog["commands"]
         .as_array()
         .expect("commands")
