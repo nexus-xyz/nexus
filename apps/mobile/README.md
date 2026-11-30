@@ -169,6 +169,20 @@ TestFlight ("TestFlight" below).
     are decrypted on the phone.
   - A session opens on its last 100 events, then follows Gateway's live stream. The timeline is drawn as the
     desktop's is (`src/code-timeline.ts`).
+  - A finished or paused session has a Summary (`src/session-output-summary.tsx`). It shows what changed in plain
+    words, the running preview, the agent's screenshots and the pull request. It shows no diff.
+    - The Summary reads the session's events (`src/session-output.ts`). No event says the summary, preview or pull
+      request, so it uses what the agent did:
+      - what changed: the agent's last answer in the latest turn that edited files, cut to four sentences;
+      - the preview: a dev server address, found by the desktop's rules (`auto_preview.rs`);
+      - screenshots: images from screenshot, browser and computer-use tools, and from images read in
+        `.nexus/artifacts/`;
+      - the pull request: what `gh pr` commands and GitHub tools printed, as the agent last read it.
+    - Tap a screenshot to open it full screen. Swipe to go between screenshots.
+    - The pull request row opens GitHub, in its app when installed. Ask to fix and Ask for a pull request only fill
+      the composer.
+    - A cloud session's preview opens through a port link on its machine. A computer has no link, so the card says
+      to open the preview on the computer.
   - Hermes has no WebCrypto, so the kit's end-to-end code runs on the app's own subset, on noble (`src/subtle.ts`).
     `src/subtle.test.ts` runs the kit's e2e, pairing and synced-session tests against it.
 - **Cloud sessions**: the phone steers a cloud session and does not review its code.
