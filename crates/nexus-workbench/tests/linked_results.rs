@@ -696,7 +696,7 @@ async fn a_long_last_message_is_cut_at_8_kib() {
 /// A lead whose child runs can't be reverted ("Stop its crew first"); one whose child is idle, its process still
 /// alive, can. After a revert past the turn that read a result, the agent forgot it: the child's cursor goes back, and
 /// the result is pending again.
-// Quarantine owner: Kristian Sosnin (GitHub: OWNER). Expires 2026-12-07.
+// Quarantine owner: Kristian Sosnin (GitHub: slumber). Expires 2026-12-07.
 // Failed: https://github.com/nexus-xyz/nexus-apps/actions/runs/46459439437
 // Failed: https://github.com/nexus-xyz/nexus-apps/actions/runs/46455889185
 // Passed: https://github.com/nexus-xyz/nexus-apps/actions/runs/46460035523
