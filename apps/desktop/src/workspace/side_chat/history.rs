@@ -3,7 +3,7 @@
 use super::*;
 use crate::palette::Palette;
 use crate::workspace::code_folds::{self, Head, INDENT, Key, Place};
-use crate::workspace::{answer_footer, code_view, glyph, tool_body};
+use crate::workspace::{answer_footer, code_view, glyph, message_actions, tool_body};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
@@ -22,6 +22,8 @@ pub(super) struct History {
     pub(super) hovered_message: Option<i64>,
     /// What Copy last copied: a message's seq, or a turn's as `-seq - 1`.
     pub(super) copied: Option<i64>,
+    /// Each hover footer's fade, keyed as `copied` is: the session's footer motion (`message_actions.rs`).
+    footers: std::cell::RefCell<HashMap<i64, message_actions::Motion>>,
 }
 
 /// The side transcript as a list that lays out only the rows near the screen (`code_view.rs`'s `transcript_list`): one
@@ -460,7 +462,9 @@ impl SideChat {
         let copied = self.history.copied == Some(seq);
         let editing = self.editing.as_ref().filter(|editing| editing.seq == seq);
         let asking = self.rewinding.as_ref().filter(|rewinding| rewinding.seq == seq);
-        let shown = copied || asking.is_some() || self.history.hovered_message == Some(seq);
+        let keep = copied || asking.is_some();
+        let shown = keep || self.history.hovered_message == Some(seq);
+        let frame = self.footer_frame(seq, shown, cx);
         // Rewind and Edit, as on a session's message: disabled while the agent runs (`edit.rs`).
         let running = self.summary.status.busy();
         let actionable = self.can_edit(linked, rewound) && editing.is_none();
@@ -499,14 +503,17 @@ impl SideChat {
         };
         let time = (at > 0).then(|| {
             let exact: SharedString = code::message_time_exact(at).into();
-            div()
+            let time = div()
                 .id(("side-user-time", seq as u64))
                 .text_size(px(12.))
                 .text_color(p.faint)
                 .whitespace_nowrap()
                 .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
-                .child(code::message_time(at, code::now_ms()))
+                .child(code::message_time(at, code::now_ms()));
+            message_actions::fade("side-user-time-fade", time, frame)
         });
+        let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some());
+        let actions = h_flex().gap(px(2.)).children(rewind).children(edit).child(copy);
         v_flex()
             .id(("side-user-message", seq as u64))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -542,14 +549,11 @@ impl SideChat {
                     }),
             )
             .child(
-                h_flex().h(px(24.)).gap(px(2.)).items_center().children(time).child(
-                    h_flex()
-                        .gap(px(2.))
-                        .when(!shown, |slot| slot.opacity(0.))
-                        .children(rewind)
-                        .children(edit)
-                        .child(copy),
-                ),
+                h_flex()
+                    .h(px(24.))
+                    .items_center()
+                    .children(time)
+                    .child(message_actions::render(seq, actions, count, at > 0, frame)),
             )
             .when_some(asking, |column, rewinding| {
                 column.child(self.render_rewind_confirm(rewinding, p, cx))
@@ -686,6 +690,7 @@ impl SideChat {
         // The latest answer's actions stay, as the session's do; they carry Bring back.
         let bring_back = (self.bring_back_turn() == Some(ix)).then(|| self.bring_back_action(p, cx));
         let shown = copied || bring_back.is_some() || self.history.hovered_turn == Some(seq);
+        let frame = self.footer_frame(copy_key, shown, cx);
         let copy = code_view::turn_answer(&self.blocks, ix)
             .filter(|text| !text.trim().is_empty())
             .map(|text| {
@@ -731,19 +736,25 @@ impl SideChat {
                 ended.map(str::to_string).unwrap_or_default(),
                 (!about.is_empty()).then(|| about.into()),
                 status == TurnStatus::Error,
-                shown,
+                frame,
                 p,
             ))
             .child(div().flex_1())
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap(px(2.))
-                    .when(!shown, |row| row.opacity(0.))
-                    .children(copy)
-                    .children(bring_back),
-            )
+            .child(message_actions::fade(
+                "side-turn-actions-fade",
+                h_flex().flex_none().gap(px(2.)).children(copy).children(bring_back),
+                frame,
+            ))
             .into_any_element()
+    }
+
+    /// The fade of the hover footer `key` names (a message's seq, a turn's `-seq - 1`): the session's footer motion.
+    fn footer_frame(&self, key: i64, shown: bool, cx: &Context<Self>) -> Option<message_actions::Frame> {
+        self.history.footers.borrow_mut().entry(key).or_default().update(
+            shown,
+            std::time::Instant::now(),
+            cx.reduce_motion(),
+        )
     }
 
     fn history_tool_output(

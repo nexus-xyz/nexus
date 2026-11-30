@@ -159,6 +159,7 @@ pub(super) struct CodeView {
     /// The row under the pointer and the turn it belongs to: a turn's footer actions show while any row of its answer
     /// is hovered, not only the footer.
     hovered_turn: Option<(usize, i64)>,
+    /// Each hover footer's fade: a message's by its seq, a turn's by `-seq - 1`, as `copied` keys them.
     message_actions: RefCell<HashMap<i64, super::message_actions::Motion>>,
     copied_reset: Option<Task<()>>,
     /// The message the person asked to rewind to; its confirmation shows under it.
@@ -1707,20 +1708,26 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| this.start_edit(seq, text.clone(), window, cx)))
             }
         });
-        // The time and the actions show on hover, and stay while "Copied" or the confirmation shows. The time keeps its
-        // place while hidden, so the actions do not move when it shows.
+        // The time, the receipt's words and the actions show on hover as one fade, and stay while "Copied" or the
+        // confirmation shows. The time keeps its place while hidden, so the actions do not move when it shows.
         let keep = copied || asking.is_some();
         let shown = view.hovered_message == Some(seq) || keep;
+        let frame =
+            view.message_actions
+                .borrow_mut()
+                .entry(seq)
+                .or_default()
+                .update(shown, Instant::now(), cx.reduce_motion());
         let time = (at > 0).then(|| {
             let exact: SharedString = code::message_time_exact(at).into();
-            div()
+            let time = div()
                 .id(("user-time", seq as u64))
                 .text_size(px(12.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
-                .when(!shown, |time| time.invisible())
                 .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
-                .child(code::message_time(at, code::now_ms()))
+                .child(code::message_time(at, code::now_ms()));
+            super::message_actions::fade("user-time-fade", time, frame)
         });
         let agent = self
             .code_session()
@@ -1729,13 +1736,7 @@ impl Workspace {
         let dropped = matches!(view.queue.delivery.get(&seq), Some(Delivery::Dropped));
         let receipt = (!rewound && !linked && !dropped && editing.is_none())
             .then(|| receipt_of(seq, &view.reads, &view.blocks))
-            .map(|receipt| render_receipt(seq, receipt, agent, shown, palette));
-        let frame =
-            view.message_actions
-                .borrow_mut()
-                .entry(seq)
-                .or_default()
-                .update(shown, Instant::now(), cx.reduce_motion());
+            .map(|receipt| render_receipt(seq, receipt, agent, frame, palette));
         let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some());
         let actions = h_flex().gap(px(2.)).children(rewind).children(edit).child(copy);
         v_flex()
@@ -2408,6 +2409,12 @@ impl Workspace {
         let forking = view.forking == Some(seq);
         let keep = asking.is_some() || copied || forking;
         let hovered = view.hovered_turn.is_some_and(|(_, turn)| turn == seq);
+        // The time, the model and cost line and the actions fade as one, on the same motion as a message's footer.
+        let frame = view.message_actions.borrow_mut().entry(copy_key).or_default().update(
+            keep || hovered,
+            Instant::now(),
+            cx.reduce_motion(),
+        );
         let restore = (!reverted && self.can_restore()).then(|| {
             super::answer_footer::hover_button(
                 ("turn-restore", seq as u64),
@@ -2464,16 +2471,16 @@ impl Workspace {
         // Hidden, it keeps its place, as the person's time does, so nothing moves when it shows.
         let time = (at > 0).then(|| {
             let exact: SharedString = code::message_time_exact(at).into();
-            div()
+            let time = div()
                 .id(("turn-time", seq as u64))
                 .flex_none()
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
-                .when(!keep && !hovered, |time| time.invisible())
                 .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
-                .child(code::message_time(at, code::now_ms()))
+                .child(code::message_time(at, code::now_ms()));
+            super::message_actions::fade("turn-time-fade", time, frame)
         });
         v_flex()
             .w_full()
@@ -2490,19 +2497,20 @@ impl Workspace {
                         ended.map(str::to_string).unwrap_or_default(),
                         (!about.is_empty()).then(|| about.into()),
                         status == TurnStatus::Error,
-                        keep || hovered,
+                        frame,
                         palette,
                     ))
                     .child(div().flex_1())
-                    .child(
+                    .child(super::message_actions::fade(
+                        "turn-actions-fade",
                         h_flex()
                             .flex_none()
                             .gap(px(2.))
-                            .when(!keep && !hovered, |row| row.opacity(0.))
                             .children(restore)
                             .children(fork)
                             .children(copy),
-                    ),
+                        frame,
+                    )),
             )
             .when_some(asking, |column, restoring| {
                 column.child(h_flex().w_full().justify_end().child(render_restore_confirm(
@@ -4166,8 +4174,15 @@ pub(super) fn receipt_of(seq: i64, reads: &std::collections::BTreeMap<i64, i64>,
 }
 
 /// The receipt under a message, at its right: one check once sent, two once read, quiet. While the message is
-/// `hovered` the words show beside them ("Read 14:02", "Sent"); hidden, they keep their place, so nothing moves.
-fn render_receipt(seq: i64, receipt: Receipt, agent: &'static str, hovered: bool, palette: Palette) -> AnyElement {
+/// hovered the words fade in beside them ("Read 14:02", "Sent") with the rest of the footer (`frame`); hidden, they
+/// keep their place, so nothing moves.
+fn render_receipt(
+    seq: i64,
+    receipt: Receipt,
+    agent: &'static str,
+    frame: Option<super::message_actions::Frame>,
+    palette: Palette,
+) -> AnyElement {
     let clock = |at: i64| {
         chrono::DateTime::from_timestamp_millis(at)
             .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
@@ -4192,12 +4207,11 @@ fn render_receipt(seq: i64, receipt: Receipt, agent: &'static str, hovered: bool
         .text_size(px(12.))
         .text_color(palette.faint)
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(
-            div()
-                .whitespace_nowrap()
-                .when(!hovered, |words| words.invisible())
-                .child(words),
-        )
+        .child(super::message_actions::fade(
+            "user-read-words",
+            div().whitespace_nowrap().child(words),
+            frame,
+        ))
         .child(
             h_flex()
                 .debug_selector(|| "user-read-checks".into())
