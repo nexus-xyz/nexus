@@ -48,6 +48,37 @@ laid out the same way (`testdata/stable-0.11.2.json` is its last one, and `test_
 pipeline still publishes stable: both would write the same folder. The feed only moves
 forward and only over the generation it read, so neither can take it back, but a version would come from two places.
 
+## Release on request
+
+"Run workflow" on `release.yml`, from `main`, starts a run with no tag. [ON-DEMAND-RELEASE.md](ON-DEMAND-RELEASE.md)
+has the design and the settings each part needs.
+
+| Channel | What a request does |
+| --- | --- |
+| `internal` | Builds `<version>-internal.<run number>` and publishes `desktop/internal/`, for Nexus staff. No second person, no tag, no GitHub release. Off until the repository variable `DESKTOP_INTERNAL_RELEASES` is `true`. The requester must be in the team `release-desktop`. |
+| `rehearsal` | Builds `0.0.0-test.<run number>` with no environment and no secret. It publishes nothing and keeps the `rehearsal` artifact. |
+| `beta`, `stable` | With `dry_run` only: they publish from a tag. |
+
+`sha` is a commit on `main` whose `desktop` run on `main` is green. Leave it empty for the newest such commit.
+`dry_run` runs the `plan` job alone: its summary says the commit, the version and the channel, and nothing is built.
+
+The internal build also runs each day at 08:00 in São Paulo. It builds only when `main` has a green commit newer than
+the last internal build.
+
+The environment `release-internal` holds what an internal build needs. It has no reviewer and takes the branch `main`
+only. Its secrets are the Apple ones and `BRAND_ASSETS_KEY` from the table below, with:
+
+| Name | Kind | What it is |
+| --- | --- | --- |
+| `INTERNAL_UPDATER_PRIVATE_KEY` | secret | The key that signs internal builds: today the stable key's secret half, because a stable install of a Nexus employee reads the internal feed. |
+| `INTERNAL_UPDATER_KEY_PASSWORD` | secret | The password of that key. |
+| `DOWNLOADS_BUCKET` | variable | The bucket that `downloads.nexus.inc` serves `desktop/internal/` from. |
+| `GCP_WORKLOAD_IDENTITY_PROVIDER` | variable | The identity provider that trusts this repository's `release` job in `release-internal`. |
+| `GCP_INTERNAL_SERVICE_ACCOUNT` | variable | The account that writes `desktop/internal/` only. |
+
+The environment `release-request` holds `RELEASE_TEAM_APP_ID` and `RELEASE_TEAM_APP_PRIVATE_KEY`: a GitHub App that
+reads the organization's team memberships. The `plan` job uses it to check the requester.
+
 ## Rehearse
 
 Push a tag `v0.0.0-test.<N>` on `main`. The workflow runs every step but the three that publish. It keeps the files as
