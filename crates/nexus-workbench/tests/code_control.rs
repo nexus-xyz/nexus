@@ -3,7 +3,7 @@
 mod support;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,6 +25,9 @@ struct Mailbox {
     reads: AtomicUsize,
     delay: Duration,
     entered: tokio::sync::Notify,
+    /// The next claim lands but its answer is lost. Gateway then no longer lists the command.
+    lose_claim: AtomicBool,
+    claims: AtomicUsize,
 }
 
 struct Key;
@@ -50,6 +53,8 @@ impl Mailbox {
             reads: AtomicUsize::new(0),
             delay: Duration::ZERO,
             entered: tokio::sync::Notify::new(),
+            lose_claim: AtomicBool::new(false),
+            claims: AtomicUsize::new(0),
         })
     }
     fn push(&self, thread: &str, action: Action) -> String {
@@ -113,8 +118,23 @@ impl Backend for Mailbox {
         })
     }
     // Deliberately lies on replay: the local receipt must still prevent duplicate side effects.
-    fn control_claim(&self, _: &str, _: &str) -> BoxFuture<'_, Result<bool>> {
-        Box::pin(async { Ok(true) })
+    // With `lose_claim`, Gateway claims it for this computer and stops listing it, but the answer never arrives.
+    // A repeat claim then answers as held, which `claim_control` reads as claimed.
+    fn control_claim(&self, _: &str, id: &str) -> BoxFuture<'_, Result<bool>> {
+        self.claims.fetch_add(1, Ordering::SeqCst);
+        let lost = self.lose_claim.swap(false, Ordering::SeqCst);
+        if lost {
+            self.commands
+                .lock()
+                .expect("commands")
+                .retain(|command| command.id != id);
+        }
+        Box::pin(async move {
+            if lost {
+                return Err("the claim's answer was lost".into());
+            }
+            Ok(true)
+        })
     }
     fn control_finish(&self, _: &str, id: &str, completed: bool) -> BoxFuture<'_, Result<()>> {
         self.results.lock().expect("results").insert(id.into(), completed);
@@ -444,6 +464,50 @@ async fn waited_messages_run_once_in_order_and_a_late_stop_or_answer_is_rejected
     let fresh_stop = backend.push_sent(&sync, Action::Stop, Some(nexus_workbench::now_ms()));
     s.workbench.control_sessions_once().await;
     assert_eq!(result(&backend, &fresh_stop), Some(true));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A claim can land at Gateway while its answer is lost. Gateway then no longer lists the command, so a later pass
+/// never sees it: it is claimed again at once, runs once, and its result is delivered.
+#[tokio::test]
+async fn a_command_whose_claim_answer_was_lost_still_runs_once() {
+    let s = setup("phone-control-lost-claim", bounded());
+    let backend = Mailbox::new();
+    let (thread, sync) = controlled(&s, &backend).await;
+    backend.lose_claim.store(true, Ordering::SeqCst);
+    let send = backend.push(
+        &sync,
+        Action::Send {
+            text: "after a lost claim".into(),
+        },
+    );
+    s.workbench.control_sessions_once().await;
+    assert_eq!(
+        backend.claims.load(Ordering::SeqCst),
+        2,
+        "claimed again after the lost answer"
+    );
+    assert!(
+        backend.commands.lock().expect("commands").is_empty(),
+        "Gateway no longer lists it"
+    );
+    assert_eq!(
+        result(&backend, &send),
+        Some(true),
+        "the claimed command ran and says so"
+    );
+    let events = wait_for(&s.workbench, &thread, |events| users(events).len() == 2).await;
+    assert_eq!(
+        users(&events).into_iter().map(|(text, _)| text).collect::<Vec<_>>(),
+        ["Hello", "after a lost claim"]
+    );
+    s.workbench.control_sessions_once().await;
+    assert_eq!(
+        users(&s.workbench.events(&thread, 0).expect("events")).len(),
+        2,
+        "it runs once"
+    );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
