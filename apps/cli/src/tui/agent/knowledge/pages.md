@@ -9,7 +9,7 @@ Offer useful pages or boards after answering in chat. Create them only after agr
 
 ## Publish and change
 
-Write the file in the workspace first. Then publish it.
+Write the workspace file before publishing.
 
 ```sh
 nexus pages publish report.html             # a new page, version 1
@@ -21,38 +21,38 @@ nexus pages restore <page-id> 1
 ```
 
 - `publish` prints the page's id (`pag_…`) and a line `View it: <link>`. Give the person that link.
-- The format comes from the file name. `.md` and `.markdown` are Markdown. `.jsx` and `.tsx` are React. Any other name is HTML. `--format` names it.
+- File extensions set the format: `.md` and `.markdown` for Markdown, `.jsx` and `.tsx` for React, otherwise HTML. Override with `--format`.
 - The title is `--title`, else the file's `<title>` or first `#` heading, else the file name.
-- For a change that the person asks for, update the same page. Do not publish a second page.
-- `--base N` on `update` refuses the write when someone wrote a newer version than N.
-- Versions never change. A version holds at most 16 MiB, and a page keeps at most 500 versions.
-- In a Code session of Nexus for desktop, read `desktop` before you publish.
+- For requested changes, update the same page. Do not publish another.
+- `update --base N` refuses writes when a version newer than N exists.
+- Versions are immutable: at most 16 MiB each, 500 per page.
+- In desktop Code sessions, read `desktop` before publishing.
 
 ## See how it renders
 
-- `nexus pages frame <page-id>` prints a signed address that renders the page with no sign-in, for five minutes. Open it with a browser tool when you have one.
+- `nexus pages frame <page-id>` prints a signed address valid for five minutes, without sign-in. Open it with an available browser tool.
 - `nexus pages open <page-id>` opens the page in the person's browser.
 
 ## Find pages in the Library
 
-The Library in Nexus UI and Nexus for desktop has All, My drafts, Shared with me and Shared by me.
-My drafts contains only pages you own.
-Pages shared with you stay under All and Shared with me.
-Filter by Sites, Docs, Sheets, Boards or Chats; the tab counts follow that kind.
-Each page appears once, even when it has several shares.
-A row's **…** menu acts without opening it: Open, Copy link, Share…, Version history…, Download, Revoke link…, Delete….
-On the desktop, it also lists the other shares.
+In Nexus UI and desktop, the Library has All, My drafts, Shared with me and Shared by me.
+My drafts lists only your pages. All and Shared with me include incoming shares.
+Filter by Sites, Docs, Sheets, Boards or Chats. Tab counts follow the filter.
+Each page appears once, even with multiple shares.
+Use a row's **…** menu without opening the row.
+Actions: Open, Copy link, Share…, Version history…, Download, Revoke link…, Delete….
+Desktop also lists other shares.
 Search narrows the selected view by title, sharer or audience.
-Opening your draft shows your page; opening a share follows that share's version and access.
-A share from another organization opens its reader in the browser.
+Drafts open your page. Shares open their assigned version and access.
+Another organization's share opens in the browser.
 
 ## Reference an artifact in a session
 
-In the desktop Library, choose **Add to a session…**, then a new or recent session.
-Or choose **+** → **Add artifacts…** in a composer.
-Each artifact waits as a versioned chip until you send.
-The message lists its title, kind, id, version and link.
-The desktop reads sources with its sign-in, up to 4 MB each.
+In the desktop Library, **Add to a session…** targets a new or recent session.
+Or use **+** → **Add artifacts…** in a composer.
+Artifacts wait as versioned chips until you send.
+The message lists each title, kind, id, version and link.
+Desktop reads sources with its sign-in, up to 4 MB each.
 A chat gets data files. A Code agent gets files under "Attached files".
 For missing files, the message names the desktop Gateway for `nexus pages get`.
 Click a sent chip to open it in the Workbench.
@@ -70,10 +70,10 @@ nexus pages share <page-id> --public --expires 30d     # anyone with the link
 nexus pages share <page-id> --team web --pin 2         # readers see version 2, not the latest
 ```
 
-- `--team` shares with that team and with the teams under it.
-- People outside open the link signed in with the email that you named. Nexus does not email them: the person sends the link.
-- The organization's settings can forbid a kind of share. The command then says why.
-- The CLI cannot give edit access, comment or remix. Nexus UI does those.
+- `--team` shares with that team and its subteams.
+- Outside readers sign in with the named email. The person sends the link; Nexus sends no email.
+- Organization settings can forbid share types. Commands explain refusals.
+- Use Nexus UI for edit access, comments and remixes. The CLI cannot do these.
 - `nexus pages delete <page-id> --yes` deletes the page, its versions and its shares for good. Run it only when the person asks for exactly that.
 
 ## What a page may contain
@@ -101,10 +101,10 @@ An HTML or React page has `window.nexus`, a bridge to the reader's own session.
 
 ## Designs and decks
 
-An HTML or React page whose screens are marked as artboards opens as a design canvas.
-One whose sections are marked as slides opens as a slide deck. See `design`.
+Mark HTML or React screens as artboards for a design canvas, or sections as slides for a deck.
+See `design`.
 
 ## When pages are off
 
-An organization can turn pages off with its `artifacts.pages` setting. Then `publish` is refused.
+The organization can disable pages with `artifacts.pages`, which refuses `publish`.
 Say so, and leave the file in the workspace.
