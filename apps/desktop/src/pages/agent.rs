@@ -14,7 +14,7 @@
 //! person is elsewhere (`workspace/assistant.rs`), so an answer goes on streaming and the sidebar row can say so.
 //!
 //! The first time the person opens it, the empty chat is the first open (A19): under the header, one warm line, what
-//! the agent can read, up to four starters and two quiet links. Under an answer that needed an account, a Connect card
+//! the agent can read and up to three starters, with no links. Under an answer that needed an account, a Connect card
 //! (A6·e) opens the connector's card in Nexus UI in the browser. A write that waits draws the approval card (A9): its
 //! tier, what, To, the amount, Why, the exact text and when it expires, then Decline and Approve, which reach the agent
 //! API with the person's own token (`decisions.rs`). A write that always asks has "Review in Nexus", in the browser.

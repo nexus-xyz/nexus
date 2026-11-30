@@ -753,8 +753,8 @@ pub fn write_to_text(ask: &WriteAsk) -> String {
 
 /* ------------------------------------------------------------ the first open */
 
-/// The most starters a shell shows.
-pub const INTRO_STARTERS: usize = 4;
+/// The most starters a shell shows: three (ASSISTANT.md §2, "one line on what it does, then three starters").
+pub const INTRO_STARTERS: usize = 3;
 /// What "See what I can do" sends: `discover` lists example asks, with no model call.
 pub const DISCOVER_LINE: &str = "discover";
 const MAX_LINE: usize = 300;
@@ -762,8 +762,8 @@ const MAX_STARTER: usize = 300;
 const MAX_READS: usize = 12;
 const MAX_NAME: usize = 60;
 
-/// The first open (the kit's `AgentIntro`): one line, up to four starters, what the agent can read, and whether each
-/// quiet link applies.
+/// The first open (the kit's `AgentIntro`): one line, up to three starters, what the agent can read, and whether each
+/// quiet link applies. The desktop draws no link (ASSISTANT.md §2); the flags stay as the API sends them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Intro {
     pub line: String,
@@ -1052,8 +1052,11 @@ mod tests {
             "reads": ["Gmail", "GitHub", "Linear"], "accounts": true, "discover": true
         });
         let intro = intro_to_show(200, Some(&body)).expect("a first open");
-        assert_eq!(intro.starters.len(), INTRO_STARTERS);
-        assert_eq!(intro.starters[1], "Find a dinner spot");
+        assert_eq!(INTRO_STARTERS, 3);
+        assert_eq!(
+            intro.starters,
+            ["Remind me tomorrow at 9", "Find a dinner spot", "Summarise my inbox"]
+        );
         assert!(intro.accounts && intro.discover);
         assert_eq!(
             intro_headline(&intro, first_name_of("Maya Chen").as_deref(), "Nexus"),
