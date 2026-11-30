@@ -157,7 +157,7 @@ impl Workbench {
 
 /// Where a switch to `target.agent` goes back to: the event that switched away from it last, and the conversation it
 /// left there. None starts a fresh conversation: it never ran here, another payer would pay, a revert or rewind since
-/// took back turns its conversation has, or the session moved to a worktree its conversation never saw.
+/// its last turn took back turns its conversation has, or the session moved to a worktree its conversation never saw.
 fn way_back(events: &[StoredEvent], target: &AgentSwitch) -> Option<(i64, String)> {
     let (at, left) = events.iter().rev().find_map(|e| match &e.event {
         WbEvent::AgentSwitched { from, left, .. } if *from == target.agent => Some((e.seq, left.as_ref())),
@@ -171,8 +171,10 @@ fn way_back(events: &[StoredEvent], target: &AgentSwitch) -> Option<(i64, String
         .map(|e| e.seq)
         .next_back()
         .unwrap_or(0);
+    // From its last turn, not from the switch: a revert or rewind applies at the agent's next start, and the switch
+    // drops one still pending (`conversation`), so one logged just before the switch never reached its conversation.
     // note: a move to a worktree always starts fresh; tell the conversation where it is now if that loses too much.
-    let undone = events.iter().filter(|e| e.seq > at).any(|e| match &e.event {
+    let undone = events.iter().filter(|e| e.seq > last_turn).any(|e| match &e.event {
         WbEvent::Revert { turn, .. } => *turn < last_turn,
         WbEvent::Rewind { before, .. } => *before < at,
         WbEvent::Notice { text } => text.starts_with(crate::moving::MOVED),
@@ -624,6 +626,34 @@ mod tests {
         );
         let moved = format!("{} at /tmp/x", crate::moving::MOVED);
         assert_eq!(with(WbEvent::Notice { text: moved }), None);
+        // A revert or rewind after Claude's last turn but before the switch never reached its conversation.
+        let before_switch = |event: WbEvent| {
+            let events = vec![
+                row(1, user("start")),
+                row(2, turn_end()),
+                row(3, event),
+                row(4, switched(SessionAgent::Claude, SessionAgent::Codex, Some("c1"))),
+            ];
+            way_back(&events, &claude)
+        };
+        assert_eq!(before_switch(WbEvent::Revert { turn: 0, files: 1 }), None);
+        assert_eq!(
+            before_switch(WbEvent::Rewind {
+                before: 1,
+                cursor: None
+            }),
+            None
+        );
+        // One that a later turn of Claude's already applied leaves nothing to undo.
+        let applied = vec![
+            row(1, user("start")),
+            row(2, turn_end()),
+            row(3, WbEvent::Revert { turn: 0, files: 1 }),
+            row(4, user("again")),
+            row(5, turn_end()),
+            row(6, switched(SessionAgent::Claude, SessionAgent::Codex, Some("c1"))),
+        ];
+        assert_eq!(way_back(&applied, &claude), Some((6, "c1".into())));
     }
 
     #[test]
