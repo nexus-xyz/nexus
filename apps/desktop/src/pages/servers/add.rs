@@ -100,12 +100,23 @@ impl ServersPage {
         cx.notify();
     }
 
+    /// Drops the draft: it collapses over COLLAPSE, then goes.
     pub(super) fn cancel_draft(&mut self, cx: &mut Context<Self>) {
-        if self.draft.as_ref().is_some_and(Draft::cancellable) {
-            self.draft = None;
-            self.save_problem = None;
-            cx.notify();
+        if self.draft_closing || !self.draft.as_ref().is_some_and(Draft::cancellable) {
+            return;
         }
+        self.draft_closing = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::motion::COLLAPSE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.draft = None;
+                this.draft_closing = false;
+                this.save_problem = None;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// The host field changed.
@@ -309,7 +320,7 @@ impl ServersPage {
                     .child(sub(reason.unwrap_or("ssh could not reach it."), palette))
                     .child(raw_text(raw, palette))
                     .child(sub("Check that this works in a terminal:", palette).pt(px(6.)))
-                    .child(command("draft-ssh", &format!("ssh {ssh}"), palette, cx));
+                    .child(command(self, "draft-ssh", &format!("ssh {ssh}"), palette, cx));
                 v_flex().child(item(Tone::Error, "draft", "SSH with your key", body, None, palette))
             }
             _ => return None,
