@@ -68,6 +68,8 @@ mod code_view;
 pub(crate) mod commands_detach;
 mod composer;
 mod composer_indent;
+#[cfg(test)]
+mod composer_switch_tests;
 mod crash_prompt;
 mod crew_line;
 mod cross_project;
@@ -546,6 +548,11 @@ pub struct Workspace {
     /// The New session question about a project's own Claude settings (`claude_trust.rs`).
     claude_trust: claude_trust::Asks,
     composer_layout: composer::ComposerLayout,
+    /// Which conversation the composer serves, by the times it changed hands (`reset_chat`): the id of the rows over
+    /// its text, so each conversation's rows draw at rest when it opens and animate only for its own changes.
+    composer_owner: u64,
+    /// The height of the area Code sessions draw in, kept across sessions (`command_tray::Pane`).
+    code_pane: crate::command_tray::Pane,
     /// The floating composer's height, for the room under the transcript's end (`floating_dock.rs`).
     dock_height: floating_dock::DockHeight,
     /// The notice at the foot of the window, a view of its own (`notice_host.rs`).
@@ -1186,6 +1193,8 @@ impl Workspace {
             readiness: Default::default(),
             claude_trust: Default::default(),
             composer_layout: Default::default(),
+            composer_owner: 0,
+            code_pane: Default::default(),
             dock_height: Default::default(),
             notices,
             prompts: notice_host::Prompts::new(update_toast, revoked_notice, offline_strip),
@@ -3161,6 +3170,8 @@ impl Workspace {
 
     /// What `reset_chat` leaves behind, without choosing the next view.
     fn clear_chat(&mut self) {
+        // The composer passes to another conversation: its rows start at rest there.
+        self.composer_owner = self.composer_owner.wrapping_add(1);
         self.chat_open.kept.leave(self.current.as_deref(), &mut self.entries);
         self.chat_open.read.clear();
         self.launch_motion = Default::default();

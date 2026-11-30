@@ -235,7 +235,7 @@ impl Workspace {
     }
 
     /// Put the reply box's passage and reply on the stack, over the composer.
-    fn add_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(composing) = self.replies.composing.take() else {
             return;
         };

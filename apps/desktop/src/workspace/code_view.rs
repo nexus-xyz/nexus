@@ -1271,7 +1271,7 @@ impl Workspace {
             .relative()
             // The home leaving under a session just started (`launch_motion.rs`).
             .children(self.render_launch_exit(palette, cx))
-            .child(view.dock.tray_layout.measure(false, cx))
+            .child(self.code_pane.measure(cx))
             .capture_any_mouse_down(cx.listener(|this, event, window, cx| this.cite_pointer_down(event, window, cx)))
             .capture_any_mouse_up(cx.listener(|this, event, window, cx| this.cite_pointer_up(event, window, cx)))
             .on_mouse_up_out(
@@ -1309,12 +1309,7 @@ impl Workspace {
                             .inset_0()
                             .bg(crate::frost::cover(&palette))
                             .p(px(12.))
-                            .children(self.render_permission_queue(
-                                view,
-                                palette,
-                                view.dock.tray_layout.pane_height() - 24.,
-                                cx,
-                            )),
+                            .children(self.render_permission_queue(view, palette, self.code_pane.height() - 24., cx)),
                     )
                 },
             )
@@ -2897,7 +2892,7 @@ impl Workspace {
         let permissions =
             !priority && !view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty();
         let groups = usize::from(activity.is_some()) + usize::from(permissions);
-        let limit = view.dock.tray_layout.budget(groups);
+        let limit = view.dock.tray_layout.budget(&self.code_pane, groups);
         if let Some(activity) = &activity {
             activity.update(cx, |activity, cx| {
                 activity.set_inline_limit(if priority { crate::command_tray::HEADER } else { limit }, cx)
@@ -2911,13 +2906,13 @@ impl Workspace {
                 .id("code-primary-dock")
                 .debug_selector(|| "code-primary-dock".into())
                 .min_h(px(0.))
-                .max_h(px(view.dock.tray_layout.primary_limit(groups) + room))
+                .max_h(px(view.dock.tray_layout.primary_limit(&self.code_pane, groups) + room))
                 .overflow_y_scroll(),
         )
         .child(
             div()
                 .relative()
-                .child(view.dock.tray_layout.measure(true, cx))
+                .child(view.dock.tray_layout.measure_composer(cx))
                 .child(self.render_dock(view, palette, cx)),
         );
         let dock = v_flex()
