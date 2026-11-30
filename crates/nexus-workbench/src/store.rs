@@ -141,6 +141,7 @@ create table if not exists threads (
   acted_at integer,
   provider text,
   handoff_from text,
+  handoff_at integer,
   cross_project integer not null default 0
 );
 create index if not exists threads_scope on threads (scope, updated_at);
@@ -763,6 +764,7 @@ impl Store {
             ("threads", "pull_requests", "text"),
             ("threads", "fast", "integer not null default 0"),
             ("threads", "handoff_from", "text"),
+            ("threads", "handoff_at", "integer"),
             ("threads", "acted_at", "integer"),
             ("threads", "cross_project", "integer not null default 0"),
             ("projects", "orchestration", "integer not null default 0"),
@@ -1229,18 +1231,24 @@ impl Store {
         identity: Option<&crate::session_sync::Identity>,
     ) -> Result<Vec<ThreadRecord>> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
+        let handoff_at = crate::now_ms();
         let changed = self
             .db
             .execute(
                 "update threads set archived=1, worktree=null, name=null, limit_stop=null, updated_at=?3
              where id=?1 and native_id=?2 and archived=0 and orchestration=1 and halt is null",
-                params![old.summary.id, old.native_id, next.summary.created_at],
+                params![old.summary.id, old.native_id, handoff_at],
             )
             .map_err(sql)?;
         if changed != 1 {
             return Err("The session changed before the handoff.".into());
         }
         self.insert_thread(next)?;
+        tx.execute(
+            "update threads set handoff_at = ?2 where id = ?1",
+            params![next.summary.id, handoff_at],
+        )
+        .map_err(sql)?;
         if let Some(identity) = identity {
             self.sync_register(&next.summary.id, identity)?;
         }
@@ -2000,7 +2008,7 @@ mod tests {
         let db = Connection::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
         let old_schema = SCHEMA
             .replace(
-                "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  cross_project integer not null default 0\n",
+                "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0\n",
                 "  archived integer not null default 0\n",
             )
             .replace(
@@ -2018,6 +2026,7 @@ mod tests {
                 && !old_schema.contains("acted_at")
                 && !old_schema.contains("provider")
                 && !old_schema.contains("handoff_from")
+                && !old_schema.contains("handoff_at")
                 && !old_schema.contains("cross_project"),
             "the test strips the newer columns"
         );
@@ -2208,6 +2217,55 @@ mod tests {
             delivered_seq: 0,
             halt: None,
         }
+    }
+
+    #[test]
+    fn a_handoff_counts_messages_until_the_replacement_commits() -> Result<()> {
+        use crate::event::{HandoffFrom, Sender};
+
+        let store = Store::in_memory()?;
+        let mut old = record("old", "scope");
+        old.summary.orchestration = true;
+        let mut next = record("next", "scope");
+        next.summary.handoff_from = Some(HandoffFrom {
+            thread_id: old.summary.id.clone(),
+            title: old.summary.title.clone(),
+            agent: old.summary.agent,
+        });
+        let mut child = record("child", "scope");
+        child.summary.parent_thread_id = Some(old.summary.id.clone());
+        store.insert_thread(&old)?;
+        store.insert_thread(&child)?;
+
+        let message = WbEvent::User {
+            text: "Check the build".into(),
+            images: vec![],
+            from: Some(Sender::Session {
+                thread_id: old.summary.id.clone(),
+                title: old.summary.title.clone(),
+            }),
+        };
+        let before_transfer = store.append("child", next.summary.created_at + 1, &message)?;
+        store.replace_for_handoff(&old, &next, None)?;
+        let reader = store.reader();
+        assert_eq!(
+            reader
+                .thread("child")?
+                .expect("child")
+                .summary
+                .parent_thread_id
+                .as_deref(),
+            Some("next")
+        );
+        assert!(reader.has_parent_message("child", "next", 0, before_transfer.seq + 1)?);
+
+        // Subsequent changes to the archived row cannot extend the predecessor's ownership.
+        let mut archived = store.thread("old")?.expect("archived predecessor");
+        archived.summary.updated_at = i64::MAX;
+        store.save_thread(&archived)?;
+        let after_transfer = store.append("child", i64::MAX, &message)?;
+        assert!(!reader.has_parent_message("child", "next", before_transfer.seq, after_transfer.seq + 1)?);
+        Ok(())
     }
 
     #[test]

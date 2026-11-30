@@ -376,7 +376,7 @@ async fn reports_must_fit_whole_after_escaping() {
         assert_eq!(error.code, OrchCode::BadInput);
         assert_eq!(
             error.message,
-            "A report must have 1 to 8192 bytes after escaping for the result frame."
+            "A report must have 1 to 8192 bytes after escaping. Escaping uses 5 bytes for &, 4 for < or >, and 6 for \"."
         );
     }
     let got = s
@@ -441,5 +441,87 @@ async fn an_open_wait_reports_a_parent_halt_with_a_pending_result() {
     assert_eq!(got.blocked[0].session_id, c.id);
     assert_eq!(got.blocked[0].reason, BlockReason::Halted);
     assert!(has_result(&s.workbench, &lead.id, &c.id));
+    cross::done(s).await;
+}
+
+#[tokio::test]
+async fn an_open_wait_skips_a_report_that_will_not_fit_and_takes_a_smaller_one() {
+    use nexus_workbench::linked::results::MAX_MESSAGE;
+    use rusqlite::{Connection, params};
+    use std::time::Duration;
+
+    let s = setup("wait-room", bounded());
+    let lead = root_at_work(&s, new_root(&s.project, "relay Coordinate")).await;
+    let filler = finished_child(&s, &lead.id, child(SessionAgent::Claude, "Check the build")).await;
+    let large = start(&s, &lead.id, SessionAgent::Claude, "First", "slow Review the build").await;
+    wait_for(&s.workbench, &large.id, |events| {
+        events.iter().any(|event| matches!(event.event, WbEvent::Text { .. }))
+    })
+    .await;
+    let small = start(&s, &lead.id, SessionAgent::Claude, "Second", "slow Review the notes").await;
+    for _ in 0..5 {
+        s.workbench
+            .report_to_parent(&filler.id, &"x".repeat(MAX_MESSAGE))
+            .expect("fill the wait");
+    }
+
+    let waiting = tokio::spawn({
+        let workbench = s.workbench.clone();
+        let lead = lead.id.clone();
+        async move {
+            workbench
+                .wait_children(
+                    &lead,
+                    Wait {
+                        timeout: Duration::from_secs(4),
+                        ..Wait::default()
+                    },
+                )
+                .await
+                .expect("wait")
+        }
+    });
+    until("wait is open", || {
+        thread(&s.workbench, &lead.id).waits_on.contains(&small.id)
+    })
+    .await;
+
+    // Make both reports visible together after the open wait has taken the filler.
+    let big_report = "y".repeat(MAX_MESSAGE);
+    Connection::open(s.root.join("workbench.sqlite3"))
+        .expect("database")
+        .execute(
+            "insert into linked_reports (thread_id, after_seq, text)
+             values (?1, 0, ?3), (?1, 0, 'After the large report'), (?2, 0, 'A short report')",
+            params![large.id, small.id, big_report],
+        )
+        .expect("queue both children's reports");
+
+    let got = waiting.await.expect("wait task");
+    assert!(!got.timed_out && !got.superseded);
+    assert_eq!(got.results.len(), 7, "six filler results and the short report");
+    assert_eq!(got.results.last().expect("short report").session_id, small.id);
+    assert_eq!(got.results.last().expect("short report").last_message, "A short report");
+
+    relay(&s, &lead.id, &got.text()).await;
+    assert!(has_result(&s.workbench, &lead.id, &large.id));
+    let next = s
+        .workbench
+        .wait_children(
+            &lead.id,
+            Wait {
+                session_ids: Some(vec![large.id]),
+                ..Wait::default()
+            },
+        )
+        .await
+        .expect("next wait");
+    assert_eq!(
+        next.results
+            .iter()
+            .map(|result| result.last_message.as_str())
+            .collect::<Vec<_>>(),
+        [big_report.as_str(), "After the large report"]
+    );
     cross::done(s).await;
 }

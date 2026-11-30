@@ -11,7 +11,7 @@ use crate::Workbench;
 use crate::event::{Effort, PermissionMode, SessionAgent};
 use crate::harness::harness;
 use crate::linked::handoff::HandOff;
-use crate::linked::results::{MAX_MESSAGE, Wait, WaitAnswer, WaitMode};
+use crate::linked::results::{MAX_MESSAGE, REPORT_ESCAPE_NOTE, Wait, WaitAnswer, WaitMode};
 use crate::linked::{OrchCode, OrchError, StartChild, plan_only_labels};
 use crate::schedules::When;
 use crate::schedules::agents::AgentSchedule;
@@ -48,7 +48,8 @@ pub(crate) fn report_definition() -> Value {
         "description": "Use when the person asks you to tell your parent, or your parent needs the news. Do not use for every reply.",
         "inputSchema": {
             "type": "object",
-            "properties": {"text": {"type": "string", "minLength": 1, "maxLength": MAX_MESSAGE}},
+            "properties": {"text": {"type": "string", "minLength": 1, "maxLength": MAX_MESSAGE,
+                "description": format!("At most {MAX_MESSAGE} bytes after escaping. {REPORT_ESCAPE_NOTE}")}},
             "required": ["text"],
             "additionalProperties": false
         },
@@ -629,7 +630,8 @@ mod tests {
             report["inputSchema"],
             json!({
                 "type": "object",
-                "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 8192}},
+                "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 8192,
+                    "description": "At most 8192 bytes after escaping. Escaping uses 5 bytes for &, 4 for < or >, and 6 for \"."}},
                 "required": ["text"],
                 "additionalProperties": false
             })

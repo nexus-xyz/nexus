@@ -17,7 +17,7 @@ impl Reader {
                 "with recursive parents(id, until) as (
                     values (?2, 9223372036854775807)
                     union
-                    select json_extract(t.handoff_from, '$.threadId'), min(parents.until, t.created_at)
+                    select json_extract(t.handoff_from, '$.threadId'), min(parents.until, coalesce(t.handoff_at, t.created_at))
                     from parents join threads t on t.id = parents.id where t.handoff_from is not null
                 )
                 select exists (

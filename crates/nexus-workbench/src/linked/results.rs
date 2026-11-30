@@ -26,6 +26,7 @@ pub const RESULTS_HEADER: &str =
 pub(crate) const FORGED: &str = "A prompt or message can't start with the line that opens a batch of results.";
 /// The most a result's last message takes in its frame, escaped; then it is cut with [`CUT_MARK`].
 pub const MAX_MESSAGE: usize = 8 * 1024;
+pub(crate) const REPORT_ESCAPE_NOTE: &str = "Escaping uses 5 bytes for &, 4 for < or >, and 6 for \".";
 /// The most a wait's answer, or a batch of results in a message, holds: under the 64 KiB a tool's output is logged at.
 pub const MAX_ANSWER: usize = 48 * 1024;
 /// Room an answer keeps for its receipts and its running and blocked lines.
@@ -465,13 +466,17 @@ fn batch_text(results: &[SessionResult]) -> String {
     lines.join("\n")
 }
 
+fn fits_batch(used: usize, size: usize) -> bool {
+    used == 0 || used + size <= MAX_ANSWER - ANSWER_ROOM
+}
+
 /// The first of `results`, in order, that fit [`MAX_ANSWER`] with its room kept, after `used` bytes; at least one.
 fn fitting(results: Vec<SessionResult>, used: usize) -> Vec<SessionResult> {
     let mut used = used;
     let mut taken = Vec::new();
     for result in results {
         let size = result.frame().len() + 1;
-        if !taken.is_empty() && used + size > MAX_ANSWER - ANSWER_ROOM {
+        if !taken.is_empty() && !fits_batch(used, size) {
             break;
         }
         used += size;
@@ -1020,9 +1025,11 @@ impl Workbench {
             if let Some(slot) = slots.get_mut(parent_id).filter(|slot| slot.open) {
                 let mut taken = false;
                 let way = Way::Wait(slot.receipt.clone());
+                let mut full_children = HashSet::new();
                 for result in ready {
                     let key = result.key();
                     if !slot.covered.contains(&result.session_id)
+                        || full_children.contains(&result.session_id)
                         || carried.contains_key(&key)
                         || carried
                             .iter()
@@ -1032,8 +1039,10 @@ impl Workbench {
                         continue;
                     }
                     let size = result.frame().len() + 1;
-                    if !slot.results.is_empty() && slot.used + size > MAX_ANSWER - ANSWER_ROOM {
-                        break;
+                    if !fits_batch(slot.used, size) {
+                        // Keep this child's results in order while giving the other children a chance to fit.
+                        full_children.insert(result.session_id);
+                        continue;
                     }
                     carried.insert(
                         key,
@@ -1798,7 +1807,7 @@ impl Workbench {
                         blocked.push(block(BlockReason::Halted));
                     } else if paused {
                         blocked.push(block(BlockReason::Paused));
-                    } else if results.is_empty() || used + result.frame().len() < MAX_ANSWER - ANSWER_ROOM {
+                    } else if fits_batch(used, result.frame().len() + 1) {
                         // It finished since the wait last offered: the next pass carries it.
                         unoffered = true;
                     } else {
@@ -1828,7 +1837,7 @@ impl Workbench {
             && self.links().blocked.get(parent_id) != Some(&blocked_set(&blocked));
         let timed_out = tokio::time::Instant::now() >= deadline;
         if open && !timed_out {
-            if unoffered {
+            if unoffered && !left {
                 return Ok(Check::Offer);
             }
             let due = (mode == WaitMode::Any && !results.is_empty())
