@@ -2451,7 +2451,9 @@ mod tests {
         let (root, repo) = empty_repo("no-identity");
         let env = no_identity_env(&root);
         std::fs::write(repo.join("a.txt"), "a").unwrap_or_else(|e| panic!("{e}"));
-        let error = commit_all_with(&repo, "add a", &pairs(&env)).unwrap_err();
+        let Err(error) = commit_all_with(&repo, "add a", &pairs(&env)) else {
+            panic!("a commit with no identity fails");
+        };
         assert_eq!(error, NO_IDENTITY);
         assert!(!error.contains(&hostname()), "never the computer's name");
         assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]).unwrap_or_default(), "");
@@ -2464,8 +2466,8 @@ mod tests {
         let env = no_identity_env(&root);
         std::fs::write(repo.join("a.txt"), "a").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
-            set_identity_with(" ", "a@b.c", &pairs(&env)).unwrap_err(),
-            "Enter your name."
+            set_identity_with(" ", "a@b.c", &pairs(&env)).err().as_deref(),
+            Some("Enter your name.")
         );
         assert!(set_identity_with("Ada", "not an email", &pairs(&env)).is_err());
         set_identity_with("Ada Lovelace", "ada@example.com", &pairs(&env)).unwrap_or_else(|e| panic!("{e}"));
