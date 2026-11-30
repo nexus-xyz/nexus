@@ -1,5 +1,7 @@
-//! The pieces the chat's and the page's Share sheets draw with: the sheet's ring and the link
-//! card's shadow, its icon and secondary buttons, a checkbox, and a blocked audience's lock, reason and way on.
+//! The pieces every artifact's Share draws with. The Share button's face and tooltip, which the page header and a
+//! page's card both show. In the chat's and the page's Share sheets: each audience's icon and label, the sheet's ring
+//! and the link card's shadow, its icon and secondary buttons, a checkbox, and a blocked audience's lock, reason and
+//! way on.
 
 use crate::pages::PageId;
 use crate::palette::Palette;
@@ -9,6 +11,38 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_desktop_core::sharing::Audience;
+
+/// What Share shows: "Share" with a lock while only you can open the artifact, "Shared" with people once someone else
+/// can.
+pub(super) fn share_face(shared: bool) -> (Lucide, &'static str) {
+    if shared {
+        (Lucide::Users, "Shared")
+    } else {
+        (Lucide::Lock, "Share")
+    }
+}
+
+/// Share's tooltip, for the same two states as [`share_face`].
+pub(super) fn share_tip(shared: bool) -> &'static str {
+    if shared {
+        "Shared: change who can open this Artifact"
+    } else {
+        "Only you can open this Artifact: share it"
+    }
+}
+
+/// An audience's row in the Share sheets: its icon, and its label for organization `org`.
+pub(super) fn audience_face(kind: Audience, org: &str) -> (Lucide, String) {
+    match kind {
+        Audience::Private => (Lucide::Lock, "Only you".to_string()),
+        Audience::Org => (Lucide::Building2, format!("Anyone at {org}")),
+        Audience::Teams => (Lucide::Users, "Teams".to_string()),
+        Audience::People => (Lucide::User, format!("People at {org}")),
+        Audience::External => (Lucide::Mail, format!("People outside {org} by email")),
+        Audience::Public => (Lucide::Link, "Anyone with the link".to_string()),
+    }
+}
 
 /// The sheet's border: the plain border in dark, a softer one in light.
 pub(super) fn ring(palette: Palette) -> Hsla {
@@ -179,6 +213,22 @@ mod tests {
     use core::prelude::v1::test;
     use nexus_desktop_core::sharing::Audience;
     use serde_json::json;
+
+    #[test]
+    fn share_says_whether_someone_else_can_open_the_artifact() {
+        assert!(matches!(share_face(false), (Lucide::Lock, "Share")));
+        assert!(matches!(share_face(true), (Lucide::Users, "Shared")));
+        assert_eq!(share_tip(false), "Only you can open this Artifact: share it");
+        assert_eq!(share_tip(true), "Shared: change who can open this Artifact");
+    }
+
+    #[test]
+    fn only_you_has_shares_lock() {
+        // The sheet's "Only you" and the Share button while private show the same lock.
+        assert!(matches!(audience_face(Audience::Private, "Acme").0, Lucide::Lock));
+        assert_eq!(share_face(false).0, audience_face(Audience::Private, "Acme").0);
+        assert_eq!(audience_face(Audience::Org, "Acme").1, "Anyone at Acme");
+    }
 
     #[test]
     fn each_reason_names_its_setting_in_a_few_words() {
