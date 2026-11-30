@@ -7,11 +7,14 @@
 //! another only by starting again.
 
 use std::borrow::Cow;
+#[cfg(feature = "opencode")]
 use std::collections::HashMap;
 use std::time::Duration;
 
 use nexus_agents::{AgentT, Opencode};
-use serde_json::{Map, Value, json};
+#[cfg(feature = "opencode")]
+use serde_json::Map;
+use serde_json::{Value, json};
 
 use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
@@ -23,6 +26,7 @@ use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{McpServer, Values};
 
 /// The variable OpenCode reads extra config from, over the person's own files.
+#[cfg(feature = "opencode")]
 const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
 
 const MODES: [PermissionMode; 4] = [
@@ -91,6 +95,7 @@ fn rules(mode: PermissionMode) -> [(&'static str, &'static str); 4] {
 }
 
 /// The config `mode` adds for OpenCode: its permission rules and the agent it opens on.
+#[cfg(feature = "opencode")]
 fn mode_config(mode: PermissionMode) -> Map<String, Value> {
     let permission: Map<String, Value> = rules(mode)
         .into_iter()
@@ -106,6 +111,7 @@ fn mode_config(mode: PermissionMode) -> Map<String, Value> {
 
 /// Puts `mode`'s config into the launch's `OPENCODE_CONFIG_CONTENT`, keeping what the launch already put there (Gateway's
 /// provider). OpenCode merges it over the person's own config, so its rules win over theirs for these tools.
+#[cfg(feature = "opencode")]
 pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode) {
     let mut config = env
         .get(CONFIG_VAR)
@@ -286,10 +292,12 @@ impl Harness for Opencode {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "opencode")]
     fn config(env: &HashMap<String, String>) -> Value {
         serde_json::from_str(env.get(CONFIG_VAR).expect("config")).expect("json")
     }
 
+    #[cfg(feature = "opencode")]
     #[test]
     fn each_mode_sends_its_permission_rules_and_agent() {
         let mut env = HashMap::new();
@@ -314,6 +322,7 @@ mod tests {
         assert_eq!(config(&env)["permission"]["edit"], "ask");
     }
 
+    #[cfg(feature = "opencode")]
     #[test]
     fn the_mode_keeps_the_gateway_provider_already_in_the_config() {
         let gateway = json!({"enabled_providers": ["nexus"], "model": "nexus/zai/glm-5.3", "provider": {"nexus": {}}});
@@ -329,6 +338,7 @@ mod tests {
         assert_eq!(config_keys(&env), ["default_agent", "permission"]);
     }
 
+    #[cfg(feature = "opencode")]
     fn config_keys(env: &HashMap<String, String>) -> Vec<String> {
         let mut keys: Vec<String> = config(env).as_object().expect("object").keys().cloned().collect();
         keys.sort();
