@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseMarkdownBlocks, parseMarkdownInline } from "./markdown-parse";
+import { parseMarkdownBlocks, parseMarkdownInline, SHORT_URL_CHARS, shortUrl } from "./markdown-parse";
 
 describe("parseMarkdownBlocks", () => {
   it("reads the blocks an answer is made of", () => {
@@ -131,5 +131,38 @@ describe("underscores inside a word", () => {
   it("stay text, as in CommonMark: snake_case and long_identifiers never turn italic", () => {
     expect(parseMarkdownInline("a very_long_identifier_here and snake_case")).toEqual([{ kind: "text", text: "a very_long_identifier_here and snake_case" }]);
     expect(parseMarkdownInline("an _emphasised_ word")).toEqual([{ kind: "text", text: "an " }, { kind: "em", children: [{ kind: "text", text: "emphasised" }] }, { kind: "text", text: " word" }]);
+  });
+});
+
+describe("long links", () => {
+  const connect = "https://dev.nexus.inc/app?next=%2Fsettings%2Fconnectors%3Fopen%3Dgmail#gmail";
+
+  it("reads a URL as its host and a short path, as GPUI's short_links does", () => {
+    expect(SHORT_URL_CHARS).toBe(40);
+    expect(shortUrl(connect)).toBe("dev.nexus.inc/app…");
+    expect(shortUrl("https://www.example.com/")).toBe("example.com");
+    expect(shortUrl("https://github.com/nexus-xyz/nexus/pull/23029")).toBe("github.com/nexus-xyz/nexus/pull/23029");
+    expect(shortUrl("https://tracker.example.com/team/issue/T-1234/show-long-links")).toBe("tracker.example.com/team/issue/T-1234…");
+    expect(shortUrl("https://example.com/a-very-long-first-segment-that-does-not-fit-at-all")).toBe("example.com/…");
+  });
+
+  it("makes a bare URL a link with a short label that opens the full URL", () => {
+    expect(parseMarkdownInline(`Conéctala aquí: ${connect}`)).toEqual([
+      { kind: "text", text: "Conéctala aquí: " },
+      { kind: "link", label: "dev.nexus.inc/app…", href: connect, bare: true },
+    ]);
+    expect(parseMarkdownInline("See https://example.com/a.")).toEqual([{ kind: "text", text: "See " }, { kind: "link", label: "example.com/a", href: "https://example.com/a", bare: true }, { kind: "text", text: "." }]);
+    expect(parseMarkdownInline(`<${connect}>`)).toEqual([{ kind: "link", label: "dev.nexus.inc/app…", href: connect, bare: true }]);
+    expect(parseMarkdownInline("**https://example.com/a**")).toEqual([{ kind: "strong", children: [{ kind: "link", label: "example.com/a", href: "https://example.com/a", bare: true }] }]);
+  });
+
+  it("keeps a link's own label, and reads one labelled by its URL short", () => {
+    expect(parseMarkdownInline("[the issue](https://tracker.example.com/x/issue/T-1)")).toEqual([{ kind: "link", label: "the issue", href: "https://tracker.example.com/x/issue/T-1" }]);
+    expect(parseMarkdownInline(`[${connect}](${connect})`)).toEqual([{ kind: "link", label: "dev.nexus.inc/app…", href: connect, bare: true }]);
+  });
+
+  it("leaves a URL in code, or inside a word, as written", () => {
+    expect(parseMarkdownInline("Run `open https://example.com/x` now")).toEqual([{ kind: "text", text: "Run " }, { kind: "code", text: "open https://example.com/x" }, { kind: "text", text: " now" }]);
+    expect(parseMarkdownInline("xhttps://example.com")).toEqual([{ kind: "text", text: "xhttps://example.com" }]);
   });
 });

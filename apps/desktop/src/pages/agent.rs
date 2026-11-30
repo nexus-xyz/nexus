@@ -86,6 +86,7 @@ mod composer;
 mod contact_card;
 mod decisions;
 mod reactions;
+mod short_links;
 mod sign_in;
 mod thread_cards;
 mod thread_layout;
@@ -930,7 +931,8 @@ impl AgentPage {
         }
         match (&self.pane.draft, &self.draft) {
             (Some(draft), Some(view)) => {
-                let text = draft.text.clone();
+                // Long links show short while the answer streams too.
+                let text = short_links::short_links(&draft.text);
                 view.update(cx, |state, cx| state.set_text(&text, cx));
             }
             (None, _) => {
@@ -1038,11 +1040,11 @@ impl AgentPage {
         cx.notify();
     }
 
-    /// An answer's Markdown view, made once.
+    /// An answer's Markdown view, made once, with its long links shown short.
     fn answer_view(&mut self, key: (usize, usize), text: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
         self.answers
             .entry(key)
-            .or_insert_with(|| cx.new(|cx| TextViewState::markdown(text, cx)))
+            .or_insert_with(|| cx.new(|cx| TextViewState::markdown(&short_links::short_links(text), cx)))
             .clone()
     }
 }
@@ -1698,7 +1700,7 @@ impl AgentPage {
                     .filter_map(|source| {
                         let url = rules::safe_url(&source.url)?;
                         let title = if source.title.is_empty() {
-                            url.clone()
+                            short_links::short_url(&url, short_links::SHORT_URL_CHARS)
                         } else {
                             source.title.clone()
                         };
