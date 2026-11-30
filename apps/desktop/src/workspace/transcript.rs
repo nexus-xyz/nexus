@@ -547,7 +547,8 @@ impl Workspace {
         }
     }
 
-    /// The card under an answer that wrote a page, as Nexus UI's `PageBlock`: its title, version and format, and Open.
+    /// The card under an answer that wrote a page, as Nexus UI's `PageBlock`: its title, version and format, then Open
+    /// and Share (`page_card.rs`).
     fn render_page_card(
         &self,
         entry: usize,
@@ -566,11 +567,21 @@ impl Workspace {
         let block = page.clone();
         // The page's address too: Gateway answers while the engine starts, and the click only loads it.
         let (gateway, id, version) = (self.account_gateway(), page.page_id.clone(), page.version);
-        Self::page_card(
-            ("page-open", entry),
+        let card = super::page_card::PageCard {
+            id: ("page-open", entry).into(),
+            page_id: page.page_id.clone(),
             icon,
-            (page.title.clone().into(), page.facts().into()),
-            (open, opening),
+            title: page.title.clone().into(),
+            note: page.facts().into(),
+            open,
+            opening,
+        };
+        let on_open = cx.listener(move |this, _, window, cx| {
+            let key = (block.page_id.clone(), block.version);
+            this.show_or_load_page(&key, window, cx, |this, cx| this.open_page_block(&block, false, cx));
+        });
+        self.page_card(
+            card,
             palette,
             move |hovered, window, cx| {
                 let Some(gateway) = gateway.clone() else { return };
@@ -579,82 +590,9 @@ impl Workspace {
                     gateway.prefetch_frame_page_version(id, version)
                 })
             },
-            cx.listener(move |this, _, window, cx| {
-                let key = (block.page_id.clone(), block.version);
-                this.show_or_load_page(&key, window, cx, |this, cx| this.open_page_block(&block, false, cx));
-            }),
+            on_open,
+            cx,
         )
-    }
-
-    /// A page's card: its icon, `(title, quiet line)`, and Open, which reads "Opening…" and then "Opened" (`(open,
-    /// opening)`). Chat's answers and Code sessions (`code_pages.rs`) show it. `on_hover` runs as the pointer enters
-    /// and leaves the card.
-    pub(super) fn page_card(
-        id: impl Into<ElementId>,
-        icon: Lucide,
-        (title, note): (SharedString, SharedString),
-        (open, opening): (bool, bool),
-        palette: Palette,
-        on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
-        on_open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> impl IntoElement {
-        let id: ElementId = id.into();
-        let label = if open {
-            "Opened"
-        } else if opening {
-            "Opening…"
-        } else {
-            "Open"
-        };
-        h_flex()
-            .id(ElementId::NamedChild(std::sync::Arc::new(id.clone()), "card".into()))
-            // A pointer resting on the card: the person is likely to open it, so the web engine starts. A card that
-            // scrolls under a still pointer hovers too: `warm_on_hover` waits for the pointer to rest.
-            .on_hover(on_hover)
-            .max_w(px(460.))
-            .gap(px(12.))
-            .mt(px(8.))
-            .py(px(10.))
-            .pl(px(14.))
-            .pr(px(10.))
-            .rounded(px(12.))
-            .bg(palette.raised)
-            .child(glyph(icon, palette.icon).size(px(18.)))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.foreground)
-                            .child(title),
-                    )
-                    .child(div().text_size(px(12.)).text_color(palette.muted).child(note)),
-            )
-            .child(
-                div()
-                    .id(id)
-                    .flex_none()
-                    .h(px(28.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(8.))
-                    .text_size(px(13.))
-                    .bg(if open { palette.selected } else { palette.hover })
-                    .text_color(palette.foreground)
-                    .when(!open && !opening, |button| {
-                        button
-                            .cursor_pointer()
-                            .hover(|style| style.bg(palette.selected))
-                            .active(|style| style.opacity(0.8))
-                            .on_click(on_open)
-                    })
-                    .child(label),
-            )
     }
 
     /// A question's text, with the find bar's matches marked.

@@ -66,6 +66,7 @@ impl Group {
 pub(super) enum Dest {
     Preferences,
     Computer,
+    KeepAwake,
     LocalProviders,
     Privacy,
     Subscriptions,
@@ -244,9 +245,10 @@ const INTEGRATIONS_SECTIONS: &[SettingsSection] = &[S::Page(PageId::Connectors),
 
 impl Dest {
     /// Every destination, in the nav's order.
-    pub const ALL: [Dest; 27] = [
+    pub const ALL: [Dest; 28] = [
         Dest::Preferences,
         Dest::Computer,
+        Dest::KeepAwake,
         Dest::LocalProviders,
         Dest::Privacy,
         Dest::Subscriptions,
@@ -279,6 +281,7 @@ impl Dest {
         match self {
             Dest::Preferences => "preferences",
             Dest::Computer => "computer",
+            Dest::KeepAwake => "keep-awake",
             Dest::Privacy => "privacy",
             Dest::Subscriptions => "subscriptions",
             Dest::ApiKeys => "api-keys",
@@ -325,6 +328,7 @@ impl Dest {
         match self {
             Dest::Preferences => "Preferences",
             Dest::Computer => "Computer",
+            Dest::KeepAwake => "Keep awake",
             Dest::Privacy => "Privacy",
             Dest::Subscriptions => "Subscriptions",
             Dest::ApiKeys => "Keys",
@@ -355,7 +359,9 @@ impl Dest {
 
     pub fn group(self) -> Group {
         match self {
-            Dest::Preferences | Dest::Computer | Dest::Privacy | Dest::LocalProviders => Group::Global,
+            Dest::Preferences | Dest::Computer | Dest::KeepAwake | Dest::Privacy | Dest::LocalProviders => {
+                Group::Global
+            }
             Dest::Assistant
             | Dest::Subscriptions
             | Dest::ApiKeys
@@ -374,7 +380,9 @@ impl Dest {
 
     pub fn scope(self) -> Scope {
         match self {
-            Dest::Preferences | Dest::Computer | Dest::Privacy | Dest::LocalProviders => Scope::Device,
+            Dest::Preferences | Dest::Computer | Dest::KeepAwake | Dest::Privacy | Dest::LocalProviders => {
+                Scope::Device
+            }
             Dest::Subscriptions
             | Dest::ApiKeys
             | Dest::Developer
@@ -394,6 +402,7 @@ impl Dest {
             Dest::Computer => {
                 "Gateways, worktrees, subsessions, servers, the app and its history, on this computer only."
             }
+            Dest::KeepAwake => "Which agent work keeps this computer awake, and for how long.",
             Dest::Privacy => "Local conversation discovery, outside access and account privacy controls.",
             Dest::Subscriptions => {
                 "Choose how each coding agent pays, and manage the Claude and ChatGPT accounts on this computer."
@@ -434,6 +443,7 @@ impl Dest {
         match self {
             Dest::Preferences => &["appearance", "accessibility", "shortcuts", "notifications"],
             Dest::Computer => &["this computer", "this mac", "machine", "desktop app"],
+            Dest::KeepAwake => &["sleep", "awake", "display", "screen", "idle", "wake-up"],
             Dest::Privacy => &["private", "isolation", "separate", "permissions"],
             Dest::Subscriptions => &[
                 "plan usage",
@@ -569,6 +579,7 @@ impl Dest {
         match self {
             Dest::Preferences => PREFERENCES_SECTIONS,
             Dest::Computer => COMPUTER_SECTIONS,
+            Dest::KeepAwake => &[S::Page(PageId::KeepAwake)],
             Dest::Privacy => &[S::Page(PageId::Privacy)],
             Dest::Subscriptions => SUBSCRIPTIONS_SECTIONS,
             Dest::Integrations => INTEGRATIONS_SECTIONS,
@@ -620,6 +631,32 @@ impl Dest {
         let worktrees = S::Page(PageId::Worktrees);
         let app = S::Page(PageId::DesktopApp);
         match self {
+            Dest::KeepAwake => {
+                let page = S::Page(PageId::KeepAwake);
+                vec![
+                    field(
+                        "Keep this computer awake while agents work",
+                        "Agents' work holds off idle sleep.",
+                        "keep-awake",
+                        &["sleep", "caffeinate"],
+                        page,
+                    ),
+                    field(
+                        "Keep the display on",
+                        "Off: the screen may dim and lock, and the computer stays awake.",
+                        "keep-awake-display",
+                        &["screen", "dim", "lock"],
+                        page,
+                    ),
+                    field(
+                        "Activity scope",
+                        "Which activities hold the computer awake: turns, background commands, wake-ups, sub-agents, linked sessions and other machines.",
+                        "keep-awake-scope",
+                        &["wake-up", "background command", "sub-agent"],
+                        page,
+                    ),
+                ]
+            }
             Dest::Preferences => {
                 let mut fields = vec![
                     field(
@@ -1330,11 +1367,12 @@ pub(super) enum Part {
 }
 
 /// The rows of each part, in order. Some shared destinations sit under another row (`Dest::row`).
-const YOU_ROWS: [Dest; 11] = [
+const YOU_ROWS: [Dest; 12] = [
     Dest::Account,
     Dest::Assistant,
     Dest::Preferences,
     Dest::Computer,
+    Dest::KeepAwake,
     Dest::LocalProviders,
     Dest::Privacy,
     Dest::Subscriptions,
@@ -1475,6 +1513,7 @@ mod tests {
                 | Dest::ConnectorRules
                 | Dest::LocalProviders
                 | Dest::Developer
+                | Dest::KeepAwake
         )
     }
 
@@ -1884,7 +1923,14 @@ mod tests {
                 .filter(|d| *d == Dest::Account || d.visible(&all))
                 .collect::<Vec<_>>()
         );
-        assert_eq!(parts[0].1.len(), 10);
+        assert_eq!(parts[0].1.len(), 11);
+        // Keep awake sits right below This computer.
+        assert!(
+            parts[0]
+                .1
+                .windows(2)
+                .any(|rows| rows == [Dest::Computer, Dest::KeepAwake])
+        );
         assert_eq!(parts[1].1.first(), Some(&Dest::General));
         assert!(parts[1].1.contains(&Dest::Members) && parts[1].1.contains(&Dest::Policy));
         // Hidden-by-permission rows drop out of the default layout, Account stays.
@@ -2105,9 +2151,10 @@ mod local_provider_tests {
         assert!(!parts[1].1.contains(&Dest::LocalProviders));
 
         let rows = nav_items(&signed_in, Dest::LocalProviders);
-        assert!(rows.windows(3).any(|rows| rows
+        assert!(rows.windows(4).any(|rows| rows
             == [
                 NavItem::Row(Dest::Computer),
+                NavItem::Row(Dest::KeepAwake),
                 NavItem::Row(Dest::LocalProviders),
                 NavItem::Row(Dest::Privacy),
             ]));
