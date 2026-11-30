@@ -36,6 +36,20 @@ fn switches_reveal_only_their_dependent_settings() {
 }
 
 #[test]
+fn limit_groups_draw_every_limit_once() {
+    let mut drawn: Vec<usize> = Limit::GROUPS
+        .iter()
+        .flat_map(|(_, kinds)| kinds.iter().map(|kind| *kind as usize))
+        .collect();
+    drawn.sort_unstable();
+    assert_eq!(drawn, (0..Limit::ALL.len()).collect::<Vec<_>>());
+    assert!(
+        matches!(Limit::GROUPS[1].1[0], Limit::Spend),
+        "spend leads the tree's card"
+    );
+}
+
+#[test]
 fn number_input_keeps_custom_values_and_can_clear_a_limit() {
     let mut cx = test_app();
     let window = cx.add_window(SubsessionsPage::new);

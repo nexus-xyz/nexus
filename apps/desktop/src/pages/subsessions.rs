@@ -263,75 +263,118 @@ impl SubsessionsPage {
         cx.notify();
     }
 
-    fn first_start(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let chips = [
+    /// The hand-off default: one choice of three, as a segmented control, and the projects that keep their own.
+    fn hand_off(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let choices = [
             (Preference::Ask, "Ask first"),
-            (Preference::New, "Always start a new session"),
-            (Preference::Here, "Always do it here"),
+            (Preference::New, "New session"),
+            (Preference::Here, "Same session"),
         ];
         let picked = self.settings.subsessions().first_start;
         let locked = self.locked();
-        let choices = h_flex()
-            .flex_wrap()
-            .gap(px(6.))
-            .children(chips.map(|(preference, label)| {
-                ui::chip(
-                    SharedString::from(format!("subsessions-first-{preference:?}")),
-                    label,
-                    picked == preference,
-                    palette,
+        let control = ui::tabs(palette).children(choices.map(|(preference, label)| {
+            ui::tab(
+                SharedString::from(format!("subsessions-first-{preference:?}")),
+                label,
+                picked == preference,
+                palette,
+            )
+            .when(!locked && picked != preference, |tab| {
+                tab.on_click(cx.listener(move |this, _, window, cx| {
+                    this.save(
+                        move |settings| settings.subsessions_first_start = Some(preference),
+                        window,
+                        cx,
+                    );
+                }))
+            })
+        }));
+        let detail = if self.service_restart_needed {
+            "Restart the Nexus background service to apply this choice."
+        } else {
+            "A project can keep its own choice."
+        };
+        let count = self
+            .overrides
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .copied()
+            .filter(|count| *count > 0);
+        let overrides = count.map(|count| {
+            let text = match count {
+                1 => "1 project uses its own choice.".to_string(),
+                count => format!("{count} projects use their own choice."),
+            };
+            ui::card_row()
+                .child(ui::note(text, palette).flex_1())
+                .child(
+                    ui::button("subsessions-clear-overrides", "Use this for all projects", palette).when(
+                        !locked && !self.checking_overrides,
+                        |button| {
+                            button.on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(device) = this.device.clone() {
+                                    this.refresh_overrides(&device, true, cx);
+                                }
+                            }))
+                        },
+                    ),
                 )
-                .when(!locked && picked != preference, |chip| {
-                    chip.on_click(cx.listener(move |this, _, window, cx| {
-                        this.save(
-                            move |settings| settings.subsessions_first_start = Some(preference),
-                            window,
-                            cx,
-                        );
-                    }))
-                })
-            }));
-        let count = self.overrides.as_ref().and_then(|result| result.as_ref().ok()).copied();
+                .into_any_element()
+        });
+        let error = self
+            .overrides
+            .as_ref()
+            .and_then(|result| result.as_ref().err())
+            .map(|error| ui::error_line(error.clone(), palette));
         v_flex()
-            .child(ui::setting(
-                "When an agent hands off work",
-                if self.service_restart_needed {
-                    "Restart the Nexus background service to apply the first-start choice."
-                } else {
-                    "The default for projects on this computer."
-                },
-                choices,
+            .child(ui::group_head("When an agent hands off work", palette))
+            .child(ui::group(
+                [
+                    Some(ui::setting_row("Default for projects", detail, control, palette).into_any_element()),
+                    overrides,
+                ],
                 palette,
             ))
+            .children(error)
+            .into_any_element()
+    }
+
+    /// One limit: a slider for common values, and a field for any value.
+    fn limit_row(&self, row: &LimitInput, limits: &OrchestrationLimits, palette: Palette) -> AnyElement {
+        let locked = self.locked();
+        let value = row.kind.get(limits);
+        let control = h_flex()
+            .gap(px(12.))
             .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .children(count.map(|count| match count {
-                        1 => ui::note("1 project uses its own choice.", palette),
-                        count => ui::note(format!("{count} projects use their own choice."), palette),
-                    }))
-                    .when(count.is_some_and(|count| count > 0), |row| {
-                        row.child(
-                            ui::button("subsessions-clear-overrides", "Use this for all projects", palette).when(
-                                !locked && !self.checking_overrides,
-                                |button| {
-                                    button.on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(device) = this.device.clone() {
-                                            this.refresh_overrides(&device, true, cx);
-                                        }
-                                    }))
-                                },
-                            ),
-                        )
-                    }),
+                div()
+                    .w(px(114.))
+                    .when(value.is_none(), |slider| slider.opacity(0.45))
+                    .child(Slider::new(&row.slider).horizontal().disabled(locked)),
             )
-            .children(
-                self.overrides
-                    .as_ref()
-                    .and_then(|result| result.as_ref().err())
-                    .map(|error| ui::error_line(error.clone(), palette)),
-            )
+            .child(div().w(px(110.)).child(Input::new(&row.number).disabled(locked)));
+        let detail = row.problem.clone().unwrap_or_else(|| {
+            if value == Some(0.) {
+                row.kind.zero_detail()
+            } else {
+                row.kind.detail()
+            }
+        });
+        ui::setting_row(row.kind.label(), detail, control, palette).into_any_element()
+    }
+
+    /// The limits, grouped by what each one counts. Each group is a card under its own heading.
+    fn limit_groups(&self, palette: Palette) -> AnyElement {
+        let limits = self.settings.orchestration.clone().unwrap_or_default();
+        v_flex()
+            .children(Limit::GROUPS.map(|(head, kinds)| {
+                v_flex().child(ui::group_head(head, palette)).child(ui::group(
+                    kinds
+                        .iter()
+                        .map(|kind| Some(self.limit_row(&self.limits[*kind as usize], &limits, palette))),
+                    palette,
+                ))
+            }))
+            .into_any_element()
     }
 
     fn on_off(
@@ -350,7 +393,7 @@ impl SubsessionsPage {
                 cx.listener(move |this, _, window, cx| this.save(move |settings| apply(settings, !on), window, cx)),
             )
         });
-        ui::setting(label, detail, toggle, palette)
+        ui::setting_row(label, detail, toggle, palette)
     }
 }
 
@@ -358,10 +401,12 @@ impl Render for SubsessionsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         let (subsessions, limits) = self.visible();
+        // The rows that depend on a switch open and close with `motion::reveal`, so the page never jumps.
+        let open = subsessions && self.device.is_some();
         let main_switch = self.on_off(
             "subsessions-switch",
-            "Subsessions",
-            "Let agents in new sessions start their own sessions.",
+            "Let agents start subsessions",
+            "Agents in sessions you start can start sessions of their own.",
             subsessions,
             |settings, on| settings.subsessions = Some(on),
             cx,
@@ -370,60 +415,51 @@ impl Render for SubsessionsPage {
             Some(device) => device.settings_fields.field("subsessions", main_switch, None, cx),
             None => main_switch,
         };
+        // The stored setting is a "disable" flag; the switch says what is allowed, so on means allowed.
+        let other_agents = self.on_off(
+            "subsessions-cross-agent",
+            "Use other agents",
+            "Claude Code can start a Codex subsession, and the reverse.",
+            !self.settings.disable_cross_agent_subsessions,
+            |settings, on| settings.disable_cross_agent_subsessions = !on,
+            cx,
+        );
+        let limits_switch = self.on_off(
+            "subsessions-limits",
+            "Limits",
+            "Cap what subsessions can start, run and spend.",
+            limits,
+            |settings, on| {
+                settings
+                    .orchestration
+                    .get_or_insert_with(OrchestrationLimits::default)
+                    .limits_on = on;
+            },
+            cx,
+        );
+        let dependent = v_flex()
+            .child(ui::card_rule(palette))
+            .child(other_agents)
+            .child(ui::card_rule(palette))
+            .child(limits_switch)
+            .into_any_element();
         v_flex()
             .children(read_only_note(palette))
-            .child(main_switch)
-            .when(subsessions && self.device.is_some(), |page| {
-                page.child(self.on_off(
-                    "subsessions-cross-agent",
-                    "Disable cross-agent subsessions",
-                    "Only allow subsessions that use the same agent.",
-                    self.settings.disable_cross_agent_subsessions,
-                    |settings, on| settings.disable_cross_agent_subsessions = on,
-                    cx,
-                ))
-                .child(self.first_start(palette, cx))
-                .child(self.on_off(
-                    "subsessions-limits",
-                    "Limits",
-                    "Set limits on subsessions.",
-                    limits,
-                    |settings, on| {
-                        settings
-                            .orchestration
-                            .get_or_insert_with(OrchestrationLimits::default)
-                            .limits_on = on;
-                    },
-                    cx,
-                ))
-                .when(limits, |page| {
-                    let locked = self.locked();
-                    let limits = self.settings.orchestration.as_ref().expect("limits are on");
-                    page.child(ui::group(
-                        self.limits.iter().map(|row| {
-                            let value = row.kind.get(limits);
-                            let control = h_flex()
-                                .gap(px(12.))
-                                .child(
-                                    div()
-                                        .w(px(114.))
-                                        .when(value.is_none(), |slider| slider.opacity(0.45))
-                                        .child(Slider::new(&row.slider).horizontal().disabled(locked)),
-                                )
-                                .child(div().w(px(110.)).child(Input::new(&row.number).disabled(locked)));
-                            let detail = row.problem.clone().unwrap_or_else(|| {
-                                if value == Some(0.) {
-                                    row.kind.zero_detail()
-                                } else {
-                                    row.kind.detail()
-                                }
-                            });
-                            Some(ui::setting_row(row.kind.label(), detail, control, palette).into_any_element())
-                        }),
-                        palette,
-                    ))
-                })
-            })
+            .child(ui::card_frame(palette).child(main_switch).child(crate::motion::reveal(
+                "subsessions-dependent",
+                open,
+                Some(dependent),
+            )))
+            .child(crate::motion::reveal(
+                "subsessions-hand-off",
+                open,
+                Some(self.hand_off(palette, cx)),
+            ))
+            .child(crate::motion::reveal(
+                "subsessions-limit-groups",
+                open && limits,
+                Some(self.limit_groups(palette)),
+            ))
             .children(self.problem.clone().map(|problem| ui::error_line(problem, palette)))
     }
 }
