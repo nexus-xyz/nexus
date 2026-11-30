@@ -11,7 +11,6 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111113?style=flat-square" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-111113?style=flat-square" alt="Runs on macOS, Linux and Windows">
-  <a href="https://github.com/nexus-xyz/nexus-apps/actions/workflows/desktop.yml"><img src="https://img.shields.io/github/actions/workflow/status/nexus-xyz/nexus-apps/desktop.yml?branch=main&style=flat-square&label=desktop" alt="Desktop build status"></a>
   <a href="https://github.com/nexus-xyz/nexus-apps/stargazers"><img src="https://img.shields.io/github/stars/nexus-xyz/nexus-apps?style=flat-square&color=111113" alt="GitHub stars"></a>
 </p>
 
