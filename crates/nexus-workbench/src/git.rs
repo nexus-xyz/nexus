@@ -1420,23 +1420,78 @@ pub fn pull_request_template(dir: &Path, max: usize) -> Option<String> {
     })
 }
 
+/// What a commit says when git does not know who commits: one plain line in place of git's own text, which names
+/// the computer and asks for terminal commands. The Changes tab offers a form for the two values ([`set_identity`]).
+pub const NO_IDENTITY: &str = "Git needs your name and email before it can commit.";
+
 /// Commits everything in `dir` that changed, as the person's own git identity (their hooks run). False: nothing to commit.
 /// `marked`: in a nexus-xyz repository the commit names Nexus as a co-author, as a session's own commits do
-/// ([`crate::Host::marks_commits`]).
+/// ([`crate::Host::marks_commits`]). With no name or email for git, it stages nothing and fails with [`NO_IDENTITY`].
 pub fn commit_all(dir: &Path, message: &str, marked: bool) -> Result<bool, String> {
     use nexus_client::commit_trailer::{Surface, VARIABLE, parameters};
+    let trailer = marked.then(|| parameters(std::env::var(VARIABLE).ok().as_deref(), Surface::Desktop));
+    let env: Vec<(&str, &str)> = trailer.iter().map(|trailer| (VARIABLE, trailer.as_str())).collect();
+    commit_all_with(dir, message, &env)
+}
+
+fn commit_all_with(dir: &Path, message: &str, env: &[(&str, &str)]) -> Result<bool, String> {
     if git(dir, &["status", "--porcelain"])?.is_empty() {
         return Ok(false);
     }
-    git(dir, &["add", "--all"])?;
-    let commit = ["commit", "--quiet", "-m", message];
-    if marked {
-        let trailer = parameters(std::env::var(VARIABLE).ok().as_deref(), Surface::Desktop);
-        git_with(dir, &commit, &[(VARIABLE, &trailer)])?;
-    } else {
-        git(dir, &commit)?;
+    if !knows_identity(dir, env) {
+        return Err(NO_IDENTITY.to_string());
     }
+    git(dir, &["add", "--all"])?;
+    git_with(dir, &["commit", "--quiet", "-m", message], env).map_err(|error| {
+        if is_identity_error(&error) {
+            NO_IDENTITY.to_string()
+        } else {
+            error
+        }
+    })?;
     Ok(true)
+}
+
+/// Whether git in `dir` knows who commits. `git var` fails exactly as `git commit` would: no name or email set, and
+/// none git can work out (or `user.useConfigOnly`). Read in `dir`, so a repository's own identity counts.
+fn knows_identity(dir: &Path, env: &[(&str, &str)]) -> bool {
+    ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]
+        .iter()
+        .all(|var| git_with(dir, &["var", var], env).is_ok())
+}
+
+/// git's own words for a missing identity (English), should a commit refuse after [`knows_identity`] passed.
+fn is_identity_error(stderr: &str) -> bool {
+    [
+        "Please tell me who you are",
+        "empty ident name",
+        "unable to auto-detect email address",
+        "auto-detection is disabled",
+    ]
+    .iter()
+    .any(|words| stderr.contains(words))
+}
+
+/// Saves the person's git name and email for every repository on this computer (`git config --global`), as git's
+/// own message suggests. A plain line when a value is missing or git refuses.
+pub fn set_identity(name: &str, email: &str) -> Result<(), String> {
+    set_identity_with(name, email, &[])
+}
+
+fn set_identity_with(name: &str, email: &str, env: &[(&str, &str)]) -> Result<(), String> {
+    let (name, email) = (name.trim(), email.trim());
+    if name.is_empty() || name.contains(['\n', '\r']) {
+        return Err("Enter your name.".into());
+    }
+    if !email.contains('@') || email.contains(char::is_whitespace) {
+        return Err("Enter an email address, like you@example.com.".into());
+    }
+    let anywhere = std::env::temp_dir();
+    for (key, value) in [("user.name", name), ("user.email", email)] {
+        git_with(&anywhere, &["config", "--global", key, value], env)
+            .map_err(|error| format!("Could not save your {}: {error}", &key[5..]))?;
+    }
+    Ok(())
 }
 
 /// What a commit of everything in `dir` would take: files changed, lines added, lines removed. Tracked changes,
@@ -2374,6 +2429,81 @@ mod tests {
         let identity = ["-c", "user.name=t", "-c", "user.email=t@t"];
         let args = [&identity[..], &["commit", "--quiet", "--allow-empty", "-m", message]].concat();
         git(repo, &args).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// git with no identity anywhere: an empty global file, no system file, and no guessing from the computer.
+    fn no_identity_env(root: &Path) -> Vec<(String, String)> {
+        let global = root.join("gitconfig");
+        std::fs::write(&global, "").unwrap_or_else(|e| panic!("{e}"));
+        vec![
+            ("GIT_CONFIG_GLOBAL".into(), global.display().to_string()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ("GIT_CONFIG_PARAMETERS".into(), "'user.useConfigOnly=true'".into()),
+        ]
+    }
+
+    fn pairs(env: &[(String, String)]) -> Vec<(&str, &str)> {
+        env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
+    }
+
+    #[test]
+    fn a_commit_with_no_identity_says_one_plain_line_and_stages_nothing() {
+        let (root, repo) = empty_repo("no-identity");
+        let env = no_identity_env(&root);
+        std::fs::write(repo.join("a.txt"), "a").unwrap_or_else(|e| panic!("{e}"));
+        let error = commit_all_with(&repo, "add a", &pairs(&env)).unwrap_err();
+        assert_eq!(error, NO_IDENTITY);
+        assert!(!error.contains(&hostname()), "never the computer's name");
+        assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]).unwrap_or_default(), "");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_saved_identity_lets_the_next_commit_through() {
+        let (root, repo) = empty_repo("set-identity");
+        let env = no_identity_env(&root);
+        std::fs::write(repo.join("a.txt"), "a").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            set_identity_with(" ", "a@b.c", &pairs(&env)).unwrap_err(),
+            "Enter your name."
+        );
+        assert!(set_identity_with("Ada", "not an email", &pairs(&env)).is_err());
+        set_identity_with("Ada Lovelace", "ada@example.com", &pairs(&env)).unwrap_or_else(|e| panic!("{e}"));
+        let saved = std::fs::read_to_string(root.join("gitconfig")).unwrap_or_default();
+        assert!(
+            saved.contains("Ada Lovelace") && saved.contains("ada@example.com"),
+            "{saved}"
+        );
+        assert_eq!(commit_all_with(&repo, "add a", &pairs(&env)), Ok(true));
+        let author = git(&repo, &["log", "-1", "--format=%an <%ae>"]).unwrap_or_default();
+        assert_eq!(author, "Ada Lovelace <ada@example.com>");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn git_s_own_identity_errors_read_as_missing_identity() {
+        assert!(is_identity_error(
+            "Author identity unknown\n\n*** Please tell me who you are.\n\nRun"
+        ));
+        assert!(is_identity_error("fatal: empty ident name (for <me@box>) not allowed"));
+        assert!(is_identity_error(
+            "fatal: no email was given and auto-detection is disabled"
+        ));
+        assert!(!is_identity_error(
+            "error: pathspec 'x' did not match any file(s) known to git"
+        ));
+    }
+
+    fn hostname() -> String {
+        let name = std::fs::read_to_string("/etc/hostname")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if name.is_empty() {
+            "no-such-host-name".into()
+        } else {
+            name
+        }
     }
 
     #[test]
