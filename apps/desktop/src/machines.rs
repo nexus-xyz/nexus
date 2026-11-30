@@ -644,14 +644,17 @@ impl Machines {
             .collect()
     }
 
-    /// Unfinished work on connected servers, including linked sessions hidden from the sidebar.
-    pub(crate) fn has_active_work(&self) -> bool {
-        self.state.lock().is_ok_and(|state| {
-            state
-                .servers
-                .iter()
-                .any(|server| server.threads.values().any(crate::keep_awake::summary_active))
-        })
+    /// What holds the computer awake on connected servers, including linked sessions hidden from the sidebar.
+    pub(crate) fn holds(&self) -> Vec<nexus_workbench::awake::Hold> {
+        let Ok(state) = self.state.lock() else {
+            return Vec::new();
+        };
+        state
+            .servers
+            .iter()
+            .flat_map(|server| server.threads.values())
+            .flat_map(crate::keep_awake::summary_holds)
+            .collect()
     }
 
     /// Every server's projects with their sessions, server by server in the order they were added.

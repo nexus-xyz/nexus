@@ -538,10 +538,13 @@ mod tests {
                 .request(&method, "/v1/agents/access", &[], None, None)
                 .build()
                 .expect("build agent access request");
-            assert_eq!(
-                request.headers()[nexus_agents::AGENT_LAUNCHERS_HEADER],
+            // Grok is listed only with nexus-agents' `grok` feature.
+            let launchers = if nexus_agents::Agent::ALL.contains(&nexus_agents::Agent::Grok) {
+                "claude,codex,agy,cursor-agent,grok"
+            } else {
                 "claude,codex,agy,cursor-agent"
-            );
+            };
+            assert_eq!(request.headers()[nexus_agents::AGENT_LAUNCHERS_HEADER], launchers);
         }
         let request = client
             .request(&Method::GET, "/v1/agents/sessions", &[], None, None)

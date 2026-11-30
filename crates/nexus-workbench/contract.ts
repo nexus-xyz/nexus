@@ -671,11 +671,13 @@ export interface ThreadSummary {
   groupId?: string | null;
   /** 0 (absent) for a session the person started; its parent's depth + 1 for a linked one. */
   depth?: number;
+  /** A subsession in another project than its parent's (`start_session` with `project`). It may start subsessions of its own; it can't hand off. Absent: not one. */
+  crossProject?: boolean;
   /** Its agent may start, message, wait for and stop linked sessions. Absent: off. */
   orchestration?: boolean;
   /** The linked sessions its agent's open wait covers. Absent: none, or an older core. Never stored. */
   waitsOn?: string[];
-  /** Its linked sessions' results it has not read yet; they go with its next message. Absent: none. Never stored. */
+  /** Number of linked sessions with an unread owed result or explicit report. Absent: none. Never stored. */
   pendingResults?: number;
   /** A choice before a linked session or its worktree exists. Absent from older hosts. */
   startChoices?: SessionStartChoice[];
@@ -1502,6 +1504,11 @@ export interface Commands {
   wb_queue_edit: { args: { threadId: string; seq: number; text: string }; result: null };
   /** Move the waiting message `seq` just before the waiting message `before`, or last when `before` is null. */
   wb_queue_move: { args: { threadId: string; seq: number; before: number | null }; result: null };
+  /**
+   * Hold the queue while the person rewrites the waiting message `seq` (`on`), or let it go. While any waiting message
+   * is held, a turn that ends starts none: the session goes idle with its queue intact. `wb_queue_edit` lets it go too.
+   */
+  wb_queue_hold: { args: { threadId: string; seq: number; on: boolean }; result: null };
   wb_queue_steer: { args: { threadId: string; seq: number }; result: null };
   /** Stops the current turn; the agent keeps the conversation. */
   wb_interrupt: { args: { threadId: string }; result: null };
@@ -1537,6 +1544,8 @@ export interface Commands {
       effort: Effort | null;
       via: Via;
       account: string | null;
+      /** Keep the session's fast mode: only for a model with a fast speed. A payer that may not use it drops it. */
+      fast?: boolean;
     };
     result: ThreadSummary;
   };

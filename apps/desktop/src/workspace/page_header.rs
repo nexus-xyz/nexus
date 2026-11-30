@@ -10,21 +10,13 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::share_ui::{share_face, share_tip};
 use super::{Workspace, bar_button};
 use crate::library::Action;
 use crate::palette::Palette;
 
 /// Below this Workbench width, Share shows its icon only, so the title keeps room before anything else gives way.
 pub(super) const SHARE_LABEL_MIN_WIDTH: f32 = 400.;
-
-/// What Share says: "Share" with a lock while only you can open the page, "Shared" with people once someone else can.
-pub(super) fn share_face(shared: bool) -> (Lucide, &'static str) {
-    if shared {
-        (Lucide::Users, "Shared")
-    } else {
-        (Lucide::Lock, "Share")
-    }
-}
 
 impl Workspace {
     /// The header, `height` tall: the title and its menu, Share, Full view and Close. `narrow` drops Share's label.
@@ -149,27 +141,11 @@ impl Workspace {
                 .when(!narrow, |button| button.label(label))
                 .flex_none()
                 .accessibility_label(label)
-                .tooltip(if self.page_shared() {
-                    "Shared: change who can open this Artifact"
-                } else {
-                    "Only you can open this Artifact: share it"
-                })
+                .tooltip(share_tip(self.page_shared()))
                 .debug_selector(|| "page-share".into())
                 .on_click(cx.listener(|this, _, window, cx| this.share_page(window, cx)))
                 .into_any_element(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-
-    #[test]
-    fn share_says_whether_someone_else_can_open_the_page() {
-        assert!(matches!(share_face(false), (Lucide::Lock, "Share")));
-        assert!(matches!(share_face(true), (Lucide::Users, "Shared")));
     }
 }
 
