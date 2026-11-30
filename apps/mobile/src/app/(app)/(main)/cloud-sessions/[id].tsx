@@ -37,7 +37,7 @@ import { useSessionOutput } from "@/use-session-output";
 const TABS: { id: SessionTab; label: string }[] = [{ id: "summary", label: "Summary" }, { id: "transcript", label: "Transcript" }];
 
 /**
- * A cloud session on the phone (P-168): its live transcript, the agent's requests above the composer, and the composer,
+ * A cloud session on the phone: its live transcript, the agent's requests above the composer, and the composer,
  * always there. Send, Allow or Deny, and Stop go to the session (`cloud-steer.ts`); Stop asks nothing. `id` is a
  * session Gateway started (`cs_…`) or a desktop session's machine (`cm_…`, with `thread`). `ask` (from a push) opens the
  * waiting requests as a sheet.
@@ -75,7 +75,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const startedAt = turnStartedAt(converted.opened);
   const now = useNow(working && !approvals.length);
   const activity = activityText({ running: working, waiting: approvals.length > 0, since: startedAt, now });
-  // What it made (P-168's Summary): a finished or paused session opens on it; one that works or waits on you opens on the
+  // What it made (the Summary): a finished or paused session opens on it; one that works or waits on you opens on the
   // transcript, and goes back to it when the agent starts again.
   const made = useSessionOutput({ core, timeline, running: working || approvals.length > 0, machineId: row?.machineId });
   const [picked, setPicked] = useState<SessionTab | null>(null);
@@ -119,7 +119,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
       return working ? "Sent. It runs after the current step." : null;
     });
   };
-  // Stop asks nothing (P-168): the turn ends, and one line says what was kept.
+  // Stop asks nothing: the turn ends, and one line says what was kept.
   const stop = () => {
     if (!row) return;
     haptic("tap");
