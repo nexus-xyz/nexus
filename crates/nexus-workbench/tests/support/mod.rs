@@ -46,6 +46,7 @@ pub struct TestHost {
     /// The summaries the workbench sent (`wb:thread`), in order.
     pub summaries: Mutex<Vec<ThreadSummary>>,
     pub turn_end_events: Mutex<Vec<StoredEvent>>,
+    pub session_started: tokio::sync::Notify,
     pub process_ends: Mutex<Vec<ProcessEnd>>,
     /// The program Nexus's agent starts as, instead of `fake-nexus`: the real CLI (`tests/nexus_runtime.rs`).
     pub nexus: Mutex<Option<PathBuf>>,
@@ -154,6 +155,9 @@ impl Host for TestHost {
         match emit {
             Emit::Thread(summary) => {
                 self.summaries.lock().unwrap_or_else(|p| p.into_inner()).push(*summary);
+            }
+            Emit::Event(event) if matches!(event.event, WbEvent::Session { .. }) => {
+                self.session_started.notify_one();
             }
             Emit::Event(event) if matches!(event.event, WbEvent::TurnEnd { .. }) => {
                 self.turn_end_events

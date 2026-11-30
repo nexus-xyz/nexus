@@ -696,18 +696,27 @@ async fn a_long_last_message_is_cut_at_8_kib() {
 /// A lead whose child runs can't be reverted ("Stop its crew first"); one whose child is idle, its process still
 /// alive, can. After a revert past the turn that read a result, the agent forgot it: the child's cursor goes back, and
 /// the result is pending again.
-// Quarantine owner: Kristian Sosnin (GitHub: slumber). Expires 2026-12-07.
-// Failed: https://github.com/nexus-xyz/nexus-apps/actions/runs/46459439437
-// Failed: https://github.com/nexus-xyz/nexus-apps/actions/runs/46455889185
-// Passed: https://github.com/nexus-xyz/nexus-apps/actions/runs/46460035523
 #[tokio::test]
-#[ignore = "Flaky: is_live is sometimes false after the child is interrupted"]
 async fn revert_waits_for_the_crew_and_resets_the_cursor() {
     let s = setup("revert", bounded());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let first = last_end(&s, &lead.id);
     let c = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
-    wait_for(&s.workbench, &c.id, started).await;
+    // Workbench logs TurnStart before spawning the process, and Session after marking it spawned.
+    // An interrupt before spawn cancels the launch.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !s
+            .workbench
+            .events(&c.id, 0)
+            .expect("child events")
+            .iter()
+            .any(|e| matches!(e.event, WbEvent::Session { .. }))
+        {
+            s.host.session_started.notified().await;
+        }
+    })
+    .await
+    .expect("the child process started");
     let refused = s
         .workbench
         .revert_to_turn(&lead.id, first)
