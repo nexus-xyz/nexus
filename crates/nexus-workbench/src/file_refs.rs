@@ -205,8 +205,9 @@ pub fn peek_lines(text: &str, line: Option<u32>) -> (u32, Vec<String>) {
 
 /// How many lines a chip's preview shows at once.
 pub const PEEK_LINES: usize = 7;
-/// How many characters of a line it shows.
-pub const PEEK_WIDTH: usize = 72;
+/// How many characters of a line it holds. The preview scrolls sideways through them; the limit only bounds a
+/// minified file's one huge line.
+pub const PEEK_WIDTH: usize = 1000;
 
 /// `(?:^|/)[^/]+\.([a-z][a-z\d]{0,11})$`: the file name's extension, when it has a stem and the extension starts with
 /// a letter and is at most 12 letters and digits.

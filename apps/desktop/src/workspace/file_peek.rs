@@ -1,4 +1,5 @@
-//! The card a file chip shows while the pointer rests on it: the lines around the named line, an image's
+//! The card a file chip shows while the pointer rests on it: the file's text opened at the named line, which scrolls
+//! both ways, an image's
 //! thumbnail, or why the file has no preview. The hover card builds it only when it opens, and it reads the file off
 //! the UI thread, from this computer or the session's server, as the Files tool does (`side/file_view.rs`).
 
@@ -25,10 +26,12 @@ const ROW: f32 = 18.;
 /// What the card shows.
 enum Peek {
     Reading,
-    /// The whole file, opened at line `top` (from 1).
+    /// The whole file, opened at line `top` (from 1). `widest` is the longest line's index: the list measures it, so
+    /// it scrolls sideways as far as that line goes.
     Text {
         top: u32,
         lines: Vec<SharedString>,
+        widest: usize,
     },
     Image(Arc<Image>),
     Note(SharedString),
@@ -148,9 +151,16 @@ fn peek_of(preview: Result<Preview, String>, line: Option<u32>, local: bool) -> 
             if lines.is_empty() {
                 return Peek::Note("This file is empty.".into());
             }
+            // The font is monospaced, so the line with the most characters is the widest.
+            let widest = lines
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, line)| line.chars().count())
+                .map_or(0, |(ix, _)| ix);
             Peek::Text {
                 top,
                 lines: lines.into_iter().map(SharedString::from).collect(),
+                widest,
             }
         }
         None => Peek::Note("A preview is unavailable for this file.".into()),
@@ -195,7 +205,7 @@ impl Render for FilePeek {
                         .object_fit(ObjectFit::Contain),
                 )
                 .into_any_element(),
-            Peek::Text { lines, .. } => {
+            Peek::Text { lines, widest, .. } => {
                 let count = lines.len();
                 let overflow = count > file_refs::PEEK_LINES;
                 let target = reference.line;
@@ -212,9 +222,13 @@ impl Render for FilePeek {
                             .collect::<Vec<_>>()
                     }),
                 )
+                // Lines wider than the card scroll sideways, as far as the widest one goes.
+                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                .with_width_from_item(Some(*widest))
                 .track_scroll(&self.scroll)
                 .h(px(ROW * count.min(file_refs::PEEK_LINES) as f32))
                 .when(overflow, |list| list.pr_3());
+                // The scrollbar shows only the axes that overflow.
                 div()
                     .relative()
                     .py(px(6.))
@@ -223,15 +237,13 @@ impl Render for FilePeek {
                     .text_size(px(12.))
                     .line_height(px(ROW))
                     .child(list)
-                    .when(overflow, |body| {
-                        body.child(
-                            div().absolute().inset_0().child(
-                                Scrollbar::vertical(&self.scroll)
-                                    .id("file-peek-scrollbar")
-                                    .viewport_from_layout(),
-                            ),
-                        )
-                    })
+                    .child(
+                        div().absolute().inset_0().child(
+                            Scrollbar::new(&self.scroll)
+                                .id("file-peek-scrollbar")
+                                .viewport_from_layout(),
+                        ),
+                    )
                     .into_any_element()
             }
         };
@@ -332,7 +344,7 @@ mod tests {
         let peek = cx.new(|cx| super::FilePeek::new(reference, Some((place, Vec::new())), palette, cx));
         cx.run_until_parked();
         peek.read_with(cx, |peek, _| match &peek.peek {
-            Peek::Text { top, lines } => {
+            Peek::Text { top, lines, .. } => {
                 assert_eq!(*top, 1);
                 assert_eq!(lines[1].as_ref(), "fn b() {}");
             }
@@ -394,14 +406,19 @@ mod tests {
 
     #[test]
     fn text_holds_every_line_and_opens_at_the_named_line() {
-        let text: String = (1..=30).map(|n| format!("line {n}\n")).collect();
-        let Peek::Text { top, lines } = peek_of(Ok(preview("text/plain", Status::Ready, Some(&text))), Some(12), true)
+        let mut text: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+        text.push_str(&"x".repeat(200));
+        let Peek::Text { top, lines, widest } =
+            peek_of(Ok(preview("text/plain", Status::Ready, Some(&text))), Some(12), true)
         else {
             panic!("text shows as text");
         };
         assert_eq!(top, 10);
-        assert_eq!(lines.len(), 30, "the card scrolls through the whole file");
+        assert_eq!(lines.len(), 31, "the card scrolls through the whole file");
         assert_eq!(lines[11].as_ref(), "line 12");
+        // The long last line is kept whole, and the list measures it to scroll sideways.
+        assert_eq!(lines[30].len(), 200);
+        assert_eq!(widest, 30);
     }
 
     #[test]
