@@ -11,11 +11,19 @@ pub(super) use dialog::LibraryDialog;
 
 impl Workspace {
     pub(super) fn library_menu(&self, menu: PopupMenu, row: &Row, cx: &Context<Self>) -> PopupMenu {
-        self.item_menu(menu, row, &[], cx)
+        self.item_menu(menu, row, &[], false, cx)
     }
 
-    /// The item's actions, less `skip`; its other shares keep all of theirs.
-    fn item_menu(&self, mut menu: PopupMenu, row: &Row, skip: &[Action], cx: &Context<Self>) -> PopupMenu {
+    /// The item's actions, less `skip`; its other shares keep all of theirs. `from_card`: a page card's More, which
+    /// lists the item's own actions only, and whose dialogs show over the conversation.
+    fn item_menu(
+        &self,
+        mut menu: PopupMenu,
+        row: &Row,
+        skip: &[Action],
+        from_card: bool,
+        cx: &Context<Self>,
+    ) -> PopupMenu {
         let admin = self
             .account
             .as_ref()
@@ -42,6 +50,9 @@ impl Workspace {
                     let _ = workspace.update(cx, |this, cx| {
                         if this.gateway.marker() == marker && this.gateway.url() == gateway_url {
                             this.library_action(action, &row, window, cx);
+                            if from_card {
+                                this.library.dialog_from_card = this.library.dialog.is_some();
+                            }
                         }
                     });
                 });
@@ -50,7 +61,7 @@ impl Workspace {
         // Grouping changes the list's shape, not which individual share links can be managed.
         // The original share rows have no nested groups; each section uses the same guarded actions.
         let others: Vec<_> = row.shares.iter().filter(|share| share.key != row.key).collect();
-        if !others.is_empty() {
+        if !others.is_empty() && !from_card {
             menu = menu.separator().label(format!("Other shares ({})", others.len()));
             for share in others {
                 menu = menu
@@ -100,9 +111,25 @@ impl Workspace {
     /// and Share (the header's own button). While the Library has no row for it, only Open in browser.
     pub(in crate::workspace) fn page_menu(&self, menu: PopupMenu, cx: &Context<Self>) -> PopupMenu {
         if let Some(row) = self.page_item() {
-            return self.item_menu(menu, row, &[Action::Open, Action::Share], cx);
+            return self.item_menu(menu, row, &[Action::Open, Action::Share], false, cx);
         }
         let Some(link) = self.page_link().map(str::to_string) else {
+            return menu;
+        };
+        menu.item(
+            PopupMenuItem::new(Action::Browser.label()).on_click(move |_, _, cx| crate::external_link::open(&link, cx)),
+        )
+    }
+
+    /// A page card's More (`page_card.rs`): the Library's menu for page `page_id`, without what the card already has
+    /// (Open, Share) and without what ends access (Stop sharing, Delete), which stays in the Library. While the Library
+    /// has no row for the page, only Open in browser.
+    pub(in crate::workspace) fn card_menu(&self, menu: PopupMenu, page_id: &str, cx: &Context<Self>) -> PopupMenu {
+        if let Some(row) = self.card_item(page_id) {
+            return self.item_menu(menu, &row, &super::super::page_card::MORE_SKIPS, true, cx);
+        }
+        let Some(link) = library::reader_url(&self.gateway.site_url(), &self.org_path(&format!("/pages/{page_id}")))
+        else {
             return menu;
         };
         menu.item(

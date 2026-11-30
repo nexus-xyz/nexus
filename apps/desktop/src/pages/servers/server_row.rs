@@ -413,7 +413,7 @@ impl ServersPage {
 }
 
 /// The pill: a dot by tone and a word.
-fn pill(id: &str, label: &'static str, tone: Tone, palette: Palette) -> Div {
+pub(super) fn pill(id: &str, label: &'static str, tone: Tone, palette: Palette) -> Div {
     h_flex()
         .flex_none()
         .h(px(20.))

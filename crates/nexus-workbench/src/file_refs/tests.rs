@@ -121,15 +121,15 @@ fn office_documents_open_in_their_app_on_this_computer_and_the_rest_in_files() {
 }
 
 #[test]
-fn a_preview_shows_the_lines_around_the_named_line() {
+fn a_preview_holds_the_whole_file_and_opens_at_the_named_line() {
     let text: String = (1..=20).map(|n| format!("l{n}\n")).collect();
-    let lines = |from: u32, to: u32| (from..=to).map(|n| format!("l{n}")).collect::<Vec<_>>();
-    assert_eq!(peek_lines(&text, Some(10)), (8, lines(8, 14)));
-    assert_eq!(peek_lines(&text, None), (1, lines(1, 7)));
-    assert_eq!(peek_lines(&text, Some(1)), (1, lines(1, 7)));
-    // Near or past the end, the last lines.
-    assert_eq!(peek_lines(&text, Some(20)), (14, lines(14, 20)));
-    assert_eq!(peek_lines(&text, Some(99)), (14, lines(14, 20)));
+    let all = (1..=20).map(|n| format!("l{n}")).collect::<Vec<_>>();
+    assert_eq!(peek_lines(&text, Some(10)), (8, all.clone()));
+    assert_eq!(peek_lines(&text, None), (1, all.clone()));
+    assert_eq!(peek_lines(&text, Some(1)), (1, all.clone()));
+    // Near or past the end, it opens at the last lines.
+    assert_eq!(peek_lines(&text, Some(20)), (14, all.clone()));
+    assert_eq!(peek_lines(&text, Some(99)), (14, all));
     assert_eq!(peek_lines("", Some(3)), (1, Vec::<String>::new()));
     assert_eq!(peek_lines("a\nb", Some(2)), (1, vec!["a".to_string(), "b".to_string()]));
 }

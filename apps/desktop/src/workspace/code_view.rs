@@ -209,6 +209,8 @@ pub(super) struct CodeView {
     pub fold_open: std::collections::HashMap<super::code_folds::Key, bool>,
     /// The cards whose earlier steps the person asked to see.
     pub fold_all: HashSet<isize>,
+    /// The rows a card or fold just showed or hid (`code_folds::Moving`).
+    pub fold_moving: super::code_folds::Moving,
     /// The thoughts opened to their text, by the same keys.
     pub thoughts_open: HashSet<isize>,
     /// What the turn still running has cost so far: the working line's "$0.84 so far".
@@ -286,6 +288,7 @@ impl CodeView {
             folds: Vec::new(),
             fold_open: Default::default(),
             fold_all: HashSet::new(),
+            fold_moving: Default::default(),
             thoughts_open: HashSet::new(),
             turn_cost: None,
             cache: Default::default(),
@@ -1277,16 +1280,25 @@ impl Workspace {
         let lead = self.fold_lead(&place, palette, cx);
         let View::Code(view) = &self.view else { unreachable!() };
         let lead = (!lead.is_empty()).then(|| make_column().pt(px(if ix == 0 { 28. } else { 14. })).children(lead));
-        if place.hidden {
-            return match lead {
-                Some(lead) => div().w_full().child(lead).into_any_element(),
-                None => div().into_any_element(),
-            };
+        // A row in a card or fold eases open and closed (`motion::reveal`). Closed at rest it builds nothing, but its
+        // area still draws, so it keeps its state and eases open next time.
+        let moving = view.fold_motion(ix);
+        let in_fold = place.hidden || place.depth > 0 || moving.is_some();
+        let fold_id = ("fold-row", ix);
+        if place.hidden && moving.is_none() {
+            return div()
+                .id(("code-row", ix))
+                .w_full()
+                .children(lead)
+                .child(crate::motion::reveal(fold_id, false, None))
+                .into_any_element();
         }
+        // A row its card just closed keeps its place on the rail while it folds away.
+        let fold_depth = place.depth.max(moving.unwrap_or(0));
         // Under a header the row follows closely; in an open card or fold it sits in.
         let first = ix == 0 && lead.is_none();
         // Steps in an open card stack on its rail with no gap between them.
-        let rail = place.depth > 0;
+        let rail = fold_depth > 0;
         let top = px(match (lead.is_some(), first) {
             (true, _) => 4.,
             (false, true) => 28.,
@@ -1297,7 +1309,7 @@ impl Workspace {
         let indent = super::code_folds::INDENT;
         let column = if rail {
             // The rail: a 1px line 6.5 in from the head's chevron, the rows 15 past it.
-            let depth = agent_depth + usize::from(place.depth) - 1;
+            let depth = agent_depth + usize::from(fold_depth) - 1;
             v_flex()
                 .w_full()
                 .ml(px(indent * depth as f32 + 6.5))
@@ -1460,6 +1472,12 @@ impl Workspace {
         // A block a message search hit opened at lights up for a moment (`code_jump.rs`).
         let lit = self.jump_lit(ix);
         let turn = turn_of(&view.blocks, ix);
+        let body = item.children(media);
+        let body = if in_fold {
+            crate::motion::reveal(fold_id, !place.hidden, Some(body.into_any_element())).into_any_element()
+        } else {
+            body.into_any_element()
+        };
         div()
             .id(("code-row", ix))
             .w_full()
@@ -1477,7 +1495,7 @@ impl Workspace {
             })
             .when(lit, |row| row.bg(palette.selected))
             .children(lead)
-            .child(item.children(media))
+            .child(body)
             .into_any_element()
     }
 

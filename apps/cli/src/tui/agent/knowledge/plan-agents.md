@@ -38,6 +38,7 @@ nexus cursor-agent -p "hello"    # arguments go to cursor-agent unchanged
 
 Install the official Grok CLI and run `grok login` in your terminal.
 Start `nexus grok`, or select Grok on this computer in Nexus Desktop.
+Gateway records sessions when your organization allows subscriptions.
 Use `nexus sessions start "Review this project" --agent grok` for a Desktop session from the terminal.
 
 - Continue a CLI conversation with `nexus grok -- --resume <id>`.
@@ -57,9 +58,3 @@ Pick OpenCode, or an open-weight model, for a Cloud session in Nexus Desktop or 
 Nexus configures OpenCode's provider. You configure nothing.
 OpenCode never runs on a personal plan.
 On Linux, Nexus Desktop can also start OpenCode locally with the provider configured in OpenCode.
-
-## Grok
-
-Gateway records sessions on the person's Grok plan when the organization allows subscriptions.
-The person signs in with `grok login` on their computer.
-Nexus CLI and Desktop do not launch Grok yet.

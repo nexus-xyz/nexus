@@ -823,7 +823,10 @@ mod tests {
         } else {
             "Antigravity, Cursor and OpenCode"
         };
-        assert_eq!(read("plan-agents", &offline).1.contains("## Grok"), grok);
+        assert_eq!(
+            read("plan-agents", &offline).1.matches("## Grok").count(),
+            usize::from(grok)
+        );
         let index = index();
         for line in [
             "- coding-agents: Claude Code and Codex through Nexus: their two routes, a run, `nexus agents` and `nexus mcp`"

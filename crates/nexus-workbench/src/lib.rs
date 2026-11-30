@@ -76,6 +76,7 @@ pub mod limit_stop;
 pub mod lines;
 pub mod link_menu;
 pub mod linked;
+pub mod markdown_indent;
 pub mod markdown_newline;
 pub mod mcp_bridge;
 pub mod mcp_launch;

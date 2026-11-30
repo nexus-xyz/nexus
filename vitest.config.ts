@@ -35,11 +35,6 @@ export default defineConfig({
   },
   test: {
     include: ["packages/kit/src/**/*.test.ts", "apps/mobile/src/**/*.test.ts"],
-    exclude: [
-      "**/node_modules/**",
-      // The kit's agent catalog lists Grok, and apps/cli's (which writes kit/fixtures/agent-capabilities.json) does not
-      // yet. Back in when the CLI lists Grok and the fixture is blessed again.
-      "packages/kit/src/agent-capabilities.test.ts",
-    ],
+    exclude: ["**/node_modules/**"],
   },
 });

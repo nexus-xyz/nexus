@@ -3,8 +3,12 @@
 //! A canvas posts `{nexusDesign: 1, type}` to its parent frame (`canvas-runtime.ts` and `slides-runtime.ts` in
 //! pages-host). Nexus UI frames the page, so it hears them. Here the page is the top document of its [`WebView`], so
 //! it has no parent. [`STARTUP`] gives it one before the page's own scripts run: a `window.parent` whose
-//! `postMessage` sends the four messages the app acts on to a DevTools binding. They come back as
+//! `postMessage` sends the messages the app acts on to a DevTools binding. They come back as
 //! `Runtime.bindingCalled` events, which [`parse`] reads. On Servo the page has no binding and posts nothing.
+//!
+//! That parent lists those messages as `accepts`. The canvas hides each tool whose message is not on the list
+//! (`parentDrops` in pages-host): a deck's Edit, Comment and Presenter view, and a design's Comment. Their work
+//! would go nowhere here. A deck's Present opens the panel's full view, as Nexus UI does where full screen is refused.
 //!
 //! A board's ⋯ posts `board`: Regenerate, Make 3 variants or Keep this variant. The page's own
 //! scripts can post it too, so the page panel only stages it, and acts on a click in its own bar (`page_panel.rs`).
@@ -20,11 +24,13 @@ use crate::web::Startup;
 const BINDING: &str = "__nexusPageMessage";
 
 /// Runs first in each document of a Nexus page. Only the top document gets a parent: a frame inside the page keeps
-/// its own. Only `fullscreen`, `escape`, `ready` and `board` go to the app, so the pointer's moves cost nothing.
+/// its own. Only `fullscreen`, `present`, `escape`, `ready` and `board` go to the app, so the pointer's moves cost
+/// nothing.
 const SCRIPT: &str = r#"(function () {
   if (window.parent !== window) return;
-  var name = "__nexusPageMessage", wanted = { fullscreen: 1, escape: 1, ready: 1, board: 1 };
+  var name = "__nexusPageMessage", wanted = { fullscreen: 1, present: 1, escape: 1, ready: 1, board: 1 };
   var parent = {
+    accepts: Object.keys(wanted),
     postMessage: function (data) {
       if (data && data.nexusDesign === 1) {
         var send = window[name];
@@ -56,7 +62,7 @@ pub(super) enum Kind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Message {
-    /// The canvas's Full view button.
+    /// The canvas's Full view button, or a deck's Present.
     FullView,
     /// Escape, with nothing on the canvas to clear.
     Escape,
@@ -134,7 +140,7 @@ pub(super) fn parse(cdp: &str) -> Option<Message> {
         return None;
     }
     match message["type"].as_str()? {
-        "fullscreen" => Some(Message::FullView),
+        "fullscreen" | "present" => Some(Message::FullView),
         "escape" => Some(Message::Escape),
         // As Nexus UI's `pages.ts`: the list the canvas names says which it is.
         "ready" if message["artboards"].is_array() => Some(Message::Ready(Kind::Design)),
@@ -195,6 +201,8 @@ mod tests {
     fn reads_the_canvas_messages_the_app_acts_on() {
         let full = called(BINDING, serde_json::json!({ "nexusDesign": 1, "type": "fullscreen" }));
         assert_eq!(parse(&full), Some(Message::FullView));
+        let present = called(BINDING, serde_json::json!({ "nexusDesign": 1, "type": "present" }));
+        assert_eq!(parse(&present), Some(Message::FullView));
         let escape = called(BINDING, serde_json::json!({ "nexusDesign": 1, "type": "escape" }));
         assert_eq!(parse(&escape), Some(Message::Escape));
         let design = serde_json::json!({ "nexusDesign": 1, "type": "ready", "artboards": ["Home"], "source": "ab" });
@@ -275,5 +283,12 @@ mod tests {
     fn the_script_names_the_binding() {
         assert!(SCRIPT.contains(BINDING));
         assert_eq!(STARTUP.binding, Some(BINDING));
+    }
+
+    #[test]
+    fn the_parent_lists_exactly_what_it_forwards() {
+        // The canvas hides a tool whose message is not on the list: Edit, Comment and Presenter view here.
+        assert!(SCRIPT.contains("accepts: Object.keys(wanted)"));
+        assert!(SCRIPT.contains("wanted = { fullscreen: 1, present: 1, escape: 1, ready: 1, board: 1 }"));
     }
 }

@@ -1,13 +1,15 @@
-import { answerTexts, safeUrl, type AgentErrand, type AgentMessage } from "@nexus/kit";
-import type { ReactNode } from "react";
+import { answerTexts, rememberedNotes, safeUrl, type AgentErrand, type AgentMessage, type AgentRemembered } from "@nexus/kit";
+import { useState, type ReactNode } from "react";
 import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { answerLine, sourcesOf } from "@/agent-chat";
 import { ApprovalCard, type DecideWrite, type EditWrite } from "@/approval-card";
+import { useAuth } from "@/auth";
 import { connectCards, errandCard, OPENED_ERRAND, sessionCards } from "@/assistant-cards";
 import { ConnectCard } from "@/connect-card";
 import { Markdown, open } from "@/markdown";
 import { messageStyles } from "@/messages";
 import { ProviderMark } from "@/provider-mark";
+import { afterUndo, rememberedRow, type RememberedState } from "@/remembered";
 import { TextCard } from "@/text-card";
 import { font, mono, text, type Theme } from "@/theme";
 import { ErrandCard, SessionCard } from "@/thread-cards";
@@ -26,7 +28,8 @@ import { WriteConsentPrompt } from "@/write-consent-prompt";
  * width with no bubble (`assistant-bubbles.tsx`). An answer's sessions end it with their link cards, and an "I opened
  * an errand" notice is the errand's link card (A1·5, `thread-cards.tsx`). A text Nexus prepared is its text card
  * (`text-card.tsx`). `errandNow` gives the errand as the list has it now. A refusal of a write that needs the person's
- * consent at the service ends with the write consent prompt.
+ * consent at the service ends with the write consent prompt. A note Nexus kept, told or learned, ends the reply with
+ * its "Remembered" row and Undo (P-156, `remembered.ts`).
  */
 export function AgentReply({
   message,
@@ -67,6 +70,7 @@ export function AgentReply({
             </View>
           ) : null}
           {connects.length ? <View style={styles.cards}>{connects}</View> : null}
+          <RememberedRows message={message} theme={theme} />
         </View>
       );
     }
@@ -85,6 +89,14 @@ export function AgentReply({
     case "pending_action":
       return <ApprovalCard message={message} theme={theme} decide={decide} edit={edit} />;
     case "notice": {
+      // "Remember that…" kept a note (P-156): its row with Undo says what was kept.
+      if (rememberedNotes(message).length) {
+        return (
+          <View style={messageStyles.answer}>
+            <RememberedRows message={message} theme={theme} />
+          </View>
+        );
+      }
       // The agent opened an errand for a bigger job (A1·5): the board's line, then the errand's link card.
       const card = errandCard(message, errandNow);
       if (card) {
@@ -167,6 +179,44 @@ function Sources({ sources, theme }: { sources: { title: string; url: string }[]
   );
 }
 
+/** The notes the message says Nexus kept, each a row with Undo; nothing for a message that kept none. */
+function RememberedRows({ message, theme }: { message: AgentMessage; theme: Theme }) {
+  const notes = rememberedNotes(message);
+  if (!notes.length) return null;
+  return (
+    <View style={styles.remembered}>
+      {notes.map((note) => (
+        <RememberedRow key={note.id} note={note} theme={theme} />
+      ))}
+    </View>
+  );
+}
+
+/** One kept note: Undo forgets it at once, and the row says it is forgotten. */
+function RememberedRow({ note, theme }: { note: AgentRemembered; theme: Theme }) {
+  const { agent } = useAuth();
+  const [state, setState] = useState<RememberedState>("kept");
+  const row = rememberedRow(note, state);
+  const undo = () => {
+    if (!agent) return setState("failed");
+    setState("forgetting");
+    agent.changeMemory({ forget: note.id }).then(
+      (change) => setState(afterUndo(change)),
+      () => setState(afterUndo(undefined)),
+    );
+  };
+  return (
+    <View style={styles.rememberedRow} accessibilityLiveRegion="polite">
+      <Text style={[styles.quiet, styles.rememberedText, { color: theme.muted }]}>{row.text}</Text>
+      {row.action ? (
+        <Pressable onPress={undo} accessibilityRole="button" accessibilityHint="Forgets this note" hitSlop={8}>
+          <Text style={[styles.quiet, styles.underline, { color: theme.primary }]}>{row.action}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 /** A reply that is not an answer: on a card, with its label above it. */
 function Note({ theme, label, children }: { theme: Theme; label?: string; children: ReactNode }) {
   return (
@@ -217,4 +267,7 @@ const styles = StyleSheet.create({
   sourceN: { ...text.xs, fontFamily: font.medium, minWidth: 14, fontVariant: ["tabular-nums"] },
   sourceTitle: { ...text.sm, fontFamily: font.medium, flex: 1, textDecorationLine: "underline" },
   cards: { marginTop: 6, gap: 6 },
+  remembered: { marginTop: 8, gap: 4 },
+  rememberedRow: { flexDirection: "row", alignItems: "baseline", gap: 10 },
+  rememberedText: { flexShrink: 1 },
 });
