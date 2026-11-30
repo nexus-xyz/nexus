@@ -162,6 +162,8 @@ export type AgentMessage =
       texts?: AgentText[];
       /** Up to three quick replies, for an answer that ends with a question (A1·D). Read it with `answerSuggestions`. */
       suggestions?: string[];
+      /** The notes Nexus learned from this conversation since its last answer (P-156). Read it with `rememberedNotes`. */
+      remembered?: AgentRemembered[];
     }
   /**
    * `consent`: a write Gateway refused with 403 `write_consent_required`, as the agent API keeps it on the
@@ -187,7 +189,17 @@ export type AgentMessage =
       edited?: true;
     }
   /** `errand`: the errand the agent opened (`topic: "errands"`, `state: "opened"`), for its link card. Read it with `noticeErrand`. */
-  | { kind: "notice"; topic: string; state: string; text: string; errand?: AgentErrand; /** `topic: "watches"`, `state: "proposed"`: the proposal (A3·b). Read it with `noticeWatchProposal`. */ watch?: unknown }
+  | {
+      kind: "notice";
+      topic: string;
+      state: string;
+      text: string;
+      errand?: AgentErrand;
+      /** `topic: "watches"`, `state: "proposed"`: the proposal (A3·b). Read it with `noticeWatchProposal`. */
+      watch?: unknown;
+      /** `topic: "memory"`, `state: "remembered"`: the note "Remember that…" kept (P-156). Read it with `rememberedNotes`. */
+      note?: AgentRemembered;
+    }
   /** `savedModel`: the person's saved model (`fast`, `best`, a model id, or `auto`), as a DM's answer names it (A16). */
   | { kind: "memories"; enabled: boolean; notes: { text: string; createdAt: string }[]; savedModel?: string }
   | { kind: "forgotten"; enabled: boolean; scope: "last" | "all"; count: number }
@@ -731,6 +743,38 @@ export function answerSuggestions(message: object): string[] {
     if (!reply || reply.length > AGENT_SUGGESTION_CHARS || found.some((seen) => seen.toLowerCase() === reply.toLowerCase())) continue;
     found.push(reply);
     if (found.length === AGENT_MAX_SUGGESTIONS) break;
+  }
+  return found;
+}
+
+/** A note Nexus just kept (P-156): Undo forgets it by its id (`DELETE /agent/memory/notes/{id}`). */
+export interface AgentRemembered {
+  id: string;
+  text: string;
+}
+
+const REMEMBERED_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+const REMEMBERED_MAX = 3;
+
+/**
+ * The notes a message says Nexus kept (P-156), read strictly: the note of a "Remember that…" notice, or the notes an
+ * answer learned. The app shows each as "Remembered" with Undo. Empty for any other message.
+ */
+export function rememberedNotes(message: AgentMessage): AgentRemembered[] {
+  const raw: unknown[] =
+    message.kind === "answer" && Array.isArray(message.remembered)
+      ? message.remembered
+      : message.kind === "notice" && message.topic === "memory" && message.state === "remembered" && message.note
+        ? [message.note]
+        : [];
+  const found: AgentRemembered[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const { id, text } = item as { id?: unknown; text?: unknown };
+    if (typeof id !== "string" || !REMEMBERED_ID.test(id) || typeof text !== "string" || !text.trim()) continue;
+    if (found.some((seen) => seen.id === id)) continue;
+    found.push({ id, text: text.trim() });
+    if (found.length === REMEMBERED_MAX) break;
   }
   return found;
 }
