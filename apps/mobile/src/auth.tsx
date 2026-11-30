@@ -303,6 +303,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [keepSignIn]);
 
+  // The current sign-in, for an action a screen kept from an earlier render: the switch toast's Undo runs after the
+  // switch it undoes, and its `switchOrg` must not ask with the token that switch revoked.
+  const latest = useRef({ saved, core });
+  latest.current = { saved, core };
+
   const value = useMemo<Auth>(
     () => ({
       connectDevelopment,
@@ -321,6 +326,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInStatus,
       signIn,
       async signOut() {
+        const { saved } = latest.current;
         // Revoke the token on the Gateway; sign out locally even when it cannot be reached. A request still in flight
         // on it then gets a 401, which must not say "Your sign-in expired" on the sign-in screen.
         if (saved) watch.retire(saved.token);
@@ -330,6 +336,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await forget(null);
       },
       async switchOrg(key) {
+        const { saved, core } = latest.current;
         if (!saved || !core) return;
         const answer = await core.switchOrg(key);
         forgetCaches();
