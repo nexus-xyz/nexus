@@ -11,11 +11,19 @@ pub(super) use dialog::LibraryDialog;
 
 impl Workspace {
     pub(super) fn library_menu(&self, menu: PopupMenu, row: &Row, cx: &Context<Self>) -> PopupMenu {
-        self.item_menu(menu, row, &[], cx)
+        self.item_menu(menu, row, &[], false, cx)
     }
 
-    /// The item's actions, less `skip`; its other shares keep all of theirs.
-    fn item_menu(&self, mut menu: PopupMenu, row: &Row, skip: &[Action], cx: &Context<Self>) -> PopupMenu {
+    /// The item's actions, less `skip`; its other shares keep all of theirs. `from_card`: a page card's More, which
+    /// lists the item's own actions only, and whose dialogs show over the conversation.
+    fn item_menu(
+        &self,
+        mut menu: PopupMenu,
+        row: &Row,
+        skip: &[Action],
+        from_card: bool,
+        cx: &Context<Self>,
+    ) -> PopupMenu {
         let admin = self
             .account
             .as_ref()
@@ -42,6 +50,9 @@ impl Workspace {
                     let _ = workspace.update(cx, |this, cx| {
                         if this.gateway.marker() == marker && this.gateway.url() == gateway_url {
                             this.library_action(action, &row, window, cx);
+                            if from_card {
+                                this.library.dialog_from_card = this.library.dialog.is_some();
+                            }
                         }
                     });
                 });
@@ -50,7 +61,7 @@ impl Workspace {
         // Grouping changes the list's shape, not which individual share links can be managed.
         // The original share rows have no nested groups; each section uses the same guarded actions.
         let others: Vec<_> = row.shares.iter().filter(|share| share.key != row.key).collect();
-        if !others.is_empty() {
+        if !others.is_empty() && !from_card {
             menu = menu.separator().label(format!("Other shares ({})", others.len()));
             for share in others {
                 menu = menu
@@ -100,9 +111,25 @@ impl Workspace {
     /// and Share (the header's own button). While the Library has no row for it, only Open in browser.
     pub(in crate::workspace) fn page_menu(&self, menu: PopupMenu, cx: &Context<Self>) -> PopupMenu {
         if let Some(row) = self.page_item() {
-            return self.item_menu(menu, row, &[Action::Open, Action::Share], cx);
+            return self.item_menu(menu, row, &[Action::Open, Action::Share], false, cx);
         }
         let Some(link) = self.page_link().map(str::to_string) else {
+            return menu;
+        };
+        menu.item(
+            PopupMenuItem::new(Action::Browser.label()).on_click(move |_, _, cx| crate::external_link::open(&link, cx)),
+        )
+    }
+
+    /// A page card's More (`page_card.rs`): the Library's menu for page `page_id`, without what the card already has
+    /// (Open, Share) and without what ends access (Stop sharing, Delete), which stays in the Library. While the Library
+    /// has no row for the page, only Open in browser.
+    pub(in crate::workspace) fn card_menu(&self, menu: PopupMenu, page_id: &str, cx: &Context<Self>) -> PopupMenu {
+        if let Some(row) = self.card_item(page_id) {
+            return self.item_menu(menu, &row, &super::super::page_card::MORE_SKIPS, true, cx);
+        }
+        let Some(link) = library::reader_url(&self.gateway.site_url(), &self.org_path(&format!("/pages/{page_id}")))
+        else {
             return menu;
         };
         menu.item(
@@ -114,6 +141,41 @@ impl Workspace {
     pub(in crate::workspace) fn share_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.page_item().cloned() {
             self.library_action(Action::Share, &row, window, cx);
+        }
+    }
+
+    /// A page card's Share: the Library's Share sheet for page `page_id`, over the conversation. A page the lists have
+    /// not read yet (none read since sign-in, or the page is new) reads them first; the sheet opens when they arrive
+    /// (`share_pending_card`).
+    pub(in crate::workspace) fn share_card_page(&mut self, page_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.card_item(page_id) {
+            Some(row) => {
+                self.library.card_share_pending = None;
+                self.library_action(Action::Share, &row, window, cx);
+                self.library.dialog_from_card = self.library.dialog.is_some();
+            }
+            None => {
+                self.library.card_share_pending = Some(page_id.to_string());
+                self.reload_library();
+            }
+        }
+    }
+
+    /// The lists arrived: open the Share sheet a card asked for, or say why it cannot open.
+    pub(in crate::workspace) fn share_pending_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page_id) = self.library.card_share_pending.take() else {
+            return;
+        };
+        match self.card_share(&page_id) {
+            super::super::page_card::CardShare::Mine(_) => self.share_card_page(&page_id, window, cx),
+            super::super::page_card::CardShare::NotYours => {
+                self.notice = Some(super::super::page_card::NOT_YOURS.into());
+                cx.notify();
+            }
+            super::super::page_card::CardShare::Unknown => {
+                self.notice = Some("This Artifact is not in your Library yet. Try Share again in a moment.".into());
+                cx.notify();
+            }
         }
     }
 
@@ -136,6 +198,7 @@ impl Workspace {
         }
         let row = &row;
         self.library.note = None;
+        self.library.dialog_from_card = false;
         match action {
             Action::Open => self.open_row(row, cx),
             Action::Browser | Action::Access => {
@@ -219,7 +282,8 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn render_library_dialog(&self, cx: &App) -> Option<AnyElement> {
-        if !matches!(self.view, View::Library) && !(self.library.dialog_beside_page && self.page.is_some()) {
+        let beside = self.library.dialog_beside_page && (self.page.is_some() || self.library.dialog_from_card);
+        if !matches!(self.view, View::Library) && !beside {
             return None;
         }
         let sheet = self.library.dialog.as_ref()?;

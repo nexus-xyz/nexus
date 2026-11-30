@@ -65,6 +65,7 @@ mod code_title;
 mod code_view;
 pub(crate) mod commands_detach;
 mod composer;
+mod composer_indent;
 mod crash_prompt;
 mod crew_line;
 mod cross_project;
@@ -130,6 +131,7 @@ mod org_scope_tests;
 mod outside_prompt;
 mod overlay;
 mod page_canvas;
+mod page_card;
 mod page_header;
 mod page_loading;
 mod page_panel;
@@ -208,6 +210,7 @@ mod side_chat;
 mod side_chat_status;
 mod side_pane;
 mod sidebar;
+mod sidebar_awake;
 mod sidebar_budget;
 mod sidebar_edge_cue;
 mod sidebar_filter;
@@ -1031,10 +1034,14 @@ impl Workspace {
             }
         });
         let working_tick = cx.spawn(async move |this, cx| {
+            // The sidebar's Keep awake card follows the worker: redraw when what holds the computer changed.
+            let mut awake_seen = crate::keep_awake::version();
             loop {
                 cx.background_executor()
                     .timer(crate::wakeups::pace(code_view::WORKING_TICK, cx))
                     .await;
+                let awake = crate::keep_awake::version();
+                let awake_changed = std::mem::replace(&mut awake_seen, awake) != awake;
                 let ticked = this.update(cx, |this, cx| {
                     if this.connection_open() {
                         return;
@@ -1049,6 +1056,7 @@ impl Workspace {
                                     || crate::plan_book::changes() != this.plan_book_seen
                             }))
                         || this.crew_clock_shown()
+                        || awake_changed
                     {
                         cx.notify();
                     }
@@ -2042,7 +2050,10 @@ impl Workspace {
                     self.composer_note = Some(note);
                 }
             }
-            Event::Library(lists) => self.library_loaded(lists),
+            Event::Library(lists) => {
+                self.library_loaded(lists);
+                self.share_pending_card(window, cx);
+            }
             Event::ChatText(Ok(chat)) => self.open_chat_text(chat, cx),
             Event::ChatText(Err(error)) => {
                 self.library_opening = None;
@@ -2295,8 +2306,11 @@ impl Workspace {
 
     /// The Nexus app's settings were saved here: the Code sessions this build runs use the new folders and prefix.
     fn settings_saved(&mut self, settings: &nexus_desktop_core::settings::Settings) {
-        crate::keep_awake::configure(settings.keep_awake.unwrap_or(true));
-        self.agent = nexus_desktop_core::agent::configured(settings.agents_api_url.as_deref());
+        crate::keep_awake::configure(settings);
+        self.agent = nexus_desktop_core::agent::configured(
+            settings.agents_api_url.as_deref(),
+            &crate::gateway::app_gateway_url(),
+        );
         if let Some(account) = self.account_gateway() {
             account.sync_machines(&self.machine_source, settings);
         } else if self.is_local() {
@@ -4859,5 +4873,8 @@ mod tests {
 
 /// Whether this app has an agent API to ask, from the saved settings and `NEXUS_AGENTS_API_URL`.
 fn agent_configured() -> bool {
-    nexus_desktop_core::agent::configured(crate::desktop_settings::load().agents_api_url.as_deref())
+    nexus_desktop_core::agent::configured(
+        crate::desktop_settings::load().agents_api_url.as_deref(),
+        &crate::gateway::app_gateway_url(),
+    )
 }

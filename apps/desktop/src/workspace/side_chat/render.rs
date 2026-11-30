@@ -32,7 +32,7 @@ impl Render for SideChat {
             (false, Some(_)) => self.working_since = None,
             _ => {}
         }
-        self.sync_history(p);
+        self.sync_history(p, cx);
         let body = div().id("side-chat-log").flex_1().min_h(px(0.)).bg(p.background).child(
             list(
                 self.scroll.list.clone(),
@@ -62,6 +62,9 @@ impl Render for SideChat {
             .bg(p.sidebar)
             .text_color(p.foreground)
             .text_size(px(13.))
+            // A passage selected in a side answer offers Reply; a press outside the reply box closes it (`replies.rs`).
+            .capture_any_mouse_down(cx.listener(|this, event, window, cx| this.cite_pointer_down(event, window, cx)))
+            .capture_any_mouse_up(cx.listener(|this, event, window, cx| this.cite_pointer_up(event, window, cx)))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.paste_as_text(&event.keystroke, window, cx) {
                     cx.stop_propagation();
@@ -72,6 +75,10 @@ impl Render for SideChat {
                 }
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key.as_str() == "escape" && this.dismiss_cite(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key.as_str() == "escape" && this.renaming.is_some() {
                     this.end_rename(window, cx);
                     cx.stop_propagation();
@@ -97,6 +104,8 @@ impl Render for SideChat {
                 }
             }))
             .child(head)
+            .children(self.render_cite(p, cx))
+            .children(self.render_reply_box(p, cx))
             .child(
                 div()
                     .relative()

@@ -46,6 +46,11 @@ pub(super) struct LibraryState {
     /// The dialog came from the open page's header (`page_menu`, `share_page`), so it shows beside the page on any
     /// screen.
     pub dialog_beside_page: bool,
+    /// The dialog came from a page's card in a conversation (`share_card_page`): it shows there, with or without a
+    /// page open.
+    pub dialog_from_card: bool,
+    /// A card's Share waits for the lists to read its page: the page's id.
+    pub card_share_pending: Option<String>,
 }
 
 impl LibraryState {
@@ -60,6 +65,8 @@ impl LibraryState {
             scroll: ScrollHandle::new(),
             dialog: None,
             dialog_beside_page: false,
+            dialog_from_card: false,
+            card_share_pending: None,
         }
     }
 }

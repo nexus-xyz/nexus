@@ -232,6 +232,29 @@ pub async fn wait_command_ended(wb: &Workbench, thread_id: &str, cmd_id: &str) {
     }
 }
 
+/// Reads as the person, each read waiting from where the last one ended, until a read returns the end. A waiting read
+/// returns as soon as new output arrives, and a command's last output arrives before its exit is recorded.
+pub async fn person_read_to_end(wb: &Workbench, thread_id: &str, cmd_id: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut after = 0;
+    loop {
+        let read = wb
+            .terminal(
+                thread_id,
+                "read",
+                json!({"id": cmd_id, "after": after, "wait_ms": 5000}),
+                true,
+            )
+            .await
+            .expect("human read");
+        if !read["terminal"]["exitCode"].is_null() {
+            return read;
+        }
+        assert!(Instant::now() < deadline, "command {cmd_id} did not end");
+        after = read["next"].as_u64().expect("next cursor");
+    }
+}
+
 /// Reads as the person until the output holds `text`, and returns the cursor after it.
 pub async fn output_seen(wb: &Workbench, thread_id: &str, cmd_id: &str, text: &str) -> u64 {
     let deadline = Instant::now() + Duration::from_secs(10);

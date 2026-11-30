@@ -177,42 +177,51 @@ impl Workbench {
             Ok(target) => target,
             Err(error) => return log(format_args!("the command's session could not be read: {error}")),
         };
-        let lock = target.as_ref().map(|target| self.session_sync_lock(&target.local));
-        let _guard = match &lock {
-            Some(lock) => Some(lock.lock().await),
-            None => None,
-        };
-        // Not claimed: another runner holds it, or the claim failed.
-        if !self.control_claim(backend, &command).await {
-            return;
-        }
-        // Reserve before the side effect. Even a hostile Gateway replay, or a restart between execution and
-        // acknowledgement, cannot run it twice. An interrupted reservation stays uncertain: it is never reported.
-        // Bound first: the store's guard is not held across the rejection's request.
-        let reserved = self.store().control_reserve(identity, &command.thread_id, &command.id);
-        match reserved {
-            Ok(true) => {}
-            // Reserved before: its own receipt reports it.
-            Ok(false) => return,
-            Err(error) => {
-                // Nothing ran, and with no receipt nothing can: say so now. Gateway delivers a claimed command once.
-                log(format_args!(
-                    "the command could not be reserved, so it is rejected: {error}"
-                ));
-                if let Err(kind) = remote(backend.control_finish(&command.thread_id, &command.id, false)).await {
-                    log(format_args!("the rejection was not delivered: {kind:?}"));
-                }
+        // The thread's sync lock orders the claim, the reservation and the checks against a deletion or a rebinding of
+        // the thread. It is released before the action: a send can wait minutes for the worktree's setup script, and
+        // the thread's uploads and its deletion wait on this lock. A thread deleted or rebound after the checks fails
+        // the action, and the command is rejected, as a local send would fail.
+        let run = {
+            let lock = target.as_ref().map(|target| self.session_sync_lock(&target.local));
+            let _guard = match &lock {
+                Some(lock) => Some(lock.lock().await),
+                None => None,
+            };
+            // Not claimed: another runner holds it, or the claim failed.
+            if !self.control_claim(backend, &command).await {
                 return;
             }
-        }
-        let now = crate::now_ms();
-        let completed = match target {
-            Some(target)
-                if command.action.valid()
+            // Reserve before the side effect. Even a hostile Gateway replay, or a restart between execution and
+            // acknowledgement, cannot run it twice. An interrupted reservation stays uncertain: it is never reported.
+            // Bound first: the store's guard is not held across the rejection's request.
+            let reserved = self.store().control_reserve(identity, &command.thread_id, &command.id);
+            match reserved {
+                Ok(true) => {}
+                // Reserved before: its own receipt reports it.
+                Ok(false) => return,
+                Err(error) => {
+                    // Nothing ran, and with no receipt nothing can: say so now. Gateway delivers a claimed command
+                    // once.
+                    log(format_args!(
+                        "the command could not be reserved, so it is rejected: {error}"
+                    ));
+                    if let Err(kind) = remote(backend.control_finish(&command.thread_id, &command.id, false)).await {
+                        log(format_args!("the rejection was not delivered: {kind:?}"));
+                    }
+                    return;
+                }
+            }
+            let now = crate::now_ms();
+            target.filter(|target| {
+                command.action.valid()
                     && command.fresh(now)
                     && performer.ready()
-                    && self.control_current(backend, &target, &command.sender_device_id) =>
-            {
+                    && self.control_current(backend, target, &command.sender_device_id)
+            })
+        };
+        let now = crate::now_ms();
+        let completed = match run {
+            Some(target) => {
                 // The error's words can come from the agent: they stay out of the log.
                 let done = performer
                     .perform(&target.local, command.waited(now), command.action)
@@ -223,7 +232,7 @@ impl Workbench {
                 }
                 done
             }
-            _ => false,
+            None => false,
         };
         if let Err(error) = self
             .store()

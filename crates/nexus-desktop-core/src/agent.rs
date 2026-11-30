@@ -99,15 +99,26 @@ pub fn agents_url(env: Option<&str>, setting: Option<&str>) -> Option<String> {
     Some(value.trim_end_matches('/').to_string())
 }
 
-/// [`agents_url`] with this process's `NEXUS_AGENTS_API_URL`.
-pub fn base_url(setting: Option<&str>) -> Option<String> {
-    agents_url(std::env::var(AGENTS_URL_VAR).ok().as_deref(), setting)
+/// Nexus's own agent API: the one the production Gateway's people use, as the phone's release builds do.
+pub const PRODUCTION_AGENTS_URL: &str = "https://agents.nexus.inc";
+
+/// The agent API for `gateway` when nothing names one: Nexus's own for the production Gateway
+/// ([`crate::settings::DEFAULT_GATEWAY`]), else none. A person's token for another Gateway never goes to Nexus's agent
+/// API, so on a self-hosted or a dev Gateway the Assistant shows only once `NEXUS_AGENTS_API_URL` or the setting names one.
+pub fn default_agents_url(gateway: &str) -> Option<&'static str> {
+    (gateway.trim().trim_end_matches('/') == crate::settings::DEFAULT_GATEWAY).then_some(PRODUCTION_AGENTS_URL)
 }
 
-/// Whether this app has an agent API to ask (through Gateway, or `env` or the setting, valid), read without a network
-/// call. The sidebar shows the Assistant and the page opens only then, since the agent is not released yet.
-pub fn configured(setting: Option<&str>) -> bool {
-    via_gateway() || base_url(setting).is_some()
+/// [`agents_url`] with this process's `NEXUS_AGENTS_API_URL`, else [`default_agents_url`] for the app's `gateway`.
+pub fn base_url(setting: Option<&str>, gateway: &str) -> Option<String> {
+    agents_url(std::env::var(AGENTS_URL_VAR).ok().as_deref(), setting)
+        .or_else(|| default_agents_url(gateway).map(str::to_string))
+}
+
+/// Whether this app has an agent API to ask (through Gateway, `env`, the setting, or Nexus's own for the production
+/// Gateway), read without a network call. The sidebar shows the Assistant and the page opens only then.
+pub fn configured(setting: Option<&str>, gateway: &str) -> bool {
+    via_gateway() || base_url(setting, gateway).is_some()
 }
 
 /// `on` sends every agent call through Gateway's `/v1/agent/*`, with the token this app already sends to
@@ -662,6 +673,10 @@ pub enum Message {
         /// Up to three quick replies, as the API sent them. Read them with `agent_thread::answer_suggestions`.
         #[serde(default)]
         suggestions: Value,
+        /// The notes Nexus learned from this conversation since its last answer, as the API sent them. Read them with
+        /// `agent_remembered::remembered_notes`.
+        #[serde(default)]
+        remembered: Value,
     },
     #[serde(rename_all = "camelCase")]
     Refused {
@@ -710,6 +725,10 @@ pub enum Message {
         /// The proposal of a watch notice (`watches`, `proposed`), which `agent_watches::notice_proposal` reads.
         #[serde(default)]
         watch: Value,
+        /// The note a "Remembered" notice (`memory`, `remembered`) kept, which `agent_remembered::remembered_notes`
+        /// reads. Older servers leave it out.
+        #[serde(default)]
+        note: Value,
     },
     Memories {
         #[serde(default)]
@@ -803,6 +822,7 @@ impl Turn {
             connect: Value::Null,
             sessions: Value::Null,
             suggestions: Value::Null,
+            remembered: Value::Null,
         }
     }
 }
@@ -1152,6 +1172,24 @@ mod tests {
             "nope",
         ] {
             assert_eq!(agents_url(Some(refused), None), None, "{refused}");
+        }
+    }
+
+    /// The production Gateway's people get Nexus's own agent API with nothing set; any other Gateway gets none.
+    #[test]
+    fn the_production_gateway_has_nexus_agent_api_by_default() {
+        assert_eq!(default_agents_url("https://api.nexus.inc"), Some(PRODUCTION_AGENTS_URL));
+        assert_eq!(
+            default_agents_url(" https://api.nexus.inc/ "),
+            Some(PRODUCTION_AGENTS_URL)
+        );
+        for other in [
+            "https://gateway.acme.test",
+            "https://dev.api.nexus.inc",
+            "http://localhost:8080",
+            "",
+        ] {
+            assert_eq!(default_agents_url(other), None, "{other}");
         }
     }
 

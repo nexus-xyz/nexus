@@ -105,7 +105,7 @@ impl ServersPage {
                 message,
             ))
             .when(open, |column| {
-                column.child(self.render_sign_ins(server, &status, palette, cx))
+                column.child(self.render_details(server, &status, palette, cx))
             })
     }
 
@@ -412,26 +412,8 @@ impl ServersPage {
     }
 }
 
-/// The pill: a dot by tone and a word. Busy's dot breathes, as the sidebar's working dot does.
-fn pill(id: &str, label: &'static str, tone: Tone, palette: Palette) -> Div {
-    let dot = div().flex_none().size(px(7.)).rounded_full();
-    let dot: AnyElement = match tone {
-        Tone::Ok => dot.bg(Palette::success()).into_any_element(),
-        Tone::Warn => dot.bg(palette.waiting()).into_any_element(),
-        Tone::Error => dot.bg(palette.destructive).into_any_element(),
-        Tone::Off => dot.border_1().border_color(palette.steel()).into_any_element(),
-        Tone::Busy => dot
-            .bg(palette.foreground)
-            .with_animation(
-                SharedString::from(format!("server-pill-{id}")),
-                Animation::new(crate::motion::PULSE)
-                    .repeat()
-                    .with_max_fps(crate::motion::LOOP_FPS)
-                    .with_easing(pulsating_between(0.3, 1.0)),
-                |dot, delta| dot.opacity(delta),
-            )
-            .into_any_element(),
-    };
+/// The pill: a dot by tone and a word.
+pub(super) fn pill(id: &str, label: &'static str, tone: Tone, palette: Palette) -> Div {
     h_flex()
         .flex_none()
         .h(px(20.))
@@ -441,8 +423,31 @@ fn pill(id: &str, label: &'static str, tone: Tone, palette: Palette) -> Div {
         .bg(if palette.dark { palette.selected } else { palette.hover })
         .text_size(px(12.))
         .text_color(palette.muted)
-        .child(dot)
+        .child(dot(&format!("server-pill-{id}"), tone, palette))
         .child(label)
+}
+
+/// A tone's dot: solid for Ok, Warn and Error, a hollow ring for Off. Busy's dot breathes, as the sidebar's working
+/// dot does. The row's pill and the details' items use the same marks.
+pub(super) fn dot(id: &str, tone: Tone, palette: Palette) -> AnyElement {
+    let dot = div().flex_none().size(px(7.)).rounded_full();
+    match tone {
+        Tone::Ok => dot.bg(Palette::success()).into_any_element(),
+        Tone::Warn => dot.bg(palette.waiting()).into_any_element(),
+        Tone::Error => dot.bg(palette.destructive).into_any_element(),
+        Tone::Off => dot.border_1().border_color(palette.steel()).into_any_element(),
+        Tone::Busy => dot
+            .bg(palette.foreground)
+            .with_animation(
+                SharedString::from(id.to_string()),
+                Animation::new(crate::motion::PULSE)
+                    .repeat()
+                    .with_max_fps(crate::motion::LOOP_FPS)
+                    .with_easing(pulsating_between(0.3, 1.0)),
+                |dot, delta| dot.opacity(delta),
+            )
+            .into_any_element(),
+    }
 }
 
 /// A button whose action is on its way: the same label and width, no clicks, and after `HOLD_OFF` its label

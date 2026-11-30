@@ -36,7 +36,10 @@ impl Workspace {
         if !self.assistant_available() {
             return;
         }
-        let base = nexus_desktop_core::agent::base_url(crate::desktop_settings::load().agents_api_url.as_deref());
+        let base = nexus_desktop_core::agent::base_url(
+            crate::desktop_settings::load().agents_api_url.as_deref(),
+            &crate::gateway::app_gateway_url(),
+        );
         let crate::agent::Stream { mut chunks, _stop } = account_gateway.agent(base, Call::Errands);
         let scope = self.assistant_scope();
         self.assistant._errands_read = Some(cx.spawn(async move |this, cx| {
