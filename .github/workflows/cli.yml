@@ -1,5 +1,5 @@
 # Test the unsigned CLI on its own. The desktop app enables opencode, which changes the CLI catalog.
-# Enable grok here to check the Grok launcher and catalog.
+# Check the default CLI catalog and the build with Grok enabled.
 name: cli
 
 on:
@@ -37,6 +37,10 @@ jobs:
         with:
           tool: cargo-nextest@0.9.146
       - name: cargo clippy
-        run: cargo clippy --locked -p nexus-cli --no-default-features --features grok --all-targets -- -D warnings
+        run: cargo clippy --locked -p nexus-cli --no-default-features --all-targets -- -D warnings
       - name: cargo nextest
+        run: cargo nextest run --locked -p nexus-cli --no-default-features
+      - name: cargo clippy with grok
+        run: cargo clippy --locked -p nexus-cli --no-default-features --features grok --all-targets -- -D warnings
+      - name: cargo nextest with grok
         run: cargo nextest run --locked -p nexus-cli --no-default-features --features grok
