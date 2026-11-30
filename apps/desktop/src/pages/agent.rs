@@ -690,7 +690,10 @@ impl AgentPage {
     /// Run a call through the backend; its chunks change the pane as they arrive.
     fn run(&self, call: Call, kind: Kind, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
         // Read the setting at each call.
-        let base = rules::base_url(crate::desktop_settings::load().agents_api_url.as_deref());
+        let base = rules::base_url(
+            crate::desktop_settings::load().agents_api_url.as_deref(),
+            &crate::gateway::app_gateway_url(),
+        );
         let crate::agent::Stream { mut chunks, _stop } = self.ctx.gateway.agent(base, call);
         cx.spawn_in(window, async move |this, cx| {
             // Held until the page drops this task: then the call stops.
