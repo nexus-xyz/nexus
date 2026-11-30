@@ -2711,6 +2711,31 @@
       ]
     },
     {
+      "name": "triage",
+      "usage": "nexus triage [claude|codex] | nexus triage send <file> --yes",
+      "description": "Nexus staff: start an agent that reads this computer's Nexus files, diagnoses a Nexus defect and drafts a report. Send the report you approved to the Nexus team, with your name and email",
+      "flags": [],
+      "examples": [
+        "nexus triage",
+        "nexus triage codex",
+        "nexus triage send report.md --yes"
+      ],
+      "subcommands": [
+        {
+          "name": "triage send",
+          "usage": "nexus triage send <file> --yes",
+          "description": "Post an approved report to the Nexus team, with your name and email",
+          "flags": [
+            {
+              "name": "--yes",
+              "description": "Confirm a change that deletes or sends more than one thing"
+            }
+          ],
+          "examples": []
+        }
+      ]
+    },
+    {
       "name": "machines",
       "usage": "nexus machines [list|show|sleep] [<id>]",
       "description": "Your cloud machines in this organization, one per cloud session: their state, size and why one sleeps. Put one to sleep; the app wakes it when you use the session",

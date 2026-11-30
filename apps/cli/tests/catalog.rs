@@ -1,4 +1,4 @@
-//! The committed `commands.json` is generated from the default CLI catalog, with SEMVER alone.
+//! The committed `commands.json` is uses the CLI catalog with SEMVER alone and includes staff commands.
 //! Docs read it through `@nexus/cli/commands.json`; commands, flags, examples and their order must stay current.
 
 use nexus_cli::catalog::command_catalog;
@@ -11,15 +11,15 @@ const COMMANDS_JSON: &str = include_str!("fixtures/interfaces/commands.json");
 #[test]
 fn the_catalog_is_commands_json() {
     let catalog = without_plans(command_catalog(nexus_cli::SEMVER));
-    #[cfg(feature = "staff")]
-    let catalog = without_staff(catalog);
     let fixture: serde_json::Value = serde_json::from_str(COMMANDS_JSON).expect("commands.json");
     assert_eq!(format!("{}\n", pretty(&fixture)), COMMANDS_JSON, "fixture formatting");
     #[cfg(not(feature = "grok"))]
     let fixture = without_grok(fixture);
+    #[cfg(not(feature = "staff"))]
+    let fixture = without_staff(fixture);
     assert_eq!(
         catalog, fixture,
-        "regenerate commands.json with cargo run --locked -p nexus-cli --example commands"
+        "compare commands.json with cargo run --locked -p nexus-cli --example commands"
     );
     assert_eq!(pretty(&catalog), pretty(&fixture), "catalog order");
 }
@@ -63,14 +63,14 @@ fn without_grok(mut catalog: serde_json::Value) -> serde_json::Value {
     catalog
 }
 
-/// Remove staff commands before comparing with the default catalog.
-#[cfg(feature = "staff")]
-fn without_staff(mut catalog: serde_json::Value) -> serde_json::Value {
-    let commands = catalog["commands"].as_array_mut().expect("commands");
+/// A build without staff compares against `commands.json` without triage.
+#[cfg(not(feature = "staff"))]
+fn without_staff(mut fixture: serde_json::Value) -> serde_json::Value {
+    let commands = fixture["commands"].as_array_mut().expect("commands");
     let before = commands.len();
     commands.retain(|command| command["name"] != "triage");
-    assert_eq!(before - commands.len(), 1, "the staff catalog lists triage");
-    catalog
+    assert_eq!(before - commands.len(), 1, "commands.json lists triage");
+    fixture
 }
 
 #[test]
