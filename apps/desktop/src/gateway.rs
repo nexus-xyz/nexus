@@ -515,12 +515,20 @@ impl Gateway {
         // The organization's locked Gateway, else `NEXUS_URL`, else one picked at sign-in on an internal build, else
         // the Nexus app's choice as its `settings::gateway_url` makes it (the person's, the managed one, production).
         let policy = crate::managed::policy();
-        let url = crate::managed::locked_gateway(policy)
-            .or_else(|| env("NEXUS_URL").filter(|url| !url.is_empty()))
-            .or_else(crate::paths::app_gateway_url)
+        let (url, from) = crate::managed::locked_gateway(policy)
+            .map(|url| (url, "the organization's policy"))
+            .or_else(|| {
+                env("NEXUS_URL")
+                    .filter(|url| !url.is_empty())
+                    .map(|url| (url, "NEXUS_URL"))
+            })
+            .or_else(|| crate::paths::app_gateway_url().map(|url| (url, "the one picked at sign-in")))
             .unwrap_or_else(|| {
-                nexus_desktop_core::settings::gateway_url(&crate::desktop_settings::load(), policy.managed.as_ref())
+                let settings = crate::desktop_settings::load();
+                let url = nexus_desktop_core::settings::gateway_url(&settings, policy.managed.as_ref());
+                (url, "the settings, or production")
             });
+        log::info!("Gateway {}, from {from}", crate::logging::shown_url(&url));
         // The usage signals go with the signed-in client of the Gateway in use, after a switch too. Not in
         // the unit tests: their windows start a Gateway each, and the loop would outlive the test binary's last test.
         #[cfg(not(test))]
@@ -1671,6 +1679,7 @@ impl Gateway {
         match answer.recv_timeout(deadline) {
             Ok(token) => {
                 if !self.inner.restored.load(Ordering::SeqCst) {
+                    log_sign_in(&token);
                     self.set_token(token);
                     self.verify_saved();
                 }
@@ -1694,6 +1703,7 @@ impl Gateway {
     /// The keychain answered after the startup deadline: every window learns who is signed in now.
     fn finish_late_restore(&self, token: Option<String>) {
         let mut pending = self.inner.restore_pending.lock().expect("restore lock");
+        log_sign_in(&token);
         self.set_token(token);
         *pending = false;
         let signed_in = self.client().options().api_key.is_some();
@@ -1720,7 +1730,9 @@ impl Gateway {
         }
         let read = !self.inner.restored.swap(true, Ordering::SeqCst);
         if read {
-            self.set_token(saved());
+            let token = saved();
+            log_sign_in(&token);
+            self.set_token(token);
         }
         drop(pending);
         if read {
@@ -3530,7 +3542,19 @@ fn saved_token(gateway: &str) -> Option<String> {
 /// `gateway`'s sign-in, as this run holds it (`keychain.rs`): the keychain is read once per launch. A sign-in the
 /// keychain would not give reads as none; the sign-in screen says why (`keychain::sign_in_notice`).
 pub fn keychain_token(gateway: &str) -> Option<String> {
-    crate::keychain::token(gateway).ok().flatten()
+    crate::keychain::token(gateway)
+        .inspect_err(|reason| log::warn!("sign-in: the keychain did not read ({reason})"))
+        .ok()
+        .flatten()
+}
+
+/// The start's sign-in line: whether a saved sign-in was found, and when. Never the token.
+fn log_sign_in(token: &Option<String>) {
+    log::info!(
+        "sign-in: {} (+{} ms)",
+        if token.is_some() { "signed in" } else { "not signed in" },
+        crate::logging::since_start_ms()
+    );
 }
 
 /// A failed call in the sign-in's words: an unreachable Gateway says so, a paused sign-in says how long to wait

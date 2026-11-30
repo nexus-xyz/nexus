@@ -111,6 +111,9 @@ memmap2 = "=0.9.12"
 # GPUI's HTTP client (`src/http.rs`), for remote images: the same pin as nexus-client's, whose TLS setup it uses.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
 anyhow = "=1.0.104"
+# The app's log lines (`src/logging.rs`): the facade GPUI and most crates under it already log through, at the
+# lockfile's version. The small logger is the app's own, so no new crate comes with it.
+log = { version = "=0.4.35", features = ["std"] }
 # A crash report's text, redacted before it leaves the computer (`src/redact.rs`): the Gateway's pin.
 regex = "=1.13.1"
 # Skills promotion name warnings use the web's NFKC rule; same pin as nexus-client's workspace.

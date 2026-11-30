@@ -182,7 +182,7 @@ fn run(rx: mpsc::Receiver<Command>, mut enabled: bool) {
         };
         let result = controller.update(Instant::now(), enabled, busy, NativeGuard::acquire);
         if let Err(error) = result {
-            eprintln!("keep awake: {error}");
+            log::warn!("keep awake: {error}");
             *ERROR.lock().unwrap_or_else(|p| p.into_inner()) = Some(error);
         } else if controller.guard.is_some() || !enabled || busy == Some(false) {
             *ERROR.lock().unwrap_or_else(|p| p.into_inner()) = None;
