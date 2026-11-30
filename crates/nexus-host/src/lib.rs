@@ -21,6 +21,7 @@ pub mod app_relay;
 pub mod client;
 pub mod cloud;
 pub mod cloud_history;
+pub mod cloud_tools;
 pub mod files;
 pub mod gateway;
 pub mod local;
@@ -331,6 +332,14 @@ pub async fn serve_as(
         }
         None => None,
     };
+    // A cloud machine has no app attached: its agents get the Gateway tools alone, served by this binary
+    // (`cloud_tools`).
+    if local.is_none()
+        && cloud::CloudFile::load(&paths.cloud()).is_some()
+        && let Ok(program) = std::env::current_exe()
+    {
+        host.set_cloud_tools(program);
+    }
 
     // The service's own stop, when it has been idle long enough, joins the caller's.
     let (quit, mut stop) = {
