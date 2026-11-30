@@ -462,6 +462,7 @@ mod tests {
             sessions: vec![session(id)],
             machine: None,
             added_at: 0,
+            empty_workspace: false,
         }
     }
 

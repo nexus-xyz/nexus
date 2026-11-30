@@ -172,6 +172,7 @@ fn fixture(cx: &mut TestAppContext, fold: bool) -> (Entity<Workspace>, &mut Visu
             machine: None,
             added_at: 0,
             sessions,
+            empty_workspace: false,
         }];
         if fold {
             workspace.folded_projects.insert("p".into());

@@ -111,7 +111,7 @@ impl Workspace {
         match place {
             TrayPlace::Session(session) => self.open(&session, window, cx),
             TrayPlace::NewChat if self.is_local() => self.start_new_session(window, cx),
-            TrayPlace::NewChat => self.new_chat(window, cx),
+            TrayPlace::NewChat => self.start_new_session(window, cx),
             TrayPlace::Settings => self.open_settings(computer, window, cx),
             TrayPlace::Updates => self.open_settings_field(computer, UPDATES_FIELD, window, cx),
         }

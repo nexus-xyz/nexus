@@ -91,15 +91,22 @@ pub(super) fn group<'a>(listed: Vec<(&'a CodeProject, Vec<&'a CodeSession>)>) ->
 }
 
 /// All the projects, one per repository, with no sessions: the new session's project menu.
+/// The empty workspace (`CodeProject::empty_workspace`) is no project to pick, so it is left out.
 pub(super) fn group_projects(projects: &[CodeProject]) -> Vec<RepoGroup<'_, ()>> {
-    group(projects.iter().map(|project| (project, Vec::new())).collect())
-        .into_iter()
-        .map(|group| RepoGroup {
-            lead: group.lead,
-            members: group.members,
-            sessions: Vec::new(),
-        })
-        .collect()
+    group(
+        projects
+            .iter()
+            .filter(|project| !project.empty_workspace)
+            .map(|project| (project, Vec::new()))
+            .collect(),
+    )
+    .into_iter()
+    .map(|group| RepoGroup {
+        lead: group.lead,
+        members: group.members,
+        sessions: Vec::new(),
+    })
+    .collect()
 }
 
 #[cfg(test)]
@@ -124,6 +131,7 @@ mod tests {
             sessions: Vec::new(),
             machine: machine.map(String::from),
             added_at: 0,
+            empty_workspace: false,
         }
     }
 

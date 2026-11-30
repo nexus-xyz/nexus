@@ -155,6 +155,8 @@ fn session_matches(query: &str, session: &CodeSession, project: &CodeProject) ->
 /// The sidebar rows the filter keeps, in the order they are drawn.
 pub(super) struct Kept<'a> {
     pub chats: Vec<&'a SessionSummary>,
+    /// Matching sessions in the empty workspace (a session with no project): Recent lists them with the chats.
+    pub loose: Vec<&'a CodeSession>,
     pub projects: Vec<(&'a CodeProject, Vec<&'a CodeSession>)>,
 }
 
@@ -186,9 +188,18 @@ impl Workspace {
             .iter()
             .filter(|chat| self.sidebar_filter.scope == Scope::Sidebar && matches(query, &[&chat.title]))
             .collect();
+        // A session with no project is found as a chat is, by its own words: the workspace's name is not its project.
+        let loose = self
+            .projects
+            .iter()
+            .filter(|project| project.empty_workspace && self.sidebar_filter.scope == Scope::Sidebar)
+            .flat_map(|project| project.sessions.iter())
+            .filter(|session| matches(query, &[&session.title, session.branch.as_deref().unwrap_or("")]))
+            .collect();
         let projects = self
             .projects
             .iter()
+            .filter(|project| !project.empty_workspace)
             .filter_map(|project| {
                 let sessions: Vec<&CodeSession> = project
                     .sessions
@@ -200,16 +211,15 @@ impl Workspace {
                 (!sessions.is_empty() || own).then_some((project, sessions))
             })
             .collect();
-        Kept { chats, projects }
+        Kept { chats, loose, projects }
     }
 
     /// Every row in the order drawn: chats, project sessions, then message hits.
     fn filter_targets(&self) -> Vec<(Open, bool)> {
         let kept = self.filter_kept();
-        let mut targets: Vec<(Open, bool)> = kept
-            .chats
+        let mut targets: Vec<(Open, bool)> = super::sidebar::recent_rows(kept.chats, kept.loose)
             .iter()
-            .map(|chat| (Open::Chat(chat.id.clone()), false))
+            .map(|row| (row.open(), false))
             .collect();
         targets.extend(
             kept.projects

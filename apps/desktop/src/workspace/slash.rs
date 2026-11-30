@@ -572,8 +572,7 @@ impl Workspace {
     }
 
     fn dismiss_slash_popups(&mut self, cx: &mut Context<Self>) {
-        let changed = self.overlay.model_menu() || self.overlay.launch_menu().is_some();
-        self.overlay.close_model_menu();
+        let changed = self.overlay.launch_menu().is_some();
         self.overlay.close_launch_menu();
         self.close_dock_menu(cx);
         if changed {
@@ -1084,6 +1083,7 @@ mod tests {
                 sessions: vec![session],
                 machine: None,
                 added_at: 0,
+                empty_workspace: false,
             }];
             workspace.view = View::Code(CodeView::new("s1".into(), window, cx));
             // Drawing the open session reads no store in the data folder: no agents read, no project commands read.
@@ -1198,7 +1198,6 @@ mod tests {
                     ("effort", Menu::Effort),
                     ("permissions", Menu::Effort),
                 ] {
-                    workspace.open_overlay(Overlay::ModelMenu);
                     workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
                     if let View::Code(view) = &mut workspace.view {
                         view.dock.menu = Some(Menu::Model);
@@ -1211,7 +1210,6 @@ mod tests {
                     // The global key interceptor runs before the text area's Enter action.
                     workspace.on_keystroke(&Keystroke::parse("enter").unwrap(), window, cx);
                     assert_eq!(workspace.composer.read(cx).value().as_ref(), prompt);
-                    assert!(!workspace.overlay.model_menu());
                     assert!(workspace.slash_submit(&prompt, window, cx));
                     if let View::Code(view) = &workspace.view {
                         assert_eq!(view.dock.menu, Some(menu));

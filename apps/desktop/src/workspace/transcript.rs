@@ -330,8 +330,10 @@ impl Workspace {
             .sync_open(&self.entries, open, self.opening, &self.notice);
         let chat = v_flex().flex_1().min_w(px(0.)).h_full();
         if empty {
-            // A new chat: the launch head and the composer together in the middle, as the Nexus app's new session with
-            // No project picked (`new_code.rs`).
+            // An empty Gateway chat: the launch head and the composer together in the middle. New session (`new_code.rs`)
+            // is the only way in from the app now; this stays for the panel and the history's first place.
+            // TODO: move the open Gateway chat's transcript and composer into `code_view.rs`, then delete
+            // this branch, `session_picker.rs` and `Workspace::new_chat`.
             let heading = self.render_launch_head(palette).into_any_element();
             // The art behind the window marks this screen, and its "Background" button is last, over the column, so it
             // takes its clicks.

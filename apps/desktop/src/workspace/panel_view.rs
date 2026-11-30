@@ -321,33 +321,29 @@ impl Workspace {
             .text_color(palette.foreground)
             .child(self.render_panel_head(palette, cx))
             .child(v_flex().flex_1().min_h(px(0.)).child(body))
-            .when(
-                self.overlay.model_menu() || self.overlay.attach_menu() || self.overlay.mic_menu(),
-                |root| {
-                    // A click outside the open model, "+" or microphone menu closes it, as in the app window.
-                    root.child(
-                        deferred(
-                            div()
-                                .id("menu-backdrop")
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .occlude()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.overlay.close_model_menu();
-                                        this.overlay.close_attach_menu();
-                                        this.close_mic_menu();
-                                        cx.notify();
-                                    }),
-                                ),
-                        )
-                        .with_priority(0),
+            .when(self.overlay.attach_menu() || self.overlay.mic_menu(), |root| {
+                // A click outside the open "+" or microphone menu closes it, as in the app window.
+                root.child(
+                    deferred(
+                        div()
+                            .id("menu-backdrop")
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .occlude()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.overlay.close_attach_menu();
+                                    this.close_mic_menu();
+                                    cx.notify();
+                                }),
+                            ),
                     )
-                },
-            );
+                    .with_priority(0),
+                )
+            });
         div()
             .relative()
             .size_full()

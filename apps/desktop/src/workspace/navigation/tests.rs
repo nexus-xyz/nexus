@@ -465,6 +465,7 @@ fn local_workspace_uses_the_normal_sidebar_and_settings_without_gateway_calls(cx
             sessions: vec![],
             machine: None,
             added_at: 0,
+            empty_workspace: false,
         }];
         workspace.notify_main(cx);
         cx.notify();

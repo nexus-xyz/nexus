@@ -1776,6 +1776,12 @@ impl CodeRunner {
         })
     }
 
+    /// The empty workspace (`~/nexus`) as a project, made when missing: where a session with no project runs on this
+    /// computer (`wb_project_default`). Answers its id.
+    pub fn default_project(&self) -> futures::channel::oneshot::Receiver<Result<String, String>> {
+        self.ask(move |api| async move { api.project_default().await.map(|project| project.id) })
+    }
+
     /// The folders in `path` on this computer, for Add a project's folder field (`wb_dirs`).
     pub fn dirs(
         &self,

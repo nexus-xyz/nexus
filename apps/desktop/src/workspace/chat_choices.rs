@@ -183,7 +183,6 @@ impl Workspace {
             })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_overlay(Overlay::TeamMenu);
-                this.overlay.close_model_menu();
                 cx.notify();
             }))
             .child(Icon::new(Lucide::Users).size(px(14.)).text_color(palette.icon))

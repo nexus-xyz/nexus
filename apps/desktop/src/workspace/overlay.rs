@@ -42,8 +42,6 @@ pub(super) enum Overlay {
     LaunchMenu(LaunchMenu),
     /// A link's right-click menu (`link_menu.rs`).
     LinkPopup(LinkPopup),
-    /// The chat composer's model menu.
-    ModelMenu,
     /// The composer's "+" menu.
     AttachMenu,
     /// The microphone menu (`mic.rs`).
@@ -211,7 +209,6 @@ slots! {
     unit {
         PersonMenu: person_menu, close_person_menu;
         PanelMenu: panel_menu, close_panel_menu;
-        ModelMenu: model_menu, close_model_menu;
         AttachMenu: attach_menu, close_attach_menu;
         MicMenu: mic_menu, close_mic_menu;
         TeamMenu: team_menu, close_team_menu;

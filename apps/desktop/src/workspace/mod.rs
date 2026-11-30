@@ -78,7 +78,6 @@ pub(crate) mod files_detach;
 pub(crate) use drafts::flush as flush_composer_drafts;
 mod agent_switch;
 mod base_pick;
-mod chat_picker;
 mod code_picker;
 pub(crate) use code_picker::takes_auto;
 mod docs_view;
@@ -124,6 +123,7 @@ mod navigation;
 mod new_code;
 pub(crate) mod nexus_sign_in;
 mod no_key;
+mod session_picker;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
 mod notice_host;
 mod opencode_rows;
@@ -280,7 +280,6 @@ pub(crate) use code_dock::MODES;
 pub(crate) use code_dock::{menu_box, menu_label, menu_row};
 use code_view::CodeView;
 use mic::MicState;
-use model_menu::MenuRow;
 use settings_view::SettingsSection;
 use transcript::Entry;
 /// The chat's Markdown style, for the Assistant's answers (`pages/agent.rs`).
@@ -704,12 +703,10 @@ pub struct Workspace {
     free_start_max: Option<f64>,
     /// `None` is Auto.
     model: Option<ModelChoice>,
-    /// The model menu's search, the maker its rail shows, whether the older models are unfolded, and the row under
-    /// the cursor.
+    /// The model panel's search, whether it browses every model (P32's All models), and the row under the cursor.
     model_search: Entity<InputState>,
     model_query: String,
-    model_maker: Option<String>,
-    model_older: bool,
+    model_browse: bool,
     model_cursor: usize,
     model_cursor_on_open: bool,
     /// The model panel row whose Who pays select is open; `None` when it is closed.
@@ -1334,8 +1331,7 @@ impl Workspace {
             model: None,
             model_search,
             model_query: String::new(),
-            model_maker: None,
-            model_older: false,
+            model_browse: false,
             model_cursor: 0,
             model_cursor_on_open: false,
             who_pays_open: None,
@@ -1910,7 +1906,7 @@ impl Workspace {
                 self.model = self
                     .model
                     .as_ref()
-                    .and_then(|picked| chat_picker::pickable(&models, &picked.id))
+                    .and_then(|picked| session_picker::pickable(&models, &picked.id))
                     .cloned();
                 self.models = models;
                 self.capture_gateway_choices(cx);
@@ -2788,6 +2784,8 @@ impl Workspace {
                         self.code_form.starting = None;
                         self.cloud_ui.starting = None;
                         self.clear_first_provider(cx);
+                        // Started from a sidebar project with no repository: the session is filed there.
+                        self.file_new_chat(&id);
                     }
                     if self.pending_created(&draft, &id) {
                         self.rename_draft(&draft, &id, cx);
@@ -3235,7 +3233,6 @@ impl Workspace {
         self.notice = None;
         self.suggestion = None;
         self.copied = None;
-        self.overlay.close_model_menu();
         self.overlay.close_person_menu();
         self.overlay.close_project_menu();
         self.overlay.close_session_menu();
@@ -3331,7 +3328,6 @@ impl Workspace {
         self.asking = Some(turn);
         self.notice = None;
         self.suggestion = None;
-        self.overlay.close_model_menu();
         self.next_entry += 1;
         self.entries.push(
             Entry::user(self.next_entry, prompt.clone())
@@ -3589,37 +3585,10 @@ impl Workspace {
         }
     }
 
-    fn toggle_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_overlay(Overlay::ModelMenu);
-        self.overlay.close_person_menu();
-        self.overlay.close_team_menu();
-        if self.overlay.model_menu() {
-            self.model_maker = None;
-            self.model_older = false;
-            self.reset_model_search(window, cx);
-            // The cursor starts on the model in use.
-            let picked = self.model.as_ref().map(|model| model.id.clone());
-            self.model_cursor = self
-                .menu_rows()
-                .iter()
-                .position(|row| match row {
-                    MenuRow::Auto => picked.is_none(),
-                    MenuRow::Model(ix) => picked.as_deref() == Some(self.models[*ix].id.as_str()),
-                    MenuRow::Older(_) => false,
-                })
-                .unwrap_or(0);
-            self.model_cursor_on_open = true;
-            self.reveal_model_cursor();
-        } else {
-            self.focus_composer(window, cx);
-        }
-        cx.notify();
-    }
-
     fn pick_model(&mut self, model: Option<ModelChoice>, window: &mut Window, cx: &mut Context<Self>) {
         self.model = model;
         self.capture_gateway_choices(cx);
-        self.overlay.close_model_menu();
+        self.overlay.close_launch_menu();
         self.focus_composer(window, cx);
         cx.notify();
     }
@@ -3879,7 +3848,7 @@ impl Workspace {
         } && !keystroke.modifiers.alt
             && !keystroke.modifiers.shift;
         if only_shortcut
-            && matches!(self.view, View::NewCode)
+            && matches!(self.view, View::NewCode | View::Chat)
             && self.overlay.launch_menu() == Some(new_code::LaunchMenu::Model)
             && let Some(place) = key.parse::<usize>().ok().filter(|digit| (1..=9).contains(digit))
             && self.pick_favorite(place - 1, window, cx)
@@ -3919,15 +3888,19 @@ impl Workspace {
                 return; // Enter activates the focused local provider or model.
             }
             self.sync_model_rows();
-            let rows = self.launch_rows();
-            // The agents that can't run here follow the models: the fold, then each agent while it is open.
+            let panel = self.launch_panel();
+            let rows = panel.rows;
+            // The agents that can't run here follow the models: the fold, then each agent while it is open. A calm
+            // panel ends with "All models" instead.
             let missing = self.missing_panel_rows();
-            let count = rows.len() + missing.len();
+            let count = rows.len() + missing.len() + usize::from(panel.calm);
             match key {
                 "up" | "down" => {
                     self.model_cursor = picker_navigation::step(self.model_cursor, count, key == "down");
                     self.reveal_model_cursor();
                 }
+                "right" if panel.calm && self.cursor_on_all_models() => self.browse_all_models(cx),
+                "enter" if panel.calm && self.cursor_on_all_models() => self.browse_all_models(cx),
                 "enter" => {
                     if let Some(row) = rows.get(self.model_cursor).cloned() {
                         self.pick_model_row(row, window, cx);
@@ -3937,30 +3910,6 @@ impl Workspace {
                 }
                 "escape" => {
                     self.dismiss_code_model_menu(window, cx);
-                }
-                _ => return,
-            }
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-        if self.overlay.model_menu() && plain {
-            self.sync_model_rows();
-            let rows = self.menu_rows();
-            let count = rows.len();
-            match key {
-                "up" | "down" => {
-                    self.model_cursor = picker_navigation::step(self.model_cursor, count, key == "down");
-                    self.reveal_model_cursor();
-                }
-                "enter" => {
-                    if let Some(row) = rows.get(self.model_cursor).copied() {
-                        self.pick_menu_row(row, window, cx);
-                    }
-                }
-                "escape" => {
-                    self.overlay.close_model_menu();
-                    self.focus_composer(window, cx);
                 }
                 _ => return,
             }
@@ -4049,8 +3998,7 @@ impl Workspace {
             }
         }
         match key {
-            "escape" if self.overlay.model_menu() || self.overlay.person_menu() || self.overlay.mic_menu() => {
-                self.overlay.close_model_menu();
+            "escape" if self.overlay.person_menu() || self.overlay.mic_menu() => {
                 self.overlay.close_person_menu();
                 self.close_mic_menu();
                 cx.stop_propagation();
@@ -4489,10 +4437,7 @@ impl Render for Workspace {
             .child(self.render_title_bar(side_head, side_maximized, show_navigation, palette, cx))
             .child(div().flex_1().min_h(px(0.)).child(body))
             .when(
-                self.overlay.model_menu()
-                    || self.overlay.person_menu()
-                    || self.overlay.attach_menu()
-                    || self.overlay.mic_menu(),
+                self.overlay.person_menu() || self.overlay.attach_menu() || self.overlay.mic_menu(),
                 |root| {
                     // Under the open menu, over everything else: a click anywhere outside the menu closes it, the
                     // menu's own button included, which would otherwise close and reopen it.
@@ -4507,15 +4452,10 @@ impl Render for Workspace {
                                 .occlude()
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(|this, _, window, cx| {
-                                        let was_model_menu = this.overlay.model_menu();
-                                        this.overlay.close_model_menu();
+                                    cx.listener(|this, _, _window, cx| {
                                         this.overlay.close_person_menu();
                                         this.overlay.close_attach_menu();
                                         this.close_mic_menu();
-                                        if was_model_menu {
-                                            this.focus_composer(window, cx);
-                                        }
                                         cx.notify();
                                     }),
                                 ),

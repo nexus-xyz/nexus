@@ -786,6 +786,40 @@ impl Workspace {
     }
 
     fn submit_code_checked(&mut self, prompt: String, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // No project on this computer: the session runs in the empty workspace, made first when missing.
+        if matches!(self.view, View::NewCode)
+            && self.code_form.plain
+            && self.code_form.project.is_none()
+            && !self.cloud_ui.on
+            && !self.is_local()
+            && let Some(runner) = self.runner.as_ref()
+        {
+            let made = runner.default_project();
+            cx.spawn_in(window, async move |this, cx| {
+                let made = made
+                    .await
+                    .unwrap_or_else(|_| Err("This computer's runner stopped.".into()));
+                this.update_in(cx, |this, window, cx| {
+                    if !matches!(this.view, View::NewCode) || !this.code_form.plain || this.code_form.project.is_some()
+                    {
+                        return;
+                    }
+                    match made {
+                        Ok(project) => {
+                            this.code_form.project = Some(project);
+                            this.submit_code_checked(prompt, queued, window, cx);
+                            // The context row still reads No project.
+                            this.code_form.project = None;
+                        }
+                        Err(error) => this.composer_note = Some(error.into()),
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
         if self.code_handoff_blocker().is_some() || (self.is_local() && self.local_code_blocker().is_some()) {
             return;
         }
@@ -1048,11 +1082,12 @@ impl Workspace {
                 pending.new.attachments.files.extend(message.attachments.files);
             }
             start.waiting.end();
-            // Back on Cloud, with the same repository.
+            // Back on Cloud, with the same repository, or none.
             self.cloud_ui.on = true;
-            self.cloud_ui.repo = Some(crate::cloud::CloudRepo {
-                name: start.repo.clone(),
-                url: start.repo.clone(),
+            self.code_form.plain = start.repo_url().is_none();
+            self.cloud_ui.repo = start.repo_url().map(|repo| crate::cloud::CloudRepo {
+                name: repo.to_string(),
+                url: repo.to_string(),
                 private: false,
                 pushed_at: None,
             });

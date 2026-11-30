@@ -1,4 +1,5 @@
-//! Code model picker rules, independent of the window and its input events.
+//! The model picker's rules, independent of the window and its input events. One picker serves every
+//! session, with or without a project: it lists models by source, and the source decides the agent that runs them.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Row<A> {
@@ -18,8 +19,38 @@ pub(crate) struct Model {
     pub name: String,
 }
 
+/// Where a model's calls go (P32's browse groups). A linked plan runs that vendor's own agent (Claude Code, Codex);
+/// everything else runs the Nexus agent through Gateway. The organization's keys have no group yet: the desktop does
+/// not read them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Source {
+    Plans,
+    Gateway,
+}
+
+impl Source {
+    /// The group's label in the picker.
+    pub(crate) fn heading(self) -> &'static str {
+        match self {
+            Source::Plans => "Your plans",
+            Source::Gateway => "Gateway",
+        }
+    }
+
+    /// A vendor's coding agent runs on that vendor's plan; Nexus's own agent runs on Gateway.
+    pub(crate) fn of(agent: nexus_workbench::event::SessionAgent) -> Source {
+        if agent.coding().is_some() {
+            Source::Plans
+        } else {
+            Source::Gateway
+        }
+    }
+}
+
 pub(crate) struct Catalog<A> {
     pub agent: A,
+    /// The group it lists under. Catalogs are listed by source, Your plans first (`order_by_source`).
+    pub source: Source,
     pub name: String,
     pub installed: bool,
     pub default_name: String,
@@ -148,23 +179,42 @@ pub(crate) fn rows<A: Copy + Eq>(
         .collect()
 }
 
-/// The model panel's one list: Favorites, then each installed agent's rows without the favorites, so a
-/// favorite shows once. A search or an open session lists as `rows` does. Also answers how many rows are favorites.
+/// The model panel's list (P32): calm by default, so only the favorites show, followed by "All models". Browsing
+/// adds every installed agent's rows, Your plans first, without the favorites, so a favorite shows once. With no
+/// favorite there is nothing to be calm about, so the panel browses at once. A search or an open session lists as
+/// `rows` does.
+pub(crate) struct Panel<A> {
+    pub rows: Vec<Row<A>>,
+    /// How many of `rows` are favorites, at the top.
+    pub starred: usize,
+    /// Only the favorites are listed: the panel draws "All models" under them.
+    pub calm: bool,
+}
+
 pub(crate) fn panel_rows<A: Copy + Eq>(
     catalogs: &[Catalog<A>],
     ready: bool,
     session_agent: Option<A>,
     favorites: &[Row<A>],
     query: &str,
-) -> (Vec<Row<A>>, usize) {
+    browse: bool,
+) -> Panel<A> {
     if session_agent.is_some() || !query.trim().is_empty() {
-        return (
-            rows(catalogs, ready, session_agent, Section::Favorites, favorites, query),
-            0,
-        );
+        return Panel {
+            rows: rows(catalogs, ready, session_agent, Section::Favorites, favorites, query),
+            starred: 0,
+            calm: false,
+        };
     }
     let mut listed = listed_favorites(catalogs, ready, favorites);
     let starred = listed.len();
+    if !browse && starred > 0 {
+        return Panel {
+            rows: listed,
+            starred,
+            calm: true,
+        };
+    }
     for catalog in catalogs {
         for row in rows(catalogs, ready, None, Section::Agent(catalog.agent), favorites, "") {
             if !listed[..starred].contains(&row) {
@@ -172,7 +222,16 @@ pub(crate) fn panel_rows<A: Copy + Eq>(
             }
         }
     }
-    (listed, starred)
+    Panel {
+        rows: listed,
+        starred,
+        calm: false,
+    }
+}
+
+/// Lists the catalogs by source, Your plans first, keeping each source's own order.
+pub(crate) fn order_by_source<A>(catalogs: &mut [Catalog<A>]) {
+    catalogs.sort_by_key(|catalog| catalog.source);
 }
 
 /// The favorites the panel lists, in order: once each, only those that can be picked now. Their places are the
@@ -218,6 +277,7 @@ mod tests {
         .into_iter()
         .map(|(agent, name, default_name, id, model_name)| Catalog {
             agent,
+            source: Source::Plans,
             name: name.into(),
             installed: agent != Missing,
             default_name: default_name.into(),
@@ -367,8 +427,8 @@ mod tests {
         let favorites = [row(Claude, Some("removed")), row(Codex, None)];
         let listed = listed_favorites(&catalogs(), true, &favorites);
         assert_eq!(listed, [row(Codex, None)]);
-        let (panel, starred) = panel_rows(&catalogs(), true, None, &favorites, "");
-        assert_eq!(panel[..starred], listed[..]);
+        let panel = panel_rows(&catalogs(), true, None, &favorites, "", true);
+        assert_eq!(panel.rows[..panel.starred], listed[..]);
     }
 
     #[test]
@@ -410,10 +470,10 @@ mod tests {
     #[test]
     fn the_panel_lists_favorites_once_then_every_installed_agent() {
         let favorites = [row(Codex, Some("codex-mini")), row(Missing, None)];
-        let (rows, starred) = panel_rows(&catalogs(), true, None, &favorites, "");
-        assert_eq!(starred, 1);
+        let panel = panel_rows(&catalogs(), true, None, &favorites, "", true);
+        assert_eq!(panel.starred, 1);
         assert_eq!(
-            rows,
+            panel.rows,
             [
                 row(Codex, Some("codex-mini")),
                 row(Claude, None),
@@ -422,15 +482,50 @@ mod tests {
             ]
         );
         // A search and an open session list as before, with no favorites on top.
+        let found = panel_rows(&catalogs(), true, None, &favorites, "sonnet", false);
+        assert_eq!((found.rows, found.starred), (vec![row(Claude, Some("sonnet"))], 0));
         assert_eq!(
-            panel_rows(&catalogs(), true, None, &favorites, "sonnet"),
-            (vec![row(Claude, Some("sonnet"))], 0)
-        );
-        assert_eq!(
-            panel_rows(&catalogs(), true, Some(Claude), &favorites, "").0,
+            panel_rows(&catalogs(), true, Some(Claude), &favorites, "", false).rows,
             [row(Claude, None), row(Claude, Some("sonnet"))]
         );
-        assert_eq!(panel_rows(&catalogs(), false, None, &favorites, ""), (Vec::new(), 0));
+        assert!(
+            panel_rows(&catalogs(), false, None, &favorites, "", true)
+                .rows
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_panel_is_calm_until_all_models_and_browses_with_no_favorite() {
+        let favorites = [row(Codex, Some("codex-mini"))];
+        let calm = panel_rows(&catalogs(), true, None, &favorites, "", false);
+        assert!(calm.calm);
+        assert_eq!(calm.rows, favorites);
+        // Nothing starred: the panel browses at once.
+        let browsing = panel_rows(&catalogs(), true, None, &[], "", false);
+        assert!(!browsing.calm);
+        assert_eq!(browsing.rows.len(), 4);
+        // Typing searches every model, calm or not.
+        let found = panel_rows(&catalogs(), true, None, &favorites, "sonnet", false);
+        assert!(!found.calm);
+        assert_eq!(found.rows, [row(Claude, Some("sonnet"))]);
+    }
+
+    #[test]
+    fn plans_list_before_gateway_whatever_the_agents_order() {
+        let mut catalog = catalogs();
+        catalog[0].source = Source::Gateway;
+        order_by_source(&mut catalog);
+        let agents: Vec<_> = catalog.iter().map(|catalog| catalog.agent).collect();
+        assert_eq!(agents, [Codex, Missing, Claude]);
+    }
+
+    #[test]
+    fn a_vendor_agent_runs_on_its_plan_and_nexus_on_gateway() {
+        use nexus_workbench::event::SessionAgent;
+        assert_eq!(Source::of(SessionAgent::Claude), Source::Plans);
+        assert_eq!(Source::of(SessionAgent::Codex), Source::Plans);
+        assert_eq!(Source::of(SessionAgent::Nexus), Source::Gateway);
     }
 
     #[test]

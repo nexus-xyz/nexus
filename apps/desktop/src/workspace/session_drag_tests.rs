@@ -55,6 +55,7 @@ fn fixture_with(
             machine: None,
             added_at: 0,
             sessions: vec![session("a", 3), session("b", 2), session("c", 1)],
+            empty_workspace: false,
         }];
         change(workspace);
         cx.notify();

@@ -458,7 +458,7 @@ impl Workspace {
             this.refresh_chat_lists(cx);
         });
         if self.current.as_deref() == Some(id.as_str()) {
-            self.new_chat(window, cx);
+            self.start_new_session(window, cx);
         }
         cx.notify();
     }

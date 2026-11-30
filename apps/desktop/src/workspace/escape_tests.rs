@@ -109,7 +109,6 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
         }),
         Overlay::LaunchMenu(LaunchMenu::Machine),
         Overlay::LinkPopup(LinkPopup::sample(window, cx)),
-        Overlay::ModelMenu,
         Overlay::AttachMenu,
         Overlay::MicMenu,
         Overlay::TeamMenu,
@@ -131,7 +130,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
     every
 }
 
-const KINDS: usize = 23;
+const KINDS: usize = 22;
 
 fn kind(overlay: &Overlay) -> usize {
     match overlay {
@@ -144,20 +143,19 @@ fn kind(overlay: &Overlay) -> usize {
         Overlay::RowMenu(_) => 6,
         Overlay::LaunchMenu(_) => 7,
         Overlay::LinkPopup(_) => 8,
-        Overlay::ModelMenu => 9,
-        Overlay::AttachMenu => 10,
-        Overlay::MicMenu => 11,
-        Overlay::TeamMenu => 12,
-        Overlay::AddGroupMenu => 13,
-        Overlay::StashMenu => 14,
-        Overlay::UsageMeter => 15,
-        Overlay::CodeTop(_) => 16,
-        Overlay::Palette(_) => 17,
-        Overlay::ImageViewer(_) => 18,
-        Overlay::Feedback => 19,
-        Overlay::AssistantMenu => 20,
-        Overlay::TeamSharing => 21,
-        Overlay::ConversationList => 22,
+        Overlay::AttachMenu => 9,
+        Overlay::MicMenu => 10,
+        Overlay::TeamMenu => 11,
+        Overlay::AddGroupMenu => 12,
+        Overlay::StashMenu => 13,
+        Overlay::UsageMeter => 14,
+        Overlay::CodeTop(_) => 15,
+        Overlay::Palette(_) => 16,
+        Overlay::ImageViewer(_) => 17,
+        Overlay::Feedback => 18,
+        Overlay::AssistantMenu => 19,
+        Overlay::TeamSharing => 20,
+        Overlay::ConversationList => 21,
     }
 }
 

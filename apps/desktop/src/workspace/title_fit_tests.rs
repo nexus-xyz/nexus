@@ -45,6 +45,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
             sessions: vec![open],
             machine: None,
             added_at: 0,
+            empty_workspace: false,
         }];
         workspace.side.fixture_session("fit");
         workspace.side.agents = Some(AgentsTool::resting("fit".into(), cx));
