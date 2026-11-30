@@ -21885,7 +21885,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`)"
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           }
         ],
         "responses": {
@@ -21982,7 +21982,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`)"
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           },
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -22218,7 +22218,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`)"
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           },
           {
             "name": "version",

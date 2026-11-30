@@ -34,7 +34,6 @@ const TOOL_NAMES: &str = include_str!("../contract/mcp-tools.json");
 /// Newest first; an agent asking for another gets the newest (the protocol's negotiation).
 const PROTOCOL_VERSIONS: [&str; 5] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
 const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
-const PAGE_ID_TOOLS: [&str; 3] = ["getPage", "getPageSource", "writePageVersion"];
 
 #[derive(Debug, Clone)]
 pub struct Tool {
@@ -105,7 +104,6 @@ pub fn tools() -> Vec<Tool> {
                         .map(|m| (*m, path, &item[*m]))
                 })
                 .unwrap_or_else(|| panic!("mcp-tools.json: {name} is not an operation of openapi.json"));
-            let takes_share_id = PAGE_ID_TOOLS.contains(&name.as_str());
             // A `$ref` parameter (`#/components/parameters/…`) is the one it points at. `Idempotency-Key` is left out
             // because the caller's client sends a fresh one with every write while `ClientOptions::idempotency` is
             // on, the default: `Client::call` (desktop) in `client.rs`, `blocking::Client::call` (CLI) in `blocking.rs`.
@@ -139,15 +137,7 @@ pub fn tools() -> Vec<Tool> {
             for p in &params {
                 let mut schema = p.get("schema").cloned().unwrap_or_else(|| json!({ "type": "string" }));
                 if let (Some(map), Some(description)) = (schema.as_object_mut(), p.get("description")) {
-                    let description = if takes_share_id && p["name"] == "id" {
-                        let description = description.as_str().unwrap_or_default();
-                        json!(format!(
-                            "{description}. Use the `art_` ID from an organization share link. Public `/a/` links carry tokens this tool does not accept."
-                        ))
-                    } else {
-                        description.clone()
-                    };
-                    map.insert("description".into(), description);
+                    map.insert("description".into(), description.clone());
                 }
                 properties.insert(
                     p["name"].as_str().unwrap_or_default().to_string(),
@@ -166,13 +156,8 @@ pub fn tools() -> Vec<Tool> {
                     required.push("body".into());
                 }
             }
-            let mut description = op["summary"].as_str().unwrap_or(&name).to_string();
-            if takes_share_id && let Some(detail) = op["description"].as_str() {
-                description.push(' ');
-                description.push_str(detail);
-            }
             Tool {
-                description,
+                description: op["summary"].as_str().unwrap_or(&name).to_string(),
                 method: method.to_uppercase().parse().expect("an HTTP method"),
                 path: path.clone(),
                 parameters: params
@@ -961,9 +946,8 @@ mod tests {
             let id = tool.input_schema["properties"]["id"]["description"]
                 .as_str()
                 .expect("ID description");
-            assert!(id.contains("`pag_…`") && id.contains("`art_…`"), "{name}: {id}");
             assert!(
-                id.contains("organization share link") && id.contains("Public `/a/`"),
+                id.contains("art_") && id.contains("organization share link"),
                 "{name}: {id}"
             );
         }

@@ -1256,7 +1256,9 @@
         schema:
           type: string
           pattern: ^[A-Za-z0-9_-]+$
-        description: The page's id (`pag_…`) or a share's artifact id (`art_…`)
+        description: >-
+          The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link
+          (`/app/<org>/artifacts/<id>`). A public link's token is not an id.
     responses:
       "200":
         description: OK
@@ -2597,7 +2599,9 @@
         schema:
           type: string
           pattern: ^[A-Za-z0-9_-]+$
-        description: The page's id (`pag_…`) or a share's artifact id (`art_…`)
+        description: >-
+          The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link
+          (`/app/<org>/artifacts/<id>`). A public link's token is not an id.
       - $ref: ../components/common.yaml#/parameters/IdempotencyKeyRequired
     requestBody:
       required: true
@@ -2768,7 +2772,9 @@
         schema:
           type: string
           pattern: ^[A-Za-z0-9_-]+$
-        description: The page's id (`pag_…`) or a share's artifact id (`art_…`)
+        description: >-
+          The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link
+          (`/app/<org>/artifacts/<id>`). A public link's token is not an id.
       - name: version
         in: path
         required: true
