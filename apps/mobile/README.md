@@ -176,8 +176,25 @@ TestFlight ("TestFlight" below).
     (`GET /v1/cloud/machines`). A Gateway session goes under its repository's name. A desktop session has no project
     that Gateway names, so it sits in Recent.
   - A row reads the latest event of a live session's history. An open request is "Needs you".
-  - A session opens on its transcript, from Gateway's history of its machine, read again every 5 s while it is on
+  - A working session opens on its transcript, from Gateway's history of its machine, read again every 5 s while it is on
     screen (`src/use-cloud-session.ts`). The head of the transcript is `src/cloud-session-header.tsx`.
+  - A finished or paused session with output opens on its Summary. A control under the head switches Summary and
+    Transcript. The screen goes back to the transcript when the agent starts again.
+    - The Summary (`src/session-output-summary.tsx`) shows what changed in plain words, the preview, the agent's
+      screenshots and the pull request. It shows no diff.
+    - It reads the session's events (`src/session-output.ts`). No event says the summary, preview or pull request,
+      so it uses what the agent did:
+      - what changed: the agent's last answer in the latest turn that edited files, cut to four sentences;
+      - the preview: a dev server address, found by the desktop's rules (`auto_preview.rs`);
+      - screenshots: images from screenshot, browser and computer-use tools, and from images read in
+        `.nexus/artifacts/`;
+      - the pull request: what `gh pr` commands and GitHub tools printed, as the agent last read it.
+    - Tap a screenshot to open it full screen. Swipe to go between screenshots.
+    - Open preview opens the machine's port link (`POST /v1/cloud/machines/{id}/links`) in the in-app browser. A
+      sleeping machine wakes first (`src/session-preview.ts`).
+    - The pull request row opens GitHub, in its app when installed. Ask to fix and Ask for a pull request only fill
+      the composer.
+    - Computer sessions do not show the Summary yet.
   - The composer is always there. While the agent works and the box is empty, the button is Stop. Stop asks nothing.
   - The agent's requests stack above the composer, with Allow, Deny and a note, as on a computer session.
   - A message to a Gateway session goes through Gateway (`POST /v1/sessions/{id}/messages`). A desktop session's

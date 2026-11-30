@@ -22,13 +22,19 @@ import { nameOf, useModels } from "@/models";
 import { SessionMark } from "@/nav-row";
 import { RemoteChoice } from "@/remote-settings-ui";
 import { ScreenKeyboardAvoidingView } from "@/screen-keyboard";
+import { Segmented } from "@/segmented";
 import { activityText, turnStartedAt } from "@/session-activity";
+import { hasOutput, sessionTab, type SessionTab } from "@/session-output";
+import { SessionOutputSummary } from "@/session-output-summary";
 import { Sheet, SheetTitle } from "@/sheet";
 import { font, text, useTheme } from "@/theme";
 import { useCloudSession } from "@/use-cloud-session";
 import { useCloudSteer } from "@/use-cloud-steer";
 import { useNow } from "@/use-now";
 import { usePushAsk } from "@/use-push";
+import { useSessionOutput } from "@/use-session-output";
+
+const TABS: { id: SessionTab; label: string }[] = [{ id: "summary", label: "Summary" }, { id: "transcript", label: "Transcript" }];
 
 /**
  * A cloud session on the phone: its live transcript, the agent's requests above the composer, and the composer,
@@ -69,6 +75,13 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const startedAt = turnStartedAt(converted.opened);
   const now = useNow(working && !approvals.length);
   const activity = activityText({ running: working, waiting: approvals.length > 0, since: startedAt, now });
+  // What it made (the Summary): a finished or paused session opens on it; one that works or waits on you opens on the
+  // transcript, and goes back to it when the agent starts again.
+  const made = useSessionOutput({ core, timeline, running: working || approvals.length > 0, machineId: row?.machineId });
+  const [picked, setPicked] = useState<SessionTab | null>(null);
+  useEffect(() => { if (working) setPicked(null); }, [working]);
+  const tab = sessionTab(made.atRest && hasOutput(made.output), picked);
+  const onSummary = tab === "summary";
 
   const [draft, setDraft] = useState("");
   const [lines, setLines] = useState(1);
@@ -138,22 +151,25 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
 
   return <ScreenKeyboardAvoidingView behavior="padding" style={[styles.screen, { backgroundColor: theme.screen }]}>
     <Stack.Screen options={{ title }} />
-    <FlatList data={items} keyExtractor={(item) => item.key} keyboardShouldPersistTaps="handled"
+    <FlatList data={onSummary ? [] : items} keyExtractor={(item) => item.key} keyboardShouldPersistTaps="handled"
       contentContainerStyle={styles.transcript} onRefresh={view.refresh} refreshing={false}
       ListHeaderComponent={<View style={styles.head}>
         <CloudSessionHeader place={place} status={status} problem={view.session?.error || view.error || view.historyError || undefined}>
-          {/* A finished or paused session's output summary goes here. */}
+          {tab ? <Segmented label="Show" options={TABS} value={tab} onChange={setPicked} /> : null}
+          {onSummary ? <SessionOutputSummary {...made} onAsk={(words) => { haptic("tap"); setDraft(words); }} /> : null}
         </CloudSessionHeader>
-        <Row label="Transcript view" value={transcriptView.label} chevron onPress={() => {
-          Keyboard.dismiss();
-          haptic("tap");
-          setShowTranscriptViews(true);
-        }} />
-        {view.more ? <Row label={view.loadingEarlier ? "Loading earlier events…" : "Show earlier events"}
-          disabled={view.loadingEarlier} onPress={() => void view.loadEarlier()} /> : null}
-        {converted.omitted || converted.unreadable ? <Footnote>{converted.omitted + converted.unreadable} events are unavailable.</Footnote> : null}
+        {onSummary ? null : <>
+          <Row label="Transcript view" value={transcriptView.label} chevron onPress={() => {
+            Keyboard.dismiss();
+            haptic("tap");
+            setShowTranscriptViews(true);
+          }} />
+          {view.more ? <Row label={view.loadingEarlier ? "Loading earlier events…" : "Show earlier events"}
+            disabled={view.loadingEarlier} onPress={() => void view.loadEarlier()} /> : null}
+          {converted.omitted || converted.unreadable ? <Footnote>{converted.omitted + converted.unreadable} events are unavailable.</Footnote> : null}
+        </>}
       </View>}
-      ListEmptyComponent={<Footnote>{view.page?.enabled === false ? "Cloud history storage is off for this organization." : "Transcript events will appear here."}</Footnote>}
+      ListEmptyComponent={onSummary ? undefined : <Footnote>{view.page?.enabled === false ? "Cloud history storage is off for this organization." : "Transcript events will appear here."}</Footnote>}
       renderItem={({ item }) => <TimelineItemView item={item} images={images} model={(model) => nameOf(models, model)} view={transcriptView.id} />}
     />
     <View style={styles.dock}>
