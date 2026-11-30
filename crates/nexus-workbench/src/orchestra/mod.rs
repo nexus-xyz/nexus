@@ -101,6 +101,9 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) {
             } else {
                 Vec::new()
             };
+            if grant.toolsets.report {
+                allowed.push(format!("mcp__{SERVER}__{}", tools::REPORT));
+            }
             if grant.toolsets.terminal {
                 allowed.extend(
                     crate::terminal::NAMES
@@ -273,8 +276,8 @@ impl Workbench {
         features
     }
 
-    /// Gives the run its tools, between the host's launch and the spawn: when the session's orchestration is on, it is
-    /// above the deepest level, and the server is bound. A Claude session whose folder names `nexus_app` starts
+    /// Gives the run its tools between launch and spawn. Children can report at any depth. The crew tools require
+    /// orchestration and room below the session. A Claude session whose folder names `nexus_app` starts
     /// without them, and so does any session when the server can't be bound; its log says why.
     pub(crate) async fn arm(&self, record: &ThreadRecord, live: &Live, spawn: &mut Spawn) {
         let summary = &record.summary;
@@ -283,8 +286,9 @@ impl Workbench {
             return;
         }
         let crew = summary.orchestration && summary.depth < self.config().orchestration.depth();
+        let report = summary.parent_thread_id.is_some();
         let terminal = self.config().terminal;
-        if !crew && !terminal {
+        if !crew && !report && !terminal {
             return;
         }
         let notice = |text: String| {
@@ -323,6 +327,7 @@ impl Workbench {
                 return;
             };
             grant.toolsets.crew = crew;
+            grant.toolsets.report = report;
             grant.toolsets.terminal = terminal;
             grant.choice_identity = self.inner.host.session_choice_identity();
             grant.clone()

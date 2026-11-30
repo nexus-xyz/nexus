@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use futures::future::BoxFuture;
 
 use super::control_loop::Performer;
-use super::{ContentPolicy, remote};
+use super::remote;
 use crate::event::{Decision, WbEvent};
 use crate::{Result, Workbench};
 
@@ -142,44 +142,73 @@ impl Workbench {
 
     /// Poll one device mailbox independently of uploads. Completed sessions can accept the next prompt too.
     pub async fn control_sessions_once(&self) {
-        let Some(backend) = self.inner.host.session_sync() else {
+        self.control_leases_once().await;
+        self.control_desktop_commands_once().await;
+    }
+
+    /// Publishes the leases that are due. `run_sync` runs it on its own, so a command that runs for minutes cannot let
+    /// the leases lapse: the phone would show this computer offline. Only this pass keeps the lease bookkeeping.
+    pub(crate) async fn control_leases_once(&self) {
+        let Some(backend) = self.control_backend() else {
             return;
         };
-        if !self.persistent() || !backend.supports_control() || !self.sync_current(backend.as_ref()) {
-            return;
-        }
-        let enabled = self
-            .store()
-            .control_enabled_in(backend.identity(), backend.device_trust())
-            .unwrap_or(false)
-            && matches!(
-                self.sync_policy(backend.as_ref()).await,
-                Ok(ContentPolicy::UserOnly | ContentPolicy::UserAndOrgAdmins)
-            );
-        if !self.sync_current(backend.as_ref()) {
-            return;
-        }
         let Ok(targets) = self.store().control_targets(backend.identity()) else {
             return;
         };
         // New bindings are registered a few at a time. Renewing any bound thread refreshes this device's shared
         // lease, so old sessions remain reachable without polling or renewing the entire history.
         let mut renew = self.store().control_heartbeat_due(backend.identity()).unwrap_or(true);
+        // Asked only when a lease is due, so this pass adds no policy request between renewals.
+        let mut enabled = None;
         for target in targets {
             if !self.sync_current(backend.as_ref()) {
                 return;
             }
             let _ = self.store().control_touch(&target);
-            if renew || self.store().control_unbound(&target).unwrap_or(true) {
-                if remote(backend.control_lease(&target.sync_id, enabled)).await.is_err() {
-                    continue;
-                }
-                let _ = self.store().control_leased(&target);
-                renew = false;
+            if !renew && !self.store().control_unbound(&target).unwrap_or(true) {
+                continue;
             }
+            let on = match enabled {
+                Some(on) => on,
+                None => *enabled.insert(self.control_on(backend.as_ref()).await),
+            };
+            if !self.sync_current(backend.as_ref()) {
+                return;
+            }
+            if remote(backend.control_lease(&target.sync_id, on)).await.is_err() {
+                continue;
+            }
+            let _ = self.store().control_leased(&target);
+            renew = false;
+        }
+    }
+
+    /// Delivers results, then runs the inbox's commands while Phone control is on. Publishes no lease.
+    pub(crate) async fn control_desktop_commands_once(&self) {
+        let Some(backend) = self.control_backend() else {
+            return;
+        };
+        let enabled = self.control_on(backend.as_ref()).await;
+        if !self.sync_current(backend.as_ref()) {
+            return;
         }
         self.control_commands_once(backend.as_ref(), enabled, None, &Desktop(self))
             .await;
+    }
+
+    /// The current account's backend, when this computer can take phone commands at all.
+    fn control_backend(&self) -> Option<std::sync::Arc<dyn super::Backend>> {
+        let backend = self.inner.host.session_sync()?;
+        (self.persistent() && backend.supports_control() && self.sync_current(backend.as_ref())).then_some(backend)
+    }
+
+    /// Whether this computer takes phone commands now: the person turned it on, and the content policy allows it. A
+    /// brief policy read failure keeps the last policy read (`control_policy_allows`).
+    async fn control_on(&self, backend: &dyn super::Backend) -> bool {
+        self.store()
+            .control_enabled_in(backend.identity(), backend.device_trust())
+            .unwrap_or(false)
+            && self.control_policy_allows(backend).await
     }
 
     /// Each action leaves a notice that names it, then runs as the person's own on this computer would. `waited`: when

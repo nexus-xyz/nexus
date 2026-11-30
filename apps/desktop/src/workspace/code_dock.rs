@@ -2182,6 +2182,9 @@ fn enter_hint(palette: Palette) -> impl IntoElement {
         .child("↵")
 }
 
+/// A receipt row's line height. Every part aligns to the top of its first line, and the arrow centres in one.
+const RECEIPT_LINE: Pixels = px(20.);
+
 /// "1. Question → answer", wrapping when long (the review and the answered receipt).
 pub(super) fn receipt_row(ix: usize, question: &str, answer: Option<String>, numbered: bool, palette: Palette) -> Div {
     // The number keeps its own narrow column. Beside it, the question wraps inside the card, and "→ answer" follows on
@@ -2206,6 +2209,7 @@ pub(super) fn receipt_row(ix: usize, question: &str, answer: Option<String>, num
         .py(px(5.))
         .rounded(px(8.))
         .text_size(px(13.))
+        .line_height(RECEIPT_LINE)
         .when(numbered, |row| {
             row.child(
                 div()
@@ -2219,7 +2223,7 @@ pub(super) fn receipt_row(ix: usize, question: &str, answer: Option<String>, num
                 .flex_1()
                 .min_w_0()
                 .flex_wrap()
-                .items_baseline()
+                .items_start()
                 .gap_x(px(8.))
                 .gap_y(px(2.))
                 .child(
@@ -2233,9 +2237,19 @@ pub(super) fn receipt_row(ix: usize, question: &str, answer: Option<String>, num
                     h_flex()
                         .debug_selector(|| "receipt-answer".into())
                         .min_w_0()
-                        .items_baseline()
+                        .items_start()
                         .gap_x(px(8.))
-                        .child(glyph(Lucide::ArrowRight, palette.faint).flex_none().size(px(13.)))
+                        .child(
+                            // An icon has no text baseline, so baseline alignment set the arrow on the text's
+                            // baseline, below its middle. A box one line tall centres it on the answer's first line.
+                            div()
+                                .debug_selector(|| "receipt-arrow".into())
+                                .flex_none()
+                                .h(RECEIPT_LINE)
+                                .flex()
+                                .items_center()
+                                .child(glyph(Lucide::ArrowRight, palette.faint).size(px(13.))),
+                        )
                         .child(answer),
                 ),
         )
@@ -2303,7 +2317,7 @@ fn on_queue_row(id: impl Into<ElementId>, text: &str, grip: Option<Stateful<Div>
 }
 
 /// A queued message's first words on one line, or "Image" when it has no text.
-fn queue_line(text: &str) -> String {
+pub(super) fn queue_line(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.is_empty() { tr("Image").to_string() } else { line }
 }
@@ -2344,6 +2358,17 @@ pub(super) fn queued_header(count: usize, when: &'static str, palette: Palette) 
 
 /// A queued message's chip: its place in the queue and its first words. Its actions follow.
 pub(super) fn queued_chip(id: impl Into<ElementId>, ix: usize, text: &str, palette: Palette) -> Stateful<Div> {
+    queued_chip_led(id, ix, text, None, palette)
+}
+
+/// A queued chip with `lead` before its number: the side chat's reorder grip (`queue_drag::grip`).
+pub(super) fn queued_chip_led(
+    id: impl Into<ElementId>,
+    ix: usize,
+    text: &str,
+    lead: Option<AnyElement>,
+    palette: Palette,
+) -> Stateful<Div> {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let line = if line.is_empty() { tr("Image").to_string() } else { line };
     h_flex()
@@ -2357,6 +2382,7 @@ pub(super) fn queued_chip(id: impl Into<ElementId>, ix: usize, text: &str, palet
         .border_color(palette.border)
         .bg(palette.raised)
         .text_size(px(13.))
+        .children(lead)
         .child(
             div()
                 .flex_none()
@@ -2804,7 +2830,7 @@ fn render_todo_bar(todos: &[Todo], open: bool, palette: Palette, cx: &mut Contex
 
 #[cfg(test)]
 mod receipt_layout_tests {
-    use super::receipt_row;
+    use super::{RECEIPT_LINE, receipt_row};
     use crate::palette::{Palette, ThemeChoice};
     // GPUI's prelude has a `test` attribute of its own; `#[gpui_kit::test]` expands to the standard one.
     use core::prelude::v1::test;
@@ -2838,10 +2864,19 @@ mod receipt_layout_tests {
         let (_view, cx) = cx.add_window_view(|_, _| card);
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        let answered = cx.debug_bounds("receipt-answer").unwrap();
+        let arrow = cx.debug_bounds("receipt-arrow").unwrap();
+        // The arrow's box is the answer's first line, so the arrow sits on that line's middle, not on its baseline.
+        assert_eq!(
+            arrow.top(),
+            answered.top(),
+            "the arrow starts on the answer's first line"
+        );
+        assert_eq!(arrow.size.height, RECEIPT_LINE, "the arrow centres in one whole line");
         (
             cx.debug_bounds("receipt-card").unwrap(),
             cx.debug_bounds("receipt-question").unwrap(),
-            cx.debug_bounds("receipt-answer").unwrap(),
+            answered,
         )
     }
 
@@ -2874,6 +2909,11 @@ mod receipt_layout_tests {
             "the answer goes under the wrapped question"
         );
         assert!(answered.right() <= card.right());
+        assert_eq!(
+            answered.left(),
+            asked.left(),
+            "a wrapped answer's arrow lines up under the question's first letter"
+        );
     }
 
     #[gpui_kit::test]
@@ -2887,9 +2927,10 @@ mod receipt_layout_tests {
             },
         );
         assert!(answered.right() <= card.right());
-        assert!(
-            answered.top() < asked.bottom(),
-            "a short answer stays on the question's line"
+        assert_eq!(
+            answered.top(),
+            asked.top(),
+            "a short answer stays on the question's line, top to top"
         );
         assert!(answered.left() >= asked.right());
     }

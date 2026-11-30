@@ -110,7 +110,7 @@ async fn codex_hands_back_to_claude() {
 
 #[tokio::test]
 async fn a_worker_that_hands_off_keeps_reporting_to_its_lead_and_a_lead_passes_on_its_workers() {
-    // At the default depth a worker gets no tools at all; one level more gives it its own.
+    // One level above the default depth lets the worker call handoff_session.
     let s = setup(
         "handoff-place",
         Limits {
@@ -298,4 +298,52 @@ async fn concurrent_handoffs_leave_one_successor_and_one_checkout_owner() {
     );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_lead_handoff_keeps_the_reply_it_is_owed() {
+    use nexus_workbench::event::WbEvent;
+    use nexus_workbench::linked::results::{RESULTS_HEADER, framed};
+
+    let s = setup("handoff-owed-reply", bounded());
+    let old = root(&s, new_root(&s.project, "Lead the release")).await;
+    let worker = finished_child(&s, &old.id, child(SessionAgent::Claude, "Check the build")).await;
+    wait_for(&s.workbench, &old.id, |events| turn_ends(events).len() == 2).await;
+    until("the first result was read", || {
+        !has_result(&s.workbench, &old.id, &worker.id)
+    })
+    .await;
+
+    s.workbench
+        .message_session(&old.id, &worker.id, "relay Check again")
+        .await
+        .expect("parent asks");
+    wait_for(&s.workbench, &worker.id, |events| {
+        let first_end = turn_end_seqs(events)[0];
+        events
+            .iter()
+            .any(|event| event.seq > first_end && matches!(event.event, WbEvent::Text { .. }))
+    })
+    .await;
+    let next = s
+        .workbench
+        .hand_off(&old.id, hand_off(SessionAgent::Codex, "Lead the rest"))
+        .await
+        .expect("handoff");
+    wait_for(&s.workbench, &next.id, |events| turn_ends(events).len() == 1).await;
+    assert_eq!(
+        thread(&s.workbench, &worker.id).parent_thread_id.as_deref(),
+        Some(next.id.as_str())
+    );
+
+    end_relay(&s, &worker.id).await;
+    let child_events = s.workbench.events(&worker.id, 0).expect("child log");
+    let owed = (worker.id.clone(), turn_end_seqs(&child_events)[1]);
+    let events = wait_for(&s.workbench, &next.id, |events| turn_ends(events).len() == 2).await;
+    assert!(
+        users(&events)
+            .iter()
+            .any(|(text, _)| text.starts_with(RESULTS_HEADER) && framed(text) == [owed.clone()])
+    );
+    cross::done(s).await;
 }

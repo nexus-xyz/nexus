@@ -6,13 +6,14 @@ mod support;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use nexus_workbench::Result;
 use nexus_workbench::cli_log::CliRun;
 use nexus_workbench::event::{Agent, Decision, Via, WbEvent};
 use nexus_workbench::session_sync::control::{Action, Command};
-use nexus_workbench::session_sync::control_loop::{Performer, ThreadControl, set_cli_control};
+use nexus_workbench::session_sync::control_loop::{POLICY_GRACE, Performer, ThreadControl, set_cli_control};
 use nexus_workbench::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, Policy};
 use nexus_workbench::store::Store;
 use support::*;
@@ -26,6 +27,8 @@ struct Inbox {
     leases: Mutex<Vec<(String, bool)>>,
     results: Mutex<HashMap<String, bool>>,
     reads: AtomicUsize,
+    /// None: the policy read fails, as a Gateway timeout or 5xx does.
+    policy: Mutex<Option<ContentPolicy>>,
 }
 
 struct Key;
@@ -51,6 +54,7 @@ impl Inbox {
             leases: Mutex::default(),
             results: Mutex::default(),
             reads: AtomicUsize::new(0),
+            policy: Mutex::new(Some(ContentPolicy::UserOnly)),
         })
     }
     fn push(&self, thread: &str, action: Action) -> String {
@@ -81,10 +85,10 @@ impl Backend for Inbox {
         true
     }
     fn policy(&self) -> BoxFuture<'_, Result<Policy>> {
-        Box::pin(async {
-            Ok(Policy {
-                content: ContentPolicy::UserOnly,
-            })
+        let policy = *self.policy.lock().expect("policy");
+        Box::pin(async move {
+            let content = policy.ok_or("settings unavailable")?;
+            Ok(Policy { content })
         })
     }
     fn head(&self, thread: &str) -> BoxFuture<'_, Result<Option<u64>>> {
@@ -287,6 +291,48 @@ async fn the_lease_is_on_only_while_the_run_can_act_and_phone_control_is_on() {
     s.workbench.control_thread_end(&mut run).await;
     assert_eq!(backend.last_lease(), Some((sync, false)));
     assert!(!run.enabled());
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A brief failure to read the content policy leaves the lease on. A lasting one, or a policy that keeps content on
+/// this computer, turns it off.
+#[tokio::test]
+async fn a_brief_policy_read_failure_keeps_the_lease_on() {
+    let s = setup("cli-control-policy", bounded());
+    let backend = Inbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local, sync) = cli_thread(&s, &backend, "conversation").await;
+    phone_control(&s, &backend, true);
+    let agent = Recorder::ready();
+    let mut run = ThreadControl::new(&local);
+    let set_policy = |policy| *backend.policy.lock().expect("policy") = policy;
+    let leases = || backend.leases.lock().expect("leases").len();
+    tokio::time::pause();
+    s.workbench.control_thread_once(&mut run, &agent).await;
+    assert_eq!(backend.last_lease(), Some((sync.clone(), true)));
+
+    // The settings read fails, and the lease is due again 15 seconds later: it is renewed on.
+    set_policy(None);
+    tokio::time::advance(Duration::from_secs(15)).await;
+    let before = leases();
+    s.workbench.control_thread_once(&mut run, &agent).await;
+    assert_eq!(leases(), before + 1, "the due lease is published");
+    assert_eq!(backend.last_lease(), Some((sync.clone(), true)));
+    assert!(run.enabled());
+
+    // The failure outlasts the grace: off, as an unreadable policy must be.
+    tokio::time::advance(POLICY_GRACE).await;
+    s.workbench.control_thread_once(&mut run, &agent).await;
+    assert_eq!(backend.last_lease(), Some((sync.clone(), false)));
+
+    // Read again: on. Then a policy that keeps content on this computer: off at once.
+    set_policy(Some(ContentPolicy::UserOnly));
+    s.workbench.control_thread_once(&mut run, &agent).await;
+    assert_eq!(backend.last_lease(), Some((sync.clone(), true)));
+    set_policy(Some(ContentPolicy::NeverLeaves));
+    s.workbench.control_thread_once(&mut run, &agent).await;
+    assert_eq!(backend.last_lease(), Some((sync, false)));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
