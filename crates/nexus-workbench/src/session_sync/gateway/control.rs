@@ -195,10 +195,8 @@ impl GatewayBackend {
             )
             .await
             .map_err(|error| refusal(&error))?;
-        answer
-            .get("claimed")
-            .and_then(Value::as_bool)
-            .ok_or_else(|| INVALID_ANSWER.into())
+        let claimed = answer.get("claimed").and_then(Value::as_bool).ok_or(INVALID_ANSWER)?;
+        Ok(claimed || held_by(&answer, &trusted.me.id))
     }
 
     pub(super) async fn finish_control(&self, thread: &str, id: &str, completed: bool) -> Result<()> {
@@ -265,6 +263,14 @@ impl GatewayBackend {
         }
         Ok(())
     }
+}
+
+/// Whether a claim answer of `claimed: false` names a command this computer already holds: claimed by `runner` with no
+/// result yet. That is this computer's own earlier claim, whose answer was lost. The local reservation still keeps it
+/// from running twice.
+fn held_by(answer: &Value, runner: &str) -> bool {
+    let command = &answer["command"];
+    command["state"] == "claimed" && command["runnerDeviceId"] == runner
 }
 
 /// The longest server-sent event the live command stream may hold.
@@ -336,6 +342,20 @@ mod tests {
         assert!(!queued_for(&event("request", "dev_me", "queued"), "dev_me"));
         assert!(!queued_for(": keep-alive\n\n", "dev_me"));
         assert!(!queued_for("event: command\ndata: not json\n\n", "dev_me"));
+    }
+
+    #[test]
+    fn a_lost_claim_answer_is_recognised_as_this_computers_own_claim() {
+        let answer = |state: &str, runner: &str| json!({"claimed":false,"command":{"threadId":"t","id":"c","runnerDeviceId":runner,"state":state}});
+        assert!(held_by(&answer("claimed", "dev_me"), "dev_me"));
+        assert!(
+            !held_by(&answer("claimed", "dev_other"), "dev_me"),
+            "another runner's claim"
+        );
+        for state in ["completed", "rejected", "cancelled", "expired", "queued"] {
+            assert!(!held_by(&answer(state, "dev_me"), "dev_me"), "{state}");
+        }
+        assert!(!held_by(&json!({"claimed":false}), "dev_me"));
     }
 
     #[test]

@@ -593,8 +593,11 @@ impl Server {
         let running_turns = running.len();
         let mut status = serde_json::to_value(&self.info).map_err(|e| e.to_string())?;
         status["sessions"] = Value::Array(running);
-        // All scopes, including sub-agents between parent turns. Older clients ignore this field.
-        status["activeWork"] = json!(self.api.workbench().has_active_work());
+        // Each activity that holds the computer awake, wake-ups included: the app's keep-awake setting chooses which
+        // count. `activeWork` stays for older apps, which read only it.
+        let holds = self.api.workbench().holds();
+        status["activeWork"] = json!(!holds.is_empty() || self.api.workbench().has_active_work());
+        status["holds"] = json!(holds);
         // Additive: an older app ignores them. `idleSince` is null while a turn runs.
         status["runningTurns"] = json!(running_turns);
         // Every organization with an agent running, shown or not: the app keeps a token it switched away from until

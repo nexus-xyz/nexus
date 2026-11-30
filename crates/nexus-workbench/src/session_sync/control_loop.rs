@@ -23,6 +23,10 @@ pub const POLICY_GRACE: Duration = Duration::from_secs(120);
 /// The last content policy read: for whom, and when.
 pub(crate) type ReadPolicy = (Identity, Instant, ContentPolicy);
 
+/// How many more times a claim whose answer was lost is sent, and the first wait before it (it grows each time).
+const CLAIM_RETRIES: u32 = 2;
+const CLAIM_RETRY_WAIT: Duration = Duration::from_secs(1);
+
 /// What a runner does with a verified, reserved command.
 pub trait Performer: Send + Sync {
     /// Whether this runner can apply commands now. While it cannot, its lease is disabled and no command is read.
@@ -178,11 +182,9 @@ impl Workbench {
             Some(lock) => Some(lock.lock().await),
             None => None,
         };
-        match remote(backend.control_claim(&command.thread_id, &command.id)).await {
-            Ok(true) => {}
-            // Claimed before: by this computer, whose receipt reports it, or by another runner.
-            Ok(false) => return,
-            Err(kind) => return log(format_args!("the command could not be claimed: {kind:?}")),
+        // Not claimed: another runner holds it, or the claim failed.
+        if !self.control_claim(backend, &command).await {
+            return;
         }
         // Reserve before the side effect. Even a hostile Gateway replay, or a restart between execution and
         // acknowledgement, cannot run it twice. An interrupted reservation stays uncertain: it is never reported.
@@ -228,6 +230,27 @@ impl Workbench {
             .control_complete(identity, &command.thread_id, &command.id, completed)
         {
             log(format_args!("the command's result was not recorded: {error}"));
+        }
+    }
+
+    /// Claims `command` for this computer. A claim whose answer is lost has usually landed: Gateway then no longer
+    /// lists the command, so it is claimed again at once, a few times. Gateway answers this computer's own earlier
+    /// claim as held (`claim_control`), so the command still runs once.
+    async fn control_claim(&self, backend: &dyn Backend, command: &Command) -> bool {
+        let mut attempt: u32 = 0;
+        loop {
+            match remote(backend.control_claim(&command.thread_id, &command.id)).await {
+                Ok(claimed) => return claimed,
+                Err(kind) if attempt < CLAIM_RETRIES && self.sync_current(backend) => {
+                    attempt += 1;
+                    log(format_args!("the command could not be claimed, trying again: {kind:?}"));
+                    tokio::time::sleep(CLAIM_RETRY_WAIT * attempt).await;
+                }
+                Err(kind) => {
+                    log(format_args!("the command could not be claimed: {kind:?}"));
+                    return false;
+                }
+            }
         }
     }
 
