@@ -129,9 +129,17 @@ pub struct Settings {
     /// macOS and Linux; default false. Takes effect when the app starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_agents_running: Option<bool>,
-    /// Keep this computer and display awake during agent work in GPUI. Default true.
+    /// Keep this computer awake during agent work in GPUI. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_awake: Option<bool>,
+    /// Settings › Keep awake's other choices ([`crate::keep_awake::KeepAwake`]): which activities hold the computer,
+    /// for how long, and the display. None: the defaults. A block that does not read is no block.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_keep_awake"
+    )]
+    pub keep_awake_options: Option<crate::keep_awake::KeepAwake>,
     /// The Code workbench's remote machines (src/machines.rs): servers reached over SSH, and cloud machines the app
     /// started (src/cloud.rs). "This computer" is not listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -215,6 +223,16 @@ impl Settings {
     /// "Follow the agent's edits" (Settings › App): on unless the person turned it off.
     pub fn follows_edits(&self) -> bool {
         self.follow_edits.unwrap_or(true)
+    }
+
+    /// "Keep this computer awake while agents work" (Settings › Keep awake): on unless the person turned it off.
+    pub fn keeps_awake(&self) -> bool {
+        self.keep_awake.unwrap_or(true)
+    }
+
+    /// Settings › Keep awake's choices below its master switch, with the defaults for what the file does not say.
+    pub fn keep_awake_options(&self) -> crate::keep_awake::KeepAwake {
+        self.keep_awake_options.unwrap_or_default()
     }
 }
 
@@ -575,6 +593,13 @@ pub struct AutoWake {
 /// `orchestration` with a value that does not read (a wrong type, a negative number) is no block, so no limit, rather
 /// than lose the whole file, and with it the Gateway and the organization.
 fn lenient_limits<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<OrchestrationLimits>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok().flatten())
+}
+
+fn lenient_keep_awake<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::keep_awake::KeepAwake>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok().flatten())
 }
