@@ -12,17 +12,21 @@ use crate::code::CodeSession;
 pub(super) const LINE_BUDGET: usize = 90;
 /// A parent title keeps at least this many characters, however long the project's name.
 const TITLE_FLOOR: usize = 24;
+/// The line's words around the title and the project.
+const FRAME: &str = "Subsession of “” in ";
 
-/// The hover card's line: "Subsession of “Fix the login” in nexus-web". The project comes last, so a long parent
-/// title is cut to fit [`LINE_BUDGET`], ending in "…", and the project always shows. A parent the app no longer lists
-/// has no title or project to name.
+/// The hover card's line: "Subsession of “Fix the login” in nexus-web". The line stays within [`LINE_BUDGET`], so
+/// the card's clamp never cuts it. A long parent title is cut first, ending in "…", down to [`TITLE_FLOOR`]
+/// characters. A project name too long for what is left is cut too, so its start always shows. A parent the app no
+/// longer lists has no title or project to name.
 pub(super) fn subsession_line(parent_title: Option<&str>, parent_project: Option<&str>) -> String {
     let project = parent_project
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .unwrap_or("another project");
-    let fixed = "Subsession of “” in ".chars().count() + project.chars().count();
-    let budget = LINE_BUDGET.saturating_sub(fixed).max(TITLE_FLOOR);
+    let frame = FRAME.chars().count();
+    let project = shorten(project, LINE_BUDGET - frame - TITLE_FLOOR);
+    let budget = LINE_BUDGET - frame - project.chars().count();
     let parent = parent_title
         .map(str::trim)
         .filter(|title| !title.is_empty())
@@ -101,6 +105,29 @@ mod tests {
         }
         let short = subsession_line(Some("Fix the login"), Some("nexus-web"));
         assert!(!short.contains('…'), "a short title stays whole: {short}");
+    }
+
+    /// A project name past what the title floor leaves (about 46 characters) is cut too: the line stays within the
+    /// budget, so the card's three-line clamp never cuts the project away.
+    #[test]
+    fn a_very_long_project_name_is_cut_and_the_line_stays_within_budget() {
+        let project = "a-very-long-project-name-for-the-gateway-and-the-billing-service";
+        assert!(project.chars().count() > 46);
+        let title = "Move the gateway's invite codes to the audited routes and check every deploy now";
+        for parent in [Some(title), Some("Fix the login"), None] {
+            let line = subsession_line(parent, Some(project));
+            assert!(line.chars().count() <= LINE_BUDGET, "{line}");
+            assert!(line.contains(" in a-very-long-project-name"), "{line}");
+            assert!(line.ends_with('…'), "{line}");
+        }
+        // The title keeps its floor next to the longest project.
+        let line = subsession_line(Some(title), Some(project));
+        let kept = line
+            .split('“')
+            .nth(1)
+            .and_then(|rest| rest.split('”').next())
+            .unwrap_or_default();
+        assert_eq!(kept.chars().count(), TITLE_FLOOR, "{line}");
     }
 
     #[test]
