@@ -297,7 +297,12 @@ pub fn session_card(
                     ),
             ),
     );
-    let tile = Icon::new(Lucide::SquareTerminal)
+    // A cloud session shows the cloud, as the sidebar's cloud machines do; any other the terminal.
+    let tile_icon = match session.place {
+        SessionWhere::Cloud => Lucide::Cloud,
+        SessionWhere::Synced | SessionWhere::Desktop => Lucide::SquareTerminal,
+    };
+    let tile = Icon::new(tile_icon)
         .size(px(15.))
         .text_color(palette.muted)
         .into_any_element();
@@ -306,7 +311,7 @@ pub fn session_card(
     frame(("agent-session-card", id).into(), 400., tile, text, palette).on_click(cx.listener(
         move |page, _, window, cx| match place {
             SessionWhere::Desktop => page.open_draft(&url, window, cx),
-            SessionWhere::Synced => super::open_link(&url, cx),
+            SessionWhere::Synced | SessionWhere::Cloud => super::open_link(&url, cx),
         },
     ))
 }
