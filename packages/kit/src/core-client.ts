@@ -210,6 +210,8 @@ import type {
   UsageFilters,
   CloudHistoryEventPage,
   CloudHistoryThreads,
+  CloudLink,
+  CloudLinkRequest,
   CloudMachine,
   CloudMachineList,
   CreateSession,
@@ -838,6 +840,12 @@ export function createCoreClient(options: CoreClientOptions) {
       if (options.client) headers["x-nexus-client"] = options.client;
       return open(`${base.replace(/^http/, "ws")}/v1/cloud/machines/${encodeURIComponent(machineId)}/connect`, headers);
     },
+    /**
+     * A private link to a port on your cloud machine (a dev server's preview, until the machine sleeps), or to its
+     * desktop stream. 403 `cloud_trial_no_links` on the cloud trial. Always sends `Idempotency-Key`.
+     */
+    cloudMachineLink: (machineId: string, body: CloudLinkRequest, idempotencyKey?: string, signal?: AbortSignal) =>
+      call<CloudLink>("POST", `/v1/cloud/machines/${encodeURIComponent(machineId)}/links`, body, idempotencyKey ?? newIdempotencyKey(), signal),
     /** ADR 0011, M2: keeps one of your threads from your teammates (`true`), or shares it with them again. */
     setSyncedThreadPrivate: (threadId: string, value: boolean) => call<SyncedThread>("PUT", `/v1/threads/${encodeURIComponent(threadId)}/private`, { private: value }),
     /** Follow a teammate's thread; the thread, with its followers. */
