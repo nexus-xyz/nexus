@@ -21875,7 +21875,7 @@
           "Nexus Gateway › Pages"
         ],
         "operationId": "getPage",
-        "summary": "One of your pages and its versions, newest first. Each version lists its title and size, not its content: read the content with getPageSource.",
+        "summary": "A page and its versions, newest first. Each version lists its title and size. Read its content with `getPageSource`.",
         "parameters": [
           {
             "name": "id",
@@ -21885,7 +21885,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`)"
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           }
         ],
         "responses": {
@@ -21913,7 +21913,9 @@
             }
           }
         },
-        "x-nexus-permission": "chat.use"
+        "x-nexus-permission": "chat.use",
+        "x-nexus-untrusted-answer": true,
+        "description": "A read by artifact id uses the same view check as `getArtifact` and `frameArtifact`. Anyone who may open the active share may read it. A pinned share returns only its pinned version."
       },
       "delete": {
         "tags": [
@@ -21970,7 +21972,7 @@
           "Nexus Gateway › Pages"
         ],
         "operationId": "writePageVersion",
-        "summary": "Write the next version of one of your pages, or of a page shared with you with edit access (a viewer gets 403 page_read_only). With `baseVersion`, refused with 409 `page_version_conflict` when that is no longer the latest. Audited as page.version_written.",
+        "summary": "Write the next version of a page you own or have edit access to (403 `page_read_only` without edit access). With `baseVersion`, refused with 409 `page_version_conflict` when that is no longer the latest. Audited as page.version_written.",
         "parameters": [
           {
             "name": "id",
@@ -21980,7 +21982,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`)"
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           },
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -22021,7 +22023,8 @@
             }
           }
         },
-        "x-nexus-permission": "chat.use"
+        "x-nexus-permission": "chat.use",
+        "description": "To write by artifact id, you must own the page or have access through an active share with the `edit` role."
       }
     },
     "/v1/pages/{id}/restore": {
@@ -22090,7 +22093,7 @@
           "Nexus Gateway › Pages"
         ],
         "operationId": "getPageVersion",
-        "summary": "One version of one of your pages, or of a page shared with you with edit access.",
+        "summary": "Metadata for one version of a page you own or can view. A read by artifact id uses the same view check as `getArtifact` and `frameArtifact`. Anyone who may open the active share may read it. The same view check lets a view-only reader read metadata by page id. For a pinned share, `latest` resolves to the pinned version. A request for any other version returns 404.",
         "parameters": [
           {
             "name": "id",
@@ -22100,7 +22103,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`)"
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           },
           {
             "name": "version",
@@ -22205,7 +22208,7 @@
           "Nexus Gateway › Pages"
         ],
         "operationId": "getPageSource",
-        "summary": "A version's source as written, as plain text: the HTML, Markdown or JSX to edit and write back with writePageVersion. Use version `latest` for the newest. It is never rendered on the API's origin.",
+        "summary": "A version's source as written, as plain text: the HTML, Markdown or JSX to edit and write back with writePageVersion. It is never rendered on the API's origin.",
         "parameters": [
           {
             "name": "id",
@@ -22215,7 +22218,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`)"
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           },
           {
             "name": "version",
@@ -22254,7 +22257,9 @@
           }
         },
         "x-nexus-permission": "chat.use",
-        "x-nexus-mcp-answer-chars": 200000
+        "x-nexus-mcp-answer-chars": 200000,
+        "x-nexus-untrusted-answer": true,
+        "description": "A read by artifact id uses the same view check as `getArtifact` and `frameArtifact`. Anyone who may open the active share may read it. The same view check lets a view-only reader read source by page id. Use `latest` for the newest version. For a pinned share, `latest` resolves to the pinned version. A request for any other version returns 404."
       }
     },
     "/v1/pages/{id}/events": {
@@ -22711,7 +22716,8 @@
             }
           }
         },
-        "x-nexus-permission": "artifacts.read"
+        "x-nexus-permission": "artifacts.read",
+        "x-nexus-untrusted-answer": true
       },
       "post": {
         "tags": [

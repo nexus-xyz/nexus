@@ -8,6 +8,7 @@
 //! from here with a device code) and Claude Code and Codex there, with the commands to install or sign them in.
 //! Removing a server only forgets it here: its host and sessions keep running there.
 
+mod details;
 mod server_row;
 mod state;
 
@@ -19,7 +20,6 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_client::local_agents::{LocalAgent, Login};
 use nexus_desktop_core::servers::ServerCheck;
 use nexus_desktop_core::settings::{MachineSetting, Settings};
 use nexus_remote::machine::Status;
@@ -192,7 +192,7 @@ struct ServersPage {
     error: Option<SharedString>,
     /// Servers whose details are open, what each check read, and the servers with an action on its way (since when).
     open: HashSet<String>,
-    checks: HashMap<String, Load<ServerCheck>>,
+    checks: HashMap<String, details::Probe>,
     acting: HashMap<String, Instant>,
     problems: HashMap<String, SharedString>,
     sign_in: Option<SignIn>,
@@ -439,25 +439,6 @@ impl ServersPage {
         cx.notify();
     }
 
-    /// Reads what server `id` has: its host's sign-in, Claude Code and Codex.
-    fn check(&mut self, id: String, cx: &mut Context<Self>) {
-        let answer = crate::machines::get().probe(&id);
-        self.checks.insert(id.clone(), Load::Loading);
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await.unwrap_or_else(|_| Err("Cancelled.".into()));
-            let _ = this.update(cx, |this, cx| {
-                let read = match answer {
-                    Ok(check) => Load::Ready(check),
-                    Err(error) => Load::Failed(plain_error(&error).into()),
-                };
-                this.checks.insert(id, read);
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     /// Makes server `id`'s host start on boot, then reads the server again. The host running now goes on.
     fn start_on_boot(&mut self, id: String, cx: &mut Context<Self>) {
         let answer = crate::machines::get().start_on_boot(&id);
@@ -539,177 +520,6 @@ impl ServersPage {
             crate::machines::get().cancel_sign_in(&sign_in.machine);
         }
         cx.notify();
-    }
-
-    /// A server's sign-ins: Nexus (from here), then Claude Code and Codex (commands to run there).
-    fn render_sign_ins(
-        &self,
-        server: &MachineSetting,
-        status: &Status,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let check = self.checks.get(&server.id);
-        // The hello says which organization the host is signed in to; the check says so even while it is offline.
-        let org = match status {
-            Status::Connected { host, .. } | Status::NeedsUpdate { host, .. } => host.org.clone(),
-            _ => None,
-        };
-        let signed_in = org.is_some() || matches!(check, Some(Load::Ready(check)) if check.nexus_signed_in);
-        let connected = matches!(status, Status::Connected { .. });
-        let mut column = v_flex()
-            .pl(px(4.))
-            .pb(px(12.))
-            .gap(px(10.))
-            .child(self.render_nexus_sign_in(server, signed_in, org, connected, palette, cx));
-        column = match check {
-            None | Some(Load::Loading) => column.child(ui::note(
-                format!("Checking Claude Code and Codex on {}…", server.name),
-                palette,
-            )),
-            Some(Load::Failed(error)) => column.child(ui::error_line(error.clone(), palette)),
-            Some(Load::Ready(check)) => {
-                let agents: Vec<Div> = check
-                    .agents
-                    .iter()
-                    // A server check names Claude Code and Codex (`nexus_remote::probe::AGENTS`), each with its setup.
-                    .filter_map(|agent| {
-                        let setup = nexus_workbench::event::SessionAgent::parse(&agent.agent)
-                            .and_then(|session| crate::agents::ui(session).server_setup(&server.ssh))?;
-                        Some(agent_on_server(agent, &server.name, &setup, palette, cx))
-                    })
-                    .collect();
-                let boot = check
-                    .starts_on_boot
-                    .map(|starts| self.render_boot(server, starts, palette, cx));
-                column
-                    .children(agents)
-                    .children(boot)
-                    .children(check.incomplete.clone().map(|incomplete| ui::note(incomplete, palette)))
-            }
-        };
-        let id = server.id.clone();
-        let checking = matches!(check, None | Some(Load::Loading));
-        column.child(h_flex().child(if checking {
-            ui::disabled_button(
-                SharedString::from(format!("server-check-{}", server.id)),
-                "Checking…",
-                palette,
-            )
-        } else {
-            ui::button(
-                SharedString::from(format!("server-check-{}", server.id)),
-                "Check again",
-                palette,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.check(id.clone(), cx)))
-        }))
-    }
-
-    /// Whether the server's host starts on boot, and the button that makes it.
-    fn render_boot(&self, server: &MachineSetting, starts: bool, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let column = v_flex()
-            .gap(px(6.))
-            .child(ui::label("Start on boot", palette))
-            .child(ui::note(boot_note(&server.name, starts), palette));
-        if starts {
-            return column;
-        }
-        let id = server.id.clone();
-        column.child(h_flex().child(button_or_wait(
-            format!("server-boot-{}", server.id),
-            "Start on boot",
-            self.acting.contains_key(&server.id),
-            palette,
-            cx.listener(move |this, _, _, cx| this.start_on_boot(id.clone(), cx)),
-        )))
-    }
-
-    fn render_nexus_sign_in(
-        &self,
-        server: &MachineSetting,
-        signed_in: bool,
-        org: Option<String>,
-        connected: bool,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let column = v_flex().gap(px(6.)).child(ui::label("Nexus", palette));
-        let waiting = self.sign_in.as_ref().filter(|sign_in| sign_in.machine == server.id);
-        if let Some(sign_in) = waiting {
-            return match &sign_in.code {
-                None => column.child(ui::note(format!("Starting the sign-in on {}…", server.name), palette)),
-                Some((link, code)) => {
-                    let link = link.clone();
-                    column
-                        .child(ui::note(
-                            format!(
-                                "Approve this code in the browser window that opened. It signs {} in with its own \
-                                 device, which you can revoke in Nexus like any other.",
-                                server.name
-                            ),
-                            palette,
-                        ))
-                        .child(
-                            div()
-                                .font_family(ui::MONO)
-                                .text_size(px(16.))
-                                .text_color(palette.strong)
-                                .child(code.clone()),
-                        )
-                        .child(
-                            h_flex()
-                                .gap(px(8.))
-                                .child(
-                                    ui::button("server-approval-page", "Open the approval page", palette)
-                                        .on_click(move |_, _, cx| crate::external_link::open(&link, cx)),
-                                )
-                                .child(
-                                    ui::button("server-sign-in-cancel", "Cancel", palette)
-                                        .on_click(cx.listener(|this, _, _, cx| this.cancel_sign_in(cx))),
-                                ),
-                        )
-                }
-            };
-        }
-        let line = if signed_in {
-            format!(
-                "Signed in{}. Sessions there go through Nexus and count toward your team's budget.",
-                org.map(|org| format!(" to {org}")).unwrap_or_default()
-            )
-        } else {
-            format!(
-                "Not signed in yet: sessions can't start on {} until it is.",
-                server.name
-            )
-        };
-        let label = if signed_in {
-            "Sign in again".to_string()
-        } else {
-            format!("Sign {} in to Nexus", server.name)
-        };
-        let id = server.id.clone();
-        let button_id = SharedString::from(format!("server-sign-in-{}", server.id));
-        let button = if self.account.is_some() && connected && self.sign_in.is_none() {
-            ui::button(button_id, label, palette)
-                .on_click(cx.listener(move |this, _, _, cx| this.start_sign_in(id.clone(), cx)))
-        } else {
-            ui::disabled_button(button_id, label, palette)
-        };
-        column
-            .child(ui::note(line, palette))
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .child(button)
-                    .when(self.ctx.local_workspace, |row| row.child(ui::requires_sign_in(palette))),
-            )
-            .when(!connected, |column| {
-                column.child(ui::note(
-                    format!("Available once {} is connected.", server.name),
-                    palette,
-                ))
-            })
     }
 
     fn render_add(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -856,22 +666,6 @@ impl ServersPage {
     }
 }
 
-/// A button, or the same button waiting while its action runs.
-fn button_or_wait(
-    id: String,
-    label: &'static str,
-    waiting: bool,
-    palette: Palette,
-    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let id = SharedString::from(id);
-    if waiting {
-        ui::disabled_button(id, label, palette).into_any_element()
-    } else {
-        ui::button(id, label, palette).on_click(click).into_any_element()
-    }
-}
-
 /// What "Test connection" found, in a line.
 fn check_summary(check: &ServerCheck, palette: Palette) -> Div {
     if !check.supported {
@@ -905,84 +699,6 @@ fn check_summary(check: &ServerCheck, palette: Palette) -> Div {
 
 fn agent_name(agent: &str) -> &str {
     nexus_client::agent_entries::Agent::parse(agent).map_or(agent, |agent| agent.entry().identity.name)
-}
-
-/// Claude Code or Codex on the server: installed and signed in, or the command to run there yourself.
-fn agent_on_server(
-    agent: &LocalAgent,
-    server: &str,
-    setup: &crate::agents::ServerSetup,
-    palette: Palette,
-    cx: &mut Context<ServersPage>,
-) -> Div {
-    let name = agent_name(&agent.agent);
-    // A server check names Claude Code and Codex only (`nexus_remote::probe::AGENTS`).
-    let plan =
-        nexus_client::agent_entries::Agent::parse(&agent.agent).map_or("Claude", |agent| agent.entry().identity.plan);
-    let column = v_flex().gap(px(4.)).child(ui::label(name, palette));
-    if !agent.installed {
-        return column
-            .child(ui::note(
-                format!("Not installed on {server}. Run this in your terminal to install it there:"),
-                palette,
-            ))
-            .child(command(
-                &format!("install-{}", agent.agent),
-                &setup.install,
-                palette,
-                cx,
-            ));
-    }
-    let status = match agent.login {
-        Some(Login::Plan) => format!(
-            "signed in to your {plan} plan{}",
-            agent.plan.as_ref().map(|plan| format!(" ({plan})")).unwrap_or_default()
-        ),
-        Some(Login::ApiKey) => "signed in with an API key".into(),
-        Some(Login::SignedOut) => format!("not signed in to a {plan} plan"),
-        _ => "sign-in unknown".into(),
-    };
-    let version = agent
-        .version
-        .as_ref()
-        .map(|version| format!("{version}, "))
-        .unwrap_or_default();
-    let column = column.child(ui::note(
-        format!("{version}{status}. Through Nexus it needs no sign-in of its own; a session on your own plan does."),
-        palette,
-    ));
-    if agent.login == Some(Login::Plan) {
-        return column;
-    }
-    column.child(ui::note(setup.how, palette)).child(command(
-        &format!("login-{}", agent.agent),
-        &setup.login,
-        palette,
-        cx,
-    ))
-}
-
-/// A command to run in a terminal, with Copy.
-fn command(id: &str, text: &str, palette: Palette, _cx: &mut Context<ServersPage>) -> Div {
-    let copied = text.to_string();
-    h_flex()
-        .gap(px(8.))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(8.))
-                .bg(palette.hover)
-                .font_family(ui::MONO)
-                .text_size(px(12.))
-                .child(text.to_string()),
-        )
-        .child(
-            ui::button(SharedString::from(format!("copy-{id}")), "Copy", palette)
-                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))),
-        )
 }
 
 impl Render for ServersPage {
