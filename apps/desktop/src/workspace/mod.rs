@@ -241,6 +241,7 @@ pub(crate) use write_it::write_button;
 mod usage;
 mod usage_meter;
 mod usage_prompt;
+mod watched_row;
 mod web_sources;
 mod working_times;
 

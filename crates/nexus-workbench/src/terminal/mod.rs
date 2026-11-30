@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::event::PermissionMode;
 
 pub(crate) use tools::{NAMES, definitions};
+pub use watch::{WatchEnd, WatchNotice, watch_notice};
 pub const FEATURE: &str = "shared-terminal";
 
 /// The app's call to a host for the person's terminal actions (`threadId`, `op`, `args`), with the authority of the

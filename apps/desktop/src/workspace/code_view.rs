@@ -177,6 +177,8 @@ pub(super) struct CodeView {
     pub agent_drafts: Vec<(String, String)>,
     /// Tool rows opened to what they did (`tool_body.rs`), by call.
     pub open_tools: HashSet<String>,
+    /// The tool row under the pointer, by call: its chevron fades in (`tool_body.rs`).
+    pub hovered_tool: Option<String>,
     /// Opened rows showing their whole output ("Show all N lines").
     pub all_output: HashSet<String>,
     /// Commands being moved to the background, by call id.
@@ -266,6 +268,7 @@ impl CodeView {
             agents: HashMap::new(),
             agent_drafts: Vec::new(),
             open_tools: HashSet::new(),
+            hovered_tool: None,
             all_output: HashSet::new(),
             moving: HashSet::new(),
             row_error: None,
@@ -1424,6 +1427,10 @@ impl Workspace {
                 let gap = crate::agents::setup::gap(error).unwrap_or(crate::agents::setup::Gap::SignedOut);
                 column.pt(top).child(self.render_agent_error(gap, palette, cx))
             }
+            // A watched command's end reads as its step, not as the sentence the agent got (`watched_row.rs`).
+            Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
+                column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
+            }
             Some(block) => column.pt(top).child(render_block(
                 ix,
                 block,
@@ -2163,6 +2170,7 @@ impl Workspace {
                 .child("Failed"),
         );
         let fix = fix_request(name, summary, error);
+        let area = SharedString::from(format!("tool-error-{call_id}"));
         // With no error text there is nothing to open: no chevron, no pointer.
         let call_id = call_id.to_string();
         let row = if error.is_empty() {
@@ -2180,13 +2188,15 @@ impl Workspace {
                 }))
                 .into_any_element()
         };
-        v_flex()
-            .w_full()
-            .gap(px(4.))
-            .child(row)
-            .when(open && !error.is_empty(), |column| {
-                let copy = error.to_string();
-                column.child(output_box(palette).child(error.to_string())).child(
+        let shown = open && !error.is_empty();
+        let body = shown.then(|| {
+            let copy = error.to_string();
+            v_flex()
+                .w_full()
+                .pt(px(4.))
+                .gap(px(4.))
+                .child(output_box(palette).child(error.to_string()))
+                .child(
                     h_flex()
                         .gap(px(6.))
                         .when(crate::canon_preview::transcript_actions(), |row| {
@@ -2204,7 +2214,13 @@ impl Workspace {
                                 }),
                         ),
                 )
-            })
+                .into_any_element()
+        });
+        // The error unfolds and folds over `COLLAPSE`, as the chevron turns (`motion/reveal.rs`).
+        v_flex()
+            .w_full()
+            .child(row)
+            .child(crate::motion::reveal(area, shown, body))
     }
 
     /// Ask the agent to fix a failed step: a message to the session, which waits behind a running turn.
@@ -3483,6 +3499,9 @@ fn render_agent_end(end: &AgentEnd, draft: Option<&str>, palette: Palette) -> An
         .into_any_element()
 }
 
+/// The corners of a step row and of its hover fill.
+const STEP_RADIUS: f32 = 6.;
+
 /// A tool call's step row: its icon 14, its verb in muted words ("Ran" once `done`, "Run"
 /// before), and what it was called on in mono 13; facts the caller adds sit at the right edge, faint and tabular.
 pub(super) fn tool_row(
@@ -3502,16 +3521,30 @@ pub(super) fn tool_row(
             .child(tool_done_verb(name))
             .into_any_element()
     };
+    step_row(id, icon, verb, summary, palette)
+}
+
+/// A step's row, a tool call's or another (a watched command ending): its icon 14, its words, then `summary` in mono
+/// 13. Its fill fades in under the pointer; facts the caller adds sit at the right edge.
+pub(super) fn step_row(
+    id: (&'static str, usize),
+    icon: impl IntoElement,
+    verb: AnyElement,
+    summary: &str,
+    palette: Palette,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
+        .relative()
         .w_full()
         .min_h(px(28.))
         .px(px(8.))
         .mx(px(-8.))
         .gap(px(8.))
-        .rounded(px(6.))
+        .rounded(px(STEP_RADIUS))
         .text_size(px(14.))
-        .hover(|style| style.bg(palette.hover))
+        // The fill fades in and out over `motion::HOVER`, under the row's content (`motion/hover.rs`).
+        .child(crate::motion::hover_fill("hover", palette.hover, STEP_RADIUS))
         .child(
             div()
                 .size(px(14.))
@@ -4352,6 +4385,9 @@ mod missing_tests {
 #[cfg(test)]
 #[path = "tool_row_editor_tests.rs"]
 mod tool_row_editor_tests;
+#[cfg(test)]
+#[path = "watched_row_tests.rs"]
+mod watched_row_tests;
 
 #[cfg(test)]
 #[path = "code_view_scroll_tests.rs"]

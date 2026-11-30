@@ -165,6 +165,23 @@ impl Workspace {
             self.show_workbench_target(target, true, window, cx);
         }
     }
+    /// Whether the agent's command `execution` can open in the session's Commands list: it is there and not private.
+    pub(in crate::workspace) fn command_opens(&self, execution: &str, cx: &App) -> bool {
+        self.side
+            .shared_terminal()
+            .is_some_and(|view| view.read(cx).ready_execution(execution))
+    }
+
+    /// Open the agent's command `execution` in the Workbench's Commands list, as the person asked.
+    pub(in crate::workspace) fn open_command(
+        &mut self,
+        execution: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_workbench_target(Target::Terminal(execution), false, window, cx);
+    }
+
     fn show_workbench_target(&mut self, target: Target, automatic: bool, window: &mut Window, cx: &mut Context<Self>) {
         if automatic && !self.side.open {
             return;
