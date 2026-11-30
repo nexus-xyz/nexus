@@ -5,7 +5,8 @@
 
 use super::{OrchCode, OrchError, refuse};
 use crate::Workbench;
-use crate::event::ThreadStatus;
+use crate::driver::Say;
+use crate::event::{Sender, ThreadStatus, WbEvent};
 use crate::harness::harness;
 use crate::store::ThreadRecord;
 
@@ -87,7 +88,7 @@ impl Workbench {
         })
     }
 
-    /// Steers a running direct child with a marked notice from `parent`.
+    /// Steers a running direct child with a message from `parent`.
     ///
     /// Refunds the counted automatic turn on failure. A halt refusal returns `halted`.
     /// Any other delivery failure returns `busy`.
@@ -100,7 +101,11 @@ impl Workbench {
         pauses: bool,
     ) -> Result<(), OrchError> {
         let marked = steer_text(&parent.summary.title, &parent.summary.id, text);
-        if let Err(error) = self.steer_notice(child_id, &marked) {
+        let from = Sender::Session {
+            thread_id: parent.summary.id.clone(),
+            title: parent.summary.title.clone(),
+        };
+        if let Err(error) = self.send_parent_steer(child_id, marked, from) {
             self.give_back_turn(root);
             if super::halts::is_refusal(&error) {
                 return refuse(OrchCode::Halted, error);
@@ -111,6 +116,31 @@ impl Workbench {
             self.emit_tree(root);
         }
         Ok(())
+    }
+
+    fn send_parent_steer(&self, child_id: &str, text: String, from: Sender) -> crate::Result<()> {
+        let live = self.live(child_id).ok_or(BUSY)?;
+        let row = self.append(
+            child_id,
+            WbEvent::User {
+                text: text.clone(),
+                images: vec![],
+                from: Some(from),
+            },
+        )?;
+        let say = Say::Steer {
+            text,
+            images: vec![],
+            person: false,
+        };
+        match self.begin_turn(child_id, &live, true, Some((say, row.seq)), false) {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                self.append(child_id, WbEvent::QueueCancel { seq: row.seq })?;
+                Err(BUSY.into())
+            }
+            Err(error) => Err(self.not_taken(child_id, row.seq, error)),
+        }
     }
 }
 

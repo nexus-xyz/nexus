@@ -1,4 +1,5 @@
 //! A side chat has its own log, composer, approvals and draft. Its core owns the fork and Bring back semantics.
+mod budget;
 mod commands;
 mod composer;
 mod controls;
@@ -6,6 +7,7 @@ mod creation;
 mod dock;
 mod echo;
 mod history;
+mod keys;
 mod menus;
 mod message_composer;
 mod operations;
@@ -33,6 +35,8 @@ pub(super) enum SideEvent {
     Closed(bool),
     /// A "/" command that opens one of the session's tools (`menus.rs`): the workspace runs it.
     Slash(super::slash::Action),
+    /// Open the draft's images full size at `index`, in the window's image viewer.
+    OpenImages(Vec<crate::attachments::Attachment>, usize),
 }
 impl EventEmitter<SideEvent> for SideChat {}
 
@@ -83,6 +87,14 @@ pub(super) struct SideChat {
     echo: Vec<echo::Echo>,
     /// Wakes the read loop at once, as a send lands.
     wake: Option<futures::channel::mpsc::UnboundedSender<()>>,
+    /// Up and Down's walk through what was sent (`keys.rs`).
+    recall: Option<super::prompt_history::Walk>,
+    /// Files are dragged over the window, and a drop attaches them here (`Workspace::show_file_drag`).
+    file_drag: bool,
+    /// The used-up budget's line for this side chat's payer (`budget.rs`).
+    budget: Option<String>,
+    /// A send held for the budget, and whether it was queued: it goes once the budget lifts.
+    held: Option<bool>,
     answers: Vec<Entity<InputState>>,
     request: Option<String>,
     permission_reason: Entity<InputState>,
@@ -180,6 +192,10 @@ impl SideChat {
             uploading: None,
             echo: vec![],
             wake: None,
+            recall: None,
+            file_drag: false,
+            budget: None,
+            held: None,
             answers: vec![],
             request: None,
             permission_reason: cx.new(|cx| InputState::new(window, cx).placeholder("Reason (optional)")),
