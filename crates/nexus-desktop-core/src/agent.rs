@@ -975,11 +975,11 @@ pub fn problem(status: u16, error: Option<&str>, detail: Option<&str>) -> Proble
     match (status, code) {
         (503, "agents_api_unconfigured") => said(
             "Nexus is not available here",
-            "This app is not connected to the agent service. Use @nexus in Slack for now.",
+            "This app is not connected to the agent service yet.",
         ),
         (502, "agents_api_unreachable") => said(
             "Nexus is off",
-            "The agent service did not answer. Try again later, or use @nexus in Slack.",
+            "The agent service did not answer. Try again in a moment.",
         ),
         (401, _) => said(
             "Sign in again",
