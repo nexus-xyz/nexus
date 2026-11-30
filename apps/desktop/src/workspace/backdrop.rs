@@ -911,14 +911,14 @@ impl Workspace {
                     .h(px(28.))
                     .px(px(10.))
                     .gap(px(6.))
-                    .rounded(px(8.))
-                    .text_size(px(12.5))
+                    .rounded(px(crate::tokens::radius::CONTROL))
+                    .text_size(px(12.))
                     .text_color(if open { palette.foreground } else { palette.muted })
                     .border_1()
                     .border_color(palette.border)
                     .when(open, |button| button.bg(palette.hover))
                     .child(frost_or(
-                        8.,
+                        crate::tokens::radius::CONTROL,
                         palette.solid().raised.opacity(0.55),
                         Some(palette.solid().border),
                         palette.frosted.then_some(palette.pop),

@@ -238,6 +238,11 @@ impl Palette {
         rgb(0x6FD5B0).into()
     }
 
+    /// A teammate is online: the dot on their avatar (members, team presence).
+    pub fn online() -> Hsla {
+        rgb(0x30d158).into()
+    }
+
     /// Something works now: a session's spinner, the composer's working line and ring. Ice, the lead's hue, darkened
     /// in light so the mark keeps 3:1 against the sidebar and the composer.
     pub fn working(&self) -> Hsla {

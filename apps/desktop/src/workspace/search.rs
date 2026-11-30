@@ -1518,6 +1518,9 @@ impl Workspace {
                     .child(
                         div()
                             .id("palette-shortcuts")
+                            .h(px(24.))
+                            .flex()
+                            .items_center()
                             .cursor_pointer()
                             .hover(|style| style.text_color(palette.foreground))
                             .on_click(cx.listener(|this, _, window, cx| this.palette_scope("?", window, cx)))
@@ -1862,7 +1865,7 @@ pub(super) fn keycaps(keys: &str, selected: bool, palette: Palette) -> impl Into
         div()
             .min_w(px(20.))
             .h(px(20.))
-            .px(px(5.))
+            .px(px(4.))
             .flex()
             .items_center()
             .justify_center()

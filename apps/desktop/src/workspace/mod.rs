@@ -1707,11 +1707,21 @@ impl Workspace {
                 }
                 self.load_diff_comments();
                 // For checking a page without clicking to it: `NEXUS_OPEN_PAGE=settings/members nexus-desktop-gpui`,
-                // `code/new` for a new Code session, or `agent?c=<id>` for the Assistant on a conversation. Read once.
+                // `code/new` for a new Code session, `code/<id>` for one session, `inbox`, `artifacts`,
+                // `setup[/plan|/project]` for Set up Nexus at a step, or `agent?c=<id>` for the Assistant on a
+                // conversation. Read once.
                 let restored_primary = self.restore_primary_terminals(window, cx);
                 let page = launch.then(|| std::env::var("NEXUS_OPEN_PAGE").ok()).flatten();
                 match page {
                     Some(path) if path == "code/new" => self.open_new_code(window, cx),
+                    // `code/<session id>`: a Code session's transcript.
+                    Some(path) if path.starts_with("code/") => self.open_code(&path["code/".len()..], window, cx),
+                    Some(path) if path == "inbox" => self.open_inbox(window, cx),
+                    Some(path) if path == "artifacts" => self.open_library(window, cx),
+                    // Set up Nexus, as the person menu starts it, at a step: `setup`, `setup/plan`, `setup/project`.
+                    Some(path) if path == "setup" || path.starts_with("setup/") => {
+                        self.open_setup_at(&path, window, cx)
+                    }
                     // `pull/<session id>`: a Code session's pull request page.
                     Some(path) if path.starts_with("pull/") => self.open_pull(&path["pull/".len()..], window, cx),
                     // The Workbench's Browser with a tab per address: `browser?url=<a>&url=<b>`.
