@@ -162,11 +162,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      # The toolchain of desktop.yml, which tests the app. The vendored GPUI does not compile on 1.94
+      # (`std::hint::cold_path`), so the app builds with what its checks build with. The host builds on 1.94.
       - name: Install Rust
         shell: bash
         run: |
-          rustup toolchain install 1.94 --profile minimal --no-self-update
-          rustup default 1.94
+          rustup toolchain install 1.97 --profile minimal --no-self-update
+          rustup default 1.97
       # Nexus's app icons, from the private nexus-xyz/nexus-brand, in `apps/desktop/assets/icons/`, which the packaging
       # scripts prefer over the neutral stand-ins in `assets/held/`. A publishing run stops without them.
       - name: Check the brand key
