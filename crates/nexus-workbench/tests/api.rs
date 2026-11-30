@@ -196,6 +196,8 @@ impl Machine for SlowDiscovery {
                 SessionAgent::Cursor => None,
                 #[cfg(feature = "opencode")]
                 SessionAgent::Opencode => None,
+                #[cfg(feature = "grok")]
+                SessionAgent::Grok => None,
                 SessionAgent::Claude | SessionAgent::Nexus => None,
             }
         })
@@ -736,6 +738,8 @@ async fn overview_answers_as_the_code_page_reads_it() {
         json!({ "agent": "cursor", "path": null, "version": null }),
         #[cfg(feature = "opencode")]
         json!({ "agent": "opencode", "path": null, "version": null }),
+        #[cfg(feature = "grok")]
+        json!({ "agent": "grok", "path": null, "version": null }),
     ];
     assert_eq!(
         overview,

@@ -12,7 +12,7 @@
 mod agents;
 mod entry;
 
-pub use agents::{Antigravity, Claude, Codex, Cursor, Opencode};
+pub use agents::{Antigravity, Claude, Codex, Cursor, Grok, Opencode};
 pub use entry::{AgentEntry, Billing, GatewayBinding, Identity, Install, Platform, Profile, Session, SignIn};
 
 use serde::{Deserialize, Serialize};
@@ -20,8 +20,10 @@ use serde::{Deserialize, Serialize};
 /// Declares the agents from one list: the [`Agent`] enum, [`Agent::ALL`] in the list's order, and the [`of!`] macro
 /// with one arm per agent. Each name is both a variant and the agent's type in `agents/`, so no list can leave one
 /// out. The leading `$` is passed in as a token, so this macro can write the metavariables of the `of!` it declares.
+/// A `#[cfg(...)]` before a name applies to its place in [`Agent::ALL`] only: the variant, its type and its `of!` arm
+/// stay, so stored rows and every domain's dispatch still name it.
 macro_rules! agents {
-    ($d:tt $($agent:ident,)+) => {
+    ($d:tt $($(#[$listed:meta])* $agent:ident,)+) => {
         /// A coding agent, as `nexus <agent>` names it. Its id ([`Agent::as_str`]) names it in the API, in policies,
         /// in sessions and in stored rows, and serde writes the same id. A session's agent is the workbench's
         /// `SessionAgent` (`nexus-workbench/src/event.rs`). It adds Nexus's own agent, which only sessions run.
@@ -32,8 +34,10 @@ macro_rules! agents {
         }
 
         impl Agent {
-            /// Every agent, in the order Gateway's catalog lists them.
-            pub const ALL: [Agent; [$(stringify!($agent)),+].len()] = [$(Agent::$agent),+];
+            /// Every agent this build offers, in the order Gateway's catalog lists them. [`Agent::parse`],
+            /// [`Agent::from_command`], [`Agent::ids`] and [`Agent::commands`] read this list, so an agent left out of it
+            /// is not offered, listed or launched.
+            pub const ALL: [Agent; [$($(#[$listed])* stringify!($agent)),+].len()] = [$($(#[$listed])* Agent::$agent),+];
         }
 
         /// The value of a domain's trait for an agent: `of!(agent, dyn GatewayAgent)` is the
@@ -58,6 +62,9 @@ agents! { $
     Antigravity,
     Cursor,
     Opencode,
+    // Grok is listed only with the `grok` feature (Cargo.toml), until the Gateway that accepts its sessions is live.
+    #[cfg(feature = "grok")]
+    Grok,
 }
 
 /// The trait every coding agent's type implements in this crate (`src/agents/<agent>.rs`): it gives that agent's
@@ -73,6 +80,19 @@ pub const AGENT_LAUNCHERS_HEADER: &str = "x-nexus-agent-launchers";
 impl Agent {
     pub fn entry(self) -> &'static AgentEntry {
         of!(self, dyn AgentT).entry()
+    }
+
+    /// The installer to show a person setting up this machine.
+    pub fn local_install_command(self) -> &'static str {
+        self.install_command_on(Platform::current())
+    }
+
+    fn install_command_on(self, platform: Option<Platform>) -> &'static str {
+        match (self, platform) {
+            // Grok 1.0.92, Getting Started, "Windows (PowerShell)": https://docs.x.ai/build/overview
+            (Self::Grok, Some(Platform::Windows)) => "irm https://x.ai/cli/install.ps1 | iex",
+            _ => self.entry().install.command,
+        }
     }
 
     /// The agent named `id` (`claude`).
@@ -109,7 +129,7 @@ impl Agent {
     pub fn commands(sep: &str) -> String {
         Agent::ALL
             .into_iter()
-            .filter(|agent| agent.entry().session.cli_launcher)
+            .filter(|agent| agent.entry().session.has_cli_launcher())
             .map(Agent::command)
             .collect::<Vec<_>>()
             .join(sep)
@@ -137,6 +157,21 @@ mod tests {
             Agent::Antigravity => 2,
             Agent::Cursor => 3,
             Agent::Opencode => 4,
+            Agent::Grok => 5,
+        }
+    }
+
+    #[test]
+    fn grok_installer_matches_the_local_shell() {
+        assert_eq!(
+            Agent::Grok.install_command_on(Some(Platform::Windows)),
+            "irm https://x.ai/cli/install.ps1 | iex"
+        );
+        for platform in [Platform::MacOs, Platform::Linux] {
+            assert_eq!(
+                Agent::Grok.install_command_on(Some(platform)),
+                "curl -fsSL https://x.ai/cli/install.sh | bash"
+            );
         }
     }
 
@@ -162,7 +197,15 @@ mod tests {
         }
         assert_eq!(
             Agent::ALL.map(Agent::as_str),
-            ["claude", "codex", "antigravity", "cursor", "opencode"]
+            [
+                "claude",
+                "codex",
+                "antigravity",
+                "cursor",
+                "opencode",
+                #[cfg(feature = "grok")]
+                "grok"
+            ]
         );
     }
 
@@ -175,8 +218,18 @@ mod tests {
             assert_eq!(Agent::parse_named(agent.as_str()), Some(agent));
         }
         assert_eq!(Agent::from_command("antigravity"), None);
-        assert_eq!(Agent::ids("|"), "claude|codex|antigravity|cursor|opencode");
-        assert_eq!(Agent::commands("|"), "claude|codex|agy|cursor-agent");
+        #[cfg(feature = "grok")]
+        {
+            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|cursor|opencode|grok");
+            assert_eq!(Agent::commands("|"), "claude|codex|agy|cursor-agent|grok");
+        }
+        #[cfg(not(feature = "grok"))]
+        {
+            assert_eq!(Agent::ids("|"), "claude|codex|antigravity|cursor|opencode");
+            assert_eq!(Agent::commands("|"), "claude|codex|agy|cursor-agent");
+            assert_eq!(Agent::parse("grok"), None);
+            assert_eq!(Agent::from_command("grok"), None);
+        }
     }
 
     /// Each agent's entry states every field in its own file, at every level: no struct update (`..CLAUDE_CODE`), no
@@ -228,6 +281,8 @@ mod tests {
             }
             assert_eq!(parts, [1; PARTS.len()], "each part once in {}", path.display());
         }
-        assert_eq!(read, Agent::ALL.len(), "one file per agent in {}", dir.display());
+        // Grok keeps its file without the `grok` feature, which only leaves it out of `ALL`.
+        let agents = Agent::ALL.len() + usize::from(!cfg!(feature = "grok"));
+        assert_eq!(read, agents, "one file per agent in {}", dir.display());
     }
 }

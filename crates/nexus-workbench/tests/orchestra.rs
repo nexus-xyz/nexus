@@ -977,6 +977,8 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
             SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => unreachable!("not among the agents this test runs"),
             SessionAgent::Antigravity => unreachable!("not among the agents this test runs"),
         }
         assert_eq!(
@@ -1094,6 +1096,8 @@ async fn end_to_end(name: &str, agent: SessionAgent) {
         SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
+        #[cfg(feature = "grok")]
+        SessionAgent::Grok => unreachable!("not among the agents this test runs"),
         SessionAgent::Antigravity => unreachable!("not among the agents this test runs"),
     };
     assert!(

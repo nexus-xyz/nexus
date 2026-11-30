@@ -19,11 +19,14 @@ pub enum SessionAgent {
     Cursor,
     #[cfg(feature = "opencode")]
     Opencode,
+    #[cfg(feature = "grok")]
+    Grok,
 }
 
 impl SessionAgent {
     /// Every agent, in the order the app lists them.
-    pub const ALL: [SessionAgent; 4 + cfg!(feature = "cursor") as usize + cfg!(feature = "opencode") as usize] = [
+    pub const ALL: [SessionAgent;
+        4 + cfg!(feature = "cursor") as usize + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize] = [
         SessionAgent::Claude,
         SessionAgent::Codex,
         SessionAgent::Nexus,
@@ -32,6 +35,8 @@ impl SessionAgent {
         SessionAgent::Cursor,
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode,
+        #[cfg(feature = "grok")]
+        SessionAgent::Grok,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -44,6 +49,8 @@ impl SessionAgent {
             SessionAgent::Cursor => "cursor",
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => "opencode",
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => "grok",
         }
     }
 
@@ -57,6 +64,8 @@ impl SessionAgent {
             "cursor" => Some(SessionAgent::Cursor),
             #[cfg(feature = "opencode")]
             "opencode" => Some(SessionAgent::Opencode),
+            #[cfg(feature = "grok")]
+            "grok" => Some(SessionAgent::Grok),
             _ => None,
         }
     }
@@ -79,6 +88,8 @@ impl SessionAgent {
             SessionAgent::Cursor => SessionKind::Coding(nexus_agents::Agent::Cursor),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => SessionKind::Coding(nexus_agents::Agent::Grok),
         }
     }
 
@@ -139,10 +150,14 @@ impl TryFrom<nexus_agents::Agent> for SessionAgent {
             nexus_agents::Agent::Cursor => Ok(SessionAgent::Cursor),
             #[cfg(feature = "opencode")]
             nexus_agents::Agent::Opencode => Ok(SessionAgent::Opencode),
+            #[cfg(feature = "grok")]
+            nexus_agents::Agent::Grok => Ok(SessionAgent::Grok),
             #[cfg(not(feature = "cursor"))]
             nexus_agents::Agent::Cursor => Err(agent),
             #[cfg(not(feature = "opencode"))]
             nexus_agents::Agent::Opencode => Err(agent),
+            #[cfg(not(feature = "grok"))]
+            nexus_agents::Agent::Grok => Err(agent),
         }
     }
 }
@@ -536,6 +551,10 @@ pub struct ThreadSummary {
     /// 0 from an older host: count `background` then.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub background_total: u32,
+    /// A wake-up its running agent set for itself ([`crate::wake`]): it goes on by itself then. Never stored: the
+    /// wake-up lives in the agent's process. An older host omits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<Wake>,
     /// It is at the deepest level linked sessions go: its agent gets no tools, so its orchestration can't be turned
     /// on. Never stored: the limit is the app's setting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -571,7 +590,21 @@ pub struct LiveFields {
     pub in_background: bool,
     pub background: Vec<BackgroundWork>,
     pub background_total: u32,
+    pub wake: Option<Wake>,
     pub at_depth_limit: bool,
+}
+
+/// A wake-up a session's agent set for itself (Claude Code's `ScheduleWakeup`, [`crate::wake`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wake {
+    /// When it is due, epoch milliseconds.
+    pub at: i64,
+    /// When the agent set it, epoch milliseconds.
+    pub set_at: i64,
+    /// Why, in the agent's words: its first line, cut short. Empty when it gave none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
 }
 
 impl ThreadSummary {
@@ -587,6 +620,7 @@ impl ThreadSummary {
             in_background: self.in_background,
             background: self.background.clone(),
             background_total: self.background_total,
+            wake: self.wake.clone(),
             at_depth_limit: self.at_depth_limit,
         }
     }
@@ -603,6 +637,7 @@ impl ThreadSummary {
         self.in_background = live.in_background;
         self.background = live.background.clone();
         self.background_total = live.background_total;
+        self.wake = live.wake.clone();
         self.at_depth_limit = live.at_depth_limit;
         if !self.start_choices.is_empty() {
             self.status = ThreadStatus::Approval;
@@ -1200,6 +1235,8 @@ mod tests {
                 "cursor",
                 #[cfg(feature = "opencode")]
                 "opencode",
+                #[cfg(feature = "grok")]
+                "grok",
             ]
         );
     }
@@ -1216,9 +1253,12 @@ mod tests {
             SessionAgent::Cursor => 4,
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => 4 + cfg!(feature = "cursor") as usize,
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => 4 + cfg!(feature = "cursor") as usize + cfg!(feature = "opencode") as usize,
         }
     }
-    const PLACES: usize = 4 + cfg!(feature = "cursor") as usize + cfg!(feature = "opencode") as usize;
+    const PLACES: usize =
+        4 + cfg!(feature = "cursor") as usize + cfg!(feature = "opencode") as usize + cfg!(feature = "grok") as usize;
 
     /// `ALL` is written by hand: every variant is in it once, at its place.
     #[test]
@@ -1233,7 +1273,7 @@ mod tests {
     /// Every coding agent offered in a local session uses the same id as the catalog.
     #[test]
     fn coding_agents_round_trip_through_session_agents() {
-        use nexus_agents::Agent::{Cursor, Opencode};
+        use nexus_agents::Agent::{Cursor, Grok, Opencode};
 
         #[cfg(not(feature = "cursor"))]
         {
@@ -1245,11 +1285,22 @@ mod tests {
             assert_eq!(SessionAgent::try_from(Opencode), Err(Opencode));
             assert_eq!(SessionAgent::parse(Opencode.as_str()), None);
         }
+        #[cfg(not(feature = "grok"))]
+        {
+            assert_eq!(SessionAgent::try_from(Grok), Err(Grok));
+            assert_eq!(SessionAgent::parse(Grok.as_str()), None);
+        }
         for coding in nexus_agents::Agent::ALL
             .into_iter()
             .filter(|&agent| cfg!(feature = "cursor") || agent != Cursor)
             .filter(|&agent| cfg!(feature = "opencode") || agent != Opencode)
+            .filter(|&agent| cfg!(feature = "grok") || agent != Grok)
         {
+            if coding.entry().session.platforms.is_empty() {
+                assert_eq!(SessionAgent::try_from(coding), Err(coding));
+                assert_eq!(SessionAgent::parse(coding.as_str()), None);
+                continue;
+            }
             let agent = SessionAgent::try_from(coding).expect("local session agent");
             assert_eq!(agent.coding(), Some(coding));
             assert_eq!(agent.as_str(), coding.as_str());
@@ -1274,6 +1325,8 @@ mod tests {
             SessionAgent::Cursor => SessionKind::Coding(nexus_agents::Agent::Cursor),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => SessionKind::Coding(nexus_agents::Agent::Opencode),
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => SessionKind::Coding(nexus_agents::Agent::Grok),
         };
         for agent in SessionAgent::ALL {
             assert_eq!(agent.kind(), expected(agent), "{agent:?}");

@@ -18,6 +18,11 @@ path = "src/main.rs"
 name = "nexus-desktop-gpui-helper"
 path = "src/helper.rs"
 
+[features]
+# Grok is off until the Gateway that accepts Grok sessions is live. To offer it, add "grok" here: default = ["grok"].
+default = []
+grok = ["nexus-workbench/grok"]
+
 [dependencies]
 # OS idle-sleep and display inhibitors, held on one worker thread (Windows uses thread-local execution state).
 keepawake = "=0.6.1"

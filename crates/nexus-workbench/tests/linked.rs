@@ -782,6 +782,8 @@ async fn e6_mode_clamp_on_resume() {
             SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => {}
             SessionAgent::Nexus | SessionAgent::Antigravity => {}
         }
         s.workbench.shutdown().await;

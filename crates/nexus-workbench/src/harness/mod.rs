@@ -11,7 +11,7 @@ use std::pin::Pin;
 use serde_json::Value;
 
 use crate::driver::{Protocol, Start};
-use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, SessionKind, Via};
+use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::mcp_servers::{McpServer, Values};
 use crate::plans::PlanUsage;
 
@@ -19,6 +19,7 @@ pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod cursor;
+mod grok;
 pub(crate) mod nexus;
 mod opencode;
 
@@ -336,12 +337,19 @@ pub(crate) fn effort_under(effort: Option<Effort>, ceiling: Option<Effort>) -> O
     }
 }
 
-/// The agent's [`Harness`], by its kind: a coding agent's through `nexus_agents::of!`, and Nexus's own. A new kind does
-/// not build here until it names its harness.
+/// Each session agent supported by this build has its own harness.
 pub fn harness(agent: SessionAgent) -> &'static dyn Harness {
-    match agent.kind() {
-        SessionKind::Coding(coding) => nexus_agents::of!(coding, dyn Harness),
-        SessionKind::Nexus => &Nexus,
+    match agent {
+        SessionAgent::Claude => &nexus_agents::Claude,
+        SessionAgent::Codex => &nexus_agents::Codex,
+        SessionAgent::Antigravity => &nexus_agents::Antigravity,
+        #[cfg(feature = "cursor")]
+        SessionAgent::Cursor => &nexus_agents::Cursor,
+        #[cfg(feature = "opencode")]
+        SessionAgent::Opencode => &nexus_agents::Opencode,
+        #[cfg(feature = "grok")]
+        SessionAgent::Grok => &nexus_agents::Grok,
+        SessionAgent::Nexus => &Nexus,
     }
 }
 
@@ -419,6 +427,8 @@ mod tests {
             SessionAgent::Antigravity => ("Antigravity", "Antigravity", "gemini-3.8-flash", "gemini-3.8-flash"),
             #[cfg(feature = "cursor")]
             SessionAgent::Cursor => ("Cursor", "Cursor", "default", "default"),
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => ("Grok", "Grok", "default", "default"),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => ("OpenCode", "OpenCode", "fake/model", "fake/model"),
         };
@@ -446,6 +456,8 @@ mod tests {
                 SessionAgent::Codex => &[Low, Medium, High, Xhigh, Max, Ultra],
                 SessionAgent::Antigravity => &[Low, Medium, High],
                 SessionAgent::Nexus => &[],
+                #[cfg(feature = "grok")]
+                SessionAgent::Grok => &[],
                 #[cfg(feature = "cursor")]
                 SessionAgent::Cursor => &[],
                 #[cfg(feature = "opencode")]
@@ -462,6 +474,8 @@ mod tests {
                 SessionAgent::Claude | SessionAgent::Codex => (true, true, true),
                 SessionAgent::Antigravity => (true, false, true),
                 SessionAgent::Nexus => (false, false, false),
+                #[cfg(feature = "grok")]
+                SessionAgent::Grok => (false, false, false),
                 #[cfg(feature = "cursor")]
                 SessionAgent::Cursor => (false, false, false),
                 #[cfg(feature = "opencode")]
