@@ -577,7 +577,7 @@ async fn sweep_once(
     let _one = sweeps.running.lock().await;
     let last = sweep_everywhere(api, rules).await;
     for problem in &last.problems {
-        eprintln!("nexus-desktop-gpui: worktree cleanup: {problem}");
+        log::warn!("worktree cleanup: {problem}");
     }
     if !last.removed.is_empty() {
         // The app's reader, which hands it to every window (`windows.rs`).
@@ -799,7 +799,7 @@ impl CodeRunner {
         if let Some(prefix) = &settings.branch_prefix
             && let Err(error) = workbench.set_branch_prefix(prefix)
         {
-            eprintln!("nexus-desktop-gpui: branch prefix {prefix}: {error}");
+            log::warn!("branch prefix {prefix}: {error}");
         }
         apply_accounts(&workbench, &settings);
         let machine = Arc::new(GpuiMachine {
@@ -852,7 +852,7 @@ impl CodeRunner {
                 Some(socket)
             }
             Err(error) => {
-                eprintln!("nexus-desktop-gpui: the built-in server's socket: {error}");
+                log::warn!("the built-in server's socket: {error}");
                 None
             }
         };
@@ -1102,7 +1102,7 @@ impl CodeRunner {
             remote.drop_connection();
             self.runtime.spawn(async move {
                 if let Err(error) = local.stop().await {
-                    eprintln!("nexus-desktop-gpui: background service: {error}");
+                    log::warn!("background service: {error}");
                 }
             });
         }
@@ -1124,7 +1124,7 @@ impl CodeRunner {
             && let Some(local) = self.service.clone()
             && let Err(error) = self.runtime.block_on(async move { local.stop().await })
         {
-            eprintln!("nexus-desktop-gpui: background service: {error}");
+            log::warn!("background service: {error}");
         }
     }
 
@@ -1210,7 +1210,7 @@ impl CodeRunner {
         }
         apply_accounts(workbench, settings);
         if let Err(error) = workbench.set_branch_prefix(&settings.branch_prefix_or_default()) {
-            eprintln!("nexus-desktop-gpui: branch prefix: {error}");
+            log::warn!("branch prefix: {error}");
         }
         // The service on this computer gets the approved plugins too; a server over SSH has none of their folders.
         let _ = self.hand_mcp_servers(crate::mcp::session_servers(settings));
@@ -1262,7 +1262,7 @@ impl CodeRunner {
                 return;
             };
             if let Err(error) = remote.call(nexus_desktop_mcp::mcp::SERVICE_CALL, handed).await {
-                eprintln!("nexus-desktop-gpui: could not hand the background service the MCP servers: {error}");
+                log::warn!("could not hand the background service the MCP servers: {error}");
             }
         }))
     }
@@ -2048,11 +2048,19 @@ pub(crate) fn runtime() -> tokio::runtime::Handle {
         .clone()
 }
 
+#[cfg(not(test))]
+#[cfg(not(test))]
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_default()
+}
+
+/// In a test, a home folder under the test root (`test_agents.rs`): no test writes under the person's.
+#[cfg(test)]
+fn home() -> PathBuf {
+    test_agents::home()
 }
 
 /// New work's and reviews' worktree folders: the person's, else `~/nexus-worktrees` and `~/nexus-reviews` (the Nexus
@@ -2811,7 +2819,7 @@ impl Host for GpuiHost {
             match client.post(&path, body).await {
                 Ok(_) => true,
                 Err(error) => {
-                    eprintln!("nexus-desktop-gpui: could not end agent session {nexus_session}: {error}");
+                    log::warn!("could not end agent session {nexus_session}: {error}");
                     end_refused(&error)
                 }
             }
@@ -3009,7 +3017,7 @@ impl ServiceSink {
                     });
                     let answered = runtime.block_on(remote.call(nexus_desktop_mcp::app_socket::REPLY_CALL, args));
                     if let Err(error) = answered {
-                        eprintln!("nexus-desktop-gpui: could not answer the background service: {error}");
+                        log::warn!("could not answer the background service: {error}");
                     }
                 });
             }
@@ -3095,7 +3103,7 @@ impl nexus_remote::machine::Sink for ServiceSink {
                 }
             }
             Status::NeedsUpdate { error, .. } | Status::Unreachable { error, .. } => {
-                eprintln!("nexus-desktop-gpui: background service: {error}");
+                log::warn!("background service: {error}");
             }
             _ => {}
         }
@@ -3373,6 +3381,7 @@ fn commit_environment(mut env: HashMap<String, String>, eligible: bool) -> HashM
 
 /// The environment agents start with: this app's, with a `PATH` that also has where agents are usually installed
 /// (`~/.local/bin`, npm's global folder; computed once).
+#[cfg(not(test))]
 pub fn agent_env() -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
@@ -3381,6 +3390,13 @@ pub fn agent_env() -> HashMap<String, String> {
         PATH.get_or_init(|| process::agent_path(std::env::var("PATH").ok().as_deref(), home.as_deref(), &shell()));
     env.insert("PATH".into(), path.clone());
     env
+}
+
+/// In a test, the stand-in agents first on a `PATH` of the system's folders, and a home folder under the test root
+/// (`test_agents.rs`): no test starts the person's own `claude` or `codex`, or writes under their home folder.
+#[cfg(test)]
+pub fn agent_env() -> HashMap<String, String> {
+    test_agents::env()
 }
 
 /// The shell for the agents' `PATH` and the workbench: the person's login shell, and `/bin/sh` in this crate's tests,
@@ -3441,11 +3457,58 @@ fn list_price(input: f64, output: f64, usage: &Usage) -> f64 {
 }
 
 #[cfg(test)]
+pub(crate) mod test_agents;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use nexus_client::agent_entries::Agent as ClientAgent;
 
     mod sign_in;
+
+    /// No test can reach the person's own agents: the runner's lookup (`find` on `agent_env`, then `--version`) finds
+    /// the stand-ins under the test root, and no other folder on the test `PATH` holds an agent to fall back to.
+    #[cfg(unix)]
+    #[test]
+    fn a_test_finds_only_the_stand_in_agents_and_a_home_under_the_test_root() {
+        let root = crate::paths::test_root();
+        for agent in [SessionAgent::Claude, SessionAgent::Codex] {
+            let info = agent_info(agent);
+            let path = PathBuf::from(info.path.unwrap_or_else(|| panic!("{agent:?} is found")));
+            assert!(
+                path.starts_with(&root),
+                "{agent:?} resolves outside the test root {}: {}",
+                root.display(),
+                path.display()
+            );
+            assert_eq!(
+                info.version.as_deref(),
+                Some(test_agents::VERSION),
+                "{agent:?} at {} is not the stand-in",
+                path.display()
+            );
+        }
+        let env = agent_env();
+        for dir in env["PATH"].split(':') {
+            for name in test_agents::STAND_INS.into_iter().chain(["nexus"]) {
+                let program = Path::new(dir).join(name);
+                assert!(
+                    !program.exists() || program.starts_with(&root),
+                    "the test PATH reaches an agent outside the test root: {}",
+                    program.display()
+                );
+            }
+        }
+        for (name, folder) in [("HOME", PathBuf::from(&env["HOME"])), ("home()", home())] {
+            assert!(
+                folder.starts_with(&root),
+                "{name} is outside the test root {}: {}",
+                root.display(),
+                folder.display()
+            );
+        }
+        assert!(Path::new(&env["HISTFILE"]).starts_with(&root), "{}", env["HISTFILE"]);
+    }
 
     /// What the background service takes as Settings' plan accounts: each agent's chosen account, and its
     /// rotation, with the agent's default when Settings never set it.

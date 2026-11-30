@@ -45,7 +45,7 @@ fn the_app_row_says_what_is_on() {
 fn a_hold_reads_as_what_it_is_its_session_and_the_time_left() {
     let command = kept(Activity::Command, "cargo test", "Fix CI", Some(114 * 60_000));
     assert_eq!(
-        kept_line(&command, 0),
+        crate::keep_awake::describe(&command, 0),
         "Background command cargo test in Fix CI · 1 h 54 min left"
     );
     let wake = kept(
@@ -54,11 +54,17 @@ fn a_hold_reads_as_what_it_is_its_session_and_the_time_left() {
         "Watch the deploy",
         Some(9 * 60_000 + 1),
     );
-    assert_eq!(kept_line(&wake, 0), "A wake-up in Watch the deploy · 9 min left");
+    assert_eq!(
+        crate::keep_awake::describe(&wake, 0),
+        "A wake-up in Watch the deploy · 9 min left"
+    );
     let turn = kept(Activity::Turn, "", "", None);
-    assert_eq!(kept_line(&turn, 0), "A turn");
+    assert_eq!(crate::keep_awake::describe(&turn, 0), "A turn");
     let chat = kept(Activity::Turn, "A chat request", "", Some(10));
-    assert_eq!(kept_line(&chat, 20), "A chat request · under a minute left");
+    assert_eq!(
+        crate::keep_awake::describe(&chat, 20),
+        "A chat request · under a minute left"
+    );
 }
 
 #[test]

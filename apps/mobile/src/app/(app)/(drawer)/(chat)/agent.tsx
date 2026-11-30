@@ -102,7 +102,7 @@ export default function YourAgent() {
   if (!agent) {
     return (
       <View style={[styles.screen, { paddingTop: insets.top + BAR_HEIGHT }]}>
-        <Blank title="Nexus is not available here" body="This build of the app is not connected to the agent service. Use @nexus in Slack, or the Assistant in Nexus UI." />
+        <Blank title="Nexus is not available here" body="This build of the app is not connected to the agent service. Use the Assistant in Nexus UI for now." />
         <AgentBar theme={theme} />
       </View>
     );

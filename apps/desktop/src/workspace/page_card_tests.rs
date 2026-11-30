@@ -86,6 +86,28 @@ fn a_cards_share_opens_the_share_sheet_over_the_conversation(cx: &mut gpui_kit::
     });
 }
 
+/// More on your shared page: the Library's actions less Open and Share, which the card has, and less Stop sharing
+/// and Delete, which stay in the Library.
+#[test]
+fn more_lists_the_librarys_actions_but_never_ends_access() {
+    use crate::library::Action;
+    let share = json!({ "artifacts": [{ "id": "art_1", "kind": "page", "pageId": "pag_1", "mine": true,
+        "url": "/app/acme/artifacts/art_1" }] });
+    let shared = lists(json!({}), share, own_page());
+    let row = shared.item_for(None, Some("pag_1")).expect("your page");
+    let all = row.actions(true);
+    assert!(all.contains(&Action::Delete), "the Library offers Delete");
+    let more: Vec<Action> = all
+        .into_iter()
+        .filter(|action| !super::MORE_SKIPS.contains(action))
+        .collect();
+    assert!(more.contains(&Action::Browser));
+    assert!(more.contains(&Action::Versions));
+    for gone in [Action::Open, Action::Share, Action::Revoke, Action::Delete] {
+        assert!(!more.contains(&gone), "More leaves out {gone:?}");
+    }
+}
+
 #[test]
 fn share_is_off_on_someone_elses_page() {
     let with = json!({ "artifacts": [{ "id": "art_2", "kind": "page", "pageId": "pag_2", "mine": false }] });

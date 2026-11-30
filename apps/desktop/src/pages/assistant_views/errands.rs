@@ -1191,14 +1191,8 @@ impl ErrandsPage {
                         .w_full()
                         .items_end()
                         .gap(px(4.))
-                        .child(thread::person_bubble(sending.clone(), palette))
-                        .child(
-                            div()
-                                .pr(px(4.))
-                                .text_size(px(11.))
-                                .text_color(thread::quiet_ink(palette))
-                                .child("Delivered"),
-                        ),
+                        // No Read receipts (ASSISTANT.md §2): no "Delivered" under it.
+                        .child(thread::person_bubble(sending.clone(), palette)),
                 )
                 .child(thread::from_nexus(
                     self.entries.len(),

@@ -3,8 +3,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use nexus_desktop_core::keep_awake::KeepAwake;
+use nexus_desktop_core::keep_awake::{KeepAwake, SessionAwake};
 use nexus_workbench::awake::{Activity, Hold};
+
+/// The sessions with their own choice, by session id (`Settings::keep_awake_sessions`).
+pub(crate) type Sessions = std::collections::BTreeMap<String, SessionAwake>;
 
 /// A session's hold clock resets once it held nothing for this long.
 const SESSION_BREAK_MS: i64 = 5 * 60_000;
@@ -48,10 +51,15 @@ fn earliest(a: Option<i64>, b: Option<i64>) -> Option<i64> {
 
 impl Gate {
     /// The holds that keep the computer awake now, from everything read at `now` (epoch ms).
-    pub(crate) fn apply(&mut self, reads: Vec<Read>, options: &KeepAwake, now: i64) -> Vec<Kept> {
+    pub(crate) fn apply(&mut self, reads: Vec<Read>, options: &KeepAwake, sessions: &Sessions, now: i64) -> Vec<Kept> {
+        // A session's own choice wins over the scope: Never drops its work, Always keeps every kind of it.
         let scoped: Vec<Hold> = reads
             .into_iter()
-            .filter(|read| (!read.remote || options.remote) && options.counts(read.hold.activity))
+            .filter(|read| match sessions.get(&read.hold.thread) {
+                Some(SessionAwake::Never) => false,
+                Some(SessionAwake::Always) => true,
+                None => (!read.remote || options.remote) && options.counts(read.hold.activity),
+            })
             .map(|read| read.hold)
             .collect();
         let keys: HashSet<String> = scoped.iter().map(Hold::key).collect();

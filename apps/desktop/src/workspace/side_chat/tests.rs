@@ -205,6 +205,8 @@ fn bring_back_sits_in_the_latest_answers_actions_and_becomes_a_queued_note(cx: &
 #[gpui_kit::test]
 fn tool_groups_and_output_expand_without_changing_the_side_draft(cx: &mut TestAppContext) {
     let (panel, cx) = panel(cx);
+    // Rows in a card ease open (`motion::reveal`); reduced motion draws them open without waiting on the clock.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     let chat = panel.read_with(cx, |panel, _| panel.chat.clone());
     chat.update(cx, |chat, cx| {
         let tool = |id: &str| Block::Tool {

@@ -112,7 +112,7 @@ pub fn nexus(notice: nexus_desktop_core::path_notices::Notice) {
 
 /// The Assistant's notification: an answer or an approval waits (`kind`), shown only
 /// while no app window has the focus and the notifications setting is on. It never carries the reply's words. Its
-/// title names the Assistant as the person named it (`assistant`).
+/// title names the Assistant (`assistant`, always Nexus: A13, A17).
 pub fn agent(kind: &str, conversation: Option<String>, assistant: &str) {
     if let Some(state) = STATE.get() {
         state.agent(kind, conversation, assistant);

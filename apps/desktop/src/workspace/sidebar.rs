@@ -309,6 +309,7 @@ impl Workspace {
                     .then(|| self.render_setup_checklist(palette, cx))
                     .flatten(),
             )
+            .children(self.render_sidebar_awake(palette, cx))
             .child(self.render_person(palette, cx))
             // The pointer on the card holds the session rows (`sidebar_hold.rs`).
             .relative()
