@@ -223,7 +223,8 @@ jobs:
         run: |
           ./apps/desktop/packaging/package.ps1
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out" | Out-Null
-          Move-Item "apps\desktop\target\package\nexus-desktop-$env:NEXUS_DESKTOP_BUILD_VERSION-windows-x86_64.exe" "$env:RUNNER_TEMP\out\"
+          # From the workspace's root, by its full path: package.ps1 runs in this shell and leaves it in apps\desktop.
+          Move-Item "$env:GITHUB_WORKSPACE\apps\desktop\target\package\nexus-desktop-$env:NEXUS_DESKTOP_BUILD_VERSION-windows-x86_64.exe" "$env:RUNNER_TEMP\out\"
       # tar keeps the framework's symbolic links and the binaries' modes. An artifact alone drops both.
       - name: Build (macOS)
         if: matrix.platform == 'macos'
@@ -441,6 +442,9 @@ jobs:
           APPLE_API_ISSUER: ${{ steps.secrets.outputs.notary == 'true' && secrets.APPLE_API_ISSUER || '' }}
           APPLE_API_KEY_P8: ${{ steps.secrets.outputs.notary == 'true' && secrets.APPLE_API_KEY_P8 || '' }}
           NO_BUILD: "1"
+          # Where the `build` job's binaries and CEF are unpacked below. Without it package.sh reads the workspace's
+          # own target/, which this job never fills.
+          CARGO_TARGET_DIR: ${{ github.workspace }}/apps/desktop/target
         run: |
           mkdir -p apps/desktop/target
           tar -C apps/desktop/target -xf "$RUNNER_TEMP/macos/macos-unsigned.tar"
