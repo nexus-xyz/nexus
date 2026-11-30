@@ -126,7 +126,8 @@ pub(crate) fn mode_words(agent: SessionAgent, mode: PermissionMode) -> (&'static
 /// The mode ⇧Tab moves to at the start of the prompt: the next the agent offers, in the menu's order, round to the
 /// first. Bypass permissions is left out, as the cycle key leaves it out: it is picked from its menu, on purpose.
 pub(super) fn next_prompt_mode(current: PermissionMode, offered: &[PermissionMode]) -> Option<PermissionMode> {
-    nexus_workbench::cycle::next_mode(current, offered)
+    // The shared cycle wraps back to `current` when it is the only mode offered: then there is nowhere to move.
+    nexus_workbench::cycle::next_mode(current, offered).filter(|next| *next != current)
 }
 
 /// The reasoning levels (`contract.ts`'s `EFFORTS`), without the model's default.

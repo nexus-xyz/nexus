@@ -1197,7 +1197,7 @@ mod tests {
                 for (command, menu) in [
                     ("model", Menu::Model),
                     ("effort", Menu::Effort),
-                    ("permissions", Menu::Effort),
+                    ("permissions", Menu::Mode),
                 ] {
                     workspace.open_overlay(Overlay::ModelMenu);
                     workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
