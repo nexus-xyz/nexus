@@ -116,7 +116,7 @@ mod tests {
     #[test]
     fn a_session_choice_reads_by_name() {
         let sessions: std::collections::BTreeMap<String, SessionAwake> =
-            serde_json::from_str(r#"{"t_1": "always", "t_2": "never"}"#).unwrap();
+            serde_json::from_str(r#"{"t_1": "always", "t_2": "never"}"#).expect("session choices read");
         assert_eq!(sessions["t_1"], SessionAwake::Always);
         assert_eq!(sessions["t_2"], SessionAwake::Never);
     }
