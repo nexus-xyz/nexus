@@ -1269,9 +1269,11 @@ impl Workspace {
             model: form
                 .selected_server_model()
                 .map(str::to_owned)
-                .or_else(|| form.model.clone()),
+                .or_else(|| self.opencode_model(form.agent, form.model.clone())),
             permission_mode: form.mode.as_str().to_string(),
-            effort: form.effort,
+            effort: form
+                .effort
+                .filter(|_| self.opencode_model(form.agent, form.model.clone()) == form.model),
             via: form.effective_via(),
             provider: form.provider.clone(),
             worktree: (form.worktree || form.review.on) && git,
@@ -2169,8 +2171,12 @@ impl Workspace {
         super::model_menu::listed_models(&self.agent_catalog(agent))
     }
 
-    /// The agent's models as it reported them.
+    /// The agent's models as it reported them. OpenCode on Gateway runs Gateway's models, not those of its own
+    /// providers, so its rows are Gateway's catalog then ([`Workspace::opencode_on_gateway`]).
     pub(super) fn agent_catalog(&self, agent: SessionAgent) -> Vec<nexus_workbench::agent_models::Model> {
+        if self.opencode_on_gateway(agent) {
+            return super::opencode_rows::gateway_models(&self.models);
+        }
         let info = if matches!(self.view, View::Code(_)) {
             self.picker_harness_info(agent)
         } else {

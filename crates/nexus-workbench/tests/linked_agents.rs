@@ -200,12 +200,12 @@ async fn lowering_a_lead_takes_a_subsession_to_the_highest_mode_its_agent_offers
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// OpenCode offers only Ask first. A lead lowered to Plan only stops its OpenCode subsession, and the subsession's next
-/// run is refused with the reason: it never runs above its lead.
+/// A lead lowered to Plan only takes its OpenCode subsession to Plan only, OpenCode's `plan` agent: it never runs above
+/// its lead.
 #[cfg(feature = "opencode")]
 #[tokio::test]
-async fn a_subsession_whose_agent_has_no_mode_that_low_stops_and_does_not_run_again() {
-    use nexus_workbench::event::{PermissionMode, WbEvent};
+async fn lowering_a_lead_takes_an_opencode_subsession_to_plan_only() {
+    use nexus_workbench::event::PermissionMode;
     let s = setup("agents-lower-opencode", Limits::default());
     let lead = root(
         &s,
@@ -220,25 +220,11 @@ async fn a_subsession_whose_agent_has_no_mode_that_low_stops_and_does_not_run_ag
     s.workbench
         .update(&lead.id, mode(PermissionMode::Plan))
         .unwrap_or_else(|e| panic!("{e}"));
-    until("the OpenCode subsession is halted", || {
-        thread(&s.workbench, &done.id).halt.is_some()
+    until("the OpenCode subsession is in Plan only", || {
+        thread(&s.workbench, &done.id).permission_mode == PermissionMode::Plan
     })
     .await;
-    assert_eq!(thread(&s.workbench, &done.id).permission_mode, PermissionMode::Default);
-    let reason = "OpenCode has no permission mode at or below Plan only, so it can't run under this session.";
-    let said = |events: &[nexus_workbench::event::StoredEvent]| {
-        events.iter().any(|e| match &e.event {
-            WbEvent::Error { text, .. } => text.contains(reason),
-            WbEvent::TurnEnd { error, .. } => error.as_deref().is_some_and(|error| error.contains(reason)),
-            _ => false,
-        })
-    };
-    match s.workbench.send(&done.id, "Go on").await {
-        Err(error) => assert!(error.contains(reason), "{error}"),
-        Ok(_) => {
-            wait_for(&s.workbench, &done.id, said).await;
-        }
-    }
+    assert!(thread(&s.workbench, &done.id).halt.is_none());
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

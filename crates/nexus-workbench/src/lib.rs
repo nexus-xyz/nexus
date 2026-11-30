@@ -88,6 +88,7 @@ pub mod moving;
 pub mod nexus;
 pub mod nexus_runtime;
 pub mod open;
+pub mod opencode_catalog;
 pub mod orchestra;
 pub mod output_files;
 pub mod output_media;
@@ -5193,6 +5194,11 @@ impl Workbench {
         };
         // OpenCode's limit on the project's own config (claude_trust.rs), over anything the host set.
         launch.spawn.env.extend(trust.env);
+        // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
+        #[cfg(feature = "opencode")]
+        if agent == SessionAgent::Opencode {
+            harness::opencode::with_mode(&mut launch.spawn.env, record.summary.permission_mode);
+        }
         let mut local_run = launch.local_run.take().map(|id| LocalRun {
             host: self.inner.host.clone(),
             id,

@@ -2717,6 +2717,13 @@ impl Host for GpuiHost {
                 Route::Gateway
             };
             let web_search = codex_web_search(&client, client_agent, route).await;
+            // OpenCode takes its model from its injected config, not a flag, and lists only the models it names.
+            let opencode = client_agent == nexus_client::agent_entries::Agent::Opencode;
+            let opencode_catalog = if opencode && route == Route::Gateway {
+                nexus_workbench::opencode_catalog::gateway_catalog(&client, &data).await
+            } else {
+                None
+            };
             let (args, env) = nexus_workbench::agent_launch::launch(
                 client_agent,
                 &program,
@@ -2727,13 +2734,13 @@ impl Host for GpuiHost {
                     api_key: &token,
                     session_id: &session_id,
                     team: team.as_deref(),
-                    model: if request.model.is_some() {
+                    model: if request.model.is_some() && !opencode {
                         None
                     } else {
                         model.as_deref()
                     },
                     route,
-                    model_catalog: None,
+                    model_catalog: opencode_catalog.as_deref(),
                     web_search,
                     args,
                     env,

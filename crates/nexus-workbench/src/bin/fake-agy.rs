@@ -7,7 +7,7 @@
 //! `FAKE_AGY_REFUSE_AUTO` set, it lists `auto` and still refuses it, as agy 1.5.10 also did there. Each mode it takes is
 //! a line of `FAKE_AGY_DIR/modes`, each start's arguments a JSON line of `FAKE_AGY_DIR/args`, and each conversation
 //! it loads a line of `FAKE_AGY_DIR/loads`, and each start's `OPENCODE_DISABLE_PROJECT_CONFIG` a line of
-//! `FAKE_AGY_DIR/project_config_off`. With `FAKE_AGY_SIGNED_OUT` set, it answers `session/new`, `session/load`
+//! `FAKE_AGY_DIR/project_config_off`, and its `OPENCODE_CONFIG_CONTENT` a line of `FAKE_AGY_DIR/opencode_config`. With `FAKE_AGY_SIGNED_OUT` set, it answers `session/new`, `session/load`
 //! and `authenticate` with ACP's auth-required error, as agy does with no Google sign-in.
 
 use std::io::{BufRead, Write};
@@ -65,6 +65,11 @@ fn main() {
         "project_config_off",
         &std::env::var("OPENCODE_DISABLE_PROJECT_CONFIG").unwrap_or_default(),
     );
+    // The config OpenCode reads over the person's own (harness/opencode.rs `with_mode`), or an empty line when unset.
+    append(
+        "opencode_config",
+        &std::env::var("OPENCODE_CONFIG_CONTENT").unwrap_or_default(),
+    );
     let auto = std::env::var_os("FAKE_AGY_NO_AUTO").is_none();
     let takes_auto = auto && std::env::var_os("FAKE_AGY_REFUSE_AUTO").is_none();
     let signed_out = std::env::var_os("FAKE_AGY_SIGNED_OUT").is_some();
@@ -78,7 +83,22 @@ fn main() {
     if grok {
         modes = vec!["ask", "plan"];
     }
-    let opens_in = modes[0];
+    // As OpenCode 2.3: its primary agents are its modes, it opens on the config's `default_agent`, and it reports the
+    // mode only as its `mode` option.
+    let opencode: Option<Value> = std::env::var("OPENCODE_CONFIG_CONTENT")
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok());
+    if opencode.is_some() {
+        modes = vec!["build", "plan", "ask"];
+    }
+    let opens_in = opencode
+        .as_ref()
+        .and_then(|config| config["default_agent"].as_str())
+        .and_then(|agent| modes.iter().copied().find(|mode| *mode == agent))
+        .unwrap_or(modes[0]);
+    if opencode.is_some() && opens_in != modes[0] {
+        append("modes", opens_in);
+    }
     let mut out = std::io::stdout();
     let mut say = |value: Value| {
         let _ = writeln!(out, "{value}");
@@ -139,14 +159,20 @@ fn main() {
                     .iter()
                     .map(|mode| json!({ "value": mode, "name": mode }))
                     .collect();
-                say(answer(json!({
+                let mut opened = json!({
                     "sessionId": session,
                     "modes": { "currentModeId": opens_in, "availableModes": available },
                     "configOptions": [
                         { "id": "model", "type": "select", "currentValue": "fake-gemini", "options": [{ "value": "fake-gemini" }] },
                         { "id": "mode", "type": "select", "currentValue": opens_in, "options": options },
                     ],
-                })));
+                });
+                if opencode.is_some()
+                    && let Some(fields) = opened.as_object_mut()
+                {
+                    fields.remove("modes");
+                }
+                say(answer(opened));
             }
             Some("session/set_mode") => {
                 let mode = params["modeId"].as_str().unwrap_or_default();

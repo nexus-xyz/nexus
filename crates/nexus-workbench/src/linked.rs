@@ -1429,10 +1429,12 @@ mod tests {
         }
         #[cfg(feature = "opencode")]
         {
-            assert_eq!(modes_within(SessionAgent::Opencode, Plan), []);
-            assert_eq!(
-                mode_refusal(SessionAgent::Opencode, Plan, Plan).as_deref(),
-                Some("OpenCode has no permission mode at or below Plan only, so it can't run under this session.")
+            assert_eq!(modes_within(SessionAgent::Opencode, Plan), [Plan]);
+            assert_eq!(modes_within(SessionAgent::Opencode, Auto), [Plan, Default, AcceptEdits]);
+            assert_eq!(mode_refusal(SessionAgent::Opencode, Default, Default), None);
+            assert!(
+                mode_refusal(SessionAgent::Opencode, Auto, BypassPermissions)
+                    .is_some_and(|refusal| refusal.starts_with("OpenCode can't run in Auto."))
             );
         }
         for agent in [

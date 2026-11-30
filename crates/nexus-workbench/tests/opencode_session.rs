@@ -45,13 +45,110 @@ async fn opencode_refuses_a_mode_it_cannot_enforce() {
             agent: SessionAgent::Opencode,
             via: Via::Subscription,
             provider: None,
-            permission_mode: PermissionMode::Plan,
+            permission_mode: PermissionMode::Auto,
             ..new_root(&s.project, "inspect")
         })
         .await
-        .expect_err("OpenCode must refuse a Nexus permission preset");
+        .expect_err("OpenCode has no Auto mode");
     assert_eq!(error.to_string(), "OpenCode does not offer this permission mode.");
     assert!(!s.host.memory.join("args").exists());
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Each start's `OPENCODE_CONFIG_CONTENT`, as the stand-in recorded it (Null: unset).
+fn opencode_configs(s: &Setup) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(s.host.memory.join("opencode_config"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or(serde_json::Value::Null))
+        .collect()
+}
+
+/// The modes the stand-in took over ACP, in order.
+fn modes_taken(s: &Setup) -> Vec<String> {
+    std::fs::read_to_string(s.host.memory.join("modes"))
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+/// Waits until the running agent has answered the session's pending change.
+async fn settled(workbench: &nexus_workbench::Workbench, id: &str) -> nexus_workbench::event::ThreadSummary {
+    for _ in 0..200 {
+        let summary = workbench
+            .threads()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .into_iter()
+            .find(|thread| thread.id == id)
+            .expect("the session");
+        if summary.pending.is_none() {
+            return summary;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the change never settled");
+}
+
+/// Plan only starts OpenCode on its `plan` agent with Ask first's rules. A running session switches between Plan
+/// and Ask first live, but not to a mode with other rules, which OpenCode reads only as it starts.
+#[tokio::test]
+async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
+    let s = setup("opencode-modes", Default::default());
+    let session = s
+        .workbench
+        .create_thread(NewThread {
+            agent: SessionAgent::Opencode,
+            via: Via::Subscription,
+            provider: None,
+            permission_mode: PermissionMode::Plan,
+            orchestration: false,
+            ..new_root(&s.project, "hello")
+        })
+        .await
+        .expect("OpenCode session");
+    wait_for(&s.workbench, &session.id, |events| turn_ends(events).len() == 1).await;
+    let config = &opencode_configs(&s)[0];
+    assert_eq!(config["default_agent"], "plan");
+    assert_eq!(
+        config["permission"],
+        serde_json::json!({"edit": "ask", "bash": "ask", "webfetch": "ask", "external_directory": "ask"})
+    );
+    assert_eq!(modes_taken(&s), ["plan"]);
+
+    let patch = |mode| nexus_workbench::ThreadPatch {
+        permission_mode: Some(mode),
+        ..Default::default()
+    };
+    s.workbench
+        .update(&session.id, patch(PermissionMode::AcceptEdits))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let refused = settled(&s.workbench, &session.id).await;
+    assert_eq!(refused.permission_mode, PermissionMode::Plan);
+    assert_eq!(modes_taken(&s), ["plan"]);
+
+    s.workbench
+        .update(&session.id, patch(PermissionMode::Default))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let switched = settled(&s.workbench, &session.id).await;
+    assert_eq!(switched.permission_mode, PermissionMode::Default);
+    assert_eq!(modes_taken(&s), ["plan", "build"]);
+
+    // Stopped, the session takes any mode, and its next start sends that mode's rules.
+    s.workbench.stop(&session.id).unwrap_or_else(|e| panic!("{e}"));
+    until_stopped(&s.workbench, &session.id).await;
+    s.workbench
+        .update(&session.id, patch(PermissionMode::BypassPermissions))
+        .unwrap_or_else(|e| panic!("{e}"));
+    s.workbench
+        .send(&session.id, "again")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &session.id, |events| turn_ends(events).len() == 2).await;
+    let config = &opencode_configs(&s)[1];
+    assert_eq!(config["default_agent"], "build");
+    assert_eq!(config["permission"]["bash"], "allow");
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
