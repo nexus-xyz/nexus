@@ -12,7 +12,7 @@ use crate::workspace::composer::{
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::input::Textarea;
+use gpui_kit::component::input::{Enter, IndentInline, MoveDown, MoveUp, Textarea};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use std::rc::Rc;
@@ -261,22 +261,41 @@ impl SideChat {
         let cancel: Rc<dyn Fn(u64, &mut Window, &mut App)> = Rc::new(move |id, _, cx| {
             let _ = weak.update(cx, |this, cx| this.cancel_upload(id, cx));
         });
+        // A click on an image chip opens it full size, as the session composer's.
+        let weak = cx.weak_entity();
+        let open: Rc<dyn Fn(usize, &mut Window, &mut App)> = Rc::new(move |index, _, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                cx.emit(SideEvent::OpenImages(this.draft.images.clone(), index));
+            });
+        });
         let weak = cx.weak_entity();
         let paste = move |item: &ClipboardItem, _: &mut Window, cx: &mut App| {
             weak.update(cx, |this, cx| this.paste(item, cx)).unwrap_or(false)
         };
         let busy = self.summary.status.busy();
-        let has_text = !(self.input.read(cx).value().trim().is_empty() && self.draft.is_empty());
+        let has_text =
+            !(self.input.read(cx).value().trim().is_empty() && self.draft.is_empty() && self.replies.stack.is_empty());
         // A send in flight does not hold the next message: it waits in line (`commands.rs`).
-        let enabled = self.can_compose() && self.request.is_none() && self.secret_id.is_none() && has_text;
-        let send_tip = if busy {
-            "Send now: the agent reads it at its next step (Enter)"
-        } else {
-            "Send"
-        };
+        // A used-up budget fades Send, as the session's, and its tooltip says why; Enter still holds the message.
+        let enabled = self.can_compose()
+            && self.request.is_none()
+            && self.secret_id.is_none()
+            && has_text
+            && self.budget.is_none();
+        let send_tip: SharedString = self
+            .budget
+            .clone()
+            .unwrap_or_else(|| {
+                if busy {
+                    "Send now: the agent reads it at its next step (Enter)".into()
+                } else {
+                    "Send".into()
+                }
+            })
+            .into();
         let send = send_circle("send-side-chat", enabled, p)
             .debug_selector(|| "side-send".into())
-            .tooltip(move |window, cx| Tooltip::new(send_tip).build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(send_tip.clone()).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.send(false, window, cx)));
         let queue_tip: SharedString = format!(
             "Queue: sent when this turn ends ({})",
@@ -289,7 +308,11 @@ impl SideChat {
             .on_click(cx.listener(|this, _, window, cx| this.send(true, window, cx)));
         let stop = stop_ring("stop-side-chat", p.working(), cx.reduce_motion(), p)
             .debug_selector(|| "side-stop".into())
-            .tooltip(|window, cx| Tooltip::new("Stop (Esc)").build(window, cx))
+            // The session's Stop title: what stopping does to this agent (`interrupt_title`).
+            .tooltip({
+                let title = code_dock::interrupt_title(self.summary.agent);
+                move |window, cx| Tooltip::new(title).build(window, cx)
+            })
             .on_click(cx.listener(|this, _, window, cx| {
                 this.command(
                     "wb_interrupt",
@@ -304,8 +327,12 @@ impl SideChat {
         // The sent message's files stay over the composer while they go up, as the session's (`render_uploading`).
         let uploading = self.uploading.as_ref().filter(|draft| !draft.is_empty());
         let shown = uploading.is_some() || !self.draft.is_empty();
-        let shell = composer_shell(false, p)
+        // Up and Down recall what was sent, and Shift+Enter continues a list, as the session's (`keys.rs`).
+        let shell = self
+            .composer_keys(composer_shell(false, p), cx)
             .debug_selector(|| "side-chat-composer".into())
+            // Stacked replies at the composer's top, as the session's (`replies_view.rs`).
+            .children(self.render_reply_chips(p, cx))
             // The attachments open and close in height, as the session composer's.
             .child(motion::reveal(
                 "side-draft-row",
@@ -335,7 +362,7 @@ impl SideChat {
                                 p,
                                 Some(remove),
                                 None,
-                                None,
+                                Some(open),
                             ))
                         })
                         .into_any_element()
@@ -359,7 +386,39 @@ impl SideChat {
                     .child(toolbar_slot("side-stop-slot", busy, stop))
                     .child(toolbar_slot("side-queue-slot", busy && enabled, queue))
                     .child(toolbar_slot("side-send-slot", !busy || enabled, send)),
-            );
-        composer_frame(shell, focused, p).into_any_element()
+            )
+            // While files are dragged over the window, the drop's outline, as the session composer's.
+            .when(self.file_drag, |shell| {
+                shell.child(crate::workspace::composer::drop_overlay(
+                    crate::i18n::tr("Drop files to attach them"),
+                    p,
+                ))
+            });
+        let menus = self.render_menus(window, p, cx);
+        composer_frame(shell, focused || self.file_drag, p)
+            // Up, Down, Enter and Tab go to the "/" or "@" menu while one is open, before the text takes them, as the
+            // session composer's. Esc closes it (`render.rs`).
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.menu_move(false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.menu_move(true, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                if !action.shift && !action.secondary && this.menu_pick(true, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.menu_pick(false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .children(menus)
+            .into_any_element()
     }
 }

@@ -5,7 +5,7 @@
 
 mod support;
 
-use nexus_workbench::event::{PermissionMode, SessionAgent, StoredEvent, TurnStatus, WbEvent};
+use nexus_workbench::event::{PermissionMode, Sender, SessionAgent, StoredEvent, TurnStatus, WbEvent};
 use nexus_workbench::{Config, Halt, Limits, NewThread, OrchCode, StartChild, ThreadPatch};
 use support::watch::{budget_rows, marker, run_watched, wait_command_ended, watch_notices};
 use support::*;
@@ -62,7 +62,7 @@ fn turns_left(s: &Setup, parent_id: &str) -> Option<u32> {
 }
 
 /// A parent steers a running Claude Code child mid-turn: delivered at its next step with the marked prefix,
-/// logged as one `Notice` row and no `User` row, counting one automatic turn.
+/// logged with the parent as the sender and counting one automatic turn.
 ///
 /// Mirrors the coordinator-and-fixer scenario: the coordinator starts a fixer, steers it mid-turn to name the
 /// command in its notice, and the fixer receives that instruction before its turn finishes.
@@ -103,17 +103,26 @@ async fn a_parent_steers_a_running_claude_child_at_its_next_step() {
         "{:?}",
         texts(&events)
     );
-    assert_eq!(notices(&events), [expected]);
     let rows = users(&events);
-    assert_eq!(rows.len(), 1, "steer writes no User row: {rows:?}");
+    assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].0, "slow Fix the notice");
+    assert_eq!(
+        rows[1],
+        (
+            expected,
+            Some(Sender::Session {
+                thread_id: lead.id.clone(),
+                title: lead.title.clone()
+            })
+        )
+    );
 
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
 /// A parent steers a running Codex child mid-turn: delivered at its next step as `turn/steer` with the marked
-/// prefix, logged as one `Notice` row and no `User` row, inside the same active turn.
+/// prefix and the parent as the sender, inside the same active turn.
 #[tokio::test]
 async fn a_parent_steers_a_running_codex_child_at_its_next_step() {
     let s = setup("steer-codex", bounded());
@@ -149,14 +158,19 @@ async fn a_parent_steers_a_running_codex_child_at_its_next_step() {
     })
     .await;
     assert!(turn_ends(&events).is_empty(), "steer joined the active turn");
-    let non_bypass_notices: Vec<_> = notices(&events)
-        .into_iter()
-        .filter(|text| !text.starts_with("Terminal bypass"))
-        .collect();
-    assert_eq!(non_bypass_notices, [expected]);
     let rows = users(&events);
-    assert_eq!(rows.len(), 1, "steer writes no User row: {rows:?}");
+    assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].0, "queue-probe Fix the notice");
+    assert_eq!(
+        rows[1],
+        (
+            expected,
+            Some(Sender::Session {
+                thread_id: lead.id.clone(),
+                title: lead.title.clone()
+            })
+        )
+    );
 
     s.workbench.interrupt(&fixer.id).expect("interrupt");
     s.workbench.shutdown().await;
@@ -479,7 +493,7 @@ async fn an_idle_child_keeps_its_existing_user_row_delivery() {
         .await
         .expect("archived parent steers running child");
     let events = wait_for(&s.workbench, &c.id, |events| turn_ends(events).len() == 4).await;
-    assert_eq!(notices(&events), [expected]);
+    assert_eq!(users(&events).last().map(|row| row.0.as_str()), Some(expected.as_str()));
 
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);

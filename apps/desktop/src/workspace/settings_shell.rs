@@ -1329,11 +1329,6 @@ impl Workspace {
                 "You".into(),
                 SharedString::default(),
             ),
-            Part::Code => (
-                icon16(Lucide::Code, palette.icon).into_any_element(),
-                "Code".into(),
-                SharedString::default(),
-            ),
             Part::Org if personal => (
                 icon16(Lucide::User, palette.icon).into_any_element(),
                 "Personal".into(),
@@ -1431,7 +1426,7 @@ fn dest_icon(dest: Dest) -> Lucide {
         Dest::Assistant => Lucide::BotMessageSquare,
         Dest::Preferences => Lucide::SlidersHorizontal,
         Dest::Computer => Lucide::Laptop,
-        Dest::Subsessions => Lucide::Workflow,
+        Dest::KeepAwake => Lucide::Clock,
         Dest::Privacy => Lucide::Lock,
         Dest::Subscriptions => Lucide::Bot,
         Dest::ApiKeys => Lucide::KeyRound,
