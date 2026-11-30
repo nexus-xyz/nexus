@@ -1,4 +1,4 @@
-//! Settings search results, drawn in the frame every settings section uses: the same gutter, the same centred form
+//! Settings search results, drawn in the frame every settings section uses: the same gutter, the same left-aligned form
 //! column and the same title row. The title then stays where it was when a query starts or ends.
 //!
 //! Hits keep their rank. A head names the nav row each time it changes, so ↑ and ↓ still walk the list in order.
@@ -226,7 +226,6 @@ impl Workspace {
                 v_flex()
                     .w_full()
                     .max_w(px(ui::SETTINGS_COLUMN))
-                    .mx_auto()
                     .child(header)
                     .child(body),
             )
