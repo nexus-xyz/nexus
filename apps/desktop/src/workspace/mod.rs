@@ -67,6 +67,7 @@ pub(crate) mod commands_detach;
 mod composer;
 mod crash_prompt;
 mod crew_line;
+mod cross_project;
 mod diff_comments;
 mod drafts;
 pub(crate) mod files_detach;
@@ -98,6 +99,7 @@ mod inbox_view;
 mod interrupt_bars;
 mod issues_connect;
 mod issues_view;
+mod language_picker;
 mod last_place;
 mod library_view;
 mod limit_line;
@@ -119,6 +121,7 @@ mod navigation;
 mod new_code;
 pub(crate) mod nexus_sign_in;
 mod no_key;
+pub(crate) use new_code::{local_plan_agent, mode_for_agent};
 mod notice_host;
 mod org_menu;
 mod org_scope;
@@ -127,6 +130,7 @@ mod org_scope_tests;
 mod outside_prompt;
 mod overlay;
 mod page_canvas;
+mod page_card;
 mod page_header;
 mod page_loading;
 mod page_panel;
@@ -173,6 +177,7 @@ mod live_fields_tests;
 mod local_mode;
 mod onboarding;
 mod queue_drag;
+mod queue_hold;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
 mod revoked_notice;
 mod session_drag;
@@ -238,6 +243,7 @@ pub(crate) use write_it::write_button;
 mod usage;
 mod usage_meter;
 mod usage_prompt;
+mod watched_row;
 mod web_sources;
 mod working_times;
 
@@ -282,7 +288,7 @@ actions!(workspace, [GoBack, GoForward]);
 // Settings › Preferences from anywhere in the window: Ctrl+, (⌘, on macOS).
 actions!(workspace, [OpenSettings]);
 // The Assistant from anywhere in the window (Cmd+J, or Ctrl+J), as its sidebar row's hint shows.
-actions!(workspace, [OpenAssistant]);
+actions!(workspace, [OpenAssistant, AskAboutNexus]);
 // A new errand from anywhere in the window (Cmd+Shift+J, or Ctrl+Shift+J): Errands with its New errand box.
 actions!(workspace, [NewErrand]);
 /// ⌃⌘O: the account switcher.
@@ -2037,7 +2043,10 @@ impl Workspace {
                     self.composer_note = Some(note);
                 }
             }
-            Event::Library(lists) => self.library_loaded(lists),
+            Event::Library(lists) => {
+                self.library_loaded(lists);
+                self.share_pending_card(window, cx);
+            }
             Event::ChatText(Ok(chat)) => self.open_chat_text(chat, cx),
             Event::ChatText(Err(error)) => {
                 self.library_opening = None;
@@ -2290,7 +2299,7 @@ impl Workspace {
 
     /// The Nexus app's settings were saved here: the Code sessions this build runs use the new folders and prefix.
     fn settings_saved(&mut self, settings: &nexus_desktop_core::settings::Settings) {
-        crate::keep_awake::configure(settings.keep_awake.unwrap_or(true));
+        crate::keep_awake::configure(settings);
         self.agent = nexus_desktop_core::agent::configured(settings.agents_api_url.as_deref());
         if let Some(account) = self.account_gateway() {
             account.sync_machines(&self.machine_source, settings);
@@ -3673,6 +3682,9 @@ impl Workspace {
         if self.artifact_picker_key(keystroke, window, cx) {
             return;
         }
+        if self.language_menu_key(keystroke, window, cx) {
+            return;
+        }
         if self.missing_dialog_key(keystroke, window, cx) {
             return;
         }
@@ -4120,8 +4132,8 @@ impl Workspace {
             .when(show_navigation, |head| {
                 head.child(
                     bar_button("toggle-sidebar", Lucide::PanelLeft, palette)
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Toggle sidebar")
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(if open { "Hide sidebar" } else { "Show sidebar" })
                                 .action(&ToggleSidebar, None)
                                 .build(window, cx)
                         })
@@ -4294,8 +4306,7 @@ impl Render for Workspace {
         }
         // Files dragged out of the window, or dropped: the composer's drop outline goes.
         if self.file_drag && !cx.has_active_drag() {
-            self.file_drag = false;
-            cx.notify();
+            self.show_file_drag(false, cx);
         }
         let focused = self.composer.focus_handle(cx).is_focused(window);
         self.composer_focused = focused;
@@ -4394,6 +4405,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &GoForward, window, cx| this.go(1, window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings_from_keys(window, cx)))
             .on_action(cx.listener(Self::on_open_assistant))
+            .on_action(cx.listener(Self::on_ask_about_nexus))
             .on_action(cx.listener(Self::on_switch_account))
             .on_action(cx.listener(Self::on_new_errand))
             // The mouse's back and forward buttons (X11's buttons 8 and 9, Wayland's BTN_SIDE and BTN_EXTRA), as in a
@@ -4409,15 +4421,12 @@ impl Render for Workspace {
             // Files dragged from a file manager: anywhere on the window, they attach to the composer on screen, as
             // in the Nexus app. A terminal takes a drop on itself first and types the paths.
             .on_drag_move(cx.listener(|this, _: &DragMoveEvent<ExternalPaths>, _, cx| {
-                let shown = this.composer_shown();
-                if this.file_drag != shown {
-                    this.file_drag = shown;
-                    cx.notify();
-                }
+                let shown = this.composer_shown() || this.side_chat_takes_drop();
+                this.show_file_drag(shown, cx);
             }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                this.file_drag = false;
-                if this.side.side_chat_visible
+                this.show_file_drag(false, cx);
+                if this.side_chat_takes_drop()
                     && let Some(chat) = this.open_side_chat()
                 {
                     chat.update(cx, |chat, cx| chat.attach_paths(paths.paths().to_vec(), cx));

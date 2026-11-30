@@ -714,6 +714,7 @@ impl Workspace {
     /// Leave Settings for the last place before it, or a new session when Settings came first.
     pub(super) fn back_to_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.shortcuts.update(cx, |page, cx| page.stop(cx));
+        self.leave_language_setting();
         let before = self.history[..self.history_at]
             .iter()
             .rposition(|place| !matches!(place, Place::Settings(_) | Place::SettingsField(_, _)));
@@ -1328,11 +1329,6 @@ impl Workspace {
                 "You".into(),
                 SharedString::default(),
             ),
-            Part::Code => (
-                icon16(Lucide::Code, palette.icon).into_any_element(),
-                "Code".into(),
-                SharedString::default(),
-            ),
             Part::Org if personal => (
                 icon16(Lucide::User, palette.icon).into_any_element(),
                 "Personal".into(),
@@ -1430,7 +1426,7 @@ fn dest_icon(dest: Dest) -> Lucide {
         Dest::Assistant => Lucide::BotMessageSquare,
         Dest::Preferences => Lucide::SlidersHorizontal,
         Dest::Computer => Lucide::Laptop,
-        Dest::Subsessions => Lucide::Workflow,
+        Dest::KeepAwake => Lucide::Clock,
         Dest::Privacy => Lucide::Lock,
         Dest::Subscriptions => Lucide::Bot,
         Dest::ApiKeys => Lucide::KeyRound,

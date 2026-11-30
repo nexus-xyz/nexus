@@ -719,3 +719,6 @@ mod compact_tab_tests;
 
 #[cfg(test)]
 mod nothing_open_tests;
+
+#[cfg(test)]
+mod overview_count_tests;

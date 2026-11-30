@@ -37,6 +37,9 @@ mod claude_trust;
 #[path = "terminal/storage.rs"]
 mod terminal_history;
 
+#[path = "store/linked_reports.rs"]
+mod linked_reports;
+
 pub use crate::page::EventsPage;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -137,7 +140,9 @@ create table if not exists threads (
   fast integer not null default 0,
   acted_at integer,
   provider text,
-  handoff_from text
+  handoff_from text,
+  handoff_at integer,
+  cross_project integer not null default 0
 );
 create index if not exists threads_scope on threads (scope, updated_at);
 create index if not exists threads_project on threads (project_id);
@@ -168,6 +173,21 @@ create table if not exists schedules (
   body text not null,
   token text
 );
+create table if not exists rewound_linked_results (
+  thread_id text primary key,
+  seq integer not null
+);
+create table if not exists linked_subscriptions (
+  thread_id text primary key,
+  after_seq integer not null
+);
+create table if not exists linked_reports (
+  id integer primary key autoincrement,
+  thread_id text not null,
+  after_seq integer not null,
+  text text not null
+);
+create index if not exists linked_reports_thread on linked_reports (thread_id, id);
 create table if not exists events (
   thread_id text not null,
   seq integer not null,
@@ -201,7 +221,7 @@ const APPEND_EVENT: &str = "insert into events (thread_id, seq, at, body)
 const EVENTS_AFTER: &str = "select seq, at, body from events where thread_id = ?1 and seq > ?2 order by seq";
 /// A session's last two turn ends, newest first: a linked session's result is its log up to the last one.
 const LAST_TURN_ENDS: &str = "select seq, at, body from events
-                 where thread_id = ?1 and json_extract(body, '$.kind') = 'turnEnd' order by seq desc limit 2";
+                 where thread_id = ?1 and seq <= ?2 and json_extract(body, '$.kind') = 'turnEnd' order by seq desc limit 2";
 /// The session's own agent's last text between two events (`?2 < seq < ?3`): a linked session's last message.
 const LAST_TEXT: &str = "select body from events
                  where thread_id = ?1 and seq > ?2 and seq < ?3 and json_extract(body, '$.kind') = 'text'
@@ -530,10 +550,14 @@ impl Reader {
 
     /// The session's last two `TurnEnd` events, newest first.
     pub fn last_turn_ends(&self, thread_id: &str) -> Result<Vec<StoredEvent>> {
+        self.turn_ends_through(thread_id, i64::MAX)
+    }
+
+    pub(crate) fn turn_ends_through(&self, thread_id: &str, through: i64) -> Result<Vec<StoredEvent>> {
         self.with(|db| {
             let mut statement = db.prepare_cached(LAST_TURN_ENDS).map_err(sql)?;
             let rows = statement
-                .query_map([thread_id], |row| {
+                .query_map(params![thread_id, through], |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?))
                 })
                 .map_err(sql)?;
@@ -711,7 +735,7 @@ impl Store {
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;
         // snoozed_until, settled_at, settled_by, keep_listed: in the active list, settled by no merge, not opted out;
         // a project's pinned and archived: neither; side_chat: not a side chat; pull_requests: none opened in the
-        // project's folder; fast: standard speed; handoff_from: no handoff).
+        // project's folder; fast: standard speed; handoff_from: no handoff; cross_project: in its parent's project).
         for (table, column, declaration) in [
             ("threads", "effort", "text"),
             ("threads", "worktree", "text"),
@@ -740,7 +764,9 @@ impl Store {
             ("threads", "pull_requests", "text"),
             ("threads", "fast", "integer not null default 0"),
             ("threads", "handoff_from", "text"),
+            ("threads", "handoff_at", "integer"),
             ("threads", "acted_at", "integer"),
+            ("threads", "cross_project", "integer not null default 0"),
             ("projects", "orchestration", "integer not null default 0"),
             ("projects", "pinned", "integer not null default 0"),
             ("projects", "archived", "integer not null default 0"),
@@ -1137,10 +1163,11 @@ impl Store {
                    native_id, native_started, nexus_sessions, context_tokens, context_window, created_at, updated_at,
                    archived, effort, worktree, account, fork_from, seed, automatic_title, parent_thread_id, spawned_by,
                    group_id, depth, delivered_seq, orchestration, halt, listed_at, pinned, source_thread_id, limit_stop,
-                   snoozed_until, settled_at, settled_by, keep_listed, side_chat, name, pull_requests, fast, acted_at, provider, handoff_from)
+                   snoozed_until, settled_at, settled_by, keep_listed, side_chat, name, pull_requests, fast, acted_at, provider, handoff_from,
+                   cross_project)
                  values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21,
                    ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41,
-                   ?42, ?43, ?44, ?45, ?46)",
+                   ?42, ?43, ?44, ?45, ?46, ?47)",
                 params![
                     s.id,
                     s.project_id,
@@ -1189,6 +1216,7 @@ impl Store {
                     s.acted_at.unwrap_or(s.created_at),
                     s.provider.as_ref().map(nexus_providers::InstanceId::as_str),
                     handoff_json(s),
+                    s.cross_project,
                 ],
             )
             .map_err(name_clash)?;
@@ -1203,18 +1231,24 @@ impl Store {
         identity: Option<&crate::session_sync::Identity>,
     ) -> Result<Vec<ThreadRecord>> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
+        let handoff_at = crate::now_ms();
         let changed = self
             .db
             .execute(
                 "update threads set archived=1, worktree=null, name=null, limit_stop=null, updated_at=?3
              where id=?1 and native_id=?2 and archived=0 and orchestration=1 and halt is null",
-                params![old.summary.id, old.native_id, next.summary.created_at],
+                params![old.summary.id, old.native_id, handoff_at],
             )
             .map_err(sql)?;
         if changed != 1 {
             return Err("The session changed before the handoff.".into());
         }
         self.insert_thread(next)?;
+        tx.execute(
+            "update threads set handoff_at = ?2 where id = ?1",
+            params![next.summary.id, handoff_at],
+        )
+        .map_err(sql)?;
         if let Some(identity) = identity {
             self.sync_register(&next.summary.id, identity)?;
         }
@@ -1267,7 +1301,7 @@ impl Store {
     }
 
     /// Writes back everything but the id, the project, the scope and the creation time. `acted_at` only moves forward:
-    /// a record read before the person's message cannot move it back.
+    /// a record read before the person's message cannot move it back. Receipt updates own `delivered_seq`.
     pub fn save_thread(&self, record: &ThreadRecord) -> Result<()> {
         let s = &record.summary;
         self.db
@@ -1276,11 +1310,11 @@ impl Store {
                    native_started = ?8, nexus_sessions = ?9, context_tokens = ?10, context_window = ?11,
                    updated_at = ?12, archived = ?13, effort = ?14, native_id = ?15, worktree = ?16, account = ?17,
                    fork_from = ?18, seed = ?19, automatic_title = ?20, parent_thread_id = ?21, spawned_by = ?22,
-                   group_id = ?23, depth = ?24, delivered_seq = ?25, orchestration = ?26, halt = ?27,
-                   listed_at = ?28, pinned = ?29, source_thread_id = ?30, limit_stop = ?31, snoozed_until = ?32,
-                   settled_at = ?33, settled_by = ?34, keep_listed = ?35, side_chat = ?36, name = ?37, agent = ?38,
-                   pull_requests = ?39, fast = ?40,
-                   acted_at = nullif(max(coalesce(?41, 0), coalesce(acted_at, 0)), 0), provider = ?42, handoff_from = ?43
+                   group_id = ?23, depth = ?24, orchestration = ?25, halt = ?26,
+                   listed_at = ?27, pinned = ?28, source_thread_id = ?29, limit_stop = ?30, snoozed_until = ?31,
+                   settled_at = ?32, settled_by = ?33, keep_listed = ?34, side_chat = ?35, name = ?36, agent = ?37,
+                   pull_requests = ?38, fast = ?39,
+                   acted_at = nullif(max(coalesce(?40, 0), coalesce(acted_at, 0)), 0), provider = ?41, handoff_from = ?42
                  where id = ?1",
             )
             .map_err(sql)?
@@ -1309,7 +1343,6 @@ impl Store {
                 s.spawned_by,
                 s.group_id,
                 s.depth,
-                record.delivered_seq,
                 s.orchestration,
                 record.halt,
                 s.listed_at,
@@ -1350,6 +1383,12 @@ impl Store {
         tx.execute("delete from terminal_command_events where command_id in (select id from terminal_commands where thread_id = ?1)", [id]).map_err(sql)?;
         tx.execute("delete from terminal_commands where thread_id = ?1", [id])
             .map_err(sql)?;
+        tx.execute("delete from rewound_linked_results where thread_id = ?1", [id])
+            .map_err(sql)?;
+        tx.execute("delete from linked_subscriptions where thread_id = ?1", [id])
+            .map_err(sql)?;
+        tx.execute("delete from linked_reports where thread_id = ?1", [id])
+            .map_err(sql)?;
         tx.execute("delete from events where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from threads where id = ?1", [id]).map_err(sql)?;
@@ -1360,7 +1399,8 @@ impl Store {
         cost_usd, native_id, native_started, nexus_sessions, context_tokens, context_window, created_at, updated_at,
         archived, effort, worktree, account, fork_from, seed, automatic_title, parent_thread_id, spawned_by, group_id,
         depth, delivered_seq, orchestration, halt, listed_at, pinned, source_thread_id, limit_stop, snoozed_until,
-        settled_at, settled_by, keep_listed, side_chat, name, pull_requests, fast, acted_at, provider, handoff_from";
+        settled_at, settled_by, keep_listed, side_chat, name, pull_requests, fast, acted_at, provider, handoff_from,
+        cross_project";
 
     fn read_thread(row: &rusqlite::Row) -> rusqlite::Result<ThreadRecord> {
         let sessions: String = row.get(12)?;
@@ -1411,6 +1451,7 @@ impl Store {
                     .and_then(|json| serde_json::from_str(&json).ok()),
                 group_id: row.get(26)?,
                 depth: row.get(27)?,
+                cross_project: row.get(46)?,
                 orchestration: row.get(29)?,
                 waits_on: vec![],
                 pending_results: 0,
@@ -1520,16 +1561,36 @@ impl Store {
     }
 
     /// A linked session's last result its parent confirmed it read (`ThreadRecord::delivered_seq`): raised to `seq`,
-    /// or with `lower`, lowered to it (a revert, which never raises it). Only that column: the session's other fields
-    /// and `updated_at` stay.
+    /// or with `lower`, lowered to it. A receipt clears any subscription that this turn answered.
     pub fn set_delivered(&self, id: &str, seq: i64, lower: bool) -> Result<()> {
-        let query = if lower {
-            "update threads set delivered_seq = min(delivered_seq, ?2) where id = ?1"
-        } else {
-            "update threads set delivered_seq = max(delivered_seq, ?2) where id = ?1"
-        };
-        self.db.execute(query, params![id, seq]).map_err(sql)?;
-        Ok(())
+        if lower {
+            let tx = self.db.unchecked_transaction().map_err(sql)?;
+            tx.execute(
+                "insert into rewound_linked_results (thread_id, seq)
+                 select id, delivered_seq from threads where id = ?1 and delivered_seq > ?2
+                 on conflict (thread_id) do update set seq = max(seq, excluded.seq)",
+                params![id, seq],
+            )
+            .map_err(sql)?;
+            tx.execute(
+                "update threads set delivered_seq = min(delivered_seq, ?2) where id = ?1",
+                params![id, seq],
+            )
+            .map_err(sql)?;
+            return tx.commit().map_err(sql);
+        }
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        tx.execute(
+            "update threads set delivered_seq = max(delivered_seq, ?2) where id = ?1",
+            params![id, seq],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "delete from linked_subscriptions where thread_id = ?1 and after_seq < ?2",
+            params![id, seq],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
     }
 
     /// The session's halt (`ThreadRecord::halt`), None to clear it. Only that column: `updated_at` stays.
@@ -1568,14 +1629,16 @@ impl Store {
         Ok(())
     }
 
-    /// Delete promotes every descendant to a root, with its halt cleared and its worktree kept.
+    /// Delete promotes every descendant to a root, with its halt cleared and its worktree kept. A root is no
+    /// cross-project subsession: it is the person's own session in its project.
     pub fn free_children(&self, parent_id: &str) -> Result<()> {
         self.db
             .execute(
                 "with recursive crew(id) as (select id from threads where parent_thread_id = ?1
              union select t.id from threads t join crew c on t.parent_thread_id = c.id)
              update threads set parent_thread_id = null, depth = 0, halt = null,
-             spawned_by = null, group_id = null, delivered_seq = 0 where id in (select id from crew)",
+             spawned_by = null, group_id = null, delivered_seq = 0, cross_project = 0
+             where id in (select id from crew)",
                 [parent_id],
             )
             .map_err(sql)?;
@@ -1945,7 +2008,7 @@ mod tests {
         let db = Connection::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
         let old_schema = SCHEMA
             .replace(
-                "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text\n",
+                "  archived integer not null default 0,\n  effort text,\n  worktree text,\n  account text,\n  fork_from text,\n  seed text,\n  automatic_title integer not null default 0,\n  parent_thread_id text,\n  spawned_by text,\n  group_id text,\n  depth integer not null default 0,\n  delivered_seq integer not null default 0,\n  orchestration integer not null default 0,\n  halt text,\n  listed_at integer,\n  pinned integer not null default 0,\n  source_thread_id text,\n  limit_stop text,\n  snoozed_until integer,\n  settled_at integer,\n  settled_by integer,\n  keep_listed integer not null default 0,\n  side_chat integer not null default 0,\n  name text,\n  pull_requests text,\n  fast integer not null default 0,\n  acted_at integer,\n  provider text,\n  handoff_from text,\n  handoff_at integer,\n  cross_project integer not null default 0\n",
                 "  archived integer not null default 0\n",
             )
             .replace(
@@ -1962,7 +2025,9 @@ mod tests {
                 && !old_schema.contains("fast")
                 && !old_schema.contains("acted_at")
                 && !old_schema.contains("provider")
-                && !old_schema.contains("handoff_from"),
+                && !old_schema.contains("handoff_from")
+                && !old_schema.contains("handoff_at")
+                && !old_schema.contains("cross_project"),
             "the test strips the newer columns"
         );
         db.execute_batch(&old_schema).unwrap_or_else(|e| panic!("{e}"));
@@ -1995,6 +2060,8 @@ mod tests {
         // Nor is it a fork that can send back.
         assert_eq!(old.summary.source_thread_id, None);
         assert_eq!(old.summary.handoff_from, None);
+        // Nor does it run in another project than a parent's.
+        assert!(!old.summary.cross_project);
         assert!(!old.summary.side_chat);
         assert_eq!((old.summary.depth, old.summary.orchestration), (0, false));
         assert_eq!((old.delivered_seq, old.halt.clone()), (0, None));
@@ -2050,7 +2117,7 @@ mod tests {
         old.summary.group_id = Some("g".into());
         old.summary.depth = 1;
         old.summary.orchestration = true;
-        old.delivered_seq = 7;
+        store.set_delivered("t", 7, false).expect("save receipt");
         old.halt = Some("person".into());
         // The summary reads the row's halt, for the app's chips.
         old.summary.halt = Some("person".into());
@@ -2066,6 +2133,7 @@ mod tests {
             keep_listed: true,
         };
         store.save_thread(&old).unwrap_or_else(|e| panic!("{e}"));
+        old.delivered_seq = 7;
         let saved = store
             .thread("t")
             .unwrap_or_else(|e| panic!("{e}"))
@@ -2122,6 +2190,7 @@ mod tests {
                 spawned_by: None,
                 group_id: None,
                 depth: 0,
+                cross_project: false,
                 orchestration: false,
                 waits_on: vec![],
                 pending_results: 0,
@@ -2148,6 +2217,55 @@ mod tests {
             delivered_seq: 0,
             halt: None,
         }
+    }
+
+    #[test]
+    fn a_handoff_counts_messages_until_the_replacement_commits() -> Result<()> {
+        use crate::event::{HandoffFrom, Sender};
+
+        let store = Store::in_memory()?;
+        let mut old = record("old", "scope");
+        old.summary.orchestration = true;
+        let mut next = record("next", "scope");
+        next.summary.handoff_from = Some(HandoffFrom {
+            thread_id: old.summary.id.clone(),
+            title: old.summary.title.clone(),
+            agent: old.summary.agent,
+        });
+        let mut child = record("child", "scope");
+        child.summary.parent_thread_id = Some(old.summary.id.clone());
+        store.insert_thread(&old)?;
+        store.insert_thread(&child)?;
+
+        let message = WbEvent::User {
+            text: "Check the build".into(),
+            images: vec![],
+            from: Some(Sender::Session {
+                thread_id: old.summary.id.clone(),
+                title: old.summary.title.clone(),
+            }),
+        };
+        let before_transfer = store.append("child", next.summary.created_at + 1, &message)?;
+        store.replace_for_handoff(&old, &next, None)?;
+        let reader = store.reader();
+        assert_eq!(
+            reader
+                .thread("child")?
+                .expect("child")
+                .summary
+                .parent_thread_id
+                .as_deref(),
+            Some("next")
+        );
+        assert!(reader.has_parent_message("child", "next", 0, before_transfer.seq + 1)?);
+
+        // Subsequent changes to the archived row cannot extend the predecessor's ownership.
+        let mut archived = store.thread("old")?.expect("archived predecessor");
+        archived.summary.updated_at = i64::MAX;
+        store.save_thread(&archived)?;
+        let after_transfer = store.append("child", i64::MAX, &message)?;
+        assert!(!reader.has_parent_message("child", "next", before_transfer.seq, after_transfer.seq + 1)?);
+        Ok(())
     }
 
     #[test]

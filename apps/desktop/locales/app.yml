@@ -20,6 +20,18 @@ _version: 2
 "Language":
   es: "Idioma"
   pt-BR: "Idioma"
+"Search languages":
+  es: "Buscar idiomas"
+  pt-BR: "Buscar idiomas"
+"No language matches “{query}”.":
+  es: "Ningún idioma coincide con “{query}”."
+  pt-BR: "Nenhum idioma corresponde a “{query}”."
+"{language}, from your system":
+  es: "{language}, de tu sistema"
+  pt-BR: "{language}, do seu sistema"
+"Back to {language}":
+  es: "Volver a {language}"
+  pt-BR: "Voltar para {language}"
 "The language of menus, buttons and settings. Agents reply in the language you write in.":
   es: "El idioma de los menús, los botones y la configuración. Los agentes responden en el idioma en que escribes."
   pt-BR: "O idioma dos menus, botões e configurações. Os agentes respondem no idioma em que você escreve."
@@ -551,6 +563,9 @@ _version: 2
 "Queued · {count}":
   es: "En cola · {count}"
   pt-BR: "Na fila · {count}"
+"The queue waits while you edit. Save or Cancel lets it go on.":
+  es: "La cola espera mientras editas. Guardar o Cancelar la deja seguir."
+  pt-BR: "A fila espera enquanto você edita. Salvar ou Cancelar a deixa seguir."
 "Remove worktree":
   es: "Quitar worktree"
   pt-BR: "Remover worktree"

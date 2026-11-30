@@ -10,7 +10,7 @@ const COMMANDS_JSON: &str = include_str!("fixtures/interfaces/commands.json");
 
 #[test]
 fn the_catalog_is_commands_json() {
-    let catalog = with_staff(without_plans(command_catalog(nexus_cli::SEMVER)));
+    let catalog = with_staff(without_plans(without_grok(command_catalog(nexus_cli::SEMVER))));
     let generated = format!("{}\n", pretty(&catalog));
     if generated != COMMANDS_JSON {
         let expected: serde_json::Value = serde_json::from_str(COMMANDS_JSON).expect("commands.json");
@@ -39,6 +39,31 @@ fn without_plans(mut catalog: serde_json::Value) -> serde_json::Value {
 
 #[cfg(not(feature = "plans"))]
 fn without_plans(catalog: serde_json::Value) -> serde_json::Value {
+    catalog
+}
+
+/// `commands.json` is the default CLI's: a build with Grok (`--features grok`) lists `nexus grok`, its variable and
+/// Grok among the agents too, and the rest must still match.
+#[cfg(feature = "grok")]
+fn without_grok(mut catalog: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    fn strip(value: &mut Value) {
+        match value {
+            Value::Array(items) => {
+                items.retain(|item| !matches!(item["name"].as_str(), Some("grok" | "NEXUS_GROK_AUTH")));
+                items.iter_mut().for_each(strip);
+            }
+            Value::Object(fields) => fields.values_mut().for_each(strip),
+            Value::String(text) => *text = text.replace(" or grok", "").replace("|grok>", ">"),
+            _ => {}
+        }
+    }
+    strip(&mut catalog);
+    catalog
+}
+
+#[cfg(not(feature = "grok"))]
+fn without_grok(catalog: serde_json::Value) -> serde_json::Value {
     catalog
 }
 
@@ -79,10 +104,22 @@ fn help_separates_session_agents_from_launchers() {
     let commands: Vec<&str> = agents.iter().map(|agent| agent.command()).collect();
     let launchers: Vec<&str> = agents
         .iter()
-        .filter(|agent| agent.entry().session.cli_launcher)
+        .filter(|agent| agent.entry().session.has_cli_launcher())
         .map(|agent| agent.command())
         .collect();
-    for listed in [format!("<{}>", launchers.join("|")), format!("({})", ids.join(" or "))] {
+    // commands.json is the default build's, which does not list Grok (the `grok` feature).
+    let grok = nexus_client::agent_entries::Agent::Grok.command();
+    let default_build = |names: &[&str]| -> Vec<String> {
+        names
+            .iter()
+            .filter(|name| **name != grok)
+            .map(|name| name.to_string())
+            .collect()
+    };
+    for listed in [
+        format!("<{}>", default_build(&launchers).join("|")),
+        format!("({})", default_build(&ids).join(" or ")),
+    ] {
         assert!(
             COMMANDS_JSON.contains(&listed),
             "commands.json lists the agents as {listed}"

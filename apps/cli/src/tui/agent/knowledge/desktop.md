@@ -10,7 +10,7 @@ Chats restore saved images and files. **Retry attachments** retries missing ones
 
 - A project is a local or server folder, or a cloned repository. Add a project lists folders as the person types.
 - Sessions run one agent at a time. GPUI uses main worktrees unless defaults override them.
-- GPUI's model picker switches Claude Code and Codex, with a context and payer confirmation.
+- GPUI's model picker switches Claude Code and Codex, confirming context and payer. Speed sets fast mode; Codex's needs a ChatGPT plan.
 - Worktree moves include uncommitted changes.
 - Permission modes set approvals. Your modes follow `agent`.
 - Settings › App can archive sessions whose PR merged.
@@ -57,15 +57,17 @@ Your prompt lists the available MCP servers.
 
 - Full tool names are `mcp__<server>__<tool>`: `mcp__nexus_app__terminal_run`.
 - `terminal_run` runs a command in the session's Terminal tab, with its own exit status. Use it for a server that keeps running.
-- Asked to use the Browser tab, say you have no browser tools yet. Claude Code and Codex sessions do.
+- Asked to use the Browser tab, say you have no browser tools yet.
 
 ## Subsessions
 
 - On by default. Toggle one session in its title menu.
 - Settings > Code > Subsessions sets limits and the default. Saved project choices win.
 - Each uses a separate worktree. Use `wait_sessions` for results. If off, work here.
-- Disable cross-agent subsessions limits starts to the same agent. Off Gateway, each agent needs a sign-in.
+- Enable cross-agent subsessions, on by default, lets one run another agent. Off Gateway, each agent needs a sign-in.
+- Enable cross-project subsessions, on by default, lets one run in another open, trusted project.
 - Start sessions another way only if asked.
+- Before you start, stop, archive or hand off a session, read `desktop-sessions`.
 
 ## The nexus CLI inside a session
 
@@ -83,12 +85,7 @@ Your prompt lists the available MCP servers.
 
 ## From outside the app
 
-- To reach another session, run `nexus sessions list`, then `nexus sessions send <name> "<message>"`.
-  `nexus sessions` also starts, shows, names and stops them.
-  A session is its id (`t_…`), name (any case) or title. A name wins over a title,
-  which must be unique in the newest 200.
-  `nexus sessions name` or the app's `/name` sets a unique name for Claude Code's SendMessage.
-- It needs Outside access (macOS, Linux): Settings › MCP servers. Each client asks once.
+See `desktop-sessions` to use Code sessions from outside the app.
 
 ## Screen recordings
 

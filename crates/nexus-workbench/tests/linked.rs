@@ -466,7 +466,7 @@ async fn refuses_past_the_parents_child_worktrees() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// A child at the depth limit gets no tools; the starts count up per tree.
+/// A child at the depth limit cannot start children; the starts count up per tree.
 #[tokio::test]
 async fn limits_depth_and_starts() {
     for agent in [SessionAgent::Claude, SessionAgent::Codex] {
@@ -493,7 +493,7 @@ async fn limits_depth_and_starts() {
             code(s.workbench.start_child(&leaf.id, child(agent, "Deeper")).await),
             OrchCode::DepthLimit
         );
-        // At the deepest level its agent gets no tools: its summary says so, and its orchestration can't be turned on.
+        // At the deepest level its agent cannot start children or turn orchestration on.
         assert_eq!((middle.at_depth_limit, leaf.at_depth_limit), (false, true));
         let on = ThreadPatch {
             orchestration: Some(true),
@@ -782,6 +782,8 @@ async fn e6_mode_clamp_on_resume() {
             SessionAgent::Cursor => unreachable!("not among the agents this test runs"),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => unreachable!("not among the agents this test runs"),
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => {}
             SessionAgent::Nexus | SessionAgent::Antigravity => {}
         }
         s.workbench.shutdown().await;

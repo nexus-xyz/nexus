@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod cross;
 pub mod watch;
 
 use std::collections::HashMap;
@@ -84,6 +85,8 @@ impl Host for TestHost {
                 env!("CARGO_BIN_EXE_fake-nexus"),
                 [("FAKE_NEXUS_DIR".to_string(), memory)],
             ),
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_GROK_DIR".to_string(), memory)]),
             SessionAgent::Antigravity => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
             #[cfg(feature = "cursor")]
             SessionAgent::Cursor => (
@@ -270,6 +273,7 @@ pub fn child(agent: SessionAgent, prompt: &str) -> StartChild {
         effort: None,
         permission_mode: None,
         key: None,
+        project: None,
     }
 }
 
