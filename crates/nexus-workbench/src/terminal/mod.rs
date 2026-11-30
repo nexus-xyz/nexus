@@ -333,6 +333,29 @@ impl Terminals {
             .collect()
     }
 
+    /// Every command that runs now, in every scope, with its session: [`Terminals::running`] across scopes.
+    pub(crate) fn running_everywhere(&self) -> Vec<(String, crate::event::BackgroundWork)> {
+        let mut pairs: Vec<(String, String)> = {
+            let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
+            registry
+                .entries
+                .iter()
+                .filter(|entry| entry.info().runs())
+                .map(|entry| (entry.scope.clone(), entry.thread.clone()))
+                .collect()
+        };
+        pairs.sort();
+        pairs.dedup();
+        pairs
+            .into_iter()
+            .flat_map(|(scope, thread)| {
+                self.running(&scope, &thread)
+                    .into_iter()
+                    .map(move |work| (thread.clone(), work))
+            })
+            .collect()
+    }
+
     /// Whether any command runs now, in this sign-in's scope ([`Terminals::running`]'s rule).
     pub(crate) fn any_running(&self) -> bool {
         let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());

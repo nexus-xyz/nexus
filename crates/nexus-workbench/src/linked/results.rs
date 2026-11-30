@@ -669,6 +669,16 @@ impl Workbench {
         self.inner.links.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// The sessions whose call waits on linked sessions now (`ThreadSummary::waits_on`).
+    pub(crate) fn waiting_parents(&self) -> std::collections::HashSet<String> {
+        self.links()
+            .slots
+            .iter()
+            .filter(|(_, slot)| slot.open)
+            .map(|(parent, _)| parent.clone())
+            .collect()
+    }
+
     /// The session's last turn end, with the one before it.
     fn last_end(&self, thread_id: &str) -> crate::Result<Option<End>> {
         let ends = self.reader().last_turn_ends(thread_id)?;

@@ -26,6 +26,7 @@ pub mod app_tools;
 pub mod attachment_upload;
 pub mod attachments;
 pub mod attention;
+pub mod awake;
 pub mod browser_routing;
 pub mod changes_source;
 pub mod chat_queue;
