@@ -194,7 +194,7 @@ fn a_plan_offers_the_canons_four_answers_each_setting_its_mode() {
 #[test]
 fn opencode_uses_permission_settings_for_mode_words() {
     assert_eq!(
-        mode_words(SessionAgent::OpenCode, PermissionMode::Default),
+        mode_words(SessionAgent::Opencode, PermissionMode::Default),
         ("OpenCode settings", "The agent decides when to ask")
     );
 }
