@@ -56,6 +56,10 @@ pub(super) enum LaunchMenu {
     Model,
     /// Which of the agent's plan accounts new sessions start on (`account_chip.rs`).
     Account,
+    /// The effort chip's levels.
+    Effort,
+    /// The permission mode chip's modes.
+    Mode,
     /// The screen's background (`backdrop.rs`).
     Background,
 }
@@ -467,7 +471,7 @@ impl CodeForm {
     }
 
     /// An explicit permission pick also counts when it matches the project's default.
-    fn remember_mode(&mut self) {
+    pub(super) fn remember_mode(&mut self) {
         self.store_mode(self.agent, self.mode);
         self.remember();
     }
@@ -2053,14 +2057,9 @@ impl Workspace {
             }
         }
         .into();
-        // The effort's word after the model, only when it is not Default ("Opus 5.5 High").
+        // The effort has its own chip after the model, hidden for a model without effort; the mode its shield after it.
         let efforts = self.form_efforts();
-        let effort = form.effort.filter(|_| !efforts.is_empty()).map(effort_name);
-        let (permissions, _) = permission_copy(form.agent, form.mode);
-        let effort_hint = match effort {
-            Some(effort) => format!("Effort: {effort}; permissions: {permissions}"),
-            None => format!("Permissions: {permissions}"),
-        };
+        let effort: SharedString = form.effort.map_or("Default", effort_name).into();
         let org = self
             .account
             .as_ref()
@@ -2129,7 +2128,7 @@ impl Workspace {
                 if pinned { ", picked by you" } else { "" }
             ),
         };
-        let tip = SharedString::from(format!("{} · {model}. {effort_hint}. {pay_tip}", label(form.agent)));
+        let tip = SharedString::from(format!("{} · {model}. {pay_tip}", label(form.agent)));
         // One chip, "[mark] Opus 5.5 High": the mark says who pays, and the chip opens the model panel, which also
         // holds who pays, the reasoning and the permissions.
         let model_open = open == Some(LaunchMenu::Model);
@@ -2146,19 +2145,17 @@ impl Workspace {
             )
             .child(mark)
             .when(!compact, |chip| {
-                chip.child(div().min_w_0().truncate().child(model))
-                    .children(effort.map(|effort| div().flex_none().text_color(palette.faint).child(effort)))
-                    .child(
-                        Icon::new(Lucide::ChevronDown)
-                            .size(px(14.))
-                            .text_color(palette.faint)
-                            .with_tween(
-                                "launch-model-chevron",
-                                if model_open { 1. } else { 0. },
-                                motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-                                |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
-                            ),
-                    )
+                chip.child(div().min_w_0().truncate().child(model)).child(
+                    Icon::new(Lucide::ChevronDown)
+                        .size(px(14.))
+                        .text_color(palette.faint)
+                        .with_tween(
+                            "launch-model-chevron",
+                            if model_open { 1. } else { 0. },
+                            motion::Tween::new(motion::COLLAPSE, motion::ease_out),
+                            |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
+                        ),
+                )
             });
         h_flex()
             .h(px(28.))
@@ -2173,7 +2170,120 @@ impl Workspace {
                     frame.child(menu_under_box(phase.menu("launch-model-menu", DROP, menu), true))
                 },
             ))
+            .when(!efforts.is_empty(), |chips| {
+                let effort_open = open == Some(LaunchMenu::Effort);
+                let effort_tip = SharedString::from(format!("Effort · {effort}"));
+                chips.child(
+                    div()
+                        .relative()
+                        .child(
+                            super::code_dock::effort_chip(
+                                "launch-effort-chip",
+                                effort.clone(),
+                                effort_open,
+                                compact,
+                                Lucide::Brain,
+                                palette,
+                            )
+                            .tooltip(move |window, cx| Tooltip::new(effort_tip.clone()).build(window, cx))
+                            .menu_trigger(
+                                effort_open,
+                                cx,
+                                |this| this.overlay.launch_menu() == Some(LaunchMenu::Effort),
+                                |this, window, cx| this.toggle_launch_menu(LaunchMenu::Effort, window, cx),
+                            ),
+                        )
+                        .when_some(
+                            motion::presence("launch-effort-menu", effort_open, cx),
+                            |frame, phase| {
+                                let menu = self.render_launch_effort_menu(&efforts, palette, cx);
+                                frame.child(menu_under_box(phase.menu("launch-effort-menu", DROP, menu), true))
+                            },
+                        ),
+                )
+            })
+            .child({
+                let mode_open = open == Some(LaunchMenu::Mode);
+                let agent = form.agent;
+                let mode = mode_for_agent(agent, Some(form.mode));
+                div()
+                    .relative()
+                    .child(
+                        super::code_dock::mode_chip(
+                            "launch-mode-chip",
+                            agent,
+                            mode,
+                            mode_open,
+                            compact,
+                            false,
+                            palette,
+                        )
+                        .menu_trigger(
+                            mode_open,
+                            cx,
+                            |this| this.overlay.launch_menu() == Some(LaunchMenu::Mode),
+                            |this, window, cx| this.toggle_launch_menu(LaunchMenu::Mode, window, cx),
+                        ),
+                    )
+                    .when_some(motion::presence("launch-mode-menu", mode_open, cx), |frame, phase| {
+                        let menu = super::code_dock::mode_menu(
+                            self.launch_box("launch-mode-menu", 320., palette, cx),
+                            "launch-mode",
+                            agent,
+                            mode,
+                            palette,
+                            |row, mode| {
+                                row.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.code_form.mode = mode;
+                                    this.code_form.remember_mode();
+                                    this.close_launch_menu(cx);
+                                }))
+                            },
+                        );
+                        frame.child(menu_under_box(phase.menu("launch-mode-menu", DROP, menu), true))
+                    })
+            })
             .into_any_element()
+    }
+
+    /// The effort chip's menu for a new session: Default, then the levels the model takes.
+    fn render_launch_effort_menu(
+        &self,
+        efforts: &[(Effort, &'static str)],
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let current = self.code_form.effort;
+        self.launch_box("launch-effort-menu", 240., palette, cx)
+            .child(menu_label("Effort", palette))
+            .child(
+                menu_row(
+                    "launch-effort-default",
+                    "Default".into(),
+                    None,
+                    current.is_none(),
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.pick_launch_effort(None, cx))),
+            )
+            .children(efforts.iter().map(|&(effort, _)| {
+                menu_row(
+                    SharedString::from(format!("launch-effort-{}", effort.as_str())),
+                    effort_name(effort).into(),
+                    None,
+                    current == Some(effort),
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_launch_effort(Some(effort), cx)))
+            }))
+            .into_any_element()
+    }
+
+    /// An effort picked for the new session, kept with its model as the panel keeps it.
+    fn pick_launch_effort(&mut self, effort: Option<Effort>, cx: &mut Context<Self>) {
+        self.code_form.effort = effort;
+        self.code_form.remember_model();
+        self.close_launch_menu(cx);
     }
 
     /// An agent's models, as it reported them.
@@ -3018,7 +3128,7 @@ impl Workspace {
             .iter()
             .filter(|(each, ..)| behavior.offered_modes().contains(each))
             .map(|&(each, ..)| {
-                let (name, _) = permission_copy(mode_agent, each);
+                let (name, _) = super::code_dock::mode_words(mode_agent, each);
                 let on = mode == each;
                 segment(
                     SharedString::from(format!("launch-mode-{}", each.as_str())),
@@ -3035,7 +3145,7 @@ impl Workspace {
                     cx.listener(move |this, _, _, cx| this.pick_panel_mode(row.clone(), each, cx))
                 })
             });
-        let (mode_name, mode_hint) = permission_copy(mode_agent, mode);
+        let (mode_name, mode_hint) = super::code_dock::mode_words(mode_agent, mode);
         pane.child(
             v_flex()
                 .gap(px(6.))

@@ -100,14 +100,9 @@ pub(in crate::workspace) fn agent_name(agent: SessionAgent) -> &'static str {
     nexus_workbench::driver::label(agent)
 }
 
+/// A mode's name for a session: the agent's own words when the canon defines them (`code_dock::mode_words`).
 pub(in crate::workspace) fn permissions(agent: SessionAgent, mode: PermissionMode) -> &'static str {
-    agent.permission_settings().unwrap_or_else(|| match mode {
-        PermissionMode::Default => "Ask first",
-        PermissionMode::Auto => "Auto",
-        PermissionMode::AcceptEdits => "Accept edits",
-        PermissionMode::Plan => "Plan only",
-        PermissionMode::BypassPermissions => "Full access",
-    })
+    crate::workspace::code_dock::mode_words(agent, mode).0
 }
 
 impl Workspace {
