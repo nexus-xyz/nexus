@@ -75,6 +75,15 @@ pub(in crate::workspace) fn pay_note(
     }
 }
 
+/// The pick the select shows. An agent with no Gateway route runs on its plan whatever was saved, so a saved budget
+/// pick shows as the plan, never as the locked budget.
+pub(in crate::workspace) fn shown_pick(agent: SessionAgent, marked: Option<Via>) -> Option<Via> {
+    match marked {
+        Some(Via::Nexus) if plan_only(agent) => Some(Via::Subscription),
+        marked => marked,
+    }
+}
+
 /// The route Auto takes for `agent`, as [`super::CodeForm::row_pay`] resolves it with no pick.
 fn auto_via(workspace: &Workspace, agent: SessionAgent) -> Option<Via> {
     let form = &workspace.code_form;
@@ -102,7 +111,7 @@ impl Workspace {
         let coding = agent.coding().is_some();
         let installed = coding && self.agent_installed(agent);
         let row_pay = form.row_pay(agent, &org);
-        let marked = row_pay.marked();
+        let marked = shown_pick(agent, row_pay.marked());
         let options = pay_options(agent, &org, plans, installed);
         let auto_hint = {
             let resolved = auto_via(self, agent)
@@ -285,7 +294,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{PayOption, Payer, SessionAgent, Via, pay_note, pay_options};
+    use super::{PayOption, Payer, SessionAgent, Via, pay_note, pay_options, plan_only, shown_pick};
 
     fn picks(options: &[PayOption]) -> Vec<Option<Via>> {
         options.iter().map(|option| option.pick).collect()
@@ -312,6 +321,18 @@ mod tests {
             assert!(options[1].locked);
             assert!(!options[0].locked && !options[2].locked);
         }
+    }
+
+    #[test]
+    fn an_agent_with_no_gateway_route_lists_the_budget_locked_and_shows_its_plan() {
+        let agent = SessionAgent::Antigravity;
+        assert!(plan_only(agent));
+        let options = pay_options(agent, "Acme", true, true);
+        assert_eq!(picks(&options), [None, Some(Via::Subscription), Some(Via::Nexus)]);
+        assert!(options[2].locked && !options[1].locked);
+        // A budget pick saved earlier shows as the plan, which is what runs.
+        assert_eq!(shown_pick(agent, Some(Via::Nexus)), Some(Via::Subscription));
+        assert_eq!(shown_pick(SessionAgent::Claude, Some(Via::Nexus)), Some(Via::Nexus));
     }
 
     #[test]
