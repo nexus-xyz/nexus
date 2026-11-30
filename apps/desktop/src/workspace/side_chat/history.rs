@@ -32,6 +32,8 @@ pub(super) struct HistoryList {
     /// The blocks and rows the list was last measured for: only the rows that changed are measured again.
     blocks: Vec<Block>,
     places: Vec<Row>,
+    /// The rows a card or fold just showed or hid, easing in or out.
+    moving: code_folds::Moving,
     tail: u64,
     palette: Option<Palette>,
 }
@@ -55,6 +57,7 @@ impl HistoryList {
             list,
             blocks: Vec::new(),
             places: Vec::new(),
+            moving: Default::default(),
             tail: 0,
             palette: None,
         }
@@ -83,6 +86,9 @@ impl HistoryList {
             self.list.remeasure_items(prefix..prefix + in_place);
             self.list
                 .splice(prefix + in_place..old_end, new_end - prefix - in_place);
+            let old: Vec<Place> = self.places.iter().map(|row| row.place.clone()).collect();
+            let new: Vec<Place> = places.iter().map(|row| row.place.clone()).collect();
+            self.moving.note(&old, &new, 0);
             self.blocks = blocks.to_vec();
             self.places = places;
         }
@@ -253,11 +259,21 @@ impl SideChat {
         }
         let lead = self.history_lead(place, p, cx);
         let lead = (!lead.is_empty()).then(|| v_flex().w_full().pt(px(if ix == 0 { 0. } else { 14. })).children(lead));
-        if place.hidden {
-            return div().w_full().children(lead).into_any_element();
+        // A row in a card or fold eases open and closed, as the session's do (`code_view.rs`).
+        let moving = self.scroll.moving.depth(ix, 0);
+        let in_fold = place.hidden || place.depth > 0 || moving.is_some();
+        let fold_id = ("side-fold-row", ix);
+        if place.hidden && moving.is_none() {
+            return div()
+                .id(("side-row", ix))
+                .w_full()
+                .children(lead)
+                .child(crate::motion::reveal(fold_id, false, None))
+                .into_any_element();
         }
+        let fold_depth = place.depth.max(moving.unwrap_or(0));
         let first = ix == 0 && lead.is_none();
-        let rail = place.depth > 0;
+        let rail = fold_depth > 0;
         let agent_depth = block.path().len();
         let top = px(match (lead.is_some(), first) {
             (true, _) => 4.,
@@ -267,7 +283,7 @@ impl SideChat {
             (false, false) => 14.,
         });
         let column = if rail {
-            let depth = agent_depth + usize::from(place.depth) - 1;
+            let depth = agent_depth + usize::from(fold_depth) - 1;
             v_flex()
                 .w_full()
                 .ml(px(INDENT * depth as f32 + 6.5))
@@ -282,11 +298,17 @@ impl SideChat {
             Block::User { .. } if !first => px(14.),
             _ => top,
         };
+        let body = column.pt(top).child(self.history_block(ix, block.inner(), p, cx));
+        let body = if in_fold {
+            crate::motion::reveal(fold_id, !place.hidden, Some(body.into_any_element())).into_any_element()
+        } else {
+            body.into_any_element()
+        };
         div()
             .id(("side-row", ix))
             .w_full()
             .children(lead)
-            .child(column.pt(top).child(self.history_block(ix, block.inner(), p, cx)))
+            .child(body)
             .into_any_element()
     }
 
@@ -320,7 +342,11 @@ impl SideChat {
                             },
                         )),
                     )
-                    .when(open, |row| row.child(code_folds::thought_body(text, p)))
+                    .child(crate::motion::reveal(
+                        ("side-thought-body", ix),
+                        open,
+                        Some(code_folds::thought_body(text, p).into_any_element()),
+                    ))
                     .into_any_element()
             }
             Block::Tool {
