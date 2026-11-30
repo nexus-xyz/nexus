@@ -92,7 +92,8 @@ mod tests {
 
     #[test]
     fn a_missing_block_or_field_takes_its_default_and_counts_follow_the_switches() {
-        let options: KeepAwake = serde_json::from_str(r#"{"wakeups": false, "taskMinutes": 30}"#).unwrap();
+        let options: KeepAwake =
+            serde_json::from_str(r#"{"wakeups": false, "taskMinutes": 30}"#).expect("keep-awake read");
         assert!(!options.counts(Activity::Wakeup));
         assert!(options.counts(Activity::Command));
         assert_eq!((options.task_minutes, options.session_minutes), (30, 480));
