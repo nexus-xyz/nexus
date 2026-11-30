@@ -56,6 +56,7 @@ fn target(from: SessionAgent, to: SessionAgent) -> AgentSwitch {
         effort: None,
         via: Via::Nexus,
         account: None,
+        fast: false,
     }
 }
 async fn switch(api: &Api, id: &str, choice: &AgentSwitch) -> Result<Value, String> {
@@ -314,6 +315,26 @@ async fn a_failed_boundary_write_rolls_back_the_agent_and_native_conversation() 
     assert_eq!(after.native_id, before.native_id);
     assert_eq!(after.seed, before.seed);
     assert_eq!(boundaries(&s.workbench.events(&source.id, 0).expect("history")), 0);
+    s.workbench.shutdown().await;
+}
+
+#[tokio::test]
+async fn fast_mode_crosses_a_switch_only_to_a_payer_that_may_use_it() {
+    let s = setup("switch-fast", bounded());
+    let api = api(&s, true, true);
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("fixture connection");
+    // Gateway has no price for Codex's `priority` tier: a fast Claude Code session goes to Codex via Nexus at
+    // standard speed, and keeps fast mode on the person's plan.
+    for (via, kept) in [(Via::Nexus, false), (Via::Subscription, true)] {
+        let source = root(&s, new_root(&s.project, "Hello")).await;
+        db.execute("update threads set fast = 1 where id = ?1", [&source.id])
+            .expect("fast fixture");
+        let mut choice = target(SessionAgent::Claude, SessionAgent::Codex);
+        choice.via = via;
+        choice.fast = true;
+        switch(&api, &source.id, &choice).await.expect("switch");
+        assert_eq!(saved(&s, &source.id).summary.fast, kept, "{via:?}");
+    }
     s.workbench.shutdown().await;
 }
 

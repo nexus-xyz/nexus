@@ -1537,6 +1537,8 @@ export interface Commands {
       effort: Effort | null;
       via: Via;
       account: string | null;
+      /** Keep the session's fast mode: only for a model with a fast speed. A payer that may not use it drops it. */
+      fast?: boolean;
     };
     result: ThreadSummary;
   };

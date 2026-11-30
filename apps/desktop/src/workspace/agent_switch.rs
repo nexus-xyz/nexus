@@ -38,6 +38,8 @@ impl Workspace {
                 effort,
                 via: session.via,
                 account: None,
+                // Kept only for a model that has fast mode, for the payer confirmed (`confirm_agent_switch`).
+                fast: session.fast_shown(),
             },
             source: runs.source(),
             runs,
@@ -80,6 +82,13 @@ impl Workspace {
         let target = switch.target.clone();
         let command = switch.runs.clone();
         let skip = switch.skip_notice;
+        let fast = target.fast
+            && super::code_dock::effort::has_fast(
+                target.agent,
+                target.via,
+                &self.agent_catalog(target.agent),
+                target.model.as_deref(),
+            );
         if self.runs(&id).is_none_or(|runs| runs.source() != source) {
             return;
         }
@@ -103,6 +112,7 @@ impl Workspace {
                 "effort": target.effort,
                 "via": target.via,
                 "account": target.account,
+                "fast": fast,
             }),
         );
         cx.spawn(async move |this, cx| {

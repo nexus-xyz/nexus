@@ -16,6 +16,10 @@ pub struct AgentSwitch {
     pub via: Via,
     /// None uses the destination agent's own login, never the source agent's account.
     pub account: Option<String>,
+    /// Keep the session's fast mode. The desktop asks only for a model with a fast speed (its `effort::has_fast`). A
+    /// payer [`crate::driver::fast_allowed`] refuses drops it anyway.
+    #[serde(default)]
+    pub fast: bool,
 }
 
 /// Whether a session of `from` may switch to `to`: Claude Code and Codex, whose conversations the handoff carries.
@@ -99,6 +103,7 @@ impl Workbench {
             summary.effort = target.effort;
             summary.via = target.via;
             summary.account = target.account;
+            summary.fast &= target.fast && crate::driver::fast_allowed(target.agent, target.via);
             summary.status = ThreadStatus::Idle;
             summary.context_tokens = None;
             summary.context_window = None;

@@ -4832,7 +4832,8 @@ impl Workbench {
             mode: record.summary.permission_mode,
             model: record.summary.model.as_deref(),
             effort: record.summary.effort,
-            fast: record.summary.fast,
+            // A saved flag never reaches a payer that may not use it.
+            fast: record.summary.fast && driver::fast_allowed(record.summary.agent, record.summary.via),
             native_id: fork.unwrap_or(&record.native_id),
             resume: resumed || fork.is_some(),
             fork: fork.is_some(),
