@@ -104,7 +104,7 @@ impl Workspace {
                 .is_some_and(|(seen, at)| seen == id && *at >= self.newest_page_write(id))
     }
 
-    /// A page's card in a Code session, block `ix`: its title, and Open.
+    /// A page's card in a Code session, block `ix`: its title, then Open and Share (`page_card.rs`).
     pub(super) fn render_code_page(
         &self,
         ix: usize,
@@ -118,14 +118,22 @@ impl Workspace {
         let opening = self.page_opening.as_ref() == Some(&key);
         let title = SharedString::from(title.unwrap_or("Nexus page").to_string());
         let id = page_id.to_string();
-        Self::page_card(
-            ("code-page-open", ix),
-            Lucide::AppWindow,
-            (title, NOTE.into()),
-            (open, opening),
+        let card = super::page_card::PageCard {
+            id: ("code-page-open", ix).into(),
+            page_id: page_id.to_string(),
+            icon: Lucide::AppWindow,
+            title,
+            note: NOTE.into(),
+            open,
+            opening,
+        };
+        let on_open = cx.listener(move |this, _, window, cx| this.open_code_card(&id, window, cx));
+        self.page_card(
+            card,
             palette,
             |hovered, _, cx| crate::web::warm_on_hover(*hovered, cx),
-            cx.listener(move |this, _, window, cx| this.open_code_card(&id, window, cx)),
+            on_open,
+            cx,
         )
     }
 
