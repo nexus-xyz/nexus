@@ -10,6 +10,7 @@
 
 mod add;
 mod details;
+mod rename;
 mod server_row;
 mod state;
 
@@ -99,6 +100,7 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
             new: HashSet::new(),
             confirm: None,
             menu: None,
+            renaming: None,
             seen: HashMap::new(),
             tick: None,
             saving: false,
@@ -182,6 +184,8 @@ struct ServersPage {
     confirm: Option<(String, Confirm)>,
     /// The row whose "…" menu is open.
     menu: Option<String>,
+    /// The row whose name is a field, while it is renamed.
+    renaming: Option<rename::Renaming>,
     /// Each server's status and when the page saw it arrive, for the "Next try in" countdown.
     seen: HashMap<String, (nexus_remote::machine::Status, Instant)>,
     /// Redraws once a second while a countdown shows.

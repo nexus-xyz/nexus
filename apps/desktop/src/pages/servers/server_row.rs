@@ -67,13 +67,7 @@ impl ServersPage {
                     .child(
                         h_flex()
                             .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.strong)
-                                    .child(server.name.clone()),
-                            )
+                            .child(self.render_name(server, palette, cx))
                             .child(pill(&server.id, view.label, view.tone, palette)),
                     )
                     .child(
@@ -184,6 +178,17 @@ impl ServersPage {
         let open = self.menu.as_deref() == Some(server.id.as_str());
         let item_id = |what: &str| SharedString::from(format!("server-menu-{what}-{}", server.id));
         let mut items: Vec<AnyElement> = Vec::new();
+        if crate::desktop_settings::writable() && !self.saving {
+            let target = server.id.clone();
+            items.push(
+                list::menu_item(item_id("rename"), "Rename", false, 0, palette)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.menu = None;
+                        this.start_rename(target.clone(), window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
         let command = format!("ssh {}", server.ssh);
         items.push(
             list::menu_item(item_id("copy"), "Copy SSH command", false, 0, palette)
