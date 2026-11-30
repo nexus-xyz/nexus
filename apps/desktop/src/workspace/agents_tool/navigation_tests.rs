@@ -142,7 +142,7 @@ fn open_conversation_shows_a_sub_agent_as_the_session_not_the_list(cx: &mut Test
             Some("child"),
             "it does not go back to the list"
         );
-        assert!(!state.detail_in_pane);
+        assert!(state.detail_in_pane, "its detail stays in the pane");
         assert!(workspace.agent_view_open(), "the agent's view takes the main area");
         assert!(matches!(&workspace.view, View::Code(view) if view.focus.as_deref() == Some("child")));
         workspace.back_to_agents(window, cx);

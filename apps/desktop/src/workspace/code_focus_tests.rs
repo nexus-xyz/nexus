@@ -1,6 +1,43 @@
-//! What a sub-agent's view of the transcript draws (`place_in_focus`): only its part, from depth 0.
+//! What a sub-agent's view of the transcript draws (`place_in_focus`): only its part, from depth 0. What find reads
+//! there, and what the composer's pill says.
 use super::place_in_focus;
 use crate::code::{AgentRow, Block};
+use crate::workspace::code_find::focused_text;
+use crate::workspace::composer::{ActivityKind, agent_activity};
+use nexus_workbench::crew_fold::AgentStatus;
+
+#[test]
+fn find_reads_only_what_an_agents_view_shows() {
+    let lead_message = inside(
+        &["a"],
+        Block::User {
+            seq: 1,
+            at: 0,
+            text: "Also check #158".into(),
+            from: None,
+            rewound: false,
+            images: 0,
+            image_data: vec![],
+        },
+    );
+    assert_eq!(focused_text(&agent("a"), Some(0)), Some("Fix CI"));
+    assert_eq!(focused_text(&lead_message, Some(0)), Some("Also check #158"));
+    assert_eq!(focused_text(&inside(&["a"], text()), Some(0)), Some("step"));
+    assert_eq!(focused_text(&text(), None), None, "the lead's own text does not show");
+}
+
+#[test]
+fn the_pill_says_how_the_agent_stands_not_the_lead() {
+    assert_eq!(
+        agent_activity(AgentStatus::Running).map(|a| a.kind),
+        Some(ActivityKind::Working)
+    );
+    assert_eq!(
+        agent_activity(AgentStatus::Needs).map(|a| a.kind),
+        Some(ActivityKind::Waiting)
+    );
+    assert_eq!(agent_activity(AgentStatus::Done), None);
+}
 
 fn agent(call: &str) -> Block {
     Block::Agent(Box::new(AgentRow::of(

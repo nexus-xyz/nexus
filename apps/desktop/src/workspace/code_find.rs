@@ -48,14 +48,29 @@ pub(super) fn find_text(block: &Block) -> Option<&str> {
 /// Every place `query` sits in the blocks find reads, oldest first (`findMatches`).
 #[cfg(test)]
 pub(super) fn find_matches(blocks: &[Block], query: &str) -> Vec<FindMatch> {
-    matches_by(blocks, |_, text| find_ranges(text, query).len())
+    matches_by(blocks.iter().map(find_text), |_, text| find_ranges(text, query).len())
 }
 
-/// The matches, `count` saying how many block `block`, with text `text`, holds.
-fn matches_by(blocks: &[Block], mut count: impl FnMut(usize, &str) -> usize) -> Vec<FindMatch> {
+/// The text find reads in a sub-agent's view, where only its part shows: its answers and the lead's messages to it
+/// (`CodeView::focus`). `place`: where a block draws there, None when it does not.
+pub(super) fn focused_text(block: &Block, place: Option<usize>) -> Option<&str> {
+    place?;
+    match block.inner() {
+        Block::Agent(row) => row.prompt.as_deref(),
+        Block::User { text, .. } | Block::Text(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// The matches, `texts` being the text find reads in each block (None: a block it skips), `count` how many block
+/// `block`, with text `text`, holds.
+fn matches_by<'a>(
+    texts: impl IntoIterator<Item = Option<&'a str>>,
+    mut count: impl FnMut(usize, &str) -> usize,
+) -> Vec<FindMatch> {
     let mut found = Vec::new();
-    for (block, item) in blocks.iter().enumerate() {
-        let Some(text) = find_text(item) else { continue };
+    for (block, text) in texts.into_iter().enumerate() {
+        let Some(text) = text else { continue };
         let count = count(block, text);
         found.extend((0..count).map(|occurrence| FindMatch { block, occurrence }));
     }
@@ -393,11 +408,24 @@ impl Workspace {
 }
 
 /// Count the matches again, reusing each block's count while its text and the query are as they were.
-fn update_matches(view: &mut CodeView) {
+pub(super) fn update_matches(view: &mut CodeView) {
     let shifted = view.shifted as isize;
+    // In a sub-agent's view, find reads only what shows there.
+    let open = &view.open_agents;
+    let texts: Vec<Option<&str>> = view
+        .blocks
+        .iter()
+        .map(|block| match view.focus.as_deref() {
+            Some(focus) => focused_text(
+                block,
+                super::code_view::place_in_focus(block, Some(focus), |call| open.get(call).copied().unwrap_or(false)),
+            ),
+            None => find_text(block),
+        })
+        .collect();
     let find = &mut view.find;
     let mut cache = HashMap::new();
-    let matches = matches_by(&view.blocks, |block, text| {
+    let matches = matches_by(texts, |block, text| {
         let anchor = block as isize - shifted;
         let count = match find.cache.get(&anchor) {
             Some((length, count)) if *length == text.len() => *count,
@@ -426,7 +454,7 @@ fn reveal_shown(view: &mut CodeView, cx: &mut App) -> bool {
     // A list following its end would snap back to it: it stops there, and follows again once read to the end.
     view.list.pause_following_tail();
     view.list.scroll_to_reveal_item(ix);
-    match view.blocks.get(ix) {
+    match view.blocks.get(ix).map(Block::inner) {
         Some(Block::Text(_)) => {
             let Some(Some(text)) = view.texts.get(ix) else {
                 return false;

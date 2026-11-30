@@ -64,6 +64,8 @@ pub(super) struct AgentsTool {
     detail_limit: usize,
     /// Agent details inside the pane leave the conversation and panel geometry unchanged.
     detail_in_pane: bool,
+    /// Open conversation opened the selected agent's view in the main area too, while its detail stays in the pane.
+    main_view: bool,
     overview_scroll: ScrollHandle,
     mini_scroll: ScrollHandle,
     map: Option<map::MapState>,
@@ -115,6 +117,7 @@ impl AgentsTool {
             generation: 0,
             detail_limit: 200,
             detail_in_pane: false,
+            main_view: false,
             overview_scroll: ScrollHandle::new(),
             mini_scroll: ScrollHandle::new(),
             map: None,
@@ -397,7 +400,7 @@ impl Workspace {
     }
 
     /// The detail's Open conversation. A sub-agent's or a command's view opens in the main area, in place of the
-    /// conversation. A linked session opens itself. The lead is the conversation.
+    /// conversation, and its detail stays in the pane. A linked session opens itself. The lead is the conversation.
     fn open_agent_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let kind = self
             .side
@@ -407,7 +410,7 @@ impl Workspace {
             .map(|node| node.kind);
         if matches!(kind, Some(AgentKind::Subagent | AgentKind::Shell)) {
             if let Some(state) = &mut self.side.agents {
-                state.detail_in_pane = false;
+                state.main_view = true;
                 state.map = None;
             }
             self.side.maximized = false;
@@ -632,6 +635,7 @@ impl Workspace {
         if let Some(state) = &mut self.side.agents {
             state.selected = None;
             state.detail_in_pane = false;
+            state.main_view = false;
             state.live = None;
             state.output = None;
             state.action_error = None;
@@ -668,7 +672,7 @@ impl Workspace {
         };
         self.side.agents.as_ref().is_some_and(|state| {
             state.id == view.id
-                && !state.detail_in_pane
+                && (!state.detail_in_pane || state.main_view)
                 && state.selected.as_deref().is_some_and(|id| match &state.crew {
                     Some(crew) => crew.resolve(id).is_some_and(|node| node.kind != AgentKind::Lead),
                     None => id != crew_fold::LEAD_ID,

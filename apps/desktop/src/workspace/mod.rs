@@ -3340,6 +3340,10 @@ impl Workspace {
         if !self.navigation_allowed() || (self.chat_execution.is_some() && !self.chat_binding_current(cx)) {
             return;
         }
+        // In a sub-agent's view, Stop is that agent's.
+        if self.stop_focused_agent(cx) {
+            return;
+        }
         if let View::Code(view) = &self.view
             && self.code_running()
             && let Some(runs) = self.runs(&view.id)

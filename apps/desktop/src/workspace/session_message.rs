@@ -74,8 +74,8 @@ impl Workspace {
         framed(seq, text, copied, head, body, palette, cx)
     }
 
-    /// In a sub-agent's view (`agent_view.rs`): the lead's message to it (its task), or its report back once it
-    /// ended. Two agents talk, so it draws as a linked session's message does, never as the person's.
+    /// In a sub-agent's view (`agent_view.rs`): the lead's messages to it (its task, then any later one), or its
+    /// report back once it ended. Two agents talk, so it draws as a linked session's message does, never as the person's.
     pub(super) fn render_agent_words(
         &self,
         ix: usize,
@@ -92,6 +92,8 @@ impl Workspace {
                 row.prompt.clone().unwrap_or_else(|| row.title.clone()),
                 row.role.clone(),
             ),
+            // A later message in its own part: the lead wrote it (`CodeView::focus_edge`).
+            crate::code::Block::User { text, .. } => (tr("Message from the lead"), text.clone(), None),
             crate::code::Block::AgentEnd(end) => {
                 (tr("Sent to the lead"), end.outcome.clone().unwrap_or_default(), None)
             }

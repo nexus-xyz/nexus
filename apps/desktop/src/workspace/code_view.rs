@@ -530,14 +530,15 @@ impl CodeView {
         place_in_focus(block, self.focus.as_deref(), |call| self.agent_open(call))
     }
 
-    /// Whether `block` is the focused sub-agent's own row, or its end once it reported: the lead's message to it, or
-    /// its report back.
+    /// Whether `block` is one agent's words to another in the focused sub-agent's view: its own row (the lead's task),
+    /// a later message in its own part (the person never writes there: the lead does), or its end once it reported.
     pub fn focus_edge(&self, block: &Block) -> bool {
         let Some(call) = &self.focus else {
             return false;
         };
         match block.inner() {
             Block::Agent(row) => &row.call_id == call,
+            Block::User { from: None, .. } => block.path().last() == Some(call),
             // While it runs, or when it handed nothing back, its end draws as in the conversation.
             Block::AgentEnd(end) => &end.call_id == call && !end.running && end.outcome.is_some(),
             _ => false,
@@ -555,6 +556,10 @@ impl CodeView {
         self.focus = call;
         let count = self.list.item_count();
         self.list.splice(0..count, count);
+        // An open find counts again, in what shows now.
+        if self.find.open {
+            super::code_find::update_matches(self);
+        }
         let Some(at) = shown.and_then(|call| self.agents.get(&call)).copied() else {
             return true;
         };
@@ -1158,6 +1163,19 @@ impl Workspace {
     }
 
     pub(super) fn render_code(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        self.render_code_framed(view, None, None, palette, cx)
+    }
+
+    /// A Code session's view, with `header` over its transcript and `dock` in place of its own: a sub-agent's view
+    /// (`agent_view.rs`) is the session's, with its breadcrumbs and its dock.
+    pub(super) fn render_code_framed(
+        &self,
+        view: &CodeView,
+        header: Option<AnyElement>,
+        dock: Option<AnyElement>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.code_error.is_some()
             && self.code.is_none()
             && !view.is_draft()
@@ -1222,6 +1240,7 @@ impl Workspace {
             .min_w(px(0.))
             .min_h(px(0.))
             .h_full()
+            .children(header)
             // The transcript is a cached view of its own (`pane.rs`): a caret blink in the composer leaves it be.
             .child(self.render_transcript_pane(super::pane::Region::CodeTranscript))
             // Reserve the whole dock below the transcript, including workbench notices.
@@ -1233,7 +1252,7 @@ impl Workspace {
                     .mx_auto()
                     .px(px(24.))
                     .pb(px(28.))
-                    .child(self.render_code_dock(view, palette, cx)),
+                    .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
             )
             .when(
                 view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty(),
@@ -1278,10 +1297,7 @@ impl Workspace {
                 .size_full(),
             )
             .child(transcript::top_fade(palette))
-            // Its ticks are the session's messages: none of them is in a sub-agent's view.
-            .when(view.focus.is_none(), |area| {
-                area.child(self.render_code_minimap(view, palette, cx))
-            })
+            .child(self.render_code_minimap(view, palette, cx))
             .when(view.find.open, |area| {
                 area.child(self.render_code_find_bar(view, palette, cx))
             })
@@ -1293,6 +1309,20 @@ impl Workspace {
 
     /// The minimap beside the transcript (`minimap.rs`): a tick per message and per answer.
     fn render_code_minimap(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        // In a sub-agent's view, a tick per message from the lead and per run of its answer.
+        if view.focus.is_some() {
+            let rows = focused_minimap_rows(view);
+            let map = Minimap {
+                id: "code-minimap",
+                list: view.list.clone(),
+                rows: rows.clone(),
+                end: view.blocks.len(),
+                column: self.column_width(),
+                state: &view.minimap,
+                slot: code_minimap,
+            };
+            return self.render_minimap(map, &|row| focused_minimap_preview(view, &rows, row), palette, cx);
+        }
         let rows = minimap_rows(&view.blocks);
         let map = Minimap {
             id: "code-minimap",
@@ -2947,6 +2977,50 @@ pub(super) fn minimap_preview(blocks: &[Block], rows: &[Row], row: usize) -> (&'
         })
     };
     ("Answer", text.or_else(tool).unwrap_or_else(|| "No text".into()))
+}
+
+/// The minimap's rows in a sub-agent's view: each message from the lead, and each run of the agent's answer after it.
+fn focused_minimap_rows(view: &CodeView) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut answering = false;
+    for (item, block) in view.blocks.iter().enumerate() {
+        if view.place_in_view(block).is_none() {
+            continue;
+        }
+        match block.inner() {
+            Block::Agent(_) | Block::User { .. } if view.focus_edge(block) => {
+                rows.push(Row { item, user: true });
+                answering = false;
+            }
+            Block::Tool { name, .. } if hidden_tool(name) => {}
+            _ => {
+                if !answering {
+                    rows.push(Row { item, user: false });
+                }
+                answering = true;
+            }
+        }
+    }
+    rows
+}
+
+/// A row's label and first line in a sub-agent's view: the lead's message, or its answer's, read from what shows.
+fn focused_minimap_preview(view: &CodeView, rows: &[Row], row: usize) -> (&'static str, String) {
+    let start = rows[row].item;
+    let end = rows.get(row + 1).map_or(view.blocks.len(), |next| next.item);
+    let shown: Vec<Block> = view.blocks[start..end.min(view.blocks.len())]
+        .iter()
+        .filter(|block| view.place_in_view(block).is_some())
+        .map(|block| block.inner().clone())
+        .collect();
+    if rows[row].user {
+        let text = shown
+            .first()
+            .and_then(|block| super::code_find::focused_text(block, Some(0)))
+            .unwrap_or_default();
+        return ("Lead", first_line(text, PREVIEW));
+    }
+    minimap_preview(&shown, &[Row { item: 0, user: false }], 0)
 }
 
 /// The transcript's list: it starts at the end, and follows it while the end shows.
