@@ -6,7 +6,9 @@ import { useCore, useStored } from "@/auth";
 import { ChatMenu } from "@/chat-menu";
 import { ChatRow } from "@/chat-row";
 import type { DrawerOrganization } from "@/drawer-organization";
-import { rowState, sessionSections, stateWord } from "@/drawer-groups";
+import { cloudHref } from "@/cloud-sessions";
+import { allEntries, entrySections, rowState, stateWord } from "@/drawer-groups";
+import { useCloudRows } from "@/use-cloud-rows";
 import { haptic } from "@/haptics";
 import { LargeTitle } from "@/list";
 import { NavRow, SessionMark } from "@/nav-row";
@@ -34,8 +36,10 @@ export default function Sessions() {
   const history = useSessionHistory(core, 50, scope === "all");
   const [menu, setMenu] = useState<ChatSessionSummary | null>(null);
   const [searching, setSearching] = useState(false);
+  const cloud = useCloudRows(core, focused);
   useFocusEffect(useCallback(() => { history.refresh(); }, [history.refresh]));
-  const sections = useMemo(() => sessionSections(history.sessions, history.titles), [history.sessions, history.titles]);
+  // Cloud sessions are always the person's own, so Mine shows them too.
+  const sections = useMemo(() => entrySections(allEntries(history.sessions, history.titles, cloud.rows)), [history.sessions, history.titles, cloud.rows]);
   const open = (href: Href) => {
     haptic("tap");
     router.dismissTo(href);
@@ -61,8 +65,8 @@ export default function Sessions() {
   if (searching) return <SearchPanel recentSessions={history.sessions} recentTitles={history.titles} recentError={history.error} onClose={() => setSearching(false)} onNavigate={open} />;
   return <>
     <Stack.Screen options={{ headerRight: () => <Pressable onPress={() => { haptic("tap"); setSearching(true); }} accessibilityRole="button" accessibilityLabel="Search sessions" style={styles.search}><Text style={[styles.link, { color: theme.foreground }]}>Search</Text></Pressable> }} />
-    <SectionList key={scope} sections={sections} keyExtractor={sessionKey} contentInsetAdjustmentBehavior="automatic"
-      refreshing={history.loading && history.sessions.length > 0} onRefresh={history.refresh} onEndReached={() => { if (!history.error) history.loadMore(); }} onEndReachedThreshold={0.5}
+    <SectionList key={scope} sections={sections} keyExtractor={(entry) => entry.key} contentInsetAdjustmentBehavior="automatic"
+      refreshing={history.loading && history.sessions.length > 0} onRefresh={() => { history.refresh(); cloud.refresh(); }} onEndReached={() => { if (!history.error) history.loadMore(); }} onEndReachedThreshold={0.5}
       stickySectionHeadersEnabled={false} contentContainerStyle={styles.list}
       ListHeaderComponent={<View style={styles.head}>
         <LargeTitle>All sessions</LargeTitle>
@@ -91,9 +95,20 @@ export default function Sessions() {
           {history.loading ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.link, { color: theme.muted }]}>Load earlier</Text>}
         </Pressable>
       ) : undefined}
-      ListEmptyComponent={history.loading ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.note, { color: theme.muted }]}>Your Chat and computer sessions appear here.</Text>}
+      ListEmptyComponent={history.loading ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.note, { color: theme.muted }]}>Your Chat, computer and cloud sessions appear here.</Text>}
       renderSectionHeader={({ section }) => <Text accessibilityRole="header" style={[styles.shelf, { color: theme.tertiary }]}>{section.title}</Text>}
-      renderItem={({ item, index, section }) => {
+      renderItem={({ item: entry, index, section }) => {
+        if (entry.kind === "cloud") {
+          const row = entry.cloud;
+          const status = stateWord(row.state);
+          const detail = ["Cloud", row.project].filter(Boolean).join(" · ");
+          return <View style={[styles.native, { backgroundColor: theme.card }]}>
+            <NavRow leading={<SessionMark state={row.state} />} label={row.title} detail={detail} stateWord={status}
+              onPress={() => { haptic("tap"); router.push(cloudHref(row)); }} meta={ago(row.updatedAt)}
+              accessibilityLabel={[row.title, detail, status ?? spokenAgo(row.updatedAt)].filter(Boolean).join(", ")} />
+          </View>;
+        }
+        const item = entry.session;
         const onOpen = () => open(sessionHref(item));
         const pin = pinAction(item);
         if (item.source === "chat") {

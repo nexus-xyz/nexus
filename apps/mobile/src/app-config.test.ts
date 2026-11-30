@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { ExpoConfig } from "expo/config";
 import { describe, expect, it } from "vitest";
-import { storeEnv, withHosts, withoutMissingImages, withStoreIdentity } from "../app.config";
+import { storeEnv, withHosts, withoutMissingImages, withPushCredentials, withStoreIdentity } from "../app.config";
 import { movedSignIn } from "./links";
 
 // app.config.ts gives the build its hosts from the environment (OS-8); app.json names only production's.
@@ -128,5 +128,21 @@ describe("the build's icons", () => {
     expect(splash[1].image).toBeUndefined();
     expect(splash[1].dark).toEqual({ backgroundColor: "#18181A" });
     expect(JSON.stringify(config)).not.toMatch(/icon[^"]*\.png/);
+    const push = config.plugins?.find((plugin) => Array.isArray(plugin) && plugin[0] === "expo-notifications") as [string, Record<string, unknown>];
+    expect(push[1]).toEqual({ color: "#0E100F", defaultChannel: "sessions" });
+  });
+});
+
+// Pushes that land on a session. Android's Firebase file names a store account, so the tree has none.
+describe("the build's push credentials", () => {
+  it("adds the push plugin, with Android's channel for sessions", () => {
+    const push = expo.plugins?.find((plugin) => Array.isArray(plugin) && plugin[0] === "expo-notifications") as [string, Record<string, unknown>];
+    expect(push[1]).toMatchObject({ defaultChannel: "sessions" });
+  });
+
+  it("names Android's google-services.json only when the environment names a file that is there", () => {
+    expect(withPushCredentials(expo, {}).android?.googleServicesFile).toBeUndefined();
+    expect(withPushCredentials(expo, { NEXUS_MOBILE_GOOGLE_SERVICES_FILE: "./google-services.json" }, () => false).android?.googleServicesFile).toBeUndefined();
+    expect(withPushCredentials(expo, { NEXUS_MOBILE_GOOGLE_SERVICES_FILE: "./google-services.json" }, () => true).android?.googleServicesFile).toBe("./google-services.json");
   });
 });

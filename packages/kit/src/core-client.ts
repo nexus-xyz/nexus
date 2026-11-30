@@ -209,6 +209,9 @@ import type {
   SpendCallsQuery,
   UsageFilters,
   CloudHistoryEventPage,
+  CloudHistoryThreads,
+  CloudMachine,
+  CloudMachineList,
   CreateSession,
   Session,
   SessionList,
@@ -812,6 +815,29 @@ export function createCoreClient(options: CoreClientOptions) {
         undefined,
         signal,
       ),
+    /** Rust gateway: the threads of your cloud machine that have stored history, most recently updated first. */
+    cloudHistoryThreads: (machineId: string, signal?: AbortSignal) =>
+      call<CloudHistoryThreads>("GET", `/v1/cloud/machines/${encodeURIComponent(machineId)}/history`, undefined, undefined, signal),
+    /** Rust gateway: your live cloud machines in this organization, one for each desktop session at most. */
+    cloudMachines: (signal?: AbortSignal) => call<CloudMachineList>("GET", "/v1/cloud/machines", undefined, undefined, signal),
+    /** Rust gateway: one of your cloud machines, its state read from the provider. */
+    cloudMachine: (id: string, signal?: AbortSignal) =>
+      call<CloudMachine>("GET", `/v1/cloud/machines/${encodeURIComponent(id)}`, undefined, undefined, signal),
+    /** Rust gateway: wake your sleeping cloud machine; 202 while the wake waits in the queue. Always sends `Idempotency-Key`. */
+    wakeCloudMachine: (id: string, idempotencyKey?: string, signal?: AbortSignal) =>
+      call<CloudMachine>("POST", `/v1/cloud/machines/${encodeURIComponent(id)}/wake`, undefined, idempotencyKey ?? newIdempotencyKey(), signal),
+    /**
+     * Rust gateway: `GET /v1/cloud/machines/{id}/connect`, the WebSocket to your machine's host that the desktop app
+     * uses (no SSH). `open` makes the socket from the address and the headers this client signs in with: the
+     * platform's own WebSocket, which the kit does not hold. The stream speaks the host's protocol (`cloud-relay.ts`).
+     */
+    cloudMachineConnect: <T>(machineId: string, open: (url: string, headers: Record<string, string>) => T): T => {
+      if (!/^https?:\/\//.test(base)) throw new Error("A cloud machine's stream needs the Gateway's full address.");
+      const headers: Record<string, string> = { ...options.headers };
+      if (options.apiKey) headers.authorization = `Bearer ${options.apiKey}`;
+      if (options.client) headers["x-nexus-client"] = options.client;
+      return open(`${base.replace(/^http/, "ws")}/v1/cloud/machines/${encodeURIComponent(machineId)}/connect`, headers);
+    },
     /** ADR 0011, M2: keeps one of your threads from your teammates (`true`), or shares it with them again. */
     setSyncedThreadPrivate: (threadId: string, value: boolean) => call<SyncedThread>("PUT", `/v1/threads/${encodeURIComponent(threadId)}/private`, { private: value }),
     /** Follow a teammate's thread; the thread, with its followers. */
