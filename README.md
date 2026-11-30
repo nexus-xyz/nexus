@@ -1,11 +1,19 @@
 <p align="center">
   <a href="https://nexus.inc">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/hero-light.png">
-      <img src="docs/assets/readme/hero-light.png" width="830" alt="Nexus: the open-source AI IDE for ambitious teams. An illustration of the app with a session list, a Claude Code session fixing a flaky test, and the workbench showing the diff and passing checks.">
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/logo-dark.svg">
+      <img src="docs/assets/readme/logo-light.svg" width="280" alt="Nexus">
     </picture>
   </a>
+</p>
+
+<p align="center"><strong>The open-source AI IDE for ambitious teams.</strong></p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.png">
+    <img src="docs/assets/readme/hero-light.png" width="830" alt="The Nexus app with a session list, a Claude Code session that fixed a flaky test, and the workbench with the diff, passing checks and a browser preview.">
+  </picture>
 </p>
 
 <p align="center">
@@ -63,7 +71,7 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 <td width="50%" valign="top">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/workbench-dark.png">
-    <img src="docs/assets/readme/workbench-light.png" width="100%" alt="The workbench beside a session, with tabs for the browser, terminal, changes, files and pull request, showing a test run and the pull request's checks and review.">
+    <img src="docs/assets/readme/workbench-light.png" width="100%" alt="The workbench beside a session, with Browser, Terminal and Changes tabs, a passing test run and three passing checks.">
   </picture>
   <h3>A workbench beside every session</h3>
   <p>Check the agent's work without leaving the conversation: a browser, terminals, files and changes, and the session's GitHub pull request with its checks, reviews and review threads.</p>
@@ -73,7 +81,7 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 <td width="50%" valign="top">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/phone-dark.png">
-    <img src="docs/assets/readme/phone-light.png" width="100%" alt="The phone app showing a Codex session that asks to run a database migration, with Allow once and Deny buttons and a reply box.">
+    <img src="docs/assets/readme/phone-light.png" width="100%" alt="The phone app showing Codex asking to run a database migration, with Allow once and Deny buttons.">
   </picture>
   <h3>Follow your agents from your phone</h3>
   <p>The phone app lists the same sessions as the desktop. When an agent needs you, answer it, allow a command or send the next step from wherever you are.</p>
@@ -81,7 +89,7 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 <td width="50%" valign="top">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/anywhere-dark.png">
-    <img src="docs/assets/readme/anywhere-light.png" width="100%" alt="The menu that picks where a session runs: this computer, a cloud machine, or your other computers.">
+    <img src="docs/assets/readme/anywhere-light.png" width="100%" alt="The menu that picks where a session runs: this computer or a cloud machine.">
   </picture>
   <h3>On your computer or in the cloud</h3>
   <p>Run a session on this computer, with your files and tools, or on a cloud machine that keeps working when your laptop sleeps.</p>
