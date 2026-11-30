@@ -2,7 +2,8 @@
 
 use std::sync::OnceLock;
 
-/// `on` enables canon plan answers that set permission modes and "Ask the agent to fix it" on failed steps.
+/// `on` enables canon plan answers that set permission modes, "Ask the agent to fix it" on failed steps, and the
+/// sub-agent group card.
 pub const TRANSCRIPT_ACTIONS: &str = "NEXUS_DESKTOP_CANON_TRANSCRIPT_ACTIONS";
 
 /// Whether [`TRANSCRIPT_ACTIONS`] is on in this process.

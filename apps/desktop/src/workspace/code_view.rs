@@ -1312,8 +1312,17 @@ impl Workspace {
             // Plumbing (the agent loading a tool) takes no row, and no gap.
             Some(Block::Tool { name, .. }) if hidden_tool(name) => return div().into_any_element(),
             Some(Block::Agent(row)) => {
+                // The group card sits above the first sub-agent's row.
+                let first_agent = !view.blocks[..ix].iter().any(|block| matches!(block, Block::Agent(_)));
+                let show_group = first_agent && agent_depth == 0 && crate::canon_preview::transcript_actions();
                 column
                     .pt(top)
+                    .when(show_group, |column| {
+                        column.children(
+                            self.render_agent_group(&view.blocks, self.column_width(), palette, cx)
+                                .map(|card| div().w_full().pb(px(8.)).child(card)),
+                        )
+                    })
                     .child(self.render_agent(ix, row, view.agent_open(&row.call_id), palette, cx))
             }
             Some(Block::AgentEnd(end)) => {
@@ -2088,17 +2097,17 @@ impl Workspace {
             .child(if row.policy.is_some() {
                 glyph(Lucide::ShieldOff, palette.faint).into_any_element()
             } else {
-                agent_mark(ix, row.status, palette)
+                super::crew_line::mark_view(row.mark(), palette)
             })
             .when(row.policy.is_some(), |line| {
                 line.child(div().text_color(palette.faint).child("Blocked"))
             })
             .child(div().flex_none().text_color(palette.foreground).child(title))
             .when(row.status == AgentStatus::Needs, |line| {
-                line.child(div().flex_none().text_color(palette.foreground).child("Needs you"))
+                line.child(div().flex_none().text_color(palette.foreground).child(row.state_word()))
             })
             .when(row.status == AgentStatus::Stopped, |line| {
-                line.child(div().flex_none().text_color(palette.faint).child("Stopped"))
+                line.child(div().flex_none().text_color(palette.faint).child(row.state_word()))
             })
             .child(
                 div()
@@ -2112,7 +2121,12 @@ impl Workspace {
                 line.child(div().flex_none().text_color(palette.faint).child(meta))
             })
             .when(row.status == AgentStatus::Failed && row.policy.is_none(), |line| {
-                line.child(div().flex_none().text_color(palette.destructive).child("Failed"))
+                line.child(
+                    div()
+                        .flex_none()
+                        .text_color(palette.status_failed)
+                        .child(row.state_word()),
+                )
             })
             .child(
                 div()

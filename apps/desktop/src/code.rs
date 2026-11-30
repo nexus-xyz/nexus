@@ -22,7 +22,7 @@ use serde_json::Value;
 #[cfg(test)]
 mod overview_tests;
 mod subagents;
-pub use subagents::{AgentEnd, AgentRow, policy_of};
+pub use subagents::{AgentEnd, AgentRow, Mark, NARROW_BELOW, group_split, group_summary, more_line, policy_of};
 
 use crate::side::browser::auto_preview::{self, Signal};
 
