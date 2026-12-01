@@ -66,6 +66,7 @@ pub mod file_origin;
 pub mod file_refs;
 pub mod files;
 pub mod find;
+pub mod first_action;
 pub mod git;
 pub mod gitlab;
 pub mod harness;
@@ -1084,6 +1085,8 @@ struct Inner {
     session_choices: Mutex<session_choice::Choices>,
     /// Where hooks come from ([`hooks`]): set only by the app that owns the store.
     hooks: Mutex<Option<Arc<dyn hooks::Source>>>,
+    /// Who hears of each thread's first agent action ([`first_action`]).
+    first_action: Mutex<first_action::FirstAction>,
     /// Whether agy offers its `auto` mode on this computer's sign-in, as its last run said ([`Out::AutoOffered`]);
     /// None until a run says. agy's arguments depend on it ([`harness::antigravity::args`]).
     agy_auto: Mutex<Option<bool>>,
@@ -1802,6 +1805,7 @@ impl Workbench {
                 terminals,
                 session_choices: Mutex::new(session_choice::Choices::default()),
                 hooks: Mutex::new(None),
+                first_action: Mutex::default(),
                 agy_auto: Mutex::new(None),
             }),
         };
@@ -2029,6 +2033,7 @@ impl Workbench {
             created = live.created.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
         }
         drop(lives);
+        self.note_action(thread_id, producer.is_some(), &event);
         if self.shown(thread_id) {
             self.inner.host.emit(Emit::Event(stored.clone()));
         }

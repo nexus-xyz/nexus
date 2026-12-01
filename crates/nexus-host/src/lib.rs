@@ -428,6 +428,21 @@ pub async fn serve_as(
         })
     });
 
+    // A cloud machine tells Gateway when its agent first acts on a thread, to time the start. A server without
+    // `cloud.json` sends nothing; the app's own service never does.
+    if local.is_none() {
+        let sources = cloud::Sources {
+            cloud: paths.cloud(),
+            credentials: paths.credentials(),
+            memory_events: cloud::MEMORY_EVENTS.into(),
+            vmstat: cloud::VMSTAT.into(),
+        };
+        let runtime = tokio::runtime::Handle::current();
+        workbench.set_first_action(Arc::new(move |_thread: &str| {
+            runtime.spawn(cloud::first_action(sources.clone()));
+        }));
+    }
+
     // A cloud machine's own setup at boot: the repository `cloud.json` names, cloned with no app connected.
     // A server without `cloud.json` looks for one, as the line out does; the app's own service never sets up.
     let setup = local.is_none().then(|| {

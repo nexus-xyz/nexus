@@ -58,6 +58,13 @@ pub trait TokenSource: Send + Sync {
     fn done(&self) -> BoxFuture<'static, ()> {
         Box::pin(async {})
     }
+
+    /// The clone finished, before `.agents/setup` runs: the host tells Gateway, to time the start. Best effort: a
+    /// failure is only logged by the caller's source, and an older Gateway that does not know the call is not an
+    /// error. Nothing by default.
+    fn clone_done(&self) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// Another repository of the machine's project, cloned beside the primary with its own token.
@@ -321,6 +328,16 @@ impl Setup {
         match inner.phase {
             None | Some(Phase::Idle) => None,
             Some(_) => inner.repo.clone(),
+        }
+    }
+
+    /// Tells the token source the clone is done, in the background. Nothing without a running runtime (a test).
+    fn clone_finished(&self) {
+        let Some(source) = self.token_source() else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(source.clone_done());
         }
     }
 
@@ -659,6 +676,8 @@ fn run_with(
                 let dest = clone::destination(PARENT, &plan.name, home)?;
                 setup.cloning_at(&dest);
                 fetch(&plan, &dest, path, auth, &progress)?;
+                // Not for a saved copy, which took no clone of its own: only a clone is timed.
+                setup.clone_finished();
                 Ok(dest)
             })();
             match cloned {

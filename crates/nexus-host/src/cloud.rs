@@ -20,6 +20,10 @@
 //! `"setup": { "repo", "grant", "repos": [{ "repo", "grant" }, ...] }`. `repo` and `grant` are the primary's, as an
 //! older host reads them. The host clones the others beside the primary, each with its own token.
 //!
+//! Start timing. The host also tells Gateway when the clone is done (`POST /v1/cloud/machines/{machineId}/clone-done`,
+//! not for a saved copy) and when an agent first acts on a thread (`POST .../first-action`), each with no body and
+//! the machine's own Nexus token. Gateway only measures with them. An older Gateway answers 404, which is ignored.
+//!
 //! The grant is no credential by itself: Gateway sealed it for this machine, and it works only with the machine's
 //! own Nexus token. The token is kept in memory only, and never written or printed.
 
@@ -314,6 +318,11 @@ impl TokenSource for GatewayToken {
         })
     }
 
+    fn clone_done(&self) -> BoxFuture<'static, ()> {
+        let sources = self.sources.clone();
+        Box::pin(async move { report_step(&sources, Step::Clone).await })
+    }
+
     fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
         let (sources, grant) = (self.sources.clone(), self.grant.clone());
         Box::pin(async move {
@@ -346,6 +355,69 @@ impl TokenSource for GatewayToken {
                 .ok_or_else(|| TokenError::Withdrawn("Gateway gave no token for the repository".into()))
         })
     }
+}
+
+/// Tells Gateway a step of this machine's start (`clone-done`, `first-action`), to time it. Best effort: a machine
+/// with no `cloud.json` or Nexus key says nothing, an older Gateway answers 404 and that is no error, and any other
+/// failure is only logged. The calls hold no grant and no credential beyond the machine's own Nexus token.
+async fn report_step(sources: &Sources, step: Step) {
+    let Some(file) = CloudFile::load(&sources.cloud) else {
+        return;
+    };
+    let Some(credentials) = Credentials::load(&sources.credentials) else {
+        return;
+    };
+    let gateway = file
+        .gateway_url
+        .clone()
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or_else(|| credentials.gateway.clone());
+    let client = Client::new(crate::gateway::client_options(
+        &gateway,
+        Some(credentials.token.clone()),
+    ));
+    // Inline, so scripts/api-requirement.mjs reads the operations
+    // (`POST /v1/cloud/machines/{}/clone-done`, `POST /v1/cloud/machines/{}/first-action`).
+    let sent = match step {
+        Step::Clone => {
+            client
+                .post(&format!("/v1/cloud/machines/{}/clone-done", file.machine_id), json!({}))
+                .await
+        }
+        Step::FirstAction => {
+            client
+                .post(
+                    &format!("/v1/cloud/machines/{}/first-action", file.machine_id),
+                    json!({}),
+                )
+                .await
+        }
+    };
+    match sent {
+        Ok(_) => {}
+        Err(nexus_client::Error::Core(core)) if core.status == 404 => {}
+        Err(error) => eprintln!("nexus-host: could not report the start's {}: {error}", step.name()),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    Clone,
+    FirstAction,
+}
+
+impl Step {
+    fn name(self) -> &'static str {
+        match self {
+            Step::Clone => "clone",
+            Step::FirstAction => "first action",
+        }
+    }
+}
+
+/// Tells Gateway an agent did its first action on a thread of this machine ([`report_step`]).
+pub async fn first_action(sources: Sources) {
+    report_step(&sources, Step::FirstAction).await;
 }
 
 /// Gateway's refusal: a 403 or 404 means the grant is not good any more, so the app clones instead; anything else is
