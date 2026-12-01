@@ -223,7 +223,7 @@ jobs:
         run: |
           ./apps/desktop/packaging/package.ps1
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\out" | Out-Null
-          # From the workspace's root, by its full path: package.ps1 runs in this shell and leaves it in apps\desktop.
+          # Full path: package.ps1 runs in this shell and leaves it in apps\desktop, so a relative path would miss.
           Move-Item "$env:GITHUB_WORKSPACE\apps\desktop\target\package\nexus-desktop-$env:NEXUS_DESKTOP_BUILD_VERSION-windows-x86_64.exe" "$env:RUNNER_TEMP\out\"
       # tar keeps the framework's symbolic links and the binaries' modes. An artifact alone drops both.
       - name: Build (macOS)
