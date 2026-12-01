@@ -19,7 +19,7 @@ import { DrawerSessions } from "@/drawer-sessions";
 import { initials } from "@/greeting";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
-import { unreadBadge } from "@/inbox";
+import { shownItem, unreadBadge } from "@/inbox";
 import { Initial } from "@/list";
 import { DURATION, timing } from "@/motion";
 import { NavIcon, NavRow } from "@/nav-row";
@@ -87,7 +87,7 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
     artifacts.notifications({ unread: true }).then(
       (page) => {
         if (!active) return;
-        const badge = unreadBadge(page.items.length, !!page.nextCursor);
+        const badge = unreadBadge(page.items.filter((x) => shownItem(x)).length, !!page.nextCursor);
         setUnread(badge);
         if (badge) unreadCache.save(badge);
         else unreadCache.remove();

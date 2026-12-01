@@ -47,12 +47,21 @@ describe("referral program state", () => {
     expect(offer.link).toBeUndefined();
     expect(offer.body).toContain("history");
   });
-  it("shows progress, the Gateway's amount and the personal-account condition", () => {
+  it("shows progress and the Gateway's amount, with no purchase condition (App Review 3.1.1)", () => {
     const offer = referralOffer(list, "https://nexus.test");
     expect(offer.progress).toBe("9 of 10 lifetime rewards");
-    expect(offer.body).toBe("Get $1 of promotional credit when a person who joined through your link buys at least $10 of Nexus credits in their personal account.");
+    expect(offer.body).toBe("Get $1 of promotional credit when a person who joined through your link qualifies.");
+    expect(offer.body).not.toMatch(/buy|purchase|credits in/i);
     expect(referralOffer({code:"staff",rewardsGranted:12,rewardsActive:true,rewardUsdDecimal:"1.000000"}, "https://nexus.test").progress).toBe("12 rewarded referrals");
     expect(offer.link).toBe("https://nexus.test/r/invite");
+  });
+  it("on iOS, keeps the link and leaves out every reward (App Review 3.1.1 and 5.6.3)", () => {
+    const ios = referralOffer(list, "https://nexus.test", false);
+    expect(ios).toMatchObject({ title: "Invite people to Nexus", link: "https://nexus.test/r/invite" });
+    expect(ios.progress).toBeUndefined();
+    expect(`${ios.title} ${ios.body}`).not.toMatch(/\$|credit|reward|buy|purchase/i);
+    const paused = referralOffer({ ...list, enabled: false }, "https://nexus.test", false);
+    expect(`${paused.title} ${paused.body}`).not.toMatch(/reward|credit/i);
   });
   it("promises no money while Nexus pays no reward", () => {
     for (const quiet of [{...list,rewardsActive:false}, {...list,rewardUsdDecimal:"0.000000"}, {code:"old",rewardProgress:list.rewardProgress}]) {

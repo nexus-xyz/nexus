@@ -1,19 +1,21 @@
 import type { NotificationItem } from "@nexus/kit";
 import { Link, Stack, router, useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useReducedMotion } from "react-native-reanimated";
-import * as WebBrowser from "expo-web-browser";
 import { ago, spokenAgo } from "@/ago";
 import { useArtifacts, useAuth, useStored } from "@/auth";
 import { Icon } from "@/icon";
-import { itemLine, itemTarget, kindLook, unreadBadge } from "@/inbox";
+import { itemLine, itemSubject, itemTarget, kindLook, shownItem, unreadBadge } from "@/inbox";
 import { collapseNext } from "@/motion";
 import { pressedFill, ripple } from "@/press";
 import { RowMenu, type RowAction } from "@/row-menu";
 import { SwipeActions } from "@/swipe-actions";
 import { font, text, useTheme, type Theme } from "@/theme";
 import { isAccessibilitySize } from "@/text-size";
+import { openWeb } from "@/web-links";
+
+const IOS = Platform.OS === "ios";
 
 /**
  * The inbox, as brand v5's P35·D draws it on the phone: what is waiting for you, newest first, one row each with its
@@ -49,9 +51,10 @@ export default function Inbox() {
       artifacts
         .notifications()
         .then((page) => {
-          setItems(page.items);
+          const shown = page.items.filter((x) => shownItem(x));
+          setItems(shown);
           setCursor(page.nextCursor);
-          cache.save(page.items);
+          cache.save(shown);
           setError(null);
         })
         .catch((e: Error) => setError(e.message))
@@ -69,7 +72,7 @@ export default function Inbox() {
     artifacts
       .notifications({ cursor })
       .then((page) => {
-        setItems((now) => [...now, ...page.items.filter((n) => !now.some((x) => x.id === n.id))]);
+        setItems((now) => [...now, ...page.items.filter((n) => shownItem(n) && !now.some((x) => x.id === n.id))]);
         setCursor(page.nextCursor);
       })
       .catch((e: Error) => setError(e.message))
@@ -85,9 +88,9 @@ export default function Inbox() {
     }
     const target = itemTarget(item);
     if (!target) return;
-    // An approval opens Nexus UI's page in the browser, where the person confirms or denies it signed in as themselves.
+    // An approval opens Nexus UI's page in Safari, where the person confirms or denies it signed in as themselves.
     if (typeof target === "object" && "web" in target) {
-      if (ui) void WebBrowser.openBrowserAsync(`${ui.replace(/\/$/, "")}${target.web}`).catch(() => undefined);
+      if (ui) void openWeb(`${ui.replace(/\/$/, "")}${target.web}`);
       return;
     }
     router.push(target);
@@ -161,7 +164,7 @@ function InboxRow({ item, theme, onPress, onDone }: { item: NotificationItem; th
       onPress={onPress}
       onLongPress={onLongPress}
       accessibilityRole="button"
-      accessibilityLabel={[unread ? "Unread" : undefined, item.subjectText, itemLine(item), spokenAgo(item.updatedAt)].filter(Boolean).join(", ")}
+      accessibilityLabel={[unread ? "Unread" : undefined, itemSubject(item, IOS), itemLine(item), spokenAgo(item.updatedAt)].filter(Boolean).join(", ")}
       accessibilityActions={[{ name: "done", label: "Done" }]}
       onAccessibilityAction={(e) => e.nativeEvent.actionName === "done" && onDone()}
     >
@@ -172,7 +175,7 @@ function InboxRow({ item, theme, onPress, onDone }: { item: NotificationItem; th
       <View style={[styles.body, { borderBottomColor: theme.border }]}>
         <View style={styles.text}>
           <Text style={[styles.title, { color: theme.foreground }]} numberOfLines={big ? undefined : 2}>
-            {item.subjectText}
+            {itemSubject(item, IOS)}
           </Text>
           <Text style={[styles.line, { color: theme.tertiary }]} numberOfLines={big ? undefined : 1}>
             {big ? `${itemLine(item)} · ${ago(item.updatedAt)}` : itemLine(item)}
@@ -192,7 +195,7 @@ function InboxRow({ item, theme, onPress, onDone }: { item: NotificationItem; th
   const open: RowAction = { key: "open", label: "Open", icon: { ios: "arrow.up.right", android: "open_in_new" }, onPress };
   const done: RowAction = { key: "done", label: "Done", icon: { ios: "checkmark", android: "check" }, onPress: onDone };
   return (
-    <RowMenu title={item.subjectText} actions={itemTarget(item) ? [open, done] : [done]}>
+    <RowMenu title={itemSubject(item, IOS)} actions={itemTarget(item) ? [open, done] : [done]}>
       {(onLongPress) => <SwipeActions actions={[{ key: "done", label: "Done", icon: "check", color: theme.success, ink: "#000000", onPress: onDone }]}>{row(onLongPress)}</SwipeActions>}
     </RowMenu>
   );

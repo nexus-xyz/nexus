@@ -1,7 +1,7 @@
-import type { CloudMachine, ChatSessionSummary, Session, SyncedThread } from "@nexus/kit";
+import { CoreError, type CloudMachine, type ChatSessionSummary, type Session, type SyncedThread } from "@nexus/kit";
 import type { UnifiedSession } from "@nexus/kit/session-history";
 import { describe, expect, it } from "vitest";
-import { cloudHref, cloudRows, cloudRowState, latestOf, projectOfRepo, type CloudListRow } from "./cloud-sessions";
+import { cloudError, cloudHref, cloudRows, cloudRowState, latestOf, projectOfRepo, type CloudListRow } from "./cloud-sessions";
 import type { TitleState } from "./code-sessions";
 import { allEntries, drawerEntries, entrySections, needsYouFirst } from "./drawer-groups";
 
@@ -16,6 +16,27 @@ const session = (id: string, fields: Partial<Session> = {}): Session => ({
   id, repo: "acme/landing-page", agent: "claude", model: null, title: `Session ${id}`, state: "running", threadId: `t_${id}`, error: null,
   startedBy: { kind: "person", id: "usr_1" }, createdAt: at(60), updatedAt: at(10), stoppedAt: null, machine: machine(`cm_${id}`, { sessionId: null }),
   fencingToken: 1, runner: null, ...fields,
+});
+
+describe("cloudError", () => {
+  it("says the cloud trial's limits in its own words, never Gateway's pointer to Billing (App Review 3.1.1)", () => {
+    const limit = new CoreError(429, "the cloud trial ran all its time: add credits or a card in Billing to run more", "cloud_trial_limit");
+    const busy = new CoreError(429, "a trial machine is already running: pick a plan in Billing to run more", "cloud_trial_busy");
+    expect(cloudError(limit)).toBe("This organization ran all the cloud time it has for now.");
+    expect(cloudError(busy)).toBe("Another cloud machine is running. Put it to sleep or try again in a few minutes.");
+    for (const error of [limit, busy]) expect(cloudError(error)).not.toMatch(/billing|credits|card|plan|buy|pay/i);
+  });
+
+  it("falls back to Gateway's message for a code it does not know", () => {
+    expect(cloudError(new CoreError(500, "the provider is down", "provider_down"))).toBe("the provider is down");
+    expect(cloudError("nope")).toBe("Could not reach Cloud sessions.");
+  });
+
+  it("says a spent budget as a fact, and never passes on other words that send the person to pay (App Review 5.6)", () => {
+    expect(cloudError(new CoreError(402, "This team's budget is spent. An owner can raise it in Billing.", "budget_exceeded"))).toBe("This organization has reached its usage limit.");
+    const other = cloudError(new CoreError(402, "an owner can add credit in billing", "something_new"));
+    expect(other).not.toMatch(/billing|credit/i);
+  });
 });
 
 describe("the phone's cloud sessions, as one list", () => {

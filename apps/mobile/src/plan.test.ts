@@ -40,11 +40,11 @@ describe("plan", () => {
   });
 
   it("shows billing status to an owner, and tells a member to ask about access", () => {
-    // The title is the glossary's, the same as Nexus UI's.
+    // The title is the glossary's, the same as Nexus UI's. On the Free plan Billing has nothing to do: the keys open.
     expect(usedUpNotice(free)).toEqual({
       title: "Your free start is used up",
       body: "Your own provider keys still work.",
-      open: { href: "/billing", label: "Open billing" },
+      open: { href: "/keys", label: "Open API keys" },
     });
     expect(usedUpNotice(free).title).toBe("Your free start is used up");
     expect(usedUpNotice(payg)).toMatchObject({ title: "Your Nexus credits are used up", open: { href: "/billing" } });
@@ -58,11 +58,17 @@ describe("plan", () => {
     expect(payNotice({ kind: "refused", reason: "free_start_expired", granted: 2_000_000 }, free)).toEqual({
       title: "Your free $2 expired",
       body: "Models Nexus runs are paused. Your own keys keep working.",
-      open: { href: "/billing", label: "Open billing" },
+      open: { href: "/keys", label: "Open API keys" },
     });
     expect(payNotice({ kind: "refused", reason: "usage_limit_reached", changesAt: "2026-12-01T00:00:00.000Z" }, payg).body).toBe(
-      "Models Nexus runs are paused until 1 Dec, 00:00 UTC, or until an owner raises the limit. Your own keys keep working.",
+      "Models Nexus runs are paused until 1 Dec, 00:00 UTC: this month's usage limit is reached. Your own keys keep working.",
     );
+    expect(payNotice({ kind: "refused", reason: "usage_limit_reached" }, payg).body).toBe("Models Nexus runs are paused: this month's usage limit is reached. Your own keys keep working.");
+    expect(payNotice({ kind: "refused", reason: "card_disputed" }, payg).body).toBe("Models Nexus runs are paused while a card payment is disputed. Your own keys keep working.");
+    expect(payNotice({ kind: "refused", reason: "past_due" }, payg)).toMatchObject({
+      body: "Models Nexus runs are paused while an invoice is past due. Your own keys keep working.",
+      open: { href: "/billing", label: "Open billing" },
+    });
     expect(payNotice({ kind: "refused", reason: "charge_failed" }, member)).toMatchObject({
       title: "A payment didn't go through",
       body: "Models Nexus runs are paused until a payment goes through. Ask an owner about model access, or add your own provider key under Settings → API keys.",
@@ -82,7 +88,7 @@ describe("plan", () => {
       title: "Your free start doesn't cover this answer",
       body: "Try a shorter answer or use your own provider key.",
       usedUp: true,
-      open: { href: "/billing", label: "Open billing" },
+      open: { href: "/keys", label: "Open API keys" },
     });
     // A stored refusal's text with no code reads the same.
     expect(explainRefusal({ message: "this call may cost up to $0.031, and $0 of the Nexus credit is left: …" }, free)?.usedUp).toBe(true);
@@ -95,7 +101,7 @@ describe("plan", () => {
       body: "Pick Auto, Claude Haiku 5.5 or GPT-6 Luna.",
       usedUp: false,
       cheaperModel: true,
-      open: { href: "/billing", label: "Open billing" },
+      open: { href: "/keys", label: "Open API keys" },
     });
     // Without the catalog's prices (an older Gateway, or a member), it still says what to do.
     expect(explainRefusal(cheaper, free)).toMatchObject({
@@ -116,7 +122,7 @@ describe("plan", () => {
       usedUp: true,
       open: { href: "/billing" },
     });
-    expect(explainRefusal({ code: "usage_limit_reached", message: "" }, member)?.body).toMatch(/^Ask an owner to raise the limit, or add your own provider key/);
+    expect(explainRefusal({ code: "usage_limit_reached", message: "" }, member)?.body).toMatch(/^Ask an owner about the usage limit, or add your own provider key/);
     expect(explainRefusal({ code: "payment_failed", message: "" }, payg)).toMatchObject({ title: "A payment didn't go through", usedUp: false, open: { href: "/billing" } });
     // A dispute needs another card: the composer's title, the same on every app.
     const disputed = "a payment on the card was disputed, so calls the card pays stopped: an owner adds another card in Billing";
@@ -152,7 +158,7 @@ describe("plan", () => {
     // Live: `details.reason` decides, whatever the message says.
     expect(explainRefusal({ code: "payment_failed", message: "a charge for usage failed", details: { reason: "disputed" } }, payg)).toMatchObject({
       title: PAY_NOTICE_TITLE.card_disputed,
-      body: "Model calls on Nexus are paused until an owner adds another card. Your own provider keys still work.",
+      body: "Model calls on Nexus are paused while a card payment is disputed. Your own provider keys still work.",
     });
     const disputed = "a payment on the card was disputed, so calls the card pays stopped";
     expect(explainRefusal({ code: "payment_failed", message: disputed, details: { reason: "declined" } }, payg)?.title).toBe(PAY_NOTICE_TITLE.charge_failed);
@@ -186,7 +192,7 @@ describe("plan", () => {
     expect(owner).toMatchObject({ title: "The bank wants you to confirm a payment", usedUp: false, open: { href: "/billing" } });
     expect(owner?.title).toBe(payNotice({ kind: "refused", reason: "card_needs_confirming" }, payg).title);
     expect(explainRefusal({ code: "payment_failed", message, details: { reason: "authentication_required" } }, member)).toMatchObject({
-      body: "Ask an owner to confirm the payment, or add your own provider key under Settings → API keys.",
+      body: "A payment is waiting for the bank's confirmation. Ask an owner about model access, or add your own provider key under Settings → API keys.",
       ask: "payment_failed",
     });
     // A reason this build does not know reads as a failed payment.
@@ -227,13 +233,24 @@ describe("plan", () => {
     expect(explainRefusal({ code: "charge_processing", message: "" }, member)).toMatchObject({ ask: "billing", open: { href: "/keys" } });
   });
 
-  it("never directs a person to buy model access in a notice", () => {
-    const codes = ["subsidy_exhausted", "credit_exhausted", "usage_limit_reached", "payment_failed", "payment_past_due"];
+  it("never directs a person to buy model access or to pay in a notice (App Review 3.1.1)", () => {
+    const codes = ["subsidy_exhausted", "credit_exhausted", "usage_limit_reached", "payment_failed", "payment_past_due", "charge_processing"];
+    const reasons: NexusPaysReason[] = ["free_start_used_up", "free_start_expired", "credits_out", "usage_limit_reached", "charge_failed", "card_needs_confirming", "card_disputed", "past_due", "charge_processing"];
+    const disputed = { code: "payment_failed", message: "", details: { reason: "disputed" } };
+    const confirm = { code: "payment_failed", message: "", details: { reason: "authentication_required" } };
     const cheaper = explainRefusal.bind(null, { message: "the free start pays for cheaper models only" });
     for (const plan of [free, payg, member]) {
       const named = cheaper(plan, { model: "Claude Sonnet 5.5", covered: ["Claude Haiku 5.5"] })!.body;
-      for (const body of [usedUpNotice(plan).body, named, ...codes.map((code) => explainRefusal({ code, message: "" }, plan)!.body)]) {
-        expect(body).not.toMatch(/\$|upgrade|purchase|App Store|Play|on the web|desktop|switch to pay as you go|add credits|pay after the fact|update the card|once it is paid/i);
+      const bodies = [
+        usedUpNotice(plan).body,
+        named,
+        ...codes.map((code) => explainRefusal({ code, message: "" }, plan)!.body),
+        explainRefusal(disputed, plan)!.body,
+        explainRefusal(confirm, plan)!.body,
+        ...reasons.map((reason) => payNotice({ kind: "refused", reason, changesAt: "2026-12-01T00:00:00.000Z" } as Parameters<typeof payNotice>[0], plan).body),
+      ];
+      for (const body of bodies) {
+        expect(body).not.toMatch(/\$|buy|upgrade|purchase|App Store|Play|on the web|desktop|switch to pay as you go|add credits|pay after the fact|update the card|once it is paid|pay it|raises? the limit|adds? another card|add a card/i);
       }
     }
   });

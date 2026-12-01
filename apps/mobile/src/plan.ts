@@ -21,8 +21,7 @@ import { usdOf } from "./billing";
 // The phone's words for how the organization pays (pricing v2.0) and what is left of its Nexus usage. `planOf` and
 // `usageOf` read them, shared with Nexus UI in `@nexus/kit`. Pricing v2.0 sells no plans (`paid` comes back where
 // Gateway has `NEXUS_PLANS`): a free account spends its one-time
-// free start. Notices offer model access without a purchase prompt in every storefront; only Billing
-// links to the web, where the store allows it.
+// free start. Notices offer model access without a purchase prompt, and no screen links to a purchase on the web.
 
 export { freeStartPays, payLineParts, payLineText, payNoticeOf, planOf, usageOf, type PayLineParts, type PayNotice, type Plan, type Usage } from "@nexus/kit";
 
@@ -69,16 +68,23 @@ export interface Notice {
 }
 
 /**
- * An owner reads billing status in Billing; a member asks an owner about `block`. A member's plan is `unknown`: only an
- * owner reads `GET /v1/billing`.
+ * The owner's way on: Billing shows a paying organization's status. On the Free plan Billing has nothing to do, so
+ * the way on is the provider keys: a key of their own costs Nexus nothing.
+ */
+const ownerPage = (plan: Plan): Notice["open"] => (plan.kind === "free" ? KEYS : BILLING);
+
+/**
+ * An owner reads billing status in Billing (the keys on the Free plan); a member asks an owner about `block`. A
+ * member's plan is `unknown`: only an owner reads `GET /v1/billing`. No words here tell anyone to buy or to pay
+ * (App Review 3.1.1): they say what stopped, as a fact.
  */
 function keepGoing(plan: Plan, owner: string, member: string, block: BillingBlock): Pick<Notice, "body" | "open" | "ask"> {
-  return plan.kind === "unknown" ? { body: `${member}, or ${OWN_KEY}.`, open: KEYS, ask: block } : { body: owner, open: BILLING };
+  return plan.kind === "unknown" ? { body: `${member}, or ${OWN_KEY}.`, open: KEYS, ask: block } : { body: owner, open: ownerPage(plan) };
 }
 
-/** The glossary's words for a payment still going through; a member is told to ask an owner for credits. */
+/** The glossary's words for a payment still going through; a member is told to ask an owner about model access. */
 function chargeProcessing(plan: Plan): Pick<Notice, "body" | "open" | "ask"> {
-  return keepGoing(plan, CHARGE_PROCESSING.body, `${CHARGE_PROCESSING.body} Ask an owner to buy credits`, "billing");
+  return keepGoing(plan, CHARGE_PROCESSING.body, `${CHARGE_PROCESSING.body} Ask an owner about model access`, "billing");
 }
 
 /** The notice above the composer once the Nexus usage is used up. */
@@ -86,7 +92,7 @@ export function usedUpNotice(plan: Plan, usage?: Amounts): Notice {
   // The title is the glossary's, the same as Nexus UI's and the composer's.
   const title = usedUpTitle(plan, usage ? amounts(usage).granted : undefined);
   if (plan.kind === "unknown") return { title, body: `Ask an owner about model access, or ${OWN_KEY}.`, open: KEYS, ask: "billing" };
-  return { title, body: "Your own provider keys still work.", open: BILLING };
+  return { title, body: "Your own provider keys still work.", open: ownerPage(plan) };
 }
 
 type Refused = Extract<PayNotice, { kind: "refused" }>;
@@ -96,15 +102,15 @@ function payWhy(notice: Refused): string {
   const paused = "Models Nexus runs are paused";
   switch (notice.reason) {
     case "usage_limit_reached":
-      return notice.changesAt ? `${paused} until ${dayText(notice.changesAt)}, or until an owner raises the limit.` : `${paused} until an owner raises the limit.`;
+      return notice.changesAt ? `${paused} until ${dayText(notice.changesAt)}: this month's usage limit is reached.` : `${paused}: this month's usage limit is reached.`;
     case "charge_failed":
       return `${paused} until a payment goes through.`;
     case "card_needs_confirming":
       return `${paused} until the payment is confirmed. Nothing is charged until then.`;
     case "card_disputed":
-      return `${paused} until an owner adds another card.`;
+      return `${paused} while a card payment is disputed.`;
     case "past_due":
-      return `${paused} until it's paid.`;
+      return `${paused} while an invoice is past due.`;
     default:
       return `${paused}.`;
   }
@@ -178,6 +184,18 @@ function usageLimitTitle(message: string, left: Micros | undefined): string {
   return `This call may cost up to ${cost}, and ${leftText} of this month's usage limit is left`;
 }
 
+/** Words of a server's refusal that send a person to pay: buy credits, add a card, pick a plan, pay an invoice. */
+const PAYMENT_WORDS = /\b(?:buy|buys|bought|purchase|credits?|top[- ]?ups?|card|billing|invoices?|plans?|pay|paid|upgrade)\b/i;
+
+/** What the phone says in place of a refusal about paying: a fact, with no way to pay (App Review 3.1.1). */
+export const PAYMENT_REFUSAL = "Models Nexus runs are paused for this organization. Your own provider keys still work. An owner can see why in Billing.";
+
+/**
+ * A refusal's words as the phone shows them: the server's own, unless they send the person to pay (the agent API
+ * passes on Gateway's words for the CLI and the web, such as "buy more in Billing"). Those become `PAYMENT_REFUSAL`.
+ */
+export const refusalWords = (detail: string): string => (PAYMENT_WORDS.test(detail) ? PAYMENT_REFUSAL : detail);
+
 export interface Explained extends Notice {
   /** The refusal says the Nexus usage is used up: read it again. */
   usedUp: boolean;
@@ -225,7 +243,7 @@ export function explainRefusal(failure: { code?: string; message: string; detail
     const left = limitLeft(message, details);
     return {
       title: usageLimitTitle(message, left),
-      ...keepGoing(plan, "Your own provider keys still work.", "Ask an owner to raise the limit", "usage_limit"),
+      ...keepGoing(plan, "Your own provider keys still work.", "Ask an owner about the usage limit", "usage_limit"),
       usedUp: left === undefined || left < CENT,
     };
   }
@@ -234,7 +252,7 @@ export function explainRefusal(failure: { code?: string; message: string; detail
   if (code === "payment_failed" && payReason === "disputed") {
     return {
       title: titleOf("card_disputed"),
-      ...keepGoing(plan, "Model calls on Nexus are paused until an owner adds another card. Your own provider keys still work.", "Ask an owner to add another card", "payment_failed"),
+      ...keepGoing(plan, "Model calls on Nexus are paused while a card payment is disputed. Your own provider keys still work.", "Ask an owner about model access", "payment_failed"),
       usedUp: false,
     };
   }
@@ -242,7 +260,7 @@ export function explainRefusal(failure: { code?: string; message: string; detail
     // 3-D Secure: the bank wants the cardholder to confirm the charge. The kit's title, as the composer's notice says it.
     return {
       title: paymentRefusalTitle(code, payReason) ?? titleOf("card_needs_confirming"),
-      ...keepGoing(plan, "Model calls on Nexus are paused until the payment is confirmed. Your own provider keys still work.", "Ask an owner to confirm the payment", "payment_failed"),
+      ...keepGoing(plan, "Model calls on Nexus are paused until the payment is confirmed. Your own provider keys still work.", "A payment is waiting for the bank's confirmation. Ask an owner about model access", "payment_failed"),
       usedUp: false,
     };
   }
@@ -256,8 +274,8 @@ export function explainRefusal(failure: { code?: string; message: string; detail
   if (code === "payment_past_due") {
     return {
       title: titleOf("past_due"),
-      // Only an owner opens Billing: a member asks one to pay it.
-      ...keepGoing(plan, "Your own provider keys still work.", "Ask an owner to pay it", "past_due"),
+      // Only an owner opens Billing: a member asks one about it.
+      ...keepGoing(plan, "Your own provider keys still work.", "An invoice is past due. Ask an owner about model access", "past_due"),
       usedUp: false,
     };
   }

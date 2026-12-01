@@ -1,8 +1,8 @@
 import type { OrgSummary } from "@nexus/kit";
-import * as WebBrowser from "expo-web-browser";
 import { useEffect, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useAuth } from "@/auth";
+import { CLOUD_ON } from "@/cloud-on";
 import { DrawerMenuRow } from "@/drawer-shell-menu";
 import { TextInput } from "@/controls";
 import { haptic } from "@/haptics";
@@ -15,6 +15,7 @@ import { ripple } from "@/press";
 import { Sheet } from "@/sheet";
 import { ACCESSIBILITY_FONT_SCALE } from "@/text-size";
 import { font, text, useTheme, type Theme } from "@/theme";
+import { openWeb } from "@/web-links";
 
 /**
  * Every organization you belong to, in a sheet over Settings (as the model sheet is): the ones you were in last, then
@@ -63,13 +64,9 @@ export function OrgChoices({ visible, onClose, orgs, recent = [], switching, pro
     if (!ui) return;
     haptic("tap");
     setEnrollmentError(false);
-    try {
-      await WebBrowser.openBrowserAsync(new URL("/app/select-org", ui).href);
-      onEnrollmentClosed?.();
-    } catch {
-      haptic("error");
-      setEnrollmentError(true);
-    }
+    if (await openWeb(new URL("/app/select-org", ui).href)) return onEnrollmentClosed?.();
+    haptic("error");
+    setEnrollmentError(true);
   };
   const pick = (org: OrgSummary) => {
     if (switching) return;
@@ -121,11 +118,11 @@ export function OrgChoices({ visible, onClose, orgs, recent = [], switching, pro
           </View>
         ))}
         {waiting.kind !== "failed" && orgs.some((org) => waitingLine(waiting, org.id).dot)
-          ? <Text style={[styles.none, { color: theme.muted }]}>Counts cover Gateway approvals and cloud sessions.</Text> : null}
+          ? <Text style={[styles.none, { color: theme.muted }]}>{CLOUD_ON ? "Counts cover Gateway approvals and cloud sessions." : "Counts cover Gateway approvals."}</Text> : null}
         {orgWaitingOn && ui && !query.trim() ? (
           <View style={[styles.actions, { borderTopColor: theme.separator }]}>
-            <DrawerMenuRow icon="plus" label="Create organization" detail="Opens Nexus on the web" disabled={offline} onPress={() => void enroll()} />
-            <DrawerMenuRow icon="members" label="Join an organization" detail="Opens Nexus on the web" disabled={offline} onPress={() => void enroll()} />
+            <DrawerMenuRow icon="plus" label="Create organization" detail="Opens Nexus on the web in Safari" disabled={offline} onPress={() => void enroll()} />
+            <DrawerMenuRow icon="members" label="Join an organization" detail="Opens Nexus on the web in Safari" disabled={offline} onPress={() => void enroll()} />
           </View>
         ) : null}
       </ScrollView>
