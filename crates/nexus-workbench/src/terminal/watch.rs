@@ -1,17 +1,17 @@
 //! Exit notices for watched `terminal_run` commands.
 //!
 //! A watched command delivers at most one Nexus notice through [`Workbench::steer_notice`] when its process exits,
-//! unless an agent `terminal_read` is waiting or already read the ended status. Each session gets at most
-//! [`WATCH_MAX_NOTICES`] notices until the person types a message.
+//! unless an agent `terminal_read` is waiting or already read the ended status. The person's wake-up limit applies
+//! to each session until the person types a message.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use super::{Execution, State, Terminals};
-use crate::Workbench;
 use crate::event::{SessionAgent, WbEvent};
 use crate::harness::harness;
+use crate::{WatchNoticeLimit, Workbench};
 
 #[path = "watch_queue.rs"]
 mod queue;
@@ -21,16 +21,12 @@ mod tests;
 
 pub(crate) use queue::{Deliver, ExitQueue};
 
-/// Notices per session until the person types a message, so a loop of watched commands cannot run unattended.
-pub(crate) const WATCH_MAX_NOTICES: usize = 10;
-
 /// Where a command goes when its notice is due ([`ExitQueue`]).
 pub(crate) type Exited = Arc<ExitQueue>;
 
 /// The row for the first notice dropped because the session's budget is spent. Later drops in the same budget period
 /// write nothing. It never matches the notice texts other readers look for ([`Workbench::steer_notice`]).
-pub(crate) const BUDGET_SPENT: &str =
-    "More watched commands ended. The agent is not told about them until you send a message.";
+pub(crate) const BUDGET_SPENT: &str = "This session reached its wake-up limit for watched commands. Send a message to let watched commands wake it again.";
 
 /// One command's exit notice and what the agent's reads saw of it. The execution's state lock guards it.
 #[derive(Default)]
@@ -140,10 +136,10 @@ pub(super) struct Budget {
 
 impl Budget {
     /// Reserves one notice slot for `thread`, or reports a drop when the budget is spent.
-    pub(super) fn try_take(&mut self, thread: &str) -> Slot {
+    pub(super) fn try_take(&mut self, thread: &str, limit: WatchNoticeLimit) -> Slot {
         let entry = self.threads.entry(thread.into()).or_default();
-        if entry.sent < WATCH_MAX_NOTICES {
-            entry.sent += 1;
+        if limit.cap().is_none_or(|cap| entry.sent < cap) {
+            entry.sent = entry.sent.saturating_add(1);
             return Slot::Taken(entry.epoch);
         }
         if std::mem::replace(&mut entry.drop_noted, true) {
@@ -425,12 +421,18 @@ impl Workbench {
     fn send_watch(&self, exit: &WatchExit) {
         let terminals = &self.inner.terminals;
         let thread_id = &exit.thread;
-        let epoch = match terminals.watch_budget(|budget| budget.try_take(thread_id)) {
+        let limit = self
+            .inner
+            .config
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .watch_notice_limit;
+        let epoch = match terminals.watch_budget(|budget| budget.try_take(thread_id, limit)) {
             Slot::Taken(epoch) => epoch,
             Slot::FirstDrop => {
                 eprintln!(
                     "nexus-workbench: {thread_id}: the exit notice of watched command {} was dropped: the session's \
-                     {WATCH_MAX_NOTICES} notices are spent",
+                     wake-up limit for watched commands was reached",
                     exit.id
                 );
                 self.note_watch(thread_id, BUDGET_SPENT.into());

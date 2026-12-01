@@ -31,7 +31,7 @@ pub fn definitions(steers_mid_turn: bool) -> Vec<Value> {
             json!({
                 "type": "boolean",
                 "default": false,
-                "description": "Notify this session once when the command exits. The notice names the command and gives its ID and exit code, and no output. Read the output with terminal_read. Nexus skips the notice if terminal_read is waiting or already read the exit, or if the person declines the command. Each session gets at most 10 notices until the person sends a message."
+                "description": "Notify this session once when the command exits. The notice names the command and gives its ID and exit code, and no output. Read the output with terminal_read. Nexus skips the notice if terminal_read is waiting or already read the exit, or if the person declines the command. The person can set the wake-up limit for local sessions in Desktop Settings. Any limit applies per session until the person sends a message."
             }),
         );
     }

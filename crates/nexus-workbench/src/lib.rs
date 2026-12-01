@@ -183,6 +183,7 @@ use crate::plans::PlanUsage;
 use crate::process::Spawn;
 use crate::rotate::Accounts;
 use crate::store::{Reader, Store, ThreadRecord};
+pub use crate::terminal::WatchNoticeLimit;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -463,6 +464,8 @@ pub struct Config {
     pub wake_timing: wake::Timing,
     /// This host offers command PTYs through the session's authenticated app tools.
     pub terminal: bool,
+    /// How many watched commands can wake one session between messages from the person.
+    pub watch_notice_limit: WatchNoticeLimit,
     /// Enables signed pairing invitations and native desktop-to-desktop control.
     pub remote_pairing_preview: bool,
     /// The loopback port schedules' webhooks listen on ([`schedules::trigger`]), or a free one when it is taken; None:
@@ -502,6 +505,7 @@ impl Default for Config {
             orchestra_timing: orchestra::Timing::default(),
             wake_timing: wake::Timing::default(),
             terminal: false,
+            watch_notice_limit: WatchNoticeLimit::default(),
             remote_pairing_preview: computer::remote_pairing_preview(),
             trigger_port: None,
             instructions: None,

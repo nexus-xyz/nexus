@@ -11,7 +11,7 @@ use nexus_client::config::{ManagedConfig, load_managed_config, managed_config_pa
 use crate::chat_width::ChatWidth;
 use crate::policy::{self, Policy};
 use nexus_workbench::session_choice::Preference;
-use nexus_workbench::{Limits, Subsessions};
+use nexus_workbench::{Limits, Subsessions, WatchNoticeLimit};
 use serde::{Deserialize, Serialize};
 
 /// Where a fresh install points before anyone changes it: production Nexus Gateway.
@@ -171,6 +171,13 @@ pub struct Settings {
         deserialize_with = "lenient_limits"
     )]
     pub orchestration: Option<OrchestrationLimits>,
+    /// How many watched commands can wake one session. A null value means Unlimited.
+    #[serde(
+        default,
+        skip_serializing_if = "default_watch_notice_limit",
+        deserialize_with = "read_watch_notice_limit"
+    )]
+    pub watch_notice_limit: WatchNoticeLimit,
     /// Whether new sessions, schedules' runs and starts from another device get subsessions: their agent may start
     /// other sessions through `nexus_app`. A session's own switch changes one session. Default true
     /// ([`Settings::subsessions_on`]).
@@ -706,6 +713,15 @@ impl From<RawOrchestrationLimits> for OrchestrationLimits {
     }
 }
 
+fn default_watch_notice_limit(limit: &WatchNoticeLimit) -> bool {
+    *limit == WatchNoticeLimit::default()
+}
+
+fn read_watch_notice_limit<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<WatchNoticeLimit, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 impl Settings {
     /// The limits Nexus enforces: none unless the person turned limits on ([`OrchestrationLimits::limits`]).
     pub fn linked_limits(&self) -> Limits {
@@ -746,6 +762,7 @@ impl Settings {
             on: self.subsessions_on(),
             first_start: self.subsessions_first_start.unwrap_or_default(),
             limits: self.linked_limits(),
+            watch_notice_limit: self.watch_notice_limit,
             cross_agent_off: !self.cross_agent_subsessions_on(),
             cross_project_on: self.cross_project_subsessions_on(),
         }
@@ -1235,6 +1252,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn watch_notice_limit_defaults_and_round_trips() {
+        use serde_json::json;
+
+        for (input, cap, saved) in [
+            (json!({}), Some(10), json!({})),
+            (
+                json!({"watchNoticeLimit": 25}),
+                Some(25),
+                json!({"watchNoticeLimit": 25}),
+            ),
+            (
+                json!({"watchNoticeLimit": null}),
+                None,
+                json!({"watchNoticeLimit": null}),
+            ),
+        ] {
+            let settings: Settings = serde_json::from_value(input).expect("read settings");
+            assert_eq!(settings.subsessions().watch_notice_limit.cap(), cap);
+            assert_eq!(serde_json::to_value(settings).expect("save settings"), saved);
+        }
+
+        for invalid in [json!(0), json!(-1), json!(1001), json!(1.5), json!("invalid")] {
+            let settings: Settings = serde_json::from_value(json!({"org": "acme", "watchNoticeLimit": invalid}))
+                .expect("read other settings");
+            assert_eq!(settings.org.as_deref(), Some("acme"));
+            assert_eq!(settings.watch_notice_limit.cap(), Some(10));
+        }
+    }
+
     /// Subsessions are on in a file written before the switch, and only a choice the person made is written.
     #[test]
     fn subsessions_are_on_unless_turned_off() {
@@ -1247,6 +1294,7 @@ mod tests {
                 on: true,
                 first_start: Preference::Ask,
                 limits: older.linked_limits(),
+                watch_notice_limit: WatchNoticeLimit::default(),
                 cross_agent_off: false,
                 cross_project_on: true,
             }

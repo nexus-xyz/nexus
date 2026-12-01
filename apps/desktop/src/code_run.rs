@@ -768,6 +768,7 @@ impl CodeRunner {
             terminal: true,
             memory: nexus_agent_memory::Store::local().ok(),
             orchestration: settings.linked_limits(),
+            watch_notice_limit: settings.watch_notice_limit,
             subsessions: settings.subsessions_on(),
             subsessions_first_start: settings.subsessions().first_start,
             cross_agent_off: settings.subsessions().cross_agent_off,
@@ -950,6 +951,7 @@ impl CodeRunner {
             let _entered = runtime.enter();
             let config = Config {
                 scope: scope.to_string(),
+                watch_notice_limit: (loops.settings)().watch_notice_limit,
                 shell: shell(),
                 ..Config::default()
             };

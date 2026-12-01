@@ -14,7 +14,9 @@ use crate::desktop_settings::Changed;
 use crate::palette::Palette;
 
 mod limits;
+mod watch_notice;
 use limits::Limit;
+use watch_notice::WatchNoticeInput;
 
 #[cfg(test)]
 #[path = "subsessions_tests.rs"]
@@ -67,6 +69,7 @@ struct SubsessionsPage {
     device: Option<DeviceCtx>,
     settings: Settings,
     limits: Vec<LimitInput>,
+    watch_notice: WatchNoticeInput,
     saving: bool,
     problem: Option<String>,
     overrides: Option<Result<u32, String>>,
@@ -120,10 +123,13 @@ impl SubsessionsPage {
                 problem: None,
             }
         });
+        let (watch_notice, subscription) = WatchNoticeInput::new(window, cx);
+        subscriptions.push(subscription);
         Self {
             device: None,
             settings: Settings::default(),
             limits: Vec::from(limits),
+            watch_notice,
             saving: false,
             problem: None,
             overrides: None,
@@ -134,6 +140,7 @@ impl SubsessionsPage {
     }
 
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut App) {
+        self.watch_notice.sync(self.settings.watch_notice_limit, window, cx);
         let limits = self.settings.orchestration.as_ref();
         for row in &mut self.limits {
             if row.number.read(cx).focus_handle(cx).is_focused(window) {
@@ -432,6 +439,7 @@ impl Render for SubsessionsPage {
                     ))
                 })
             })
+            .child(self.watch_notice_row(palette, cx))
             .children(self.problem.clone().map(|problem| ui::error_line(problem, palette)))
     }
 }
