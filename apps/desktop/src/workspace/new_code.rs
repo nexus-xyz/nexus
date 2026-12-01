@@ -800,7 +800,7 @@ impl Workspace {
         }
         self.visit(Place::NewCode);
         self.reset_chat();
-        self.view = View::NewCode;
+        self.set_view(View::NewCode);
         self.load_diff_comments();
         self.title = SharedString::default();
         let org = self

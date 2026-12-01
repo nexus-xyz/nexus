@@ -53,7 +53,7 @@ impl Workspace {
         self.visit(Place::Docs(path.clone()));
         if !matches!(self.view, View::Docs) {
             self.reset_chat();
-            self.view = View::Docs;
+            self.set_view(View::Docs);
         }
         self.overlay.close_person_menu();
         self.title = "Docs".into();

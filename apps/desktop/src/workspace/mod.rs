@@ -2192,7 +2192,7 @@ impl Workspace {
         self.code_overview_loaded = false;
         self.code_error = None;
         self.code = None;
-        self.view = View::Chat;
+        self.set_view(View::Chat);
         self.models.clear();
         self.model = None;
         self.reset_chat();
@@ -2930,7 +2930,7 @@ impl Workspace {
             .filter(|title| !title.is_empty())
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
-        self.view = View::Code(CodeView::new(id.to_string(), window, cx));
+        self.set_view(View::Code(CodeView::new(id.to_string(), window, cx)));
         self.load_diff_comments();
         self.sync_draft(window, cx);
         // The session opens ready for typing, as a chat does.
@@ -3152,7 +3152,7 @@ impl Workspace {
         }
         self.reset_chat();
         self.native_page = Some((id, view));
-        self.view = View::Page(id);
+        self.set_view(View::Page(id));
         self.title = id.label().into();
         cx.notify();
     }
@@ -3207,6 +3207,12 @@ impl Workspace {
     }
 
     fn reset_chat(&mut self) {
+        self.clear_chat();
+        self.set_view(View::Chat);
+    }
+
+    /// What `reset_chat` leaves behind, without choosing the next view.
+    fn clear_chat(&mut self) {
         self.kept_chats.leave(self.current.as_deref(), &mut self.entries);
         self.cached_chat.clear();
         self.launch_motion = Default::default();
@@ -3215,7 +3221,6 @@ impl Workspace {
         if !self.detach_live_chat() {
             self.chat_queue_leave();
         }
-        self.view = View::Chat;
         self.current = None;
         self.chat_share = None;
         // One list serves every chat: a drag or a preview from the chat that closes must not carry over.
@@ -4290,17 +4295,8 @@ impl Render for Workspace {
         let palette = Palette::for_choice(self.theme, window.appearance());
         let look = crate::frost::Look::now(&palette);
         cx.set_global(crate::pages::Theme(palette));
-        // A page left behind stops with it: its refresh timers end with the view.
-        if !matches!(self.view, View::Page(_)) {
-            self.native_page = None;
-        }
         // The Assistant's page stays, and knows whether the person looks at it.
         self.sync_assistant(cx);
-        // Settings' views stop with it too.
-        if !matches!(self.view, View::Settings(_)) {
-            self.settings.shell.account_ctx = None;
-            self.settings.shell.views.clear();
-        }
         // What the person looks at, so its session is not notified (`notify.rs`). A server's session goes by its
         // machine too, as a server's notifications name it.
         let on_screen = match &self.view {
