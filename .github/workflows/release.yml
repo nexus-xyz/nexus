@@ -12,8 +12,8 @@
 # waits for a reviewer who is not the person who pushed the tag. The `plan` and `host` jobs read no secret, so a pushed
 # tag builds nothing signed until a second person approves `release`. In a publishing run, the Linux and Windows builds
 # run in `release` too, for one secret only: BRAND_ASSETS_KEY, the read-only deploy key of the private
-# nexus-xyz/nexus-brand, which holds Nexus's app icons (the tree holds neutral stand-ins, TRADEMARKS.md). The reviewer
-# approves those builds first, then `release`. A rehearsal builds with the stand-ins and reads no secret to build.
+# nexus-xyz/nexus-brand, which holds Nexus's app icons (the tree carries them too, TRADEMARKS.md). The reviewer
+# approves those builds first, then `release`. A rehearsal builds with the tree's icons and reads no secret to build.
 #
 # What a release publishes, in this order:
 #   1. `<folder>/<version>/` on the downloads bucket: the packages, the hosts, each file's `.sig`, that version's own

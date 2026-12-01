@@ -87,7 +87,7 @@ const MARKS: &[(&str, &[u8])] = &[
 /// landing path. Marks remain their owners' trademarks.
 const CONNECTORS: &[(&str, &str, &[u8], Option<u32>)] = &[
     ("Linear", "linear", held!("connectors/linear.svg"), Some(0x5E6AD2)),
-    ("Slack", "slack", held!("connectors/slack.svg"), Some(0xE01E5A)),
+    ("Slack", "slack", held!("connectors/slack.svg"), Some(0xE3066A)),
     ("GitHub", "github", held!("connectors/github.svg"), None),
     ("Notion", "notion", held!("connectors/notion.svg"), None),
     (
