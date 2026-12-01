@@ -94,6 +94,8 @@ struct Shared {
     serving: AtomicBool,
     /// A hook reached the run: Claude Code's session started (past its trust dialog) and runs the run's hooks.
     hooked: AtomicBool,
+    /// Claude Code's terminal ended: the session ended, and takes no more commands.
+    ended: AtomicBool,
 }
 
 /// The run's phone control. Clones share it.
@@ -109,6 +111,7 @@ impl Default for Control {
             paste: AtomicBool::new(false),
             serving: AtomicBool::new(false),
             hooked: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
         }))
     }
 }
@@ -142,8 +145,9 @@ impl Control {
         });
     }
 
-    /// The terminal ended: nothing more is typed, and every open approval expires.
+    /// The terminal ended: nothing more is typed, every open approval expires, and the session reads as ended.
     pub fn closed(&self) {
+        self.0.ended.store(true, Ordering::SeqCst);
         lock(&self.0.input).take();
         self.expire_all();
     }
@@ -477,6 +481,10 @@ impl Performer for Control {
     /// The terminal and the hook socket are up, and Claude Code's session runs the run's hooks.
     fn ready(&self) -> bool {
         self.0.serving.load(Ordering::SeqCst) && self.0.hooked.load(Ordering::SeqCst) && lock(&self.0.input).is_some()
+    }
+    /// Claude Code's terminal ended, or the run did.
+    fn ended(&self) -> bool {
+        self.0.ended.load(Ordering::SeqCst)
     }
     fn perform<'a>(&'a self, _: &'a str, _: Option<i64>, action: Action) -> Performed<'a> {
         let control = self.clone();

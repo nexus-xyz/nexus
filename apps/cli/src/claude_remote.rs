@@ -6,6 +6,10 @@
 //!
 //! The hooks talk to the run over a private Unix socket. When the run cannot set it up, or the terminal cannot be made,
 //! Claude Code runs as before: the phone reads the session only, and one line says why.
+//!
+//! The socket and the settings live in the CLI's runtime folder until the run ends, by Claude Code's exit or by a
+//! signal. A run that was killed (SIGKILL, a closed terminal tab that kills its processes) cannot remove them: the next
+//! run does, once their socket takes no connection.
 
 pub mod control;
 pub mod hook;
@@ -190,23 +194,34 @@ fn off(say: &impl Fn(&str), why: &str) {
     ));
 }
 
-/// The run's hook socket and settings. Dropping it stops serving and removes both.
+/// How much older than a new run another run's files must be before the new run may remove them. A run binds its
+/// socket and starts listening at once, so a socket this old that takes no connection belongs to a run that is gone.
+const STALE_AFTER: Duration = Duration::from_secs(10);
+
+/// The run's hook socket and settings. Dropping it stops serving and removes both. A signal that ends the process
+/// before Claude Code starts removes them too (`guard`), and the next run removes what a killed run left (`sweep`).
 pub struct Host {
     socket: PathBuf,
     settings: PathBuf,
     control: Control,
     stop: Arc<AtomicBool>,
     threads: Vec<std::thread::JoinHandle<()>>,
+    /// Until Claude Code starts, a signal that ends the process removes the run's files first.
+    armed: Arc<AtomicBool>,
+    guard: Option<(signal_hook::iterator::Handle, std::thread::JoinHandle<()>)>,
 }
 
 impl Host {
     /// Listens on a new socket in `dir`, the CLI's runtime folder (made private to the person), and writes the hooks'
-    /// settings beside it.
+    /// settings beside it. First it removes what earlier runs whose process is gone left there.
     pub fn start(exe: &Path, dir: &Path) -> Result<Host, String> {
         use std::os::unix::fs::PermissionsExt as _;
         let folder = "the CLI's runtime folder could not be made";
         std::fs::create_dir_all(dir).map_err(|_| folder)?;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|_| folder)?;
+        if let Some(before) = std::time::SystemTime::now().checked_sub(STALE_AFTER) {
+            sweep(dir, before);
+        }
         // Short: a Unix socket's path has a small limit (104 bytes on macOS).
         let name = format!("claude-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
         let socket = dir.join(format!("{name}.sock"));
@@ -239,12 +254,16 @@ impl Host {
             })
         };
         control.serving(true);
+        let armed = Arc::new(AtomicBool::new(true));
+        let guard = guard(vec![socket.clone(), settings.clone()], armed.clone());
         Ok(Host {
             socket,
             settings,
             control,
             stop,
             threads: vec![serving, watching],
+            armed,
+            guard,
         })
     }
 
@@ -267,6 +286,8 @@ impl Host {
         env: &HashMap<String, String>,
         cwd: &Path,
     ) -> Result<std::io::Result<(i32, Option<String>)>, String> {
+        // From here Claude Code runs, here or as before, and gets SIGTERM and SIGHUP; the run ends after it.
+        self.armed.store(false, Ordering::SeqCst);
         pty::run(&self.control, command, env, cwd)
     }
 
@@ -279,14 +300,88 @@ impl Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
+        self.armed.store(false, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
+        // The files go first: nothing below may keep them.
+        let _ = std::fs::remove_file(&self.socket);
+        let _ = std::fs::remove_file(&self.settings);
         self.control.serving(false);
         self.control.closed();
+        if let Some((signals, thread)) = self.guard.take() {
+            signals.close();
+            let _ = thread.join();
+        }
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
-        let _ = std::fs::remove_file(&self.socket);
-        let _ = std::fs::remove_file(&self.settings);
+    }
+}
+
+/// Until the run's agent starts, SIGTERM, SIGHUP and SIGINT end the process as they would without phone control, and
+/// remove `files` first. None: the signals could not be watched, and only the next run removes the files.
+fn guard(
+    files: Vec<PathBuf>,
+    armed: Arc<AtomicBool>,
+) -> Option<(signal_hook::iterator::Handle, std::thread::JoinHandle<()>)> {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT]).ok()?;
+    let handle = signals.handle();
+    let thread = std::thread::spawn(move || {
+        for signal in signals.forever() {
+            if armed.load(Ordering::SeqCst) {
+                for file in &files {
+                    let _ = std::fs::remove_file(file);
+                }
+                let _ = signal_hook::low_level::emulate_default_handler(signal);
+            }
+        }
+    });
+    Some((handle, thread))
+}
+
+/// Whether `stem` names a run's files: `claude-` and 16 hex digits.
+fn run_name(stem: &str) -> bool {
+    stem.strip_prefix("claude-")
+        .is_some_and(|id| id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// Removes the files of runs whose process is gone from `dir`: a run's socket and settings, when both were last
+/// changed before `before` and the socket no longer takes a connection. A live run's socket takes one, so its files
+/// stay. A missing socket takes none: the run removed it on its way out, or never made it.
+fn sweep(dir: &Path, before: std::time::SystemTime) {
+    use std::os::unix::fs::FileTypeExt as _;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut stems: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let stem = name.strip_suffix(".sock").or_else(|| name.strip_suffix(".json"))?;
+            run_name(stem).then(|| stem.to_string())
+        })
+        .collect();
+    stems.sort();
+    stems.dedup();
+    for stem in stems {
+        let socket = dir.join(format!("{stem}.sock"));
+        let settings = dir.join(format!("{stem}.json"));
+        let socket_meta = std::fs::symlink_metadata(&socket).ok();
+        let settings_meta = std::fs::symlink_metadata(&settings).ok();
+        let old = |meta: &Option<std::fs::Metadata>| {
+            meta.as_ref()
+                .is_none_or(|meta| meta.modified().is_ok_and(|at| at < before))
+        };
+        let shaped = socket_meta.as_ref().is_none_or(|meta| meta.file_type().is_socket())
+            && settings_meta.as_ref().is_none_or(|meta| meta.file_type().is_file());
+        if !shaped || !old(&socket_meta) || !old(&settings_meta) {
+            continue;
+        }
+        if socket_meta.is_some() && UnixStream::connect(&socket).is_ok() {
+            continue;
+        }
+        let _ = std::fs::remove_file(&socket);
+        let _ = std::fs::remove_file(&settings);
     }
 }
 

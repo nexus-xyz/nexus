@@ -106,6 +106,12 @@ A command queued for this computer wakes the run at once.
 The stream wakes every run on the computer, and each run still reads only its own thread's commands.
 The run's 2 s pass stays as the fallback when the stream is down or Gateway has none.
 Events a run logs wake the upload loop at once.
+Its last lease is disabled, and it lapses about a second later by Gateway's clock, which the lease answers tell.
+So the phone reads the ended session as offline at once, not as Remote control turned off.
+A disabled lease that lasted would read as off, though the session ended.
+Gateway keeps one lease for each computer, so the end also reads offline on another run on the same computer until that run renews its lease.
+That takes at most 15 seconds.
+`nexus claude` ends its lease as soon as Claude Code exits; `nexus codex` ends it when the run finishes.
 `nexus codex` runs Codex's TUI as a client of a CLI-owned `codex app-server` on a private Unix socket.
 The CLI's own client of that server starts, steers and interrupts turns, and answers approvals.
 Codex sends each approval to both clients, and the first answer wins.
@@ -116,6 +122,9 @@ Claude Code's permission hook hands each approval and question to the run over a
 Claude Code shows its own dialog at the same time and takes the first answer.
 Once the person presses a key in the dialog, the phone's answer waits for theirs.
 If the terminal or the socket cannot start, Claude Code runs as before, and the phone only reads the session.
+The socket and the hooks' settings live in the CLI's runtime folder (`run/`) and go when the run ends.
+A signal before Claude Code starts removes them too.
+A run that was killed leaves them, and the next run removes them once their socket takes no connection.
 
 ## Durable state
 

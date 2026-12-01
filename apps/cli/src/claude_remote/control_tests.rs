@@ -408,10 +408,20 @@ fn the_performer_is_ready_only_while_the_terminal_and_the_socket_are_up() {
     assert!(!control.ready(), "Claude Code's session has not run a hook yet");
     control.hook(&json!({"hook_event_name": "SessionStart", "source": "startup"}));
     assert!(control.ready());
+    assert!(!control.ended());
     control.closed();
     assert!(!control.ready());
+    assert!(control.ended(), "the session ended: its lease ends, not turns off");
     let ended = control.run(send("hi")).expect_err("ended");
     assert!(ended.contains("ended"), "{ended}");
+}
+
+#[test]
+fn a_session_that_is_still_starting_is_not_ready_and_has_not_ended() {
+    let control = Control::default();
+    control.serving(true);
+    control.terminal(Box::new(Screen::default()));
+    assert!(!control.ready() && !control.ended());
 }
 
 #[test]

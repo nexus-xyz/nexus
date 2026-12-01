@@ -176,6 +176,159 @@ fn a_waiting_hook_prints_nothing_when_the_run_ends_and_its_approval_expires() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A run's file names, as `Host::start` makes them.
+fn run_files(dir: &Path) -> (PathBuf, PathBuf) {
+    let name = format!("claude-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
+    (dir.join(format!("{name}.sock")), dir.join(format!("{name}.json")))
+}
+
+#[test]
+fn the_next_run_removes_only_what_runs_that_are_gone_left() {
+    let dir = temp();
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    // A killed run: its socket stays on disk, and nothing listens on it.
+    let (dead_socket, dead_settings) = run_files(&dir);
+    drop(UnixListener::bind(&dead_socket).expect("bind"));
+    std::fs::write(&dead_settings, "{}").expect("settings");
+    // A live run: its socket takes a connection.
+    let (live_socket, live_settings) = run_files(&dir);
+    let live = UnixListener::bind(&live_socket).expect("bind");
+    std::fs::write(&live_settings, "{}").expect("settings");
+    // A run that was on its way out: its socket went first.
+    let (_, lone_settings) = run_files(&dir);
+    std::fs::write(&lone_settings, "{}").expect("settings");
+    // Not a run's files, or not shaped as a run's.
+    let (fake_socket, _) = run_files(&dir);
+    std::fs::write(&fake_socket, "not a socket").expect("file");
+    for other in ["claude-short.sock", "claude-short.json", "notes.json"] {
+        std::fs::write(dir.join(other), "{}").expect("other");
+    }
+
+    sweep(&dir, later);
+    assert!(
+        !dead_socket.exists() && !dead_settings.exists(),
+        "a gone run's files go"
+    );
+    assert!(!lone_settings.exists(), "settings without their socket go");
+    assert!(
+        live_socket.exists() && live_settings.exists(),
+        "a live run keeps its files"
+    );
+    assert!(fake_socket.exists(), "a file that is not a socket stays");
+    for other in ["claude-short.sock", "claude-short.json", "notes.json"] {
+        assert!(dir.join(other).exists(), "{other} stays");
+    }
+    drop(live);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn files_newer_than_the_new_run_stay_even_with_no_listener() {
+    let dir = temp();
+    let (socket, settings) = run_files(&dir);
+    drop(UnixListener::bind(&socket).expect("bind"));
+    std::fs::write(&settings, "{}").expect("settings");
+    // Another run may have just bound its socket and not listen yet.
+    sweep(&dir, std::time::SystemTime::UNIX_EPOCH);
+    assert!(socket.exists() && settings.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_new_run_keeps_a_live_run_s_files_and_starts_beside_it() {
+    let dir = temp();
+    let first = Host::start(Path::new("/usr/local/bin/nexus"), &dir).expect("first");
+    let second = Host::start(Path::new("/usr/local/bin/nexus"), &dir).expect("second");
+    assert!(first.socket.exists() && first.settings.exists());
+    let quick = json!({"hook_event_name": "UserPromptSubmit", "prompt": "go"}).to_string();
+    assert_eq!(
+        hook::ask(&first.socket, &quick),
+        None,
+        "the first run still serves its hooks"
+    );
+    let files = [&first.socket, &first.settings, &second.socket, &second.settings].map(|path| path.to_path_buf());
+    drop((first, second));
+    assert!(files.iter().all(|path| !path.exists()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Run only by `a_signal_before_claude_code_starts_removes_the_run_s_files`, in a process of its own: a run that waits
+/// with its files on disk. It prints its socket's path, then waits for a signal.
+#[test]
+#[ignore]
+fn a_run_waiting_for_a_signal() {
+    let Some(dir) = std::env::var_os("NEXUS_TEST_RUN_DIR") else {
+        return;
+    };
+    let host = Host::start(Path::new("/usr/local/bin/nexus"), Path::new(&dir)).expect("host");
+    if std::env::var_os("NEXUS_TEST_RUN_STARTED").is_some() {
+        // As `Host::run` does once Claude Code starts: its own relay takes the signals then.
+        host.armed.store(false, Ordering::SeqCst);
+    }
+    println!("ready {}", host.socket.display());
+    std::thread::sleep(Duration::from_secs(2));
+    drop(host);
+}
+
+/// Starts `a_run_waiting_for_a_signal` in its own process, sends it `signal` once its files exist, and returns how
+/// it exited and its socket's path.
+fn signalled_run(dir: &Path, signal: nix::sys::signal::Signal, started: bool) -> (std::process::ExitStatus, PathBuf) {
+    use std::io::BufRead as _;
+    let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+    command
+        .args([
+            "--ignored",
+            "--exact",
+            "claude_remote::tests::a_run_waiting_for_a_signal",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("NEXUS_TEST_RUN_DIR", dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    if started {
+        command.env("NEXUS_TEST_RUN_STARTED", "1");
+    }
+    let mut child = command.spawn().expect("run");
+    let mut lines = std::io::BufReader::new(child.stdout.take().expect("stdout")).lines();
+    let socket = loop {
+        let line = lines.next().expect("the run prints its socket").expect("line");
+        // The test harness's own "test … " may come first on the line.
+        if let Some((_, path)) = line.split_once("ready ") {
+            break PathBuf::from(path);
+        }
+    };
+    assert!(socket.exists());
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(child.id() as i32), signal).expect("signal");
+    (child.wait().expect("the run ends"), socket)
+}
+
+#[test]
+fn a_signal_before_claude_code_starts_removes_the_run_s_files() {
+    use nix::sys::signal::Signal;
+    use std::os::unix::process::ExitStatusExt as _;
+    for signal in [Signal::SIGTERM, Signal::SIGHUP, Signal::SIGINT] {
+        let dir = temp();
+        let (status, socket) = signalled_run(&dir, signal, false);
+        assert_eq!(
+            status.signal(),
+            Some(signal as i32),
+            "{signal}: the run ends as the signal asks"
+        );
+        assert!(!socket.exists() && !socket.with_extension("json").exists(), "{signal}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn once_claude_code_runs_a_signal_is_its_own_and_the_run_ends_after_it() {
+    let dir = temp();
+    let (status, socket) = signalled_run(&dir, nix::sys::signal::Signal::SIGTERM, true);
+    assert!(status.success(), "the run goes on: {status:?}");
+    assert!(!socket.exists() && !socket.with_extension("json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_hook_claude_code_ended_expires_its_approval() {
     let dir = temp();

@@ -25,6 +25,8 @@ struct Inbox {
     commands: Mutex<Vec<Command>>,
     claims: Mutex<Vec<String>>,
     leases: Mutex<Vec<(String, bool)>>,
+    /// The threads whose last lease ended (`control_lease_end`): disabled, and lapsing within a moment.
+    ends: Mutex<Vec<String>>,
     results: Mutex<HashMap<String, bool>>,
     reads: AtomicUsize,
     /// Each thread inbox read: the synced thread.
@@ -60,6 +62,7 @@ impl Inbox {
             commands: Mutex::default(),
             claims: Mutex::default(),
             leases: Mutex::default(),
+            ends: Mutex::default(),
             results: Mutex::default(),
             reads: AtomicUsize::new(0),
             thread_reads: Mutex::default(),
@@ -100,6 +103,9 @@ impl Inbox {
     fn last_lease(&self) -> Option<(String, bool)> {
         self.leases.lock().expect("leases").last().cloned()
     }
+    fn ends(&self) -> Vec<String> {
+        self.ends.lock().expect("ends").clone()
+    }
 }
 
 impl Backend for Inbox {
@@ -136,6 +142,10 @@ impl Backend for Inbox {
     }
     fn control_lease(&self, thread: &str, enabled: bool) -> BoxFuture<'_, Result<()>> {
         self.leases.lock().expect("leases").push((thread.into(), enabled));
+        Box::pin(async { Ok(()) })
+    }
+    fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.ends.lock().expect("ends").push(thread.into());
         Box::pin(async { Ok(()) })
     }
     /// As Gateway lists the device inbox: the oldest 20.
@@ -176,6 +186,8 @@ impl Backend for Inbox {
 #[derive(Default)]
 struct Recorder {
     ready: AtomicBool,
+    /// Its agent exited.
+    ended: AtomicBool,
     ran: Mutex<Vec<(String, String)>>,
 }
 
@@ -193,6 +205,9 @@ impl Recorder {
 impl Performer for Recorder {
     fn ready(&self) -> bool {
         self.ready.load(Ordering::SeqCst)
+    }
+    fn ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
     fn perform<'a>(&'a self, local: &'a str, _: Option<i64>, action: Action) -> BoxFuture<'a, Result<()>> {
         let what = match action {
@@ -382,10 +397,55 @@ async fn the_lease_is_on_only_while_the_run_can_act_and_phone_control_is_on() {
         "an unchanged lease is renewed every 15 seconds, not every pass"
     );
 
-    // The terminal closes: its thread reads offline at once.
+    // The terminal closes: its thread's last lease ends within a moment, so it reads offline, not "Remote control
+    // off". Nothing follows it.
+    let leases = backend.leases.lock().expect("leases").len();
     s.workbench.control_thread_end(&run).await;
-    assert_eq!(backend.last_lease(), Some((sync, false)));
-    assert!(!run.enabled());
+    assert_eq!(backend.ends(), [sync.clone()]);
+    assert!(!run.enabled() && run.ended());
+    s.workbench.control_thread_end(&run).await;
+    s.workbench.control_thread_once(&run, &agent).await;
+    assert_eq!(backend.ends(), [sync]);
+    assert_eq!(backend.leases.lock().expect("leases").len(), leases);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// The agent exits before the run finishes (it posts the session's end, then drains the log). Meanwhile the lease pass
+/// ends the lease at once: a disabled lease would read as "Remote control off" on the phone.
+#[tokio::test]
+async fn an_agent_that_exited_ends_its_lease_at_the_next_pass() {
+    let s = setup("cli-control-exited", bounded());
+    let backend = Inbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local, sync) = cli_thread(&s, &backend, "conversation").await;
+    phone_control(&s, &backend, true);
+    let agent = Recorder::ready();
+    let run = ThreadControl::new(&local);
+    s.workbench.control_thread_once(&run, &agent).await;
+    assert_eq!(backend.last_lease(), Some((sync.clone(), true)));
+    let leases = backend.leases.lock().expect("leases").len();
+
+    agent.ready.store(false, Ordering::SeqCst);
+    agent.ended.store(true, Ordering::SeqCst);
+    let command = backend.push(&sync, Action::Send { text: "late".into() });
+    let reads = backend.reads.load(Ordering::SeqCst);
+    s.workbench.control_thread_once(&run, &agent).await;
+    assert_eq!(backend.ends(), [sync.clone()]);
+    assert_eq!(
+        backend.leases.lock().expect("leases").len(),
+        leases,
+        "no disabled lease that lasts"
+    );
+    assert_eq!(backend.reads.load(Ordering::SeqCst), reads, "no command is read");
+    assert_eq!(backend.result(&command), None);
+    assert!(agent.ran().is_empty());
+
+    // Later passes, and the run's own end, publish nothing more.
+    s.workbench.control_thread_once(&run, &agent).await;
+    s.workbench.control_thread_end(&run).await;
+    assert_eq!(backend.ends(), [sync]);
+    assert_eq!(backend.leases.lock().expect("leases").len(), leases);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
@@ -477,7 +537,7 @@ async fn the_lease_is_renewed_while_a_phone_command_runs() {
     worker.abort();
     let _ = worker.await;
     s.workbench.control_thread_end(&run).await;
-    assert_eq!(backend.last_lease(), Some((sync, false)));
+    assert_eq!(backend.ends(), [sync]);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
@@ -744,6 +804,7 @@ async fn a_thread_gateway_does_not_have_yet_gets_no_lease() {
     assert!(backend.leases.lock().expect("leases").is_empty());
     s.workbench.control_thread_end(&run).await;
     assert!(backend.leases.lock().expect("leases").is_empty());
+    assert!(backend.ends().is_empty());
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }

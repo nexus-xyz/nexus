@@ -60,6 +60,8 @@ pub struct GatewayBackend {
     gateway_trust: AtomicBool,
     /// This device's id, and when the directory last verified it ([`GatewayBackend::me`]).
     verified_me: std::sync::Mutex<Option<(std::time::Instant, String)>>,
+    /// Gateway's clock, as the last lease's answer told it (`control::Clock`).
+    clock: std::sync::Mutex<Option<control::Clock>>,
 }
 
 /// How long a verified directory names this device for a call that names only this device.
@@ -224,6 +226,7 @@ impl GatewayBackend {
             handed_over: tokio::sync::Mutex::new(None),
             gateway_trust: AtomicBool::new(false),
             verified_me: std::sync::Mutex::new(None),
+            clock: std::sync::Mutex::new(None),
         };
         // The device list's trust, read now so the Remote control default is right before the first sync. An
         // unanswered read leaves approvals, and the next read of the list sets it.
@@ -537,6 +540,10 @@ impl Backend for GatewayBackend {
     fn control_lease(&self, thread: &str, enabled: bool) -> BoxFuture<'_, Result<()>> {
         let thread = thread.to_string();
         Box::pin(async move { self.publish_control(&thread, enabled).await })
+    }
+
+    fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move { self.end_control(thread).await })
     }
 
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
