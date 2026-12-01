@@ -808,6 +808,20 @@ async fn speaks_mcp_over_json_rpc() {
         serde_json::from_str(listed["result"]["content"][0]["text"].as_str().unwrap_or_default()).unwrap_or_default();
     assert_eq!(text["sessions"], json!([]));
     assert_eq!(text["limits"]["starts_left"], 8);
+    let projects = rpc(&post(at, &call(50, "list_projects", json!({"limit": 1}))).await);
+    assert_eq!(projects["result"]["isError"], false);
+    let text: Value = serde_json::from_str(projects["result"]["content"][0]["text"].as_str().expect("tool text"))
+        .expect("project JSON");
+    assert_eq!(text["total"], 1);
+    assert_eq!(text["projects"][0]["this_session"], true);
+    assert_eq!(text["projects"][0]["can_start"], true);
+    let defaults = rpc(&post(at, &call(51, "list_projects", Value::Null)).await);
+    assert_eq!(defaults["result"], projects["result"]);
+    let invalid = rpc(&post(at, &call(52, "list_projects", json!([]))).await);
+    assert_eq!(invalid["result"]["isError"], true);
+    let text: Value =
+        serde_json::from_str(invalid["result"]["content"][0]["text"].as_str().expect("tool text")).expect("error JSON");
+    assert_eq!(text["code"], "bad_input");
     let refused = rpc(&post(at, &call(6, "start_session", json!({"agent": "gemini", "prompt": "x"}))).await);
     assert_eq!(refused["result"]["isError"], true);
     let text: Value =
@@ -1069,6 +1083,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__message_session",
                 "mcp__nexus_app__wait_sessions",
                 "mcp__nexus_app__list_sessions",
+                "mcp__nexus_app__list_projects",
                 "mcp__nexus_app__stop_session",
                 "mcp__nexus_app__handoff_session",
                 "mcp__nexus_app__archive_session",

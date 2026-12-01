@@ -405,7 +405,7 @@ impl Workspace {
         let open = self.overlay.mic_menu();
         let chevron = div()
             .id("mic-choose")
-            .w(px(16.))
+            .w(px(24.))
             .h(px(30.))
             .flex_none()
             .flex()

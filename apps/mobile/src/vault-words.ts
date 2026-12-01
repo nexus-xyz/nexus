@@ -7,14 +7,23 @@ import { VAULT_MANAGER_NAMES, type AgentVaultChanged, type AgentVaultRead, type 
  * The words are Nexus UI's (`agent-vault.tsx` there).
  */
 
-/** What Nexus shows with no vault at all: no password manager, no card. An agent API with the vault off reads as this. */
+/** What Nexus shows with no vault at all: no password manager, no card. */
 export const UNLINKED: AgentVaultView = { manager: null, logins: [], card: null, merchants: [], applePay: false, asks: [] };
 
-/** The page for a read: the vault, the unlinked state (with `unlinked` set), or a failure. */
-export function pageOf(read: AgentVaultRead): { view: AgentVaultView; unlinked: boolean } | "failed" {
-  if (read.kind === "off") return { view: UNLINKED, unlinked: true };
+/**
+ * The page for a read: the vault, `off` when the agent API has no vault (said as such, not drawn as an empty account:
+ * App Review reads a feature that looks present but never fills as a hidden one, guideline 5.6), or a failure.
+ */
+export function pageOf(read: AgentVaultRead): { view: AgentVaultView; unlinked: boolean } | "off" | "failed" {
+  if (read.kind === "off") return "off";
   return read.kind === "view" ? { view: read.view, unlinked: false } : "failed";
 }
+
+/** What the page says when the agent API has no vault. */
+export const VAULT_OFF = {
+  title: "Passwords and payments aren't on here",
+  body: "This organization's Nexus doesn't offer them. Nothing is linked, and Nexus uses no login or card.",
+} as const;
 
 /** Where the logins live, as the page says it. */
 export const LIVES_ON_DESKTOP = "Your logins live in the Nexus desktop app, on your Mac. The phone never holds a password.";

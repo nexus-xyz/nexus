@@ -51,6 +51,9 @@ It follows Gateway's trust only after the person opts in on the Devices page (`K
 A return to approvals needs no opt-in, and a later Gateway trust needs a new one.
 A computer that never relied on approvals follows Gateway's trust, even when it read approvals before.
 Remember revocations durably and refresh the directory before preparing each batch's key.
+Each read of phone commands verifies the directory again, and checks each command's sender against it.
+A claim, a result or a lease names only this device, so it reuses this device's id from a verification in the last 30 seconds.
+A verification that refuses this device forgets that id.
 Persist keys and locked copies before returning a `ContentKey`.
 The key store holds each key only as this device's own HPKE copy.
 Every trusted device and recovery key gets a copy of every epoch, so a device paired later reads the whole thread.
@@ -91,18 +94,46 @@ Headless hosts can call `run_session_sync_until_shutdown` with the same adapter.
 The `nexus` CLI links this crate and opens its own store in its config folder.
 `cli_log.rs` makes each conversation's thread, bound at creation, and records how far the transcript was read.
 The CLI reads the agent's transcript into it (`nexus-cli/src/session_log.rs`).
-`NEXUS_SESSION_SYNC=1` turns it on, and `nexus devices pair` makes the computer a trusted device.
+It is on by default, as in the desktop, and `NEXUS_SESSION_SYNC=0` turns it off.
+The managed `AllowLocalCache`, the content policy and the trust checks still apply.
+Under Gateway's device trust, `nexus auth login` registers the computer, as the desktop does after a sign-in.
+A run that finds no key registers it too.
+Under approvals, `nexus devices pair` makes the computer a trusted device, as before.
+The CLI follows the same trust pin as the desktop (`KeyStore::settle_trust`).
+A CLI that relied on approvals opts in to Gateway's trust with `nexus devices trust gateway`.
+Session sync and Phone control need a person's sign-in: an API key's sign-in cannot use them.
 
-Phone control of a CLI run is off until the person runs `nexus devices control on`.
+Phone control of a CLI run follows the trust the CLI follows (`cli_control_in`).
+Under Gateway's trust it is on until the person runs `nexus devices control off`.
+Under approvals it is off until the person runs `nexus devices control on`.
 The CLI keeps that switch in its own store, as the desktop keeps its own.
 Each run takes only its own thread's commands from the device inbox, through `control_loop.rs`.
 The desktop's runner uses the same run-once loop for every thread.
 A run leases its thread only while its agent can apply a command, and ends the lease when it exits.
+While its lease is on, a run follows Gateway's live command stream (`GET /v1/computers/stream`), as the desktop does.
+A command queued for this computer wakes the run at once.
+The stream wakes every run on the computer, and each run still reads only its own thread's commands.
+The run's 2 s pass stays as the fallback when the stream is down or Gateway has none.
+Events a run logs wake the upload loop at once.
+Its last lease is disabled, and it lapses about a second later by Gateway's clock, which the lease answers tell.
+So the phone reads the ended session as offline at once, not as Remote control turned off.
+A disabled lease that lasted would read as off, though the session ended.
+Gateway keeps one lease for each computer, so the end also reads offline on another run on the same computer until that run renews its lease.
+That takes at most 15 seconds.
+`nexus claude` ends its lease as soon as Claude Code exits; `nexus codex` ends it when the run finishes.
 `nexus codex` runs Codex's TUI as a client of a CLI-owned `codex app-server` on a private Unix socket.
 The CLI's own client of that server starts, steers and interrupts turns, and answers approvals.
 Codex sends each approval to both clients, and the first answer wins.
 If that app-server cannot start, Codex runs as before, and the phone only reads the session.
-`nexus claude` sessions stay read-only from the phone.
+`nexus claude` runs Claude Code's own TUI in a terminal the CLI owns, with hooks added through `--settings`.
+A phone's message is typed into that TUI, and Stop presses Esc while a turn runs.
+Claude Code's permission hook hands each approval and question to the run over a private Unix socket.
+Claude Code shows its own dialog at the same time and takes the first answer.
+Once the person presses a key in the dialog, the phone's answer waits for theirs.
+If the terminal or the socket cannot start, Claude Code runs as before, and the phone only reads the session.
+The socket and the hooks' settings live in the CLI's runtime folder (`run/`) and go when the run ends.
+A signal before Claude Code starts removes them too.
+A run that was killed leaves them, and the next run removes them once their socket takes no connection.
 
 ## Durable state
 
@@ -130,7 +161,7 @@ Integrating hosts must show progress while deletion awaits its lock.
 
 ## Limits and validation
 
-The worker wakes every 250 milliseconds, stages at most 32 events, and caps a batch at 512 KiB.
+The worker wakes every 250 milliseconds, and at once when a CLI run logs events. It stages at most 32 events, and caps a batch at 512 KiB.
 Each plaintext payload is limited to 256 KiB.
 The engine checks serialized payload size and usage metadata before publishing locked keys.
 Oversized events remain pending and block only their thread.

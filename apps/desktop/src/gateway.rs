@@ -223,10 +223,22 @@ pub enum Event {
     Providers(Result<Vec<crate::catalog::CatalogProvider>, String>),
     /// The person's notification channels per group (`GET` or `PUT /v1/notifications/settings`).
     NotificationSettings(Result<Vec<crate::settings::ChannelSetting>, String>),
+    /// The monthly usage report's switch (`GET /v1/notifications/settings/month-report`), or why it could not be read.
+    MonthReport(Result<crate::settings::MonthReport, String>),
+    /// The switch after a change (`PUT /v1/notifications/settings/month-report`), or why it was not saved.
+    MonthReportSaved(Result<crate::settings::MonthReport, String>),
     /// The person's API keys and sign-ins (`GET /v1/auth/tokens`).
     Tokens(Result<Vec<crate::settings::ApiToken>, String>),
     /// A key just made, with the key itself, shown once; or why it was not.
     TokenCreated(Result<crate::settings::NewToken, String>),
+}
+
+/// The monthly usage report's switch, read and written at one path.
+const MONTH_REPORT: &str = "/v1/notifications/settings/month-report";
+
+/// Gateway's answer for the monthly usage report's switch, or why it can't be read.
+fn month_report(answer: Value) -> Result<crate::settings::MonthReport, String> {
+    crate::settings::MonthReport::from_json(&answer).ok_or_else(|| "Gateway sent no month report setting.".to_string())
 }
 
 /// A shared chat to read in the page panel.
@@ -2204,6 +2216,30 @@ impl Gateway {
             write.finish();
             let (epoch,expected)=write.scope();
             gateway.send_read(epoch,expected,Event::NotificationSettings(settings));
+        });
+    }
+
+    /// The monthly usage report's switch for the person in this organization.
+    pub fn load_month_report(&self) {
+        self.read_event(MONTH_REPORT, |answer, _| {
+            vec![Event::MonthReport(answer.and_then(month_report))]
+        });
+    }
+
+    /// Turn the monthly usage report's email and push on or off. Gateway answers the new value.
+    pub fn set_month_report(&self, on: bool) {
+        let gateway = self.clone();
+        let mut write = self.begin_write(MONTH_REPORT);
+        let client = write.client();
+        self.inner.runtime.spawn(async move {
+            let saved = client
+                .put(MONTH_REPORT, json!({ "on": on }))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(month_report);
+            write.finish();
+            let (epoch, expected) = write.scope();
+            gateway.send_read(epoch, expected, Event::MonthReportSaved(saved));
         });
     }
 

@@ -531,7 +531,7 @@ impl Render for Bubble {
             .w(px(600.))
             .items_end()
             .child(user_bubble(self.0, Vec::new(), palette))
-            .child(render_receipt(1, self.1, "Claude Code", false, palette))
+            .child(render_receipt(1, self.1, "Claude Code", None, palette))
     }
 }
 

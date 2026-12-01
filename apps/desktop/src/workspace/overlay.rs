@@ -18,6 +18,7 @@ use super::image_viewer::ImageViewer;
 use super::link_menu::LinkPopup;
 use super::new_code::LaunchMenu;
 use super::org_menu::OrgMenu;
+use super::page_card_menu::CardMenu;
 use super::session_menu::SessionMenu;
 use gpui_kit::Context;
 
@@ -38,6 +39,8 @@ pub(super) enum Overlay {
     ChatMenu(ChatMenu),
     /// A chat row's menu.
     RowMenu(RowMenu),
+    /// A page card's More menu (`page_card_menu.rs`).
+    CardMenu(CardMenu),
     /// One of the new session's menus (project, workspace, machine, model, background).
     LaunchMenu(LaunchMenu),
     /// A link's right-click menu (`link_menu.rs`).
@@ -232,6 +235,7 @@ slots! {
         ProjectMenu(String): project_menu, project_menu_mut, close_project_menu;
         SessionMenu(SessionMenu): session_menu, session_menu_mut, close_session_menu;
         RowMenu(RowMenu): row_menu, row_menu_mut, close_row_menu;
+        CardMenu(CardMenu): card_menu, card_menu_mut, close_card_menu;
         LinkPopup(LinkPopup): link_popup, link_popup_mut, close_link_popup;
         ImageViewer(ImageViewer): image_viewer, image_viewer_mut, close_image_viewer;
         CodeTop(TopPanel): code_top, code_top_mut, close_code_top;

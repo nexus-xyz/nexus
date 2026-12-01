@@ -6,6 +6,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use nexus_desktop_core::settings::{OrchestrationLimits, Settings};
+use nexus_workbench::WatchNoticeLimit;
 use nexus_workbench::session_choice::Preference;
 
 use super::desktop_app::{read_only_note, save_settings};
@@ -14,7 +15,9 @@ use crate::desktop_settings::Changed;
 use crate::palette::Palette;
 
 mod limits;
+mod watch_notice;
 use limits::Limit;
+use watch_notice::WatchNoticeInput;
 
 #[cfg(test)]
 #[path = "subsessions_tests.rs"]
@@ -67,6 +70,7 @@ struct SubsessionsPage {
     device: Option<DeviceCtx>,
     settings: Settings,
     limits: Vec<LimitInput>,
+    watch_notice: WatchNoticeInput,
     saving: bool,
     problem: Option<String>,
     overrides: Option<Result<u32, String>>,
@@ -120,10 +124,13 @@ impl SubsessionsPage {
                 problem: None,
             }
         });
+        let (watch_notice, subscription) = WatchNoticeInput::new(window, cx);
+        subscriptions.push(subscription);
         Self {
             device: None,
             settings: Settings::default(),
             limits: Vec::from(limits),
+            watch_notice,
             saving: false,
             problem: None,
             overrides: None,
@@ -134,6 +141,7 @@ impl SubsessionsPage {
     }
 
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut App) {
+        self.watch_notice.sync(&self.settings, window, cx);
         let limits = self.settings.orchestration.as_ref();
         for row in &mut self.limits {
             if row.number.read(cx).focus_handle(cx).is_focused(window) {
@@ -166,12 +174,16 @@ impl SubsessionsPage {
         self.device.is_none() || self.saving || !crate::desktop_settings::writable()
     }
 
-    fn save(&mut self, change: impl FnOnce(&mut Settings) + Send + 'static, window: &Window, cx: &mut Context<Self>) {
+    fn save(
+        &mut self,
+        change: impl FnOnce(&mut Settings) + Send + 'static,
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
         if self.locked() {
             return;
         }
         let Some(device) = self.device.as_ref() else { return };
-        let window = window.window_handle();
         self.saving = true;
         self.problem = None;
         save_settings(
@@ -181,24 +193,34 @@ impl SubsessionsPage {
                 change(settings);
                 Ok(())
             },
-            move |this, result, cx| {
-                if let Err(error) = window.update(cx, |_, window, cx| {
-                    this.finish_save(result.map(|(settings, ())| settings), window, cx);
-                }) {
-                    eprintln!("nexus-desktop-gpui: could not refresh subsession limits: {error}");
-                }
+            move |this, result, cx| match window.update(cx, |_, window, cx| {
+                this.finish_save(result.map(|(settings, ())| settings), window, cx)
+            }) {
+                Ok(Some(limit)) => this.save_watch_notice_limit(limit, window, cx),
+                Ok(None) => cx.notify(),
+                Err(error) => eprintln!("nexus-desktop-gpui: could not refresh subsession limits: {error}"),
             },
         );
         cx.notify();
     }
 
-    fn finish_save(&mut self, result: Result<Settings, String>, window: &mut Window, cx: &mut App) {
+    fn finish_save(
+        &mut self,
+        result: Result<Settings, String>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<WatchNoticeLimit> {
         self.saving = false;
         match result {
             Ok(settings) => self.settings = settings,
             Err(error) => self.problem = Some(error),
         }
         self.sync_inputs(window, cx);
+        if std::mem::take(&mut self.watch_notice.queued) {
+            self.watch_notice.choose(&self.settings, window, cx)
+        } else {
+            None
+        }
     }
 
     /// Parse the field and move the thumb while keeping the exact typed value for storage.
@@ -223,7 +245,7 @@ impl SubsessionsPage {
         {
             self.save(
                 move |settings| kind.set(settings.orchestration.get_or_insert_with(Default::default), value),
-                window,
+                window.window_handle(),
                 cx,
             );
         }
@@ -285,7 +307,7 @@ impl SubsessionsPage {
                     chip.on_click(cx.listener(move |this, _, window, cx| {
                         this.save(
                             move |settings| settings.subsessions_first_start = Some(preference),
-                            window,
+                            window.window_handle(),
                             cx,
                         );
                     }))
@@ -346,9 +368,9 @@ impl SubsessionsPage {
         let palette = palette(cx);
         let locked = self.locked();
         let toggle = ui::switch(id, on, locked, palette).when(!locked, |toggle| {
-            toggle.on_click(
-                cx.listener(move |this, _, window, cx| this.save(move |settings| apply(settings, !on), window, cx)),
-            )
+            toggle.on_click(cx.listener(move |this, _, window, cx| {
+                this.save(move |settings| apply(settings, !on), window.window_handle(), cx)
+            }))
         });
         ui::setting(label, detail, toggle, palette)
     }
@@ -432,6 +454,7 @@ impl Render for SubsessionsPage {
                     ))
                 })
             })
+            .child(self.watch_notice_row(palette, cx))
             .children(self.problem.clone().map(|problem| ui::error_line(problem, palette)))
     }
 }

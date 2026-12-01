@@ -6,6 +6,7 @@ import { useCore, useStored } from "@/auth";
 import { ChatMenu } from "@/chat-menu";
 import { ChatRow } from "@/chat-row";
 import type { DrawerOrganization } from "@/drawer-organization";
+import { CLOUD_ON } from "@/cloud-on";
 import { cloudHref } from "@/cloud-sessions";
 import { allEntries, entrySections, rowState, stateWord } from "@/drawer-groups";
 import { useCloudRows } from "@/use-cloud-rows";
@@ -95,7 +96,7 @@ export default function Sessions() {
           {history.loading ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.link, { color: theme.muted }]}>Load earlier</Text>}
         </Pressable>
       ) : undefined}
-      ListEmptyComponent={history.loading ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.note, { color: theme.muted }]}>Your Chat, computer and cloud sessions appear here.</Text>}
+      ListEmptyComponent={history.loading ? <ActivityIndicator color={theme.muted} /> : <Text style={[styles.note, { color: theme.muted }]}>{CLOUD_ON ? "Your Chat, computer and cloud sessions appear here." : "Your Chat and computer sessions appear here."}</Text>}
       renderSectionHeader={({ section }) => <Text accessibilityRole="header" style={[styles.shelf, { color: theme.tertiary }]}>{section.title}</Text>}
       renderItem={({ item: entry, index, section }) => {
         if (entry.kind === "cloud") {

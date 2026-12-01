@@ -3,6 +3,7 @@ import { File, Paths } from "expo-file-system";
 import type { Href } from "expo-router";
 import { useState } from "react";
 import { Alert, Platform, Share } from "react-native";
+import { ERRANDS_ON } from "@/agent-errands";
 import { useAuth } from "@/auth";
 import { Blank, Empty, Footnote, Loading, Page, Row, Section } from "@/list";
 import { NoteSheet, useMemory } from "@/memory-state";
@@ -13,7 +14,7 @@ import { useAssistantName } from "@/use-assistant-name";
 
 /**
  * Account › Assistant › Memory (A16), as board A16 draws it for the phone: "Personal · 40 facts · learning
- * on", then the memory files, one row per kind and one per errand under `errands/`, each with its fact count. A row
+ * on", then the memory files, one row per kind and, in a build with errands, one per errand under `errands/`, each with its fact count. A row
  * opens the file, with each fact and where it came from (`memory-file.tsx`). With the agent API's memory controls on,
  * the page also adds a note and pauses learning. Export shares a ZIP of the Markdown files and `memory.json`, built
  * on the phone from what it shows (the kit's `memoryZip`); Android's share sheet takes text, so there it shares the
@@ -38,7 +39,8 @@ function MemoryPage({ agent }: { agent: AgentClient }) {
   const view = read.view;
   const files = memoryFiles(view.notes);
   const kinds = files.filter((file) => !file.errand);
-  const errands = files.filter((file) => file.errand);
+  // A build without errands lists no errand notes.
+  const errands = ERRANDS_ON ? files.filter((file) => file.errand) : [];
   const controls = view.controls === true;
   const paused = view.learning?.paused === true;
 

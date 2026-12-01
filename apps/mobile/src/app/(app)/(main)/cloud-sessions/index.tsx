@@ -1,14 +1,17 @@
 import { cloudSessionTitle } from "@nexus/kit/cloud-session-helpers";
-import { Stack, useIsFocused } from "expo-router";
+import { Redirect, Stack, useIsFocused } from "expo-router";
 import { useCore } from "@/auth";
+import { CLOUD_ON } from "@/cloud-on";
 import { cloudStatus } from "@/cloud-sessions";
 import { Empty, Footnote, Loading, Page, Row, Section } from "@/list";
 import { useCloudSessions } from "@/use-cloud-sessions";
 
+/** The person's cloud sessions. A build without cloud sessions opens the Inbox instead (`cloud-on.ts`). */
 export default function CloudSessions() {
   const core = useCore();
   const focused = useIsFocused();
-  const { result, loading, refresh } = useCloudSessions(core, focused);
+  const { result, loading, refresh } = useCloudSessions(core, focused && CLOUD_ON);
+  if (!CLOUD_ON) return <Redirect href="/inbox" />;
   return <Page onRefresh={refresh} refreshing={loading && !!result}>
     <Stack.Screen options={{ title: "Cloud sessions" }} />
     {!result ? <Loading /> : null}

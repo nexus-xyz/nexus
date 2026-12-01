@@ -721,8 +721,9 @@ impl Workspace {
                     cx.stop_propagation();
                 }
             }))
+            // Shift+Tab lifts a list item; at the start of a Code prompt it cycles the permission mode (`code_dock.rs`).
             .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
-                if this.indent_list_item(true, window, cx) {
+                if this.indent_list_item(true, window, cx) || this.cycle_mode_at_prompt(cx) {
                     cx.stop_propagation();
                 }
             }))

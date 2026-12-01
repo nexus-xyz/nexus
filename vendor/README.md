@@ -5,7 +5,7 @@ These are copies of six of GPUI's crates from crates.io, at the version gpui-kit
 things. A GPU texture made outside GPUI's renderer, drawn as a surface on Linux and Windows. On Linux the app draws
 web pages' frames this way (`src/web/frames/linux.rs`), with no copy through the CPU. On Windows only a self-test uses it so far
 (`src/web/d3d11_selftest.rs`). A BGRA IOSurface drawn as a surface on macOS, for the same frames later. And X11 loops
-that sleep while nothing changes. And a zoom for the whole window (`src/zoom.rs`). And a backdrop blur (frosted
+that sleep while nothing changes. And a zoom for the whole window (`apps/desktop/src/ui/zoom.rs`). And a backdrop blur (frosted
 glass) on Linux, Windows and macOS. And a mouse wheel's notch that glides as in Chromium.
 
 The copies leave out the crates' examples, benches and tests, and the `[[example]]`, `[[bench]]` and `[[test]]`

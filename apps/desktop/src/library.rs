@@ -163,6 +163,33 @@ impl Action {
             Self::Delete => "Delete Artifact…",
         }
     }
+
+    /// The row's icon in a menu drawn by the app (`page_card_menu.rs`).
+    pub fn icon(self) -> gpui_kit::assets::IconName {
+        use gpui_kit::assets::IconName as Lucide;
+        match self {
+            Self::Open => Lucide::PanelRightOpen,
+            Self::Browser => Lucide::ExternalLink,
+            Self::Reference => Lucide::MessageSquarePlus,
+            Self::Copy => Lucide::Link,
+            Self::Share | Self::Access => Lucide::Users,
+            Self::Versions => Lucide::Clock,
+            Self::Export => Lucide::Download,
+            Self::Revoke => Lucide::Lock,
+            Self::Delete => Lucide::Trash,
+        }
+    }
+
+    /// A menu splits its rows into these groups, in this order, with a rule between two: open it, link to it and
+    /// who can open it, its file, then what ends it.
+    pub fn group(self) -> u8 {
+        match self {
+            Self::Open | Self::Browser | Self::Reference => 0,
+            Self::Copy | Self::Share | Self::Access | Self::Revoke => 1,
+            Self::Versions | Self::Export => 2,
+            Self::Delete => 3,
+        }
+    }
 }
 
 impl Row {

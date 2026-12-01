@@ -727,6 +727,7 @@ mod tests {
              comes back to you |",
             "| Independent work in another project, as the person says | Run `nexus sessions start` with `--project`. \
              Do nothing more unless the person asks |",
+            "Call `list_projects` to see which projects `start_session` can use.",
             "If `start_session` answers `project_not_open`, `project_untrusted` or `cross_project_off`, tell the \
              person why.",
             "For `project_not_open`, ask the person to open or unarchive the project.",

@@ -7,6 +7,7 @@
 //!
 //! Every packaged platform offers Restart once the update's signature has been verified.
 
+use crate::workspace::glass::FloatingGround;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -97,7 +98,7 @@ impl UpdateToast {
                     let snapshot = changes.borrow_and_update().clone();
                     if this
                         .update(cx, |workspace, cx| {
-                            workspace.update_toast.show(snapshot);
+                            workspace.notices.update_toast.show(snapshot);
                             cx.notify();
                         })
                         .is_err()
@@ -148,10 +149,10 @@ impl UpdateToast {
 
 impl Workspace {
     fn restart_from_toast(&mut self, cx: &mut Context<Self>) {
-        self.update_toast.problem = None;
-        self.update_toast.tried = true;
+        self.notices.update_toast.problem = None;
+        self.notices.update_toast.tried = true;
         if let Err(message) = self.restart_for_update(cx) {
-            self.update_toast.problem = Some(message.into());
+            self.notices.update_toast.problem = Some(message.into());
         }
         cx.notify();
     }
@@ -159,11 +160,11 @@ impl Workspace {
     /// The toast at the window's bottom right, over everything but the dialogs.
     pub(super) fn render_update_toast(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         // A withdrawn build's notice (`revoked_notice.rs`) offers the restart in its place.
-        if self.has_update_recovery(cx) || self.revoked_notice.shown() {
+        if self.has_update_recovery(cx) || self.notices.revoked_notice.shown() {
             return None;
         }
-        let snapshot = self.update_toast.snapshot.as_ref()?;
-        let problem = self.update_toast.problem();
+        let snapshot = self.notices.update_toast.snapshot.as_ref()?;
+        let problem = self.notices.update_toast.problem();
         let content = content(snapshot, crate::updates::download_url(), problem.as_deref())?;
         let action = match &content.action {
             Action::Restart { waiting: true } => ui::disabled_button("update-toast-restart", "Restart", palette),
@@ -189,7 +190,7 @@ impl Workspace {
             .pl(px(16.))
             .pr(px(12.))
             .rounded(px(12.))
-            .bg(palette.pop)
+            .floating_ground(12.0, palette.pop, true, &palette)
             .border_1()
             .border_color(palette.border)
             .shadow(palette.pop_shadow(palette.border))

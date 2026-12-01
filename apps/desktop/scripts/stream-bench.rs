@@ -2,7 +2,7 @@
 //!
 //! From desktop-gpui: rustc --edition=2024 -O scripts/stream-bench.rs -o /tmp/nexus-stream-bench
 //! Run the binary with an optional repeat count (default 5). JSON lines report ingestion only.
-//! To compare a revision, copy this file and that revision's src/stream.rs into the same directory layout.
+//! To compare a revision, copy this file and that revision's src/services/stream.rs into the same directory layout.
 
 #![allow(dead_code)]
 
@@ -35,7 +35,7 @@ pub mod event {
     }
 }
 
-#[path = "../src/stream.rs"]
+#[path = "../src/services/stream.rs"]
 mod stream;
 
 use std::hint::black_box;

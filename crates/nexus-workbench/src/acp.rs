@@ -24,6 +24,9 @@ pub struct Profile {
     /// When set, refuse to open if the agent advertises any competing sign-in method.
     pub subscription_auth: Option<SubscriptionAuth>,
     pub sign_in_help: Cow<'static, str>,
+    /// The provider id a Gateway launch locks the agent to (OpenCode's `nexus`). A sign-in error on a model under it is
+    /// Gateway's refusal, not the agent's missing login, so the agent's own sign-in help would mislead.
+    pub gateway_provider: Option<&'static str>,
     pub meta: fn() -> Value,
     pub modes: Option<ModeMapping>,
     pub auto: Option<AutoMode>,
@@ -483,8 +486,8 @@ impl Driver {
                 .map(String::from)
         };
         self.model = current("model");
-        self.model_values = option("model")
-            .and_then(|option| option.get("options"))
+        let model_options = option("model").and_then(|option| option.get("options"));
+        self.model_values = model_options
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
@@ -494,6 +497,10 @@ impl Driver {
             .and_then(|option| option.pointer("/options/0/value"))
             .and_then(Value::as_str)
             .map(String::from);
+        // A loaded conversation can already have a model selected.
+        if !self.resume && model_options.is_none_or(|options| options.as_array().is_some_and(Vec::is_empty)) {
+            self.default_model = self.model.clone();
+        }
         // A loaded conversation keeps its own level, which is not the default.
         if !self.resume
             && let Some(levels) = &self.profile.levels
@@ -981,7 +988,21 @@ impl Driver {
     }
 
     fn sign_in(&self, error: &str) -> String {
-        let Profile { name, sign_in_help, .. } = &self.profile;
+        let Profile {
+            name,
+            sign_in_help,
+            gateway_provider,
+            ..
+        } = &self.profile;
+        let model = self.model.as_deref().or(self.wanted_model.as_deref());
+        if let Some((provider, model)) = gateway_provider.zip(model)
+            && let Some(model) = model.strip_prefix(provider).and_then(|rest| rest.strip_prefix('/'))
+        {
+            return format!(
+                "Nexus refused {name}'s call to {model} ({error}). Your organization may have no key for this model's \
+                 provider. Pick another model, or ask an admin to add the key."
+            );
+        }
         format!("{name} is not signed in ({error}). {sign_in_help}, then send again.")
     }
 

@@ -23,6 +23,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         optional: &["cached_token"],
     }),
     sign_in_help: Cow::Borrowed("Run `grok login` in a terminal"),
+    gateway_provider: None,
     meta: || json!({}),
     modes: Some(ModeMapping {
         native: mode_id,
@@ -147,6 +148,10 @@ impl Harness for Grok {
 
     fn default_mode(&self) -> PermissionMode {
         PermissionMode::Default
+    }
+
+    fn reads_plan_usage(&self) -> bool {
+        false
     }
 
     fn read_plan(&self, _probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {

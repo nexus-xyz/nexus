@@ -350,6 +350,8 @@ A build without it, such as one from source, signs in as the shared third-party 
 A fork must also change `Channel::feed` in `crates/nexus-desktop-updates/src/lib.rs`, because the feed is hard-coded to
 `downloads.nexus.inc`.
 
+Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE.md](ARCHITECTURE.md) for the target shape.
+
 ## How it is built
 
 - `src/main.rs`: the app, the key bindings and the window.

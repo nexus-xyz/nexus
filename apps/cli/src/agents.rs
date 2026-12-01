@@ -1098,8 +1098,30 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     };
     #[cfg(not(unix))]
     let codex_socket = None;
+    // With Phone control on, Claude Code's own TUI runs in a terminal the CLI owns, with hooks that hand its approvals
+    // to the run, so the phone can direct the run too (`claude_remote.rs`). Otherwise, or when that cannot start,
+    // Claude Code runs as before.
+    #[cfg(unix)]
+    let claude_host = if agent == Agent::Claude && log_start.is_some() {
+        crate::claude_remote::for_run(ctx, &core, &config.url, &launch_args, |line| {
+            if !args.json {
+                ctx.io.err(&style.dim(line));
+            }
+        })
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let (launch_args, plain_args) = match &claude_host {
+        Some(host) => (host.args(&launch_args), Some(launch_args)),
+        None => (launch_args, None),
+    };
     if let Some(start) = log_start.as_mut() {
         start.codex = codex_socket;
+        #[cfg(unix)]
+        {
+            start.claude = claude_host.as_ref().map(|host| host.control());
+        }
     }
     let log = log_start.map(session_log::Log::start);
     // Antigravity's calls are counted from its conversation file after it exits, so what the file held before it
@@ -1129,10 +1151,31 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             "The Codex batch command is too long. Shorten the forwarded arguments and try again.",
         ))
     } else {
-        run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive)
+        #[cfg(unix)]
+        let ran = match &claude_host {
+            Some(host) => {
+                let mut command = agent_command(&bin);
+                command.args(&launch_args);
+                host.run(&command, &launch_env, &cwd).unwrap_or_else(|why| {
+                    host.fell_back(&why, |line| {
+                        if !args.json {
+                            ctx.io.err(&style.dim(line));
+                        }
+                    });
+                    let plain = plain_args.as_deref().unwrap_or(&launch_args);
+                    run(&bin, plain, &launch_env, &cwd, ctx.interactive)
+                })
+            }
+            None => run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive),
+        };
+        #[cfg(not(unix))]
+        let ran = run(&bin, &launch_args, &launch_env, &cwd, ctx.interactive);
+        ran
     };
     #[cfg(unix)]
     drop(codex_server);
+    #[cfg(unix)]
+    drop(claude_host);
     activity.stop();
     beating.stop();
     let (result, launch_error) = match ran {
@@ -1392,8 +1435,9 @@ struct SessionLogRun<'a> {
     env: &'a HashMap<String, String>,
 }
 
-/// The run's admitted session-log configuration. Checks the sync switch, cache policy and device key.
-/// When sync is on but unavailable, returns none and says why.
+/// The run's admitted session-log configuration. Checks the sync switch, cache policy and device key, and registers
+/// this computer when it has no key and Gateway trusts the person's devices. When sync is on but unavailable, returns
+/// none and says why.
 fn session_log_start(
     agent: Agent,
     ctx: &Context,
@@ -1411,10 +1455,12 @@ fn session_log_start(
         }
     };
     if session_log::workbench_agent(agent).is_none() {
-        say(&format!(
-            "Session sync: not available for {} yet.",
-            agent.entry().identity.name
-        ));
+        if session_log::asked(ctx) {
+            say(&format!(
+                "Session sync: not available for {} yet.",
+                agent.entry().identity.name
+            ));
+        }
         return None;
     }
     if !session_log::allow_local_cache() {
@@ -1423,10 +1469,8 @@ fn session_log_start(
     }
     let device = match crate::device_key::stored(ctx, &config.url) {
         Ok(Some(device)) => device,
-        Ok(None) => {
-            say("Session sync: this computer is not paired yet. Run `nexus devices pair` to sync your sessions.");
-            return None;
-        }
+        // No key yet: under Gateway's trust this computer registers now, as a sign-in does.
+        Ok(None) => crate::this_computer::for_run(ctx, &config.url, run.api_key, &say)?,
         Err(error) => {
             say(&format!("Session sync: {}", describe(&error)));
             return None;
@@ -1461,6 +1505,8 @@ fn session_log_start(
         device,
         version: crate::VERSION.to_string(),
         codex: None,
+        #[cfg(unix)]
+        claude: None,
     })
 }
 

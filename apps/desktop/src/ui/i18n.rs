@@ -215,7 +215,7 @@ mod tests {
             let path = entry.expect("an entry reads").path();
             if path.is_dir() {
                 found.extend(tr_texts(&path));
-            } else if path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("src/i18n.rs") {
+            } else if path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("src/ui/i18n.rs") {
                 let source = std::fs::read_to_string(&path).expect("a source file reads");
                 let name = path.display().to_string();
                 found.extend(literals(&source).into_iter().map(|text| (name.clone(), text)));

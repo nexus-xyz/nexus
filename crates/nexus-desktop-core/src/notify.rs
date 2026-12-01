@@ -5,7 +5,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
-use nexus_workbench::event::{TaskStatus, TurnStatus, WbEvent};
+use nexus_workbench::event::{TaskStatus, WbEvent};
 use serde_json::Value;
 
 /// How a shell shows a session's notification. Shared by the modules that notify (pull request watches, secret
@@ -18,30 +18,7 @@ pub trait Notifier: Send + Sync {
     fn show(&self, machine: Option<&str>, thread_id: &str, title: &str, body: &str);
 }
 
-/// What to say about an event, if it is worth a notification. `asker`: the name of the sub-agent an approval comes
-/// from, when it comes from one.
-pub fn message(event: &WbEvent, asker: Option<&str>) -> Option<String> {
-    let said = match event {
-        WbEvent::Approval { tool, .. } if tool == "AskUserQuestion" => "Has a question for you",
-        WbEvent::Approval { .. } => "Needs your approval",
-        WbEvent::TurnEnd {
-            status: TurnStatus::Completed,
-            ..
-        } => "Finished",
-        WbEvent::TurnEnd {
-            status: TurnStatus::Error,
-            ..
-        } => "Stopped with an error",
-        _ => return None,
-    };
-    Some(match (event, asker) {
-        (WbEvent::Approval { tool, .. }, Some(asker)) if tool == "AskUserQuestion" => {
-            format!("The sub-agent \u{201c}{asker}\u{201d} has a question for you")
-        }
-        (WbEvent::Approval { .. }, Some(asker)) => format!("The sub-agent \u{201c}{asker}\u{201d} needs your approval"),
-        _ => said.to_string(),
-    })
-}
+pub use crate::notify_text::{UNTITLED, body, context, message, title};
 
 /// Sessions whose sub-agents' names are kept: the ones that named a sub-agent most recently. An approval comes from a
 /// session that is running, so an older one is not asked about again.
@@ -194,34 +171,6 @@ mod tests {
         }
     }
 
-    fn end(status: TurnStatus) -> WbEvent {
-        WbEvent::TurnEnd {
-            turn_id: "t".into(),
-            status,
-            cost_usd: None,
-            duration_ms: 1,
-            error: None,
-            cursor: None,
-        }
-    }
-
-    #[test]
-    fn only_moments_that_need_the_person() {
-        assert_eq!(message(&approval("Bash"), None).as_deref(), Some("Needs your approval"));
-        assert_eq!(
-            message(&approval("AskUserQuestion"), None).as_deref(),
-            Some("Has a question for you")
-        );
-        assert_eq!(message(&end(TurnStatus::Completed), None).as_deref(), Some("Finished"));
-        assert_eq!(
-            message(&end(TurnStatus::Error), None).as_deref(),
-            Some("Stopped with an error")
-        );
-        // The person stopped it themselves.
-        assert_eq!(message(&end(TurnStatus::Interrupted), None), None);
-        assert_eq!(message(&WbEvent::Notice { text: "x".into() }, None), None);
-    }
-
     #[test]
     fn a_question_notification_opens_the_exact_request() {
         assert_eq!(
@@ -250,7 +199,7 @@ mod tests {
         assert_eq!(asker.as_deref(), Some("Read the auth tests"));
         assert_eq!(
             message(&asks, asker.as_deref()).as_deref(),
-            Some("The sub-agent \u{201c}Read the auth tests\u{201d} needs your approval")
+            Some("The sub-agent \u{201c}Read the auth tests\u{201d} needs your approval for Bash")
         );
         // Another session knows no such sub-agent; the lead's own approval names none.
         assert_eq!(names.read("other", &asks), None);

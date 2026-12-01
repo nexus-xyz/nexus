@@ -1046,6 +1046,30 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn local_service_reloads_the_watch_notice_limit() {
+        let server = local_service(false);
+        crate::local::set_subsessions_source(|| {
+            serde_json::from_value::<nexus_desktop_core::settings::Settings>(json!({"watchNoticeLimit": 27}))
+                .expect("saved Desktop settings")
+                .subsessions()
+        });
+        let workbench = server.api.workbench();
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(10));
+        let reply = server
+            .answer(
+                Request {
+                    id: 1,
+                    call: nexus_workbench::orchestra::RELOAD_LIMITS_CALL.into(),
+                    args: json!({}),
+                },
+                Peer::Local,
+            )
+            .await;
+        assert_eq!(reply.answer, Answer::Ok(Value::Null));
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(27));
+    }
+
     async fn local_hello(server: &Server, peer: Peer, pending: bool) -> Result<(), String> {
         let mcp_field = if pending { "localAccountPendingMcp" } else { "localMcp" };
         let packet = json!({"hello":{

@@ -958,6 +958,8 @@ fn section(title: &'static str, count: Option<usize>, palette: Palette) -> Div {
                 head.child(
                     div()
                         .px(px(6.))
+                        // 1 px above and below: the digit's glyphs keep 2 px from the pill's edge.
+                        .py(px(1.))
                         .rounded_full()
                         .bg(palette.hover)
                         .text_size(px(11.))

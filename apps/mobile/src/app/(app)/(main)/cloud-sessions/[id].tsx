@@ -2,10 +2,11 @@ import type { CodeAction } from "@nexus/kit";
 import { cloudEventsToOpened } from "@nexus/kit/cloud-session-helpers";
 import { pendingCodeApprovals } from "@nexus/kit/remote-control";
 import { syncedTimeline } from "@nexus/kit/synced-timeline";
-import { Stack, useLocalSearchParams } from "expo-router";
+import { Redirect, Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Keyboard, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useCore, useStored } from "@/auth";
+import { CLOUD_ON } from "@/cloud-on";
 import { cloudError, turnOpen } from "@/cloud-sessions";
 import { CloudSessionHeader } from "@/cloud-session-header";
 import { CodeApprovalCard } from "@/code-controls";
@@ -40,11 +41,12 @@ const TABS: { id: SessionTab; label: string }[] = [{ id: "summary", label: "Summ
  * A cloud session on the phone: its live transcript, the agent's requests above the composer, and the composer,
  * always there. Send, Allow or Deny, and Stop go to the session (`cloud-steer.ts`); Stop asks nothing. `id` is a
  * session Gateway started (`cs_…`) or a desktop session's machine (`cm_…`, with `thread`). `ask` (from a push) opens the
- * waiting requests as a sheet.
+ * waiting requests as a sheet. A build without cloud sessions opens the Inbox instead (`cloud-on.ts`).
  */
 export default function CloudSession() {
   const { id, thread, ask } = useLocalSearchParams<{ id: string; thread?: string; ask?: string }>();
   const core = useCore();
+  if (!CLOUD_ON) return <Redirect href="/inbox" />;
   return <CloudTranscript key={`${clientIdentity(core)}:${id}:${thread ?? ""}`} id={id} thread={thread} ask={ask === "1"} />;
 }
 

@@ -47,6 +47,50 @@ fn settings_and_check_for_updates_open_the_windows_settings_not_the_panel(cx: &m
     assert!(on_computer(&workspace, cx));
 }
 
+/// The app's window registry takes `workspace`'s window, as `windows::open_app_window` does.
+fn register(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, probe: &Probe) -> gpui_kit::AnyWindowHandle {
+    let handle = workspace.update_in(cx, |_, window, _| window.window_handle());
+    cx.cx.update(|cx| {
+        crate::windows::retention_fixtures::register(
+            std::sync::Arc::new(probe.clone()),
+            handle,
+            workspace.clone(),
+            false,
+            cx,
+        )
+    });
+    handle
+}
+
+/// The first window closed and another is still open: Check for Updates… goes to that one and opens no other.
+#[gpui_kit::test]
+fn check_for_updates_uses_the_open_window_after_the_first_one_closes(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let probe = Probe::new();
+    let (first, cx) = fixture(cx, &probe);
+    register(&first, cx, &probe);
+    let (other, cx) = fixture(cx, &probe);
+    let other_window = register(&other, cx, &probe);
+    first.update_in(cx, |_, window, _| window.remove_window());
+    cx.run_until_parked();
+    let shown = cx
+        .cx
+        .update(|cx| crate::windows::show(cx).map(|(window, _)| window.window_id()));
+    assert_eq!(shown, Some(other_window.window_id()));
+    cx.cx.update(|cx| {
+        crate::windows::with_workspace(cx, |workspace, window, cx| {
+            workspace.on_tray(Command::CheckForUpdates, window, cx)
+        })
+    });
+    cx.run_until_parked();
+    assert!(on_computer(&other, cx));
+    assert_eq!(
+        cx.cx.update(|cx| crate::windows::app_workspaces(cx).len()),
+        1,
+        "no new window"
+    );
+}
+
 #[gpui_kit::test]
 fn new_chat_leaves_the_open_chat_for_a_new_one(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
@@ -132,7 +176,10 @@ fn tray_feedback_explains_why_an_account_is_needed_in_local_and_signed_out(cx: &
         workspace.update(cx, |workspace, _| workspace.auth = auth);
         tray(&workspace, cx, Command::Feedback);
         workspace.read_with(cx, |workspace, _| {
-            assert_eq!(workspace.notices.current().unwrap().text, "Sign in to send feedback.");
+            assert_eq!(
+                workspace.notices.list.current().unwrap().text,
+                "Sign in to send feedback."
+            );
             use super::overlay::OverlaySlot as _;
             assert!(!workspace.overlay.feedback());
         });

@@ -183,7 +183,10 @@ impl GatewaysPage {
             end,
             palette,
         );
-        flush(self.ctx.settings_fields.field("gateway-address", row, None, cx)).into_any_element()
+        self.ctx
+            .settings_fields
+            .field("gateway-address", row, None, cx)
+            .into_any_element()
     }
 
     /// A Gateway signed in to before, with Switch, or why its last switch failed.
@@ -247,7 +250,10 @@ impl GatewaysPage {
             .child(head)
             .child(crate::motion::reveal("gateway-add-form", self.adding, form));
         let focus = self.address.read(cx).focus_handle(cx);
-        flush(self.ctx.settings_fields.field("add-gateway", body, Some(focus), cx)).into_any_element()
+        self.ctx
+            .settings_fields
+            .field("add-gateway", body, Some(focus), cx)
+            .into_any_element()
     }
 
     fn render_add_form(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -394,12 +400,6 @@ fn gateway_row(
         .children(end)
 }
 
-/// A search target (`SettingsFields::field`) drawn flush with its neighbours: the field's 2px highlight ring sits
-/// outside its content, so the heading and the rows line up with the ones that are not search targets.
-fn flush(field: Div) -> Div {
-    field.w_auto().mx(px(-2.)).my(px(-2.))
-}
-
 /// How a row writes a Gateway's address: its host, with `https://` left out, and a faint `http://` kept, so a Gateway
 /// reached without TLS still stands out.
 fn host_label(url: &str) -> (Option<&'static str>, &str) {
@@ -417,12 +417,12 @@ impl Render for GatewaysPage {
         let palette = palette(cx);
         let locked = locked();
         let current = self.render_current(locked, palette, cx);
-        let head = flush(self.ctx.settings_fields.field(
+        let head = self.ctx.settings_fields.field(
             "gateways",
             ui::group_head(if locked { "Gateway" } else { "Gateways" }, palette),
             None,
             cx,
-        ));
+        );
         let mut rows = vec![Some(current)];
         if !locked {
             // The Nexus app shows no list while the organization sets the Gateway (`gateway-settings.tsx`).

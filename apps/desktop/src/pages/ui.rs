@@ -142,13 +142,14 @@ pub fn group_lines(label: impl Into<SharedString>, help: impl Into<SharedString>
 }
 
 /// A heading inside a settings page, the one style every page and Settings' own sections use: 13px semibold
-/// `muted`, 24px above and 8px below, so the page title stays the one large heading.
+/// `muted`, 24px above and 8px below, so the page title stays the one large heading. It is the rows' size and
+/// outweighs them by weight (DESIGN.md, "Type").
 pub fn section_head(text: impl Into<SharedString>, palette: Palette) -> Div {
     div()
         .mt(px(24.))
         .mb(px(8.))
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(palette.muted)
         .child(text.into())
 }
@@ -192,7 +193,7 @@ pub fn row(_palette: Palette) -> Div {
         .px(px(ROW_BLEED))
         .py(px(8.))
         .mb(px(2.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
 }
 
 /// A list's head row: the column labels, on the rows' 8px inset.
@@ -477,7 +478,8 @@ pub fn tab(id: impl Into<ElementId>, text: impl Into<SharedString>, picked: bool
     focusable(h_flex().id(id), palette)
         .h(px(CONTROL_HEIGHT - 4.))
         .px(px(10.))
-        .rounded(px(6.))
+        // Inset 2 inside the track's 6.
+        .rounded(px(crate::tokens::radius::INLINE))
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
@@ -495,7 +497,11 @@ pub fn tab(id: impl Into<ElementId>, text: impl Into<SharedString>, picked: bool
 
 /// The track the tabs sit in.
 pub fn tabs(palette: Palette) -> Div {
-    h_flex().p(px(2.)).gap(px(2.)).rounded(px(8.)).bg(palette.hover)
+    h_flex()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(px(crate::tokens::radius::CONTROL))
+        .bg(palette.hover)
 }
 
 /// A small rounded tag: a role, a status.
@@ -624,8 +630,8 @@ pub fn group_head(title: impl Into<SharedString>, palette: Palette) -> Div {
         div()
             .flex_1()
             .min_w(px(0.))
-            .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(palette.muted)
             .child(title.into()),
     )
@@ -686,7 +692,7 @@ pub fn mark_tile(path: impl Into<SharedString>, color: Option<Hsla>, palette: Pa
     icon_tile_frame(palette).child(
         svg()
             .path(path.into())
-            .size(px(18.))
+            .size(px(16.))
             .flex_none()
             .text_color(color.unwrap_or(palette.strong)),
     )
@@ -734,7 +740,7 @@ pub fn nav_row(
             .text_size(px(12.))
             .text_color(palette.faint)
             .child("Browser")
-            .child(icon(Lucide::ArrowUpRight, palette.faint).size(px(13.)))
+            .child(icon(Lucide::ArrowUpRight, palette.faint).size(px(12.)))
     } else {
         h_flex().flex_none().child(icon(Lucide::ChevronRight, palette.faint))
     };
@@ -747,8 +753,8 @@ pub fn nav_row(
         .child(end)
 }
 
-/// A keycap's height.
-pub const KEYCAP: f32 = 20.;
+/// A keycap's height: 12 px text's glyphs (about 16 from ascent to descent) keep 2 clear inside its 1 px border.
+pub const KEYCAP: f32 = 22.;
 
 /// A chord as one cap per key, as the menus and the palette draw it: `Ctrl` `Shift` `N`, `⌘` `K`. Takes the
 /// labels as written in Settings and in `prefs.rs` (`Ctrl Shift N`, `Alt+Space`, `⌘K`); a trailing note after a comma
@@ -765,15 +771,16 @@ pub fn keycaps(keys: &str, palette: Palette) -> Div {
             div()
                 .min_w(px(KEYCAP))
                 .h(px(KEYCAP))
-                .px(px(5.))
+                .px(px(6.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(5.))
+                .rounded(px(crate::tokens::radius::INLINE))
                 .bg(palette.hover)
                 .border_1()
                 .border_color(palette.border)
                 .text_size(px(12.))
+                .line_height(px(16.))
                 .text_color(palette.muted)
                 .child(key)
         }))
@@ -811,7 +818,7 @@ pub fn input_box(input: &Entity<InputState>, palette: Palette) -> Div {
         .min_w(px(0.))
         .h(px(CONTROL_HEIGHT))
         .px(px(10.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .bg(palette.hover)
         .text_size(px(INPUT_TEXT))
         .child(div().flex_1().min_w(px(0.)).child(input_text(input)))

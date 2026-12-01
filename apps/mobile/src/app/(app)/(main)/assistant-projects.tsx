@@ -1,5 +1,7 @@
 import type { AgentClient, AgentProjectList } from "@nexus/kit";
+import { Redirect } from "expo-router";
 import { useEffect, useState } from "react";
+import { ERRANDS_ON } from "@/agent-errands";
 import { useAuth } from "@/auth";
 import { Blank, Empty, Footnote, Loading, Page, Row, Section } from "@/list";
 import { gatewayNote, NO_PROJECTS, projectHref, projectLine } from "@/project-words";
@@ -9,10 +11,11 @@ type Read = { kind: "loading" } | { kind: "off" } | { kind: "problem"; text: str
 /**
  * Projects (A14), from the Assistant's menu: the person's projects, each a name their errands share
  * or a Gateway project with repositories. A row opens the project's page. Move to project, in an errand's menu, starts
- * a project.
+ * a project. Projects come with errands: a build without them opens the Assistant instead (`ERRANDS_ON`).
  */
 export default function Projects() {
   const { agent } = useAuth();
+  if (!ERRANDS_ON) return <Redirect href="/agent" />;
   if (!agent) return <Blank title="Nexus is not available here" body="This build of the app is not connected to the agent service." />;
   return <ProjectsPage agent={agent} />;
 }
