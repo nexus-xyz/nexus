@@ -126,6 +126,18 @@ mod tests {
     }
 
     #[test]
+    fn plans_without_a_reader_tell_people_where_to_check_usage() {
+        use nexus_workbench::harness::harness;
+
+        for agent in SessionAgent::ALL {
+            let harness = harness(agent);
+            if harness.plan_payer().is_some() && !harness.reads_plan_usage() {
+                assert!(crate::agents::ui(agent).plan_usage_help().is_some(), "{agent:?}");
+            }
+        }
+    }
+
+    #[test]
     fn short_names_and_stop_hints() {
         let names: Vec<&str> = SessionAgent::ALL.map(|agent| ui(agent).short_name()).to_vec();
         assert_eq!(

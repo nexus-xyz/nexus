@@ -15,7 +15,7 @@ impl AgentUi for Grok {
         "Stop this turn (Esc). The sub-agents it started may stop too."
     }
 
-    /// Nexus does not read Grok's plan.
+    /// Check Grok's plan usage with `grok usage` in a terminal.
     fn plan_usage_help(&self) -> Option<&'static str> {
         Some("Run `grok usage` in a terminal to see it.")
     }

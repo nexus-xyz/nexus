@@ -11,7 +11,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::allowance::{self, Allowance, LOW_ALLOWANCE, Source};
-use nexus_workbench::event::SessionAgent;
+use nexus_workbench::event::{SessionAgent, SessionConnection, Via};
 use nexus_workbench::harness::harness;
 use nexus_workbench::plans::{Limit, PlanUsage};
 
@@ -46,7 +46,17 @@ impl PlanRead<'_> {
     }
 }
 
-/// The same guidance appears in the donut's hover and the popover.
+/// Resolve who pays before checking whether a provider plan has a reader.
+pub(super) fn composer_plan_source(
+    agent: SessionAgent,
+    via: Via,
+    connection: Option<&SessionConnection>,
+) -> Option<(Source, Option<PlanRead<'static>>)> {
+    let source = allowance::source(agent, via, connection)?;
+    Some((source, PlanRead::not_reported(source)))
+}
+
+/// Says Nexus cannot read the agent's plan usage, and where to check it.
 pub(super) fn unreported_plan_note(agent: SessionAgent) -> String {
     let ui = crate::agents::ui(agent);
     let mut text = format!("Nexus can't read {}'s plan usage.", ui.short_name());
@@ -357,4 +367,39 @@ fn bar(left: f32, low: bool, palette: Palette) -> Div {
             .bg(if low { palette.warning } else { palette.muted })
             .w(relative(left.clamp(0.02, 1.))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use nexus_workbench::allowance::Source;
+    use nexus_workbench::event::{RuntimeAccount, SessionAgent, SessionConnection, Via};
+
+    use super::{PlanRead, composer_plan_source};
+
+    #[test]
+    fn checks_the_plan_reader_only_when_a_provider_plan_pays() {
+        let api_key = SessionConnection {
+            account: Some(RuntimeAccount {
+                kind: "apiKey".into(),
+                ..RuntimeAccount::default()
+            }),
+            ..SessionConnection::default()
+        };
+        for agent in [
+            SessionAgent::Cursor,
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok,
+        ] {
+            assert!(matches!(
+                composer_plan_source(agent, Via::Subscription, None),
+                Some((Source::Plan(payer), Some(PlanRead::NotReported(reader))))
+                    if payer == agent && reader == agent
+            ));
+            assert!(matches!(
+                composer_plan_source(agent, Via::Nexus, None),
+                Some((Source::Nexus, None))
+            ));
+            assert!(composer_plan_source(agent, Via::Subscription, Some(&api_key)).is_none());
+        }
+    }
 }

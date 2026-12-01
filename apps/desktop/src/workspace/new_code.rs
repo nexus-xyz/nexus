@@ -28,7 +28,7 @@ use super::model_menu::{bottom_fade, maker_mark};
 use super::place_links::{LinkNote, MissingRepo};
 pub(super) use super::project_menu::ProjectPick;
 use super::project_menu::{Badge, pick_row};
-use super::usage_meter::{PlanRead, unreported_plan_note};
+use super::usage_meter::{PlanRead, composer_plan_source, unreported_plan_note};
 use super::{Auth, Place, View, Workspace, glyph};
 use crate::code_run::{AgentAccess, NewSession, Payer};
 use crate::motion::{self, TweenExt as _};
@@ -1090,8 +1090,8 @@ impl Workspace {
                 false,
             ),
         };
-        let source = allowance::source(agent, via, connection)?;
-        if let Some(read) = PlanRead::not_reported(source) {
+        let (source, not_reported) = composer_plan_source(agent, via, connection)?;
+        if let Some(read) = not_reported {
             return Some((source, read, limited));
         }
         // A provider plan is not read for Nexus-routed calls, including their loading and failure states.
