@@ -2,6 +2,7 @@
 
 pub(crate) mod app_id;
 pub(crate) mod computer_name;
+pub(crate) mod config;
 pub(crate) mod connectivity;
 pub(crate) mod github_cli;
 pub(crate) mod http;

@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui_kit::App;
 
 pub fn start(cx: &mut App) {
-    let Some(path) = std::env::var_os("NEXUS_LAYOUT_DUMP").filter(|path| !path.is_empty()) else {
+    let Some(path) = crate::services::config::layout_dump_path() else {
         return;
     };
     gpui_kit::layout_dump::enable(path.into());
