@@ -21,7 +21,7 @@ pub(crate) mod codex;
 pub(crate) mod cursor;
 mod grok;
 pub(crate) mod nexus;
-mod opencode;
+pub(crate) mod opencode;
 
 pub use antigravity::args as legacy_acp_args;
 pub use nexus::Nexus;

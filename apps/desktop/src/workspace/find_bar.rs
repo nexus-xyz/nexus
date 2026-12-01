@@ -128,8 +128,9 @@ impl Workspace {
         if matches!(self.view, super::View::Settings(_)) {
             return self.focus_settings_search(window, cx);
         }
-        // Find searches the conversation. Reveal it before opening its search bar.
-        if self.agent_view_open() {
+        // Find searches what shows: a sub-agent's view shown as the session searches its part (`code_find.rs`). Any
+        // other agent's view goes back to the conversation first.
+        if self.agent_view_open() && self.focused_agent().is_none() {
             self.close_agent_view(cx);
         }
         // A Code session has its own find (`code_find.rs`).

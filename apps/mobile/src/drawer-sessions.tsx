@@ -6,7 +6,8 @@ import { useCore, useStored } from "@/auth";
 import { TextInput } from "@/controls";
 import { forgetTitle } from "@/code-reader";
 import type { TitleState } from "@/code-sessions";
-import { DRAWER_GROUPINGS, drawerAgents, filterDrawerSessions, groupDrawerSessions, loudest, projectComputer, rowState, stateWord, type DrawerGrouping, type ProjectGroup } from "@/drawer-groups";
+import type { CloudListRow } from "@/cloud-sessions";
+import { DRAWER_GROUPINGS, drawerAgents, drawerEntries, filterDrawerSessions, loudest, projectComputer, rowState, stateWord, type DrawerEntry, type DrawerGrouping, type EntryGroup } from "@/drawer-groups";
 import { EMPTY_DRAWER_ORGANIZATION, moveDrawerSession, organizeDrawerSessions, type DrawerOrganization } from "@/drawer-organization";
 import { DrawerSectionGhost, DrawerSectionGrip, useDrawerSectionDrag } from "@/drawer-section-drag";
 import { haptic } from "@/haptics";
@@ -35,9 +36,13 @@ const AGENT_MARKS = new Map<string, string>([
  * sessions under it and a tap to fold it, then Recent, then See all. Each row wears its session's mark, and says
  * "Working" or "Needs you" in place of its age while its agent works or waits on you. A folded project shows its
  * loudest mark. Folds last while the app runs; the names they hold are decrypted, so they never reach the disk.
+ * Cloud sessions sit in the same groups (`cloud`), and the sessions that need you come first in each.
  */
 export function DrawerSessions({
   sessions,
+  cloud = [],
+  currentCloud,
+  onOpenCloud,
   drawerOpen,
   drawerScroll,
   head,
@@ -56,6 +61,10 @@ export function DrawerSessions({
   chatActions,
 }: {
   sessions: readonly UnifiedSession[];
+  /** The person's cloud sessions (`use-cloud-rows.ts`). */
+  cloud?: readonly CloudListRow[];
+  currentCloud?: (row: CloudListRow) => boolean;
+  onOpenCloud?: (row: CloudListRow) => void;
   drawerOpen: boolean;
   drawerScroll: RefObject<ComponentRef<typeof ScrollView> | null>;
   head: number;
@@ -179,10 +188,11 @@ export function DrawerSessions({
       drag.cancel();
     }
   }, [draggedKey, filtered, pinnedRows, drag.cancel]);
-  const groups = groupDrawerSessions(organized.remaining, titles, grouping);
   const agents = drawerAgents(available);
   const setting = DRAWER_GROUPINGS.find(({ key }) => key === grouping)?.label ?? "Folder";
   const activeFilter = !!query.replace(/^agent:\s*/i, "").trim();
+  // A cloud row names no agent the filter knows, so a filter by agent shows none.
+  const groups = drawerEntries(organized.remaining, titles, grouping, activeFilter ? [] : cloud);
   const toggle = (set: ReadonlySet<string>, name: string) => {
     const next = new Set(set);
     if (!next.delete(name)) next.add(name);
@@ -278,13 +288,35 @@ export function DrawerSessions({
     );
   };
 
-  const project = (group: ProjectGroup) => {
+  const cloudRow = (cloudSession: CloudListRow) => {
+    const word = stateWord(cloudSession.state);
+    const selected = currentCloud?.(cloudSession) ?? false;
+    return (
+      <View key={cloudSession.key} style={[styles.rowWithActions, { backgroundColor: theme.sidebar }]}>
+        <View style={styles.rowBody}>
+          <NavRow
+            leading={<SessionMark state={cloudSession.state} current={selected} />}
+            label={cloudSession.title}
+            meta={ago(cloudSession.updatedAt)}
+            stateWord={word}
+            selected={selected}
+            onPress={() => onOpenCloud?.(cloudSession)}
+            accessibilityLabel={[cloudSession.title, "Cloud", word ?? spokenAgo(cloudSession.updatedAt)].join(", ")}
+          />
+        </View>
+      </View>
+    );
+  };
+  const entry = (item: DrawerEntry) => item.kind === "session" ? row(item.session) : cloudRow(item.cloud);
+
+  const project = (group: EntryGroup) => {
     const key = group.key ?? group.name;
     const isFolded = folded.has(key);
-    const computer = grouping === "folder" ? projectComputer(group, titles) : undefined;
-    const shown = opened.has(key) ? group.sessions : group.sessions.slice(0, PROJECT_ROWS);
-    const hidden = group.sessions.length - shown.length;
-    const mark = isFolded ? loudest(group.sessions.map((session) => rowState(session, titles))) : null;
+    const sessionsOf = group.entries.flatMap((item) => item.kind === "session" ? [item.session] : []);
+    const computer = grouping === "folder" ? projectComputer({ name: group.name, sessions: sessionsOf }, titles) : undefined;
+    const shown = opened.has(key) ? group.entries : group.entries.slice(0, PROJECT_ROWS);
+    const hidden = group.entries.length - shown.length;
+    const mark = isFolded ? loudest(group.entries.map((item) => item.state)) : null;
     return (
       <View key={`project:${key}`}>
         <View style={styles.rowWithActions}>
@@ -303,7 +335,7 @@ export function DrawerSessions({
             haptic("selection");
             setFolded((set) => toggle(set, key));
           }}
-          accessibilityLabel={[group.name, `${group.sessions.length} ${group.sessions.length === 1 ? "session" : "sessions"}`, mark ? stateWord(mark) : null].filter(Boolean).join(", ")}
+          accessibilityLabel={[group.name, `${group.entries.length} ${group.entries.length === 1 ? "session" : "sessions"}`, mark ? stateWord(mark) : null].filter(Boolean).join(", ")}
           onLongPress={() => { haptic("longPress"); setPanel("grouping"); }}
           accessibilityHint={isFolded ? "Shows its sessions. Touch and hold to group." : "Hides its sessions. Touch and hold to group."}
           accessibilityState={{ expanded: !isFolded }}
@@ -314,7 +346,7 @@ export function DrawerSessions({
             <Icon name="plus" size={18} color={theme.foreground} />
           </Pressable> : null}
         </View>
-        {isFolded ? null : shown.map(row)}
+        {isFolded ? null : shown.map(entry)}
         {!isFolded && hidden > 0 ? (
           <NavRow leading={null} label={<Text style={[styles.more, { color: theme.muted }]}>{`Show ${hidden} more`}</Text>}
             onPress={() => { haptic("tap"); setOpened((set) => toggle(set, key)); }} />
@@ -347,8 +379,8 @@ export function DrawerSessions({
           <NavRow leading={<NavIcon name="restore" />} label="Retry" onPress={() => { haptic("tap"); onRefresh(); }} />
         </>
       ) : loading && !sessions.length ? <ActivityIndicator color={theme.muted} accessibilityLabel="Loading sessions" /> : null}
-      {groups.recent.map(row)}
-      {!filtered.length && !loading && !error ? <Text style={[styles.note, { color: theme.muted }]}>{activeFilter ? "No sessions match this agent." : "Your sessions show here."}</Text> : null}
+      {groups.recent.map(entry)}
+      {!filtered.length && !(activeFilter ? 0 : cloud.length) && !loading && !error ?<Text style={[styles.note, { color: theme.muted }]}>{activeFilter ? "No sessions match this agent." : "Your sessions show here."}</Text> : null}
       {activeFilter ? <NavRow leading={null} label="Clear filter" onPress={() => { haptic("tap"); setQuery(""); }} /> : null}
       {groups.more || more || sessions.length ? <NavRow leading={null} label="View all sessions" onPress={onSeeAll} /> : null}
       <Sheet visible={selectedMenu !== null || moving !== null || deleteTarget !== null} onClose={() => {

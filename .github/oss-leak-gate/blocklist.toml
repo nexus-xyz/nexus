@@ -11,6 +11,12 @@ regex = '''eng/factory|oss/(?:export|INVENTORY|go-no-go|split-rehearsal)|factory
 keywords = ["eng/factory", "oss/", "factory-release", "services/frontend", "nexus-gateway/"]
 
 [[rules]]
+id = "private-repo-name"
+description = "A private repository of Nexus by name: the monorepo or a service. Readers of this repository cannot open it."
+regex = '''(?i)\bnexus-monorepo\b|\bnexus-[a-z]+-service\b'''
+keywords = ["nexus-monorepo", "-service"]
+
+[[rules]]
 id = "internal-ticket-id"
 description = "An internal tracker id (ENG-n)."
 regex = '''\bENG-[0-9]+\b'''

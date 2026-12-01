@@ -53,11 +53,13 @@ pub fn last_suggestions(messages: &[Message]) -> Vec<String> {
     messages.last().map(answer_suggestions).unwrap_or_default()
 }
 
-/// Where a session lives: it syncs end-to-end encrypted (its title names its agent), or it is set up for this app.
+/// Where a session lives: it syncs end-to-end encrypted (its title names its agent), it is set up for this app, or
+/// Nexus runs it in the cloud for the person (its page is in Nexus UI).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionWhere {
     Synced,
     Desktop,
+    Cloud,
 }
 
 /// A session's state, drawn by shape.
@@ -145,7 +147,7 @@ pub fn session_url(url: Option<&Value>, place: SessionWhere) -> Option<String> {
         SessionWhere::Desktop => {
             (url.starts_with("nexus://new?") && js_len(url) <= DESKTOP_LINK_CHARS).then(|| url.to_string())
         }
-        SessionWhere::Synced => safe_url(url),
+        SessionWhere::Synced | SessionWhere::Cloud => safe_url(url),
     }
 }
 
@@ -163,6 +165,7 @@ pub fn answer_sessions(message: &Message) -> Vec<Session> {
         let place = match entry.get("where").and_then(Value::as_str) {
             Some("synced") => SessionWhere::Synced,
             Some("desktop") => SessionWhere::Desktop,
+            Some("cloud") => SessionWhere::Cloud,
             _ => continue,
         };
         let Some(state) = entry.get("state").and_then(Value::as_str).and_then(SessionState::of) else {
@@ -317,7 +320,7 @@ mod tests {
             { "where": "synced", "state": "running", "title": "Bad", "url": "javascript:alert(1)" },
             { "where": "synced", "state": "running", "title": "Desktop link from sync", "url": "nexus://new?prompt=x" },
             { "where": "desktop", "state": "ready", "title": "Other nexus link", "url": "nexus://settings" },
-            { "where": "cloud", "state": "running", "title": "Unknown place", "url": "https://nexus.test" },
+            { "where": "laptop", "state": "running", "title": "Unknown place", "url": "https://nexus.test" },
             { "where": "synced", "state": "paused", "title": "Unknown state", "url": "https://nexus.test" },
             { "where": "synced", "state": "done", "title": "  ", "url": "https://nexus.test/2" },
             { "where": "synced", "state": "failed", "title": "Bad repo", "url": "https://nexus.test/3", "repo": "-x/y" },
@@ -340,6 +343,26 @@ mod tests {
             "a repository that is not owner/name is left out"
         );
         assert!(answer_sessions(&answer(json!({ "sessions": {} }))).is_empty());
+    }
+
+    #[test]
+    fn a_cloud_session_card_opens_its_page() {
+        let page = "https://ui.test/app?next=%2Fsessions%2Fcloud%2Fcs_1";
+        let message = answer(json!({ "sessions": [
+            { "where": "cloud", "state": "running", "title": "Fix the flaky login test", "repo": "acme/web",
+              "detail": "Cloud", "url": page, "id": "cs_1" },
+            { "where": "cloud", "state": "running", "title": "A desktop link", "url": "nexus://new?prompt=x" },
+        ]}));
+        let sessions = answer_sessions(&message);
+        assert_eq!(sessions.len(), 1, "a cloud card opens a web page, never a desktop link");
+        assert_eq!(sessions[0].place, SessionWhere::Cloud);
+        assert_eq!(sessions[0].url, page);
+        assert_eq!(sessions[0].id.as_deref(), Some("cs_1"));
+        let line = session_card_line(&sessions[0]);
+        assert_eq!(
+            (line.lead(), line.repo.as_deref()),
+            ("Running · Cloud".into(), Some("web"))
+        );
     }
 
     #[test]

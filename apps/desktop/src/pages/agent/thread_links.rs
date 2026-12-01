@@ -13,6 +13,8 @@
 //!   while it runs, a dot when it needs you, ✓ done, ✕ failed in red, the thread's only red. A failed card says why.
 //!   A click opens the errand's own thread. The card shows the errand as the latest errands list has it.
 //!
+//! - Remembered rows (`remembered.rs`): under an answer, one quiet row per note Nexus kept, with Undo.
+//!
 //! The cards are read when the thread changes ([`Links::of`]), never in `render` (render rule 2). A turning arc is a
 //! small view per card ([`TurningArc`]), made then too, so only the arc redraws while it turns.
 
@@ -29,6 +31,7 @@ use crate::agent::Entry;
 use crate::palette::Palette;
 use nexus_desktop_core::agent_cards as cards;
 use nexus_desktop_core::agent_errands::{Errand, Status};
+use nexus_desktop_core::agent_remembered::{Remembered, remembered_notes};
 use nexus_desktop_core::agent_thread::{self as words, Session, SessionState, SessionWhere};
 
 /// The cards of one message of a reply.
@@ -37,7 +40,9 @@ pub struct MessageLinks {
     pub sessions: Vec<Session>,
     /// The errand an "I opened an errand" notice carries, as the notice had it.
     pub errand: Option<Errand>,
-    /// The message ends in a card (Connect, a session or an errand): its bubble has no tail.
+    /// The notes Nexus kept, each a quiet row with Undo (`remembered.rs`). A remembered notice shows only its row.
+    pub remembered: Vec<Remembered>,
+    /// The message ends in a card (Connect, a session or an errand) or a remembered row: its bubble has no tail.
     pub carded: bool,
 }
 
@@ -62,10 +67,12 @@ impl Links {
                 let found = MessageLinks {
                     sessions: words::answer_sessions(message),
                     errand: words::notice_errand(message),
+                    remembered: remembered_notes(message),
                     carded: false,
                 };
                 let connects = !cards::answer_connects(message).is_empty();
-                let carded = connects || !found.sessions.is_empty() || found.errand.is_some();
+                let carded =
+                    connects || !found.sessions.is_empty() || found.errand.is_some() || !found.remembered.is_empty();
                 if carded {
                     links.messages.insert((ix, n), MessageLinks { carded, ..found });
                 }
@@ -297,7 +304,12 @@ pub fn session_card(
                     ),
             ),
     );
-    let tile = Icon::new(Lucide::SquareTerminal)
+    // A cloud session shows the cloud, as the sidebar's cloud machines do; any other the terminal.
+    let tile_icon = match session.place {
+        SessionWhere::Cloud => Lucide::Cloud,
+        SessionWhere::Synced | SessionWhere::Desktop => Lucide::SquareTerminal,
+    };
+    let tile = Icon::new(tile_icon)
         .size(px(15.))
         .text_color(palette.muted)
         .into_any_element();
@@ -306,7 +318,7 @@ pub fn session_card(
     frame(("agent-session-card", id).into(), 400., tile, text, palette).on_click(cx.listener(
         move |page, _, window, cx| match place {
             SessionWhere::Desktop => page.open_draft(&url, window, cx),
-            SessionWhere::Synced => super::open_link(&url, cx),
+            SessionWhere::Synced | SessionWhere::Cloud => super::open_link(&url, cx),
         },
     ))
 }

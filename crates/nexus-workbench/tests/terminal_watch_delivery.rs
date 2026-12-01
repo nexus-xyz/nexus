@@ -226,13 +226,10 @@ async fn an_agent_read_of_the_end_suppresses_the_notice_but_a_persons_read_does_
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(!notices[0].contains(&read_id), "{notices:?}");
 
-    // The person's read, waiting while the command exits, leaves the agent's notice due.
+    // The person's reads, waiting while the command exits, leave the agent's notice due.
     let human_id = run_watched(wb, &thread.id, "ar-2", "sleep 0.25; printf 'human-read-only'").await;
-    let human_read = wb
-        .terminal(&thread.id, "read", json!({"id": human_id, "wait_ms": 5000}), true)
-        .await
-        .expect("human read");
-    assert_eq!(human_read["terminal"]["exitCode"], 0);
+    let human_read = person_read_to_end(wb, &thread.id, &human_id).await;
+    assert_eq!(human_read["terminal"]["exitCode"], 0, "{human_read}");
     let events = wait_for(wb, &thread.id, |e| watch_notices(e).len() == 2).await;
     assert!(is_notice_for(&watch_notices(&events)[1], &human_id, 0));
 

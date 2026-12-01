@@ -35,6 +35,21 @@ export function setName(account: string | undefined, name: string) {
   for (const listener of listeners) listener();
 }
 
+let signIn = 0;
+
+/** Which sign-in the kept names belong to. Each sign-out starts the next one. */
+export const assistantNameEpoch = (): number => signIn;
+
+/**
+ * Forgets every kept name, on sign-out. The names are kept per organization, and two people can share one: the next
+ * person to sign in on this phone reads their own name, not the previous person's.
+ */
+export function forgetAssistantNames() {
+  signIn += 1;
+  byAccount.clear();
+  for (const listener of listeners) listener();
+}
+
 export function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);

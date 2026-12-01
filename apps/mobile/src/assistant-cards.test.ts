@@ -108,8 +108,8 @@ describe("the approval card", () => {
     expect(editChanges(email, { to: "legal@lumen.example", body: "Term at 12 months." })).toEqual({});
     expect(editChanges(email, { to: "a@x.io; b@x.io", body: "Twelve months." })).toEqual({ to: ["a@x.io", "b@x.io"], body: "Twelve months." });
     expect(afterEdit({ kind: "edited", replaces: email.card, action: { ...email, card: `card_${"c".repeat(32)}`, edited: true } })).toMatchObject({ kind: "edited", card: { edited: true } });
-    expect(afterEdit({ kind: "failed", failure: { status: 409, error: "not_editable" } })).toEqual({ kind: "refused", text: "This write cannot be edited. Decline it and ask again." });
-    expect(EDIT_UNSENT).toMatch(/could not save your edit/);
+    expect(afterEdit({ kind: "failed", failure: { status: 409, error: "not_editable" } })).toEqual({ kind: "refused", text: "This can't be edited. Decline it and ask me again." });
+    expect(EDIT_UNSENT).toMatch(/couldn't save your edit/);
   });
 
   it("locks once it expired", () => {
@@ -160,9 +160,9 @@ describe("how a decision ends", () => {
   });
 
   it("says why the agent API refused it, and what a failed send means", () => {
-    expect(phaseAfter({ kind: "failed", failure: { status: 410, error: "expired" } })).toEqual({ kind: "refused", text: "This approval expired. Nothing was written. Ask again." });
-    expect(phaseAfter({ kind: "failed", failure: { status: 409, error: "already_decided" } })).toEqual({ kind: "refused", text: "This write was already approved or declined." });
-    expect(UNSENT).toEqual({ kind: "refused", text: "Nexus could not take your answer. Try again in a moment." });
+    expect(phaseAfter({ kind: "failed", failure: { status: 410, error: "expired" } })).toEqual({ kind: "refused", text: "This approval expired, so I didn't do it. Ask me again." });
+    expect(phaseAfter({ kind: "failed", failure: { status: 409, error: "already_decided" } })).toEqual({ kind: "refused", text: "This was already approved or declined." });
+    expect(UNSENT).toEqual({ kind: "refused", text: "I couldn't take your answer. Try again in a moment." });
   });
 });
 

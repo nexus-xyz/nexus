@@ -450,9 +450,10 @@ function Span({ part, theme, color, links }: { part: Inline; theme: Theme; color
       const href = resolved ?? (links?.base && RELATIVE_FILE.test(part.href) ? `${links.base}${part.href.replace(/^\.\//, "")}` : part.href);
       return resolved || OPENS.test(href) ? (
         <Text style={[styles.link, { color: theme.primary }]} onPress={() => open(href)} accessibilityRole="link">
-          {/* The label is Markdown too: [`/llms.txt`](…) shows, and VoiceOver reads, no backticks. */}
-          {inlineSpans(part.label, theme, color)}
-          {links?.hosts && !resolved && linkHost(href) ? <Text style={{ color: theme.muted }}>{` (${linkHost(href)})`}</Text> : null}
+          {/* The label is Markdown too: [`/llms.txt`](…) shows, and VoiceOver reads, no backticks. A bare URL's short
+              label is plain text, and it already starts with its host. */}
+          {part.bare ? part.label : inlineSpans(part.label, theme, color)}
+          {links?.hosts && !resolved && !part.bare && linkHost(href) ? <Text style={{ color: theme.muted }}>{` (${linkHost(href)})`}</Text> : null}
         </Text>
       ) : (
         <Text>{inlineSpans(part.label, theme, color)}</Text>

@@ -33,6 +33,8 @@ use crate::code_run::{AgentAccess, NewSession, Payer};
 use crate::motion::{self, TweenExt as _};
 use crate::palette::Palette;
 
+mod who_pays;
+
 /// How many of the project's sessions show under the composer.
 const RECENTS: usize = 3;
 
@@ -41,7 +43,7 @@ const LAUNCH_BODY: f32 = 352.;
 const PANEL_WIDTH: f32 = 572.;
 
 /// How far a menu under its chip drops as it opens (`motion::Phase::menu`: negative is down, away from the chip).
-const DROP: f32 = -4.;
+pub(super) const DROP: f32 = -4.;
 
 /// The new session's menus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,8 @@ pub(super) enum LaunchMenu {
     Machine,
     /// The model panel: the agent and its model, who pays, the reasoning and the permissions.
     Model,
+    /// Which of the agent's plan accounts new sessions start on (`account_chip.rs`).
+    Account,
     /// The screen's background (`backdrop.rs`).
     Background,
 }
@@ -1269,9 +1273,11 @@ impl Workspace {
             model: form
                 .selected_server_model()
                 .map(str::to_owned)
-                .or_else(|| form.model.clone()),
+                .or_else(|| self.opencode_model(form.agent, form.model.clone())),
             permission_mode: form.mode.as_str().to_string(),
-            effort: form.effort,
+            effort: form
+                .effort
+                .filter(|_| self.opencode_model(form.agent, form.model.clone()) == form.model),
             via: form.effective_via(),
             provider: form.provider.clone(),
             worktree: (form.worktree || form.review.on) && git,
@@ -1385,6 +1391,10 @@ impl Workspace {
         if self.overlay.launch_menu() == Some(LaunchMenu::Model) {
             self.refresh_harness(cx);
         }
+        // The account menu shows what each account has left: a reading older than a minute is read again.
+        if self.overlay.launch_menu() == Some(LaunchMenu::Account) {
+            self.probe_plans(cx);
+        }
         if self.overlay.launch_menu() == Some(LaunchMenu::Workspace)
             && self.code_form.worktree
             && !self.code_form.review.on
@@ -1457,6 +1467,7 @@ impl Workspace {
     }
 
     pub(super) fn close_launch_menu(&mut self, cx: &mut Context<Self>) {
+        self.who_pays_open = None;
         if self.overlay.close_launch_menu().is_some() {
             cx.notify();
         }
@@ -2153,6 +2164,8 @@ impl Workspace {
             .h(px(28.))
             .min_w_0()
             .gap(px(4.))
+            // Whose plan account, then which model: the account chip shows when the agent has two or more.
+            .children(self.render_account_chip(palette, cx))
             .child(div().relative().min_w_0().child(model_chip).when_some(
                 motion::presence("launch-model-menu", model_open, cx),
                 |frame, phase| {
@@ -2169,8 +2182,12 @@ impl Workspace {
         super::model_menu::listed_models(&self.agent_catalog(agent))
     }
 
-    /// The agent's models as it reported them.
+    /// The agent's models as it reported them. OpenCode on Gateway runs Gateway's models, not those of its own
+    /// providers, so its rows are Gateway's catalog then ([`Workspace::opencode_on_gateway`]).
     pub(super) fn agent_catalog(&self, agent: SessionAgent) -> Vec<nexus_workbench::agent_models::Model> {
+        if self.opencode_on_gateway(agent) {
+            return super::opencode_rows::gateway_models(&self.models);
+        }
         let info = if matches!(self.view, View::Code(_)) {
             self.picker_harness_info(agent)
         } else {
@@ -2899,171 +2916,8 @@ impl Workspace {
                     })),
                 ),
             );
-        } else if !in_session && !self.is_local() && plan_only(row.agent) {
-            let plan = plan_payer_label(row.agent);
-            let off = (form.access.is_some() && !form.plans_allowed()).then(|| {
-                crate::setup::plans_off::off_for(self.account.as_ref().map_or("", |account| &account.org_name))
-            });
-            pane = pane.child(
-                v_flex()
-                    .id("launch-via-fixed-plan")
-                    .gap(px(6.))
-                    .child(section("Who pays"))
-                    .child(
-                        h_flex()
-                            .gap(px(5.))
-                            .text_size(px(12.5))
-                            .text_color(if off.is_some() {
-                                palette.muted
-                            } else {
-                                palette.foreground
-                            })
-                            .when(off.is_some(), |row| {
-                                row.child(Icon::new(Lucide::Lock).size(px(12.)).text_color(palette.icon))
-                            })
-                            .child(match &off {
-                                Some(off) => format!("{plan} · {off}"),
-                                None => plan,
-                            }),
-                    ),
-            );
         } else if !in_session && !self.is_local() {
-            let org = self
-                .account
-                .as_ref()
-                .map(|account| account.org_name.clone())
-                .unwrap_or_default();
-            let plans = form.plans_allowed();
-            let row_pay = form.row_pay(row.agent, &org);
-            let (pick, payer) = (row_pay.marked(), row_pay.payer);
-            // The organization's choice is named as the budget it counts toward (`payer_name`), never "key" or
-            // "credits".
-            let api = payer_name(Payer::Credits, row.agent, &org).unwrap_or_default();
-            // What Auto picks now, as its tooltip (`auto_row_hint`).
-            let auto_hint: SharedString = {
-                let resolved = form.access.as_ref().map(|access| {
-                    let auto = access.default_via(row.agent);
-                    access.payer(row.agent, auto, &org).0
-                });
-                auto_row_hint(resolved, plans, row.agent, &org).into()
-            };
-            // A locked plan says why under the track, never in a tooltip only.
-            let coding = row.agent.coding().is_some();
-            let installed = coding && self.agent_installed(row.agent);
-            let plan_reason = if !coding {
-                None
-            } else if !plans {
-                Some(self.plan_off_reason(&plan_payer_label(row.agent), &org, palette))
-            } else if !installed {
-                Some(self.plan_install_reason(row.agent, palette, cx))
-            } else {
-                None
-            };
-            let pay = |id: &'static str, name: AnyElement, on: bool, enabled: bool, pick: Option<Via>| {
-                let row = row.clone();
-                segment(id.into(), name, on, enabled).when(enabled, |button| {
-                    button.on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_launch_row(row.clone());
-                        match pick {
-                            Some(Via::Subscription) => this.code_form.pick_plan(row.agent),
-                            via => {
-                                this.code_form.provider = None;
-                                this.code_form.set_via(via);
-                            }
-                        }
-                        this.refresh_auto_route(cx);
-                        cx.notify();
-                    }))
-                })
-            };
-            let mut choices = track().child(
-                div()
-                    .id("launch-via-auto-tip")
-                    .flex_1()
-                    .min_w(px(0.))
-                    .tooltip(move |window, cx| Tooltip::new(auto_hint.clone()).build(window, cx))
-                    .child(pay(
-                        "launch-via-auto",
-                        "Auto".into_any_element(),
-                        pick.is_none(),
-                        true,
-                        None,
-                    )),
-            );
-            // A plan choice for a coding agent; Nexus's own agent has no plan.
-            if coding {
-                let plan = plan_payer_label(row.agent);
-                let name: AnyElement = if plans {
-                    plan.clone().into_any_element()
-                } else {
-                    h_flex()
-                        .gap(px(4.))
-                        .justify_center()
-                        .child(Icon::new(Lucide::Lock).size(px(11.)))
-                        .child(plan.clone())
-                        .into_any_element()
-                };
-                choices = choices.child(
-                    div()
-                        .id("launch-via-plan-tip")
-                        .flex_1()
-                        .min_w(px(0.))
-                        .when(plans && installed, |tip| {
-                            let hint: SharedString = format!("Runs with {}", label(row.agent)).into();
-                            tip.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-                        })
-                        .child(pay(
-                            "launch-via-plan",
-                            name,
-                            pick == Some(Via::Subscription),
-                            plans && installed,
-                            Some(Via::Subscription),
-                        )),
-                );
-            }
-            choices = choices.child(pay(
-                "launch-via-nexus",
-                api.into_any_element(),
-                pick == Some(Via::Nexus),
-                true,
-                Some(Via::Nexus),
-            ));
-            let budget = match payer {
-                Payer::Key | Payer::Credits => Some(div().text_color(palette.faint).child(format!(
-                    "Counts toward {}'s budget",
-                    if org.is_empty() {
-                        "your organization"
-                    } else {
-                        org.as_str()
-                    }
-                ))),
-                // The key source stays, with its reason; who may add a key gets the way to it.
-                Payer::None => Some(self.no_key_reason(row.agent, palette, cx)),
-                Payer::Checking => Some(div().text_color(palette.faint).child("Checking who pays…")),
-                Payer::Plan => None,
-            };
-            pane = pane.child(
-                v_flex()
-                    .gap(px(6.))
-                    .child(
-                        h_flex().justify_between().child(section("Who pays")).child(
-                            div()
-                                .id("launch-link-plan")
-                                .text_size(px(11.5))
-                                .text_color(palette.muted)
-                                .cursor_pointer()
-                                .hover(|style| style.text_color(palette.foreground))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_launch_menu(cx);
-                                    this.open_native(crate::pages::PageId::Subscriptions, window, cx);
-                                }))
-                                .child("Link a plan…"),
-                        ),
-                    )
-                    .child(choices)
-                    .children(plan_reason)
-                    .children(budget.map(|line| line.text_size(px(12.)))),
-            );
+            pane = pane.child(self.render_who_pays(&row, palette, cx));
         }
 
         // Reasoning: Default and the model's own levels.
@@ -3755,7 +3609,7 @@ fn home_note(note: SharedString, action: Option<AnyElement>, palette: Palette) -
 
 /// A chip in the composer's toolbar: 28 tall, the 14 icon and 13 text, `menu-hover` while hovered or open. `icon_only`
 /// makes it a 28 square (narrow panes, or a chip with no words).
-fn toolbar_chip(id: &'static str, open: bool, icon_only: bool, palette: Palette) -> Stateful<Div> {
+pub(super) fn toolbar_chip(id: &'static str, open: bool, icon_only: bool, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id(id)
         .role(Role::Button)
@@ -3780,7 +3634,7 @@ fn toolbar_chip(id: &'static str, open: bool, icon_only: bool, palette: Palette)
 
 /// A menu opened from a control in the Home composer's toolbar: 8px under the box (the toolbar sits 10px above its
 /// bottom edge), left- or right-aligned to the control.
-fn menu_under_box(menu: AnyElement, right: bool) -> impl IntoElement {
+pub(super) fn menu_under_box(menu: AnyElement, right: bool) -> impl IntoElement {
     let corner = div().absolute().top(px(28.));
     let corner = if right { corner.right_0() } else { corner.left_0() };
     corner.child(

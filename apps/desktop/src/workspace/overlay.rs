@@ -69,6 +69,8 @@ pub(super) enum Overlay {
     Feedback,
     /// The Assistant's ⋯ in the title bar: New conversation and its views (A24·c, `assistant_title.rs`).
     AssistantMenu,
+    /// The Assistant's conversations, under the title over the thread (`assistant_conversations.rs`).
+    ConversationList,
 }
 
 impl Workspace {
@@ -219,6 +221,7 @@ slots! {
         TeamSharing: team_sharing, close_team_sharing;
         Feedback: feedback, close_feedback;
         AssistantMenu: assistant_menu, close_assistant_menu;
+        ConversationList: conversation_list, close_conversation_list;
     }
     copy {
         LaunchMenu(LaunchMenu): launch_menu, close_launch_menu;

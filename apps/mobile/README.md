@@ -25,6 +25,8 @@ TestFlight ("TestFlight" below).
   The full Sessions list puts sessions that need a reply first, followed by running sessions and completed work by day.
   The phone reads "Needs you" from the session's latest event, so a sub-agent that runs on after a request reads as
   Working.
+  Cloud sessions sit in the same groups (`src/cloud-sessions.ts`, `src/use-cloud-rows.ts`). A session that needs you
+  comes first in its project and in Recent, so the five rows a project shows always include it.
 
 - **Android:** Material 3, not iOS's controls. The switch and the bottom sheet are Jetpack Compose's, from
   `@expo/ui`, in `*.android.tsx` files next to the iOS ones. The pickers are the app's own: a pill whose thumb slides
@@ -169,6 +171,45 @@ TestFlight ("TestFlight" below).
     desktop's is (`src/code-timeline.ts`).
   - Hermes has no WebCrypto, so the kit's end-to-end code runs on the app's own subset, on noble (`src/subtle.ts`).
     `src/subtle.test.ts` runs the kit's e2e, pairing and synced-session tests against it.
+- **Cloud sessions**: the phone steers a cloud session and does not review its code.
+  - The list has the sessions Gateway started (`GET /v1/sessions`) and each desktop session's cloud machine
+    (`GET /v1/cloud/machines`). A Gateway session goes under its repository's name. A desktop session has no project
+    that Gateway names, so it sits in Recent.
+  - A row reads the latest event of a live session's history. An open request is "Needs you".
+  - A working session opens on its transcript, from Gateway's history of its machine, read again every 5 s while it is on
+    screen (`src/use-cloud-session.ts`). The head of the transcript is `src/cloud-session-header.tsx`.
+  - A finished or paused session with output opens on its Summary. A control under the head switches Summary and
+    Transcript. The screen goes back to the transcript when the agent starts again.
+    - The Summary (`src/session-output-summary.tsx`) shows what changed in plain words, the preview, the agent's
+      screenshots and the pull request. It shows no diff.
+    - It reads the session's events (`src/session-output.ts`). No event says the summary, preview or pull request,
+      so it uses what the agent did:
+      - what changed: the agent's last answer in the latest turn that edited files, cut to four sentences;
+      - the preview: a dev server address, found by the desktop's rules (`auto_preview.rs`);
+      - screenshots: images from screenshot, browser and computer-use tools, and from images read in
+        `.nexus/artifacts/`;
+      - the pull request: what `gh pr` commands and GitHub tools printed, as the agent last read it.
+    - Tap a screenshot to open it full screen. Swipe to go between screenshots.
+    - Open preview opens the machine's port link (`POST /v1/cloud/machines/{id}/links`) in the in-app browser. A
+      sleeping machine wakes first (`src/session-preview.ts`).
+    - The pull request row opens GitHub, in its app when installed. Ask to fix and Ask for a pull request only fill
+      the composer.
+    - Computer sessions do not show the Summary yet.
+  - The composer is always there. While the agent works and the box is empty, the button is Stop. Stop asks nothing.
+  - The agent's requests stack above the composer, with Allow, Deny and a note, as on a computer session.
+  - A message to a Gateway session goes through Gateway (`POST /v1/sessions/{id}/messages`). A desktop session's
+    message, an answer and Stop go to the machine's host over its stream (`GET /v1/cloud/machines/{id}/connect`), as
+    the desktop sends them (`src/cloud-steer.ts`, `kit/src/cloud-relay.ts`). A sleeping machine wakes first.
+- **Push**: the phone registers as the sign-in's push device after the person allows notifications. It asks
+  once, on a cloud session. Sign-out revokes the device (`src/use-push.ts`, `src/push-device.ts`).
+  - A tap on a push opens the session it names. "A session needs you" opens it with its requests in a sheet. A push that
+    names only its inbox item opens that item's session (`src/push.ts`).
+  - Push needs a native build: `expo-notifications` is a native module. iOS needs the App ID's Push Notifications
+    capability and an APNs key on Gateway. Android needs the Firebase project's `google-services.json`, named by
+    `NEXUS_MOBILE_GOOGLE_SERVICES_FILE` at build time (`app.config.ts`), and its FCM credentials on Gateway. Without
+    the file, the build works and the phone registers no token.
+  - Gateway sends `sessions.needs_you` to the inbox only by default. Turn on Push for Your sessions in Settings ›
+    Notifications to get it on the phone.
 - **Agent activity**: Agents shows each run's reported person, usually an email, in both the list and detail.
   Owners and admins can see their organization's runs. Members see their own runs.
   Direct links fetch the authorized run by ID, including runs outside the recent list.
@@ -422,6 +463,8 @@ App Store Connect does not count these as collected:
 - Location, device IDs, contacts and purchases. The app sells nothing.
 - The paired phone's device key. Pairing sends the Gateway the key's public halves and a fixed name ("iPhone"), a credential
   for synced sessions that the app makes at random, not an identifier of the device.
+- The push token (APNs or FCM). Gateway seals it and uses it only to send this phone its notifications. Check this
+  answer with the privacy policy before the first build with push goes to review.
 
 When a change sends a new kind of data from the phone, change `app.json`, the privacy policy
 (`ui/src/content/legal/privacy.md`) and the answers in App Store Connect and Google Play together.

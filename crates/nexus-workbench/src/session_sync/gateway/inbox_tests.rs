@@ -1,0 +1,213 @@
+//! A CLI run reads its own thread's phone commands. Gateway lists an inbox 20 at a time, oldest first, so another
+//! thread's commands in the device inbox can fill that read. A thread's own inbox holds only that thread.
+use super::*;
+use crate::session_sync::keystore::KeyStore;
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
+use hyper_util::rt::TokioIo;
+use nexus_client::{Client, ClientOptions};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::Mutex;
+
+/// A Gateway that vouches for the laptop and the phone, and lists the laptop's inboxes.
+struct Inbox {
+    devices: Value,
+    /// The device inbox.
+    device: Mutex<Value>,
+    /// Each thread's inbox. A thread with none answers 404, as an older Gateway without that read does.
+    threads: Mutex<HashMap<String, Value>>,
+    /// Each command read, as path and query.
+    reads: Mutex<Vec<String>>,
+}
+
+impl Inbox {
+    fn answer(&self, request: &Request<Incoming>) -> Response<Full<Bytes>> {
+        let path = request.uri().path();
+        let query: HashMap<String, String> =
+            url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
+                .into_owned()
+                .collect();
+        if path.ends_with("/code-commands") || path.ends_with("/commands") {
+            self.reads.lock().expect("reads").push(request.uri().to_string());
+        }
+        let not_found = (404, json!({ "code": "not_found" }));
+        let (status, answer) = match (request.method().as_str(), path) {
+            ("GET", "/v1/auth/whoami") => (200, json!({ "kind": "person", "userId": "ada", "tenantId": "acme" })),
+            ("GET", "/v1/devices") => (200, self.devices.clone()),
+            ("GET", "/v1/devices/dev_laptop/code-commands") => (200, self.device.lock().expect("device").clone()),
+            ("GET", path)
+                if path.starts_with("/v1/threads/")
+                    && query.get("runnerDeviceId").map(String::as_str) == Some("dev_laptop") =>
+            {
+                let thread = path.trim_start_matches("/v1/threads/").trim_end_matches("/commands");
+                let listed = self.threads.lock().expect("threads").get(thread).cloned();
+                listed.map_or(not_found, |listed| (200, listed))
+            }
+            _ => not_found,
+        };
+        Response::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(Full::new(Bytes::from(answer.to_string())))
+            .expect("response")
+    }
+
+    fn reads(&self) -> Vec<String> {
+        self.reads.lock().expect("reads").clone()
+    }
+}
+
+struct Fixture {
+    backend: GatewayBackend,
+    inbox: Arc<Inbox>,
+    laptop_key: [u8; 32],
+    phone: DeviceKey,
+    root: std::path::PathBuf,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.server.abort();
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn row(id: &str, key: &DeviceKey) -> Value {
+    json!({
+        "id": id, "kind": "device", "state": "trusted",
+        "encryptionKey": e2e::b64u(&key.encryption_key()), "signingKey": e2e::b64u(&key.signing_key()),
+        "approvedBy": null, "approvalSignature": null, "approvedAt": "2026-11-26T00:00:00Z",
+    })
+}
+
+impl Fixture {
+    async fn new() -> Fixture {
+        let (laptop, phone) = (DeviceKey::generate(), DeviceKey::generate());
+        let inbox = Arc::new(Inbox {
+            devices: json!({ "trust": "gateway", "devices": [row("dev_laptop", &laptop), row("dev_phone", &phone)] }),
+            device: Mutex::new(json!({ "commands": [] })),
+            threads: Mutex::default(),
+            reads: Mutex::default(),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        let serving = inbox.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let serving = serving.clone();
+                tokio::spawn(async move {
+                    let service = service_fn(move |request| {
+                        let answer = serving.answer(&request);
+                        async move { Ok::<_, Infallible>(answer) }
+                    });
+                    if let Err(error) = http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await
+                    {
+                        eprintln!("test gateway: {error}");
+                    }
+                });
+            }
+        });
+        let root = std::env::temp_dir().join(format!("nexus-control-inbox-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("folder");
+        let keys = Arc::new(KeyStore::open(&root.join("keys.sqlite3")).expect("keys"));
+        let laptop_key = laptop.encryption_key();
+        let backend = GatewayBackend::connect(
+            Client::new(ClientOptions::new(&url)),
+            "scope".into(),
+            laptop,
+            keys,
+            true,
+        )
+        .await
+        .expect("backend");
+        Fixture {
+            backend,
+            inbox,
+            laptop_key,
+            phone,
+            root,
+            server,
+        }
+    }
+
+    fn device_inbox(&self, commands: Vec<Value>) {
+        *self.inbox.device.lock().expect("device") = json!({ "commands": commands });
+    }
+
+    fn thread_inbox(&self, thread: &str, commands: Vec<Value>) {
+        self.inbox
+            .threads
+            .lock()
+            .expect("threads")
+            .insert(thread.into(), json!({ "commands": commands }));
+    }
+
+    /// A command from the phone for the laptop, sealed for the laptop and signed by the phone.
+    fn sent(&self, thread: &str, text: &str) -> Value {
+        let id = uuid::Uuid::new_v4().to_string();
+        let key = e2e::ContentKey::generate(0);
+        let payload = json!({"version":1,"threadId":thread,"action":{"kind":"send","text":text}});
+        let locked = e2e::b64u(&key.lock_for(&id, "dev_laptop", &self.laptop_key).expect("lock"));
+        let sealed = e2e::b64u(
+            &key.seal_event(&id, 0, &serde_json::to_vec(&payload).expect("JSON"))
+                .expect("seal"),
+        );
+        let expires_at = crate::now_ms() + 30_000;
+        let message =
+            format!("nexus-code-command-v1\n{thread}\n{id}\ndev_phone\ndev_laptop\n{expires_at}\n{locked}\n{sealed}");
+        json!({
+            "id": id, "threadId": thread, "senderDeviceId": "dev_phone", "runnerDeviceId": "dev_laptop",
+            "expiresAt": expires_at, "lockedKey": locked, "sealed": sealed,
+            "signature": e2e::b64u(&self.phone.sign(&message)), "state": "queued",
+        })
+    }
+}
+
+fn texts(commands: &[crate::session_sync::control::Command]) -> Vec<String> {
+    commands
+        .iter()
+        .map(|command| match &command.action {
+            crate::session_sync::control::Action::Send { text } => text.clone(),
+            _ => "not a message".into(),
+        })
+        .collect()
+}
+
+/// Another thread's 20 commands fill the device inbox. The thread's own inbox still lists its command, and the device
+/// inbox is not read.
+#[tokio::test]
+async fn a_thread_s_commands_come_from_its_own_inbox() {
+    let fixture = Fixture::new().await;
+    let (mine, other) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    fixture.device_inbox((0..20).map(|n| fixture.sent(&other, &format!("other {n}"))).collect());
+    fixture.thread_inbox(&mine, vec![fixture.sent(&mine, "mine")]);
+    let commands = fixture.backend.control_thread_commands(&mine).await.expect("read");
+    assert_eq!(texts(&commands), ["mine"]);
+    assert_eq!(
+        fixture.inbox.reads(),
+        [format!("/v1/threads/{mine}/commands?runnerDeviceId=dev_laptop")]
+    );
+}
+
+/// An older Gateway answers 404 for a thread's inbox. The runner reads the device inbox and keeps only this thread's
+/// commands.
+#[tokio::test]
+async fn an_older_gateway_s_device_inbox_is_kept_to_the_thread() {
+    let fixture = Fixture::new().await;
+    let (mine, other) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    fixture.device_inbox(vec![fixture.sent(&other, "other"), fixture.sent(&mine, "mine")]);
+    let commands = fixture.backend.control_thread_commands(&mine).await.expect("read");
+    assert_eq!(texts(&commands), ["mine"]);
+    assert_eq!(
+        fixture.inbox.reads(),
+        [
+            format!("/v1/threads/{mine}/commands?runnerDeviceId=dev_laptop"),
+            "/v1/devices/dev_laptop/code-commands".to_string(),
+        ]
+    );
+}

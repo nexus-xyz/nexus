@@ -99,15 +99,26 @@ pub fn agents_url(env: Option<&str>, setting: Option<&str>) -> Option<String> {
     Some(value.trim_end_matches('/').to_string())
 }
 
-/// [`agents_url`] with this process's `NEXUS_AGENTS_API_URL`.
-pub fn base_url(setting: Option<&str>) -> Option<String> {
-    agents_url(std::env::var(AGENTS_URL_VAR).ok().as_deref(), setting)
+/// Nexus's own agent API: the one the production Gateway's people use, as the phone's release builds do.
+pub const PRODUCTION_AGENTS_URL: &str = "https://agents.nexus.inc";
+
+/// The agent API for `gateway` when nothing names one: Nexus's own for the production Gateway
+/// ([`crate::settings::DEFAULT_GATEWAY`]), else none. A person's token for another Gateway never goes to Nexus's agent
+/// API, so on a self-hosted or a dev Gateway the Assistant shows only once `NEXUS_AGENTS_API_URL` or the setting names one.
+pub fn default_agents_url(gateway: &str) -> Option<&'static str> {
+    (gateway.trim().trim_end_matches('/') == crate::settings::DEFAULT_GATEWAY).then_some(PRODUCTION_AGENTS_URL)
 }
 
-/// Whether this app has an agent API to ask (through Gateway, or `env` or the setting, valid), read without a network
-/// call. The sidebar shows the Assistant and the page opens only then, since the agent is not released yet.
-pub fn configured(setting: Option<&str>) -> bool {
-    via_gateway() || base_url(setting).is_some()
+/// [`agents_url`] with this process's `NEXUS_AGENTS_API_URL`, else [`default_agents_url`] for the app's `gateway`.
+pub fn base_url(setting: Option<&str>, gateway: &str) -> Option<String> {
+    agents_url(std::env::var(AGENTS_URL_VAR).ok().as_deref(), setting)
+        .or_else(|| default_agents_url(gateway).map(str::to_string))
+}
+
+/// Whether this app has an agent API to ask (through Gateway, `env`, the setting, or Nexus's own for the production
+/// Gateway), read without a network call. The sidebar shows the Assistant and the page opens only then.
+pub fn configured(setting: Option<&str>, gateway: &str) -> bool {
+    via_gateway() || base_url(setting, gateway).is_some()
 }
 
 /// `on` sends every agent call through Gateway's `/v1/agent/*`, with the token this app already sends to
@@ -662,6 +673,10 @@ pub enum Message {
         /// Up to three quick replies, as the API sent them. Read them with `agent_thread::answer_suggestions`.
         #[serde(default)]
         suggestions: Value,
+        /// The notes Nexus learned from this conversation since its last answer, as the API sent them. Read them with
+        /// `agent_remembered::remembered_notes`.
+        #[serde(default)]
+        remembered: Value,
     },
     #[serde(rename_all = "camelCase")]
     Refused {
@@ -710,6 +725,10 @@ pub enum Message {
         /// The proposal of a watch notice (`watches`, `proposed`), which `agent_watches::notice_proposal` reads.
         #[serde(default)]
         watch: Value,
+        /// The note a "Remembered" notice (`memory`, `remembered`) kept, which `agent_remembered::remembered_notes`
+        /// reads. Older servers leave it out.
+        #[serde(default)]
+        note: Value,
     },
     Memories {
         #[serde(default)]
@@ -803,6 +822,7 @@ impl Turn {
             connect: Value::Null,
             sessions: Value::Null,
             suggestions: Value::Null,
+            remembered: Value::Null,
         }
     }
 }
@@ -975,11 +995,11 @@ pub fn problem(status: u16, error: Option<&str>, detail: Option<&str>) -> Proble
     match (status, code) {
         (503, "agents_api_unconfigured") => said(
             "Nexus is not available here",
-            "This app is not connected to the agent service. Use @nexus in Slack for now.",
+            "This app is not connected to the agent service yet.",
         ),
         (502, "agents_api_unreachable") => said(
             "Nexus is off",
-            "The agent service did not answer. Try again later, or use @nexus in Slack.",
+            "The agent service did not answer. Try again in a moment.",
         ),
         (401, _) => said(
             "Sign in again",
@@ -1060,41 +1080,13 @@ pub fn model_name(model: &str) -> &str {
     }
 }
 
-/// Dollars as Nexus UI's `usd`: cents when whole, else four places, six under a cent.
-pub fn usd(value: f64) -> String {
-    let abs = value.abs();
-    if abs == 0. {
-        return "$0.00".into();
-    }
-    if abs >= 100. || (value * 100. - (value * 100.).round()).abs() < 1e-9 {
-        let cents = format!("{abs:.2}");
-        let (whole, fraction) = cents.split_once('.').unwrap_or((&cents, "00"));
-        let mut grouped = String::new();
-        for (ix, digit) in whole.chars().enumerate() {
-            if ix > 0 && (whole.len() - ix).is_multiple_of(3) {
-                grouped.push(',');
-            }
-            grouped.push(digit);
-        }
-        let sign = if value < 0. { "-" } else { "" };
-        return format!("{sign}${grouped}.{fraction}");
-    }
-    if abs >= 0.01 {
-        format!("${value:.4}")
-    } else {
-        format!("${value:.6}")
-    }
-}
-
-/// The line under an answer (Nexus UI's `answerFooter`): the model, why it ran, the cost, the notes it used and the
-/// conversation's total.
+/// The line under an answer: the model, why it ran and the notes it used. Usage never shows as money (ASSISTANT.md
+/// §3): the answer's cost and the conversation's total stay on the wire and are not drawn.
 pub fn answer_footer(message: &Message) -> Vec<String> {
     let Message::Answer {
         model,
-        cost_usd,
         choice,
         notes_used,
-        conversation,
         ..
     } = message
     else {
@@ -1115,16 +1107,10 @@ pub fn answer_footer(message: &Message) -> Vec<String> {
     let notes = notes_used
         .filter(|count| *count > 0)
         .map(|count| format!("{count} {} about you", if count == 1 { "note" } else { "notes" }));
-    let total = conversation
-        .as_ref()
-        .filter(|conversation| conversation.answers > 1)
-        .map(|conversation| format!("{} in this conversation", usd(conversation.cost_usd)));
     [
         (!model.is_empty()).then(|| model_name(model).to_string()),
         why.map(String::from),
-        cost_usd.filter(|cost| cost.is_finite()).map(usd),
         notes,
-        total,
     ]
     .into_iter()
     .flatten()
@@ -1152,6 +1138,24 @@ mod tests {
             "nope",
         ] {
             assert_eq!(agents_url(Some(refused), None), None, "{refused}");
+        }
+    }
+
+    /// The production Gateway's people get Nexus's own agent API with nothing set; any other Gateway gets none.
+    #[test]
+    fn the_production_gateway_has_nexus_agent_api_by_default() {
+        assert_eq!(default_agents_url("https://api.nexus.inc"), Some(PRODUCTION_AGENTS_URL));
+        assert_eq!(
+            default_agents_url(" https://api.nexus.inc/ "),
+            Some(PRODUCTION_AGENTS_URL)
+        );
+        for other in [
+            "https://gateway.acme.test",
+            "https://dev.api.nexus.inc",
+            "http://localhost:8080",
+            "",
+        ] {
+            assert_eq!(default_agents_url(other), None, "{other}");
         }
     }
 
@@ -1673,25 +1677,17 @@ mod tests {
         assert_eq!(notice_for(&reply(vec![answer]), LONG_ANSWER_MS), Some("answer"));
     }
 
+    /// Usage never shows as money (ASSISTANT.md §3): an answer with a cost and a conversation total shows neither.
     #[test]
-    fn the_footer_reads_as_nexus_uis() {
+    fn the_footer_names_the_model_and_never_an_amount() {
         let answer: Message = serde_json::from_value(json!({
             "kind": "answer", "text": "x", "model": "anthropic/claude-sonnet", "costUsd": 0.0123,
             "choice": { "keyword": "fast" }, "notesUsed": 1, "conversation": { "answers": 2, "costUsd": 1234.5 }
         }))
         .expect("an answer");
-        assert_eq!(
-            answer_footer(&answer),
-            [
-                "claude-sonnet",
-                "you asked for fast",
-                "$0.0123",
-                "1 note about you",
-                "$1,234.50 in this conversation"
-            ]
-        );
-        assert_eq!(usd(0.5), "$0.50");
-        assert_eq!(usd(0.000_12), "$0.000120");
+        let footer = answer_footer(&answer);
+        assert_eq!(footer, ["claude-sonnet", "you asked for fast", "1 note about you"]);
+        assert!(footer.iter().all(|part| !part.contains('$')));
     }
 
     /// A notification names the Assistant as the person named it, and the app as Nexus.

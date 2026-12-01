@@ -1,0 +1,155 @@
+// @vitest-environment happy-dom
+import { act, createElement, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CoreError } from "@nexus/kit";
+import { ASK_FOR_PULL, ASK_TO_FIX, type SessionOutput } from "./session-output";
+import { SessionOutputSummary } from "./session-output-summary";
+import { PreviewProblem } from "./session-preview";
+
+// The Summary on a finished session's screen: what it shows, and what each control opens.
+
+const fixture = vi.hoisted(() => ({ browse: vi.fn(), openURL: vi.fn(), viewer: vi.fn() }));
+vi.mock("react-native", () => {
+  const view = ({ children, accessibilityLabel }: { children?: ReactNode; accessibilityLabel?: string }) => createElement("div", { "aria-label": accessibilityLabel }, children);
+  return {
+    ActivityIndicator: () => null,
+    Image: ({ source }: { source: { uri: string } }) => createElement("img", { src: source.uri }),
+    Pressable: ({ children, onPress, disabled, accessibilityLabel }: { children?: ReactNode; onPress?: () => void; disabled?: boolean; accessibilityLabel?: string }) =>
+      createElement("button", { onClick: onPress, disabled, "aria-label": accessibilityLabel }, children),
+    ScrollView: view, Text: view, View: view,
+    Linking: { openURL: fixture.openURL },
+    StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+  };
+});
+vi.mock("expo-web-browser", () => ({ openBrowserAsync: fixture.browse }));
+vi.mock("@/images", () => ({
+  ImageViewer: ({ images, index }: { images: { name: string }[]; index: number | null }) => {
+    fixture.viewer(index === null ? null : { index, names: images.map(({ name }) => name) });
+    return null;
+  },
+}));
+vi.mock("@/icon", () => ({ Icon: () => null }));
+vi.mock("@/haptics", () => ({ haptic: vi.fn() }));
+vi.mock("@/press", () => ({ ripple: () => undefined, pressedFill: () => null }));
+vi.mock("@/theme", () => ({ font: {}, mono: "mono", text: {}, useTheme: () => ({}) }));
+
+const NOW = Date.UTC(2026, 10, 30, 12);
+const PR = "https://github.com/acme/web/pull/412";
+const FULL: SessionOutput = {
+  summary: { text: "Added a dark mode switch to Settings. It remembers the choice.", at: NOW - 3 * 60_000 },
+  preview: { url: "http://localhost:5173/settings", port: 5173, label: "localhost:5173/settings" },
+  screenshots: [
+    { id: "b", uri: "data:image/png;base64,b", caption: "Settings with dark mode on", at: 2 },
+    { id: "a", uri: "data:image/png;base64,a", caption: "Settings before", at: 1 },
+  ],
+  pr: { url: PR, repo: "acme/web", number: 412, title: "Add a dark mode switch", state: "open", checks: { state: "failing", failed: 2 } },
+  changedFiles: 3,
+};
+const EMPTY: SessionOutput = { summary: null, preview: null, screenshots: [], pr: null, changedFiles: 0 };
+
+describe("the Summary", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.clearAllMocks();
+    fixture.openURL.mockResolvedValue(undefined);
+    fixture.browse.mockResolvedValue({ type: "dismiss" });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  });
+  const render = (props: Partial<Parameters<typeof SessionOutputSummary>[0]>) =>
+    act(async () => root.render(createElement(SessionOutputSummary, { output: FULL, atRest: true, now: NOW, ...props })));
+  const button = (label: string) => {
+    const found = [...host.querySelectorAll("button")].find((b) => b.textContent === label || b.getAttribute("aria-label") === label);
+    expect(found, label).toBeDefined();
+    return found!;
+  };
+  const press = (label: string) => act(async () => button(label).click());
+
+  it("shows what changed, the preview, the screenshots and the pull request, in that order, and no diff", async () => {
+    await render({});
+    const words = host.textContent!;
+    expect(words).toContain("Added a dark mode switch to Settings. It remembers the choice.");
+    expect(words).toContain("Updated 3 minutes ago");
+    expect(words).toContain("localhost:5173/settings");
+    expect(words).toContain("Add a dark mode switch");
+    expect(words).toContain("#412 · acme/web");
+    expect(words).toContain("Open · 2 checks failing");
+    const order = ["What changed", "See it", "Pull request", "Review the code on the desktop or the web"].map((part) => words.indexOf(part));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect([...host.querySelectorAll("img")].map((img) => img.getAttribute("src"))).toContain("data:image/png;base64,b");
+    expect(words).not.toMatch(/diff|\+\d+ −\d+/i);
+  });
+
+  it("draws nothing while the agent works, or when the session produced nothing", async () => {
+    await render({ atRest: false });
+    expect(host.textContent).toBe("");
+    await render({ output: EMPTY });
+    expect(host.textContent).toBe("");
+  });
+
+  it("opens a screenshot full screen, with the others to swipe to", async () => {
+    await render({});
+    await press("Open screenshot: Settings before");
+    expect(fixture.viewer).toHaveBeenLastCalledWith({ index: 1, names: ["Settings with dark mode on", "Settings before"] });
+  });
+
+  it("opens the preview through its link in the in-app browser", async () => {
+    const openPreview = vi.fn(async () => "https://p-5173.cm1.nexus.run/settings");
+    await render({ openPreview });
+    await press("Open preview");
+    expect(openPreview).toHaveBeenCalledWith(FULL.preview);
+    expect(fixture.browse).toHaveBeenCalledWith("https://p-5173.cm1.nexus.run/settings");
+  });
+
+  it("says why the preview did not open", async () => {
+    await render({ openPreview: async () => Promise.reject(new CoreError(403, "Port links are not on the cloud trial.", "cloud_trial_no_links")) });
+    await press("Open preview");
+    expect(fixture.browse).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("The cloud trial can't open previews.");
+    await render({ openPreview: async () => Promise.reject(new PreviewProblem("This session's machine is gone.")) });
+    await press("Open preview");
+    expect(host.textContent).toContain("This session's machine is gone.");
+  });
+
+  it("without a link, says the preview runs on the computer", async () => {
+    await render({});
+    expect(host.textContent).toContain("It runs on the computer. Open it there.");
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Open preview")).toBe(false);
+  });
+
+  it("opens the pull request on GitHub, and Ask to fix fills the composer", async () => {
+    const onAsk = vi.fn();
+    await render({ onAsk });
+    await act(async () => button("Pull request 412: Add a dark mode switch, Open · 2 checks failing").click());
+    expect(fixture.openURL).toHaveBeenCalledWith(PR);
+    await press("Ask to fix");
+    expect(onAsk).toHaveBeenCalledWith(ASK_TO_FIX);
+  });
+
+  it("offers Ask for a pull request when files changed without one", async () => {
+    const onAsk = vi.fn();
+    await render({ output: { ...EMPTY, changedFiles: 4 }, onAsk });
+    expect(host.textContent).toContain("4 files changed · no pull request yet");
+    await press("Ask for a pull request");
+    expect(onAsk).toHaveBeenCalledWith(ASK_FOR_PULL);
+  });
+
+  it("shows only the parts that exist", async () => {
+    await render({ output: { ...EMPTY, pr: { ...FULL.pr!, title: null, state: null, checks: null } } });
+    const words = host.textContent!;
+    expect(words).toContain("Pull request #412");
+    expect(words).not.toContain("What changed");
+    expect(words).not.toContain("See it");
+    expect(words).not.toContain("Ask to fix");
+  });
+});

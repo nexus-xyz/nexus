@@ -99,6 +99,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         accepts_unreported_opening: false,
         confirm_opening: false,
         requested: |mode, auto| Some(acp_mode_id(mode, auto)),
+        at_start: |_, _| false,
     }),
     auto: Some(AutoMode {
         id: "auto",

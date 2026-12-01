@@ -65,9 +65,11 @@ const CREW_INSTRUCTIONS: &str = "Nexus's tools for starting subsessions, each in
     \"hand over\": use handoff_session only when the person asks to replace or archive this session. Otherwise first \
     commit your work on its branch, then start a session with `nexus sessions start` and name the branch in its \
     prompt. Leave this session as it is. For coordinated work in another open, trusted project, use start_session with \
-    project. If it answers project_not_open, project_untrusted or cross_project_off, tell the person why. Say what \
-    they can do: open or unarchive the project, trust it, or turn the setting on. Then wait, and do not work around \
-    it. When you need the result of a session you started with `nexus sessions start`, \
+    project. If it answers project_not_open, project_untrusted or cross_project_off, tell the person why. \
+    For project_not_open, ask the person to open or unarchive the project. \
+    For project_untrusted, ask the person to right-click the project in the Nexus sidebar and choose Trust project. \
+    For cross_project_off, ask the person to turn on cross-project subsessions in Settings. \
+    Then wait, and do not work around it. When you need the result of a session you started with `nexus sessions start`, \
     put `$NEXUS_SESSION_ID` in its prompt for a report, or run `nexus sessions wait <id>`. When the wording is unclear, use start_session, and say which \
     tool you chose and why. Stop is a pause; archiving is the cleanup: see stop_session and archive_session. Never \
     archive or hand off this session unless the person asks. A saved memory that says to always do so counts as \
@@ -641,7 +643,9 @@ mod tests {
             "Then run `nexus sessions start \"<prompt>\" --project",
             "For coordinated work in another open, trusted project, use start_session with project.",
             "If it answers project_not_open, project_untrusted or cross_project_off, tell the person why.",
-            "Say what they can do: open or unarchive the project, trust it, or turn the setting on.",
+            "For project_not_open, ask the person to open or unarchive the project.",
+            "For project_untrusted, ask the person to right-click the project in the Nexus sidebar and choose Trust project.",
+            "For cross_project_off, ask the person to turn on cross-project subsessions in Settings.",
             "Then wait, and do not work around it.",
             "put `$NEXUS_SESSION_ID` in its prompt for a report, or run `nexus sessions wait <id>`.",
             "When the wording is unclear, use start_session, and say which tool you chose and why.",

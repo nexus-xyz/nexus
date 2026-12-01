@@ -322,7 +322,7 @@ impl Workbench {
     }
 
     /// Uploads only. A host that answers phone commands for its own thread only, as a CLI run does, runs
-    /// `control_thread_once` itself: this computer's other threads belong to other runs.
+    /// `run_thread_control` itself: this computer's other threads belong to other runs.
     pub async fn run_session_uploads(&self, stop: tokio::sync::watch::Receiver<bool>) {
         self.run_sync(stop, false).await;
     }

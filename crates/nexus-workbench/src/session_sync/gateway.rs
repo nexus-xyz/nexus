@@ -20,6 +20,8 @@ use crate::Result;
 
 mod computer;
 mod control;
+#[cfg(test)]
+mod inbox_tests;
 mod org;
 mod team;
 mod team_policy;
@@ -509,6 +511,11 @@ impl Backend for GatewayBackend {
 
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
         Box::pin(async move { self.read_control().await })
+    }
+
+    fn control_thread_commands(&self, thread: &str) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
+        let thread = thread.to_string();
+        Box::pin(async move { self.read_thread_control(&thread).await })
     }
 
     fn control_claim(&self, thread: &str, id: &str) -> BoxFuture<'_, Result<bool>> {

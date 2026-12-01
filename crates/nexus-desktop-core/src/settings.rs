@@ -113,6 +113,10 @@ pub struct Settings {
     /// The MCP servers every Code session gets (src/mcp.rs); their secrets' values are in the keychain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServer>,
+    /// The person's approval of each installed plugin, by id ([`crate::plugins::approval`]); plugins are off unless
+    /// `NEXUS_DESKTOP_PLUGINS=1`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub plugins: std::collections::BTreeMap<String, crate::plugins::Approval>,
     /// The person's hooks (Settings › Hooks, [`crate::hooks`]): a command run on a Code session event. Only this file
     /// sets them; an entry that does not read is dropped, not the whole file ([`crate::hooks::lenient`]).
     #[serde(
@@ -125,9 +129,25 @@ pub struct Settings {
     /// macOS and Linux; default false. Takes effect when the app starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_agents_running: Option<bool>,
-    /// Keep this computer and display awake during agent work in GPUI. Default true.
+    /// Keep this computer awake during agent work in GPUI. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_awake: Option<bool>,
+    /// Settings › Keep awake's other choices ([`crate::keep_awake::KeepAwake`]): which activities hold the computer,
+    /// for how long, and the display. None: the defaults. A block that does not read is no block.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_keep_awake"
+    )]
+    pub keep_awake_options: Option<crate::keep_awake::KeepAwake>,
+    /// Sessions with their own Keep awake choice, from the session's menu ([`crate::keep_awake::SessionAwake`]), by
+    /// session id. A map that does not read is no map.
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "lenient_keep_awake_sessions"
+    )]
+    pub keep_awake_sessions: std::collections::BTreeMap<String, crate::keep_awake::SessionAwake>,
     /// The Code workbench's remote machines (src/machines.rs): servers reached over SSH, and cloud machines the app
     /// started (src/cloud.rs). "This computer" is not listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -211,6 +231,16 @@ impl Settings {
     /// "Follow the agent's edits" (Settings › App): on unless the person turned it off.
     pub fn follows_edits(&self) -> bool {
         self.follow_edits.unwrap_or(true)
+    }
+
+    /// "Keep this computer awake while agents work" (Settings › Keep awake): on unless the person turned it off.
+    pub fn keeps_awake(&self) -> bool {
+        self.keep_awake.unwrap_or(true)
+    }
+
+    /// Settings › Keep awake's choices below its master switch, with the defaults for what the file does not say.
+    pub fn keep_awake_options(&self) -> crate::keep_awake::KeepAwake {
+        self.keep_awake_options.unwrap_or_default()
     }
 }
 
@@ -573,6 +603,20 @@ pub struct AutoWake {
 fn lenient_limits<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<OrchestrationLimits>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok().flatten())
+}
+
+fn lenient_keep_awake<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::keep_awake::KeepAwake>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok().flatten())
+}
+
+fn lenient_keep_awake_sessions<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<String, crate::keep_awake::SessionAwake>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 fn lenient_chat_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<ChatWidth>, D::Error> {
@@ -1132,6 +1176,7 @@ mod tests {
                     url: None,
                     secrets: Vec::new(),
                     tool_timeout_sec: None,
+                    plugin: None,
                 })
                 .collect(),
             ..Settings::default()

@@ -120,7 +120,12 @@ describe("a decision on a write", () => {
   it("says why a decision was refused", () => {
     expect(writeDecisionProblem(410, { error: "expired" })).toContain("expired");
     expect(writeDecisionProblem(409, { error: "already_decided" })).toContain("already approved or declined");
-    expect(writeDecisionProblem(404, { error: "not_found" })).toContain("no longer waits");
+    expect(writeDecisionProblem(404, { error: "not_found" })).toBe("This isn't waiting for you anymore.");
+    // Plain words, not the API's (A1·D): what did or didn't happen, never "a write".
+    for (const [status, error] of [[410, "expired"], [409, "already_decided"], [404, "not_found"], [500, "x"]] as const) {
+      expect(writeDecisionProblem(status, { error })).not.toMatch(/\bwrite\b|Nothing was written/);
+      expect(writeEditProblem(status, { error })).not.toMatch(/\bwrite\b|Nothing was written/);
+    }
   });
 
   it("goes through the client with the person's key", async () => {
@@ -200,8 +205,8 @@ describe("edit a write that waits (A24·b)", () => {
     expect(writeEditedOf({ replaces: CARD, action: { ...ACTION, kind: "answer" } })).toBeUndefined();
     expect(writeEditedOf({ replaces: "x", action: ACTION })).toBeUndefined();
     expect(writeEditedOf({ replaces: CARD, action: { ...ACTION, write: { ...ACTION.write, arguments: [] } } })).toBeUndefined();
-    expect(writeEditProblem(409, { error: "not_editable" })).toContain("cannot be edited");
-    expect(writeEditProblem(409, { error: "already_decided" })).toContain("no longer waits");
+    expect(writeEditProblem(409, { error: "not_editable" })).toBe("This can't be edited. Decline it and ask me again.");
+    expect(writeEditProblem(409, { error: "already_decided" })).toBe("This isn't waiting for you anymore, so it can't change.");
     expect(writeEditProblem(410)).toContain("expired");
     expect(writeEditProblem(400, { error: "bad_request", detail: "to needs one address at least." })).toBe("to needs one address at least.");
     expect(writeEditPath(CARD)).toBe(`/agent/writes/${CARD}`);
