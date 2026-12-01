@@ -173,32 +173,39 @@ fn a_linked_messages_images_show_under_it_and_open_full_size(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn unfolding_a_long_linked_message_wraps_every_line_inside_the_column(cx: &mut TestAppContext) {
-    let long_line = "word ".repeat(80);
+    // 2,000 characters wrap to 3 or more lines in any column narrower than about 4,000 px.
+    let long_line = "word ".repeat(400);
     let text = format!("Header line.\n{long_line}\n{long_line}");
     let (_, cx) = fixture_with_text(cx, &text);
     cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.run_until_parked();
     // Draw folded first so the clamped preview populates GPUI's wrapped-line cache.
     draw(cx);
+    let preview = cx
+        .debug_bounds("session-message-preview-1")
+        .expect("the folded preview shows");
+    let line_height = preview.size.height / PREVIEW_LINES as f32;
     let row = cx.debug_bounds("session-message-1").expect("the message's row shows");
     cx.simulate_click(point(row.left() + px(4.), row.center().y), Modifiers::default());
     cx.run_until_parked();
     draw(cx);
+    let column = cx
+        .debug_bounds("session-message-fold-1")
+        .expect("the message's fold shows");
     let body = cx
         .debug_bounds("session-message-body-1")
         .expect("the unfolded message body shows");
-    // `fold_head` has `.w_full().mx(px(-6.))`, so its box shifts 6 px left of the column.
-    let column_right = row.right() + px(6.);
     assert!(
-        body.right() <= column_right + px(0.5),
+        body.right() <= column.right() + px(0.5),
         "unfolded text must stay inside the column: body right {:?} > column right {:?}",
         body.right(),
-        column_right
+        column.right()
     );
-    // Without the `max_lines` cache-key fix, line 2 wraps once and line 3 not at all (4 visual lines = 88 px).
+    // Without the `max_lines` cache-key fix, the body reuses the clamped layouts: 4 visual lines.
+    // Correctly wrapped, it has the header line and 3 or more lines for each long line.
+    let lines = body.size.height / line_height;
     assert!(
-        body.size.height >= px(22. * 8.),
-        "unfolded text must wrap every line instead of reusing the clamped preview: height {:?}",
-        body.size.height
+        lines >= 7.,
+        "unfolded text must wrap every line instead of reusing the clamped preview: {lines} lines"
     );
 }

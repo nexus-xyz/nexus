@@ -308,7 +308,11 @@ fn text_fold(
 ) -> Div {
     let preview = (!open).then(|| {
         rail(palette)
-            .child(message_body(text.to_string(), palette.muted).line_clamp(PREVIEW_LINES))
+            .child(
+                message_body(text.to_string(), palette.muted)
+                    .line_clamp(PREVIEW_LINES)
+                    .debug_selector(move || format!("session-message-preview-{key}")),
+            )
             .into_any_element()
     });
     let full = open.then(|| {
@@ -324,6 +328,7 @@ fn text_fold(
     });
     v_flex()
         .w_full()
+        .debug_selector(move || format!("session-message-fold-{key}"))
         .child(head)
         // The preview gives way to the whole text as the row opens, and comes back as it closes.
         .child(motion::reveal(("session-message-preview", key as u64), !open, preview))
@@ -420,6 +425,8 @@ fn status_mark(status: ResultStatus, palette: Palette) -> Icon {
 }
 
 /// The rail an open fold's content hangs on: a 1 px line under the chevron, as sub-agents' rows hang.
+/// No `w_full()`: with its left margin that overflowed the column by 6.5 px. Every caller puts it in a
+/// `motion::reveal`, whose full-width box stretches it to the column.
 fn rail(palette: Palette) -> Div {
     v_flex()
         .ml(px(6.5))

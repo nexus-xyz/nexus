@@ -1088,10 +1088,14 @@ mod tests {
         let same_frame = cache.layout_wrapped_line(text, px(14.), &runs, wrap_width, None);
         assert!(same_frame.wrap_boundaries.len() > 1);
 
-        // Next frame: promoting from `previous_frame` still keeps clamped and unclamped entries distinct.
+        // Two empty frames drop both entries, so the next frame starts from a clean cache.
         cache.finish_frame();
-        let clamped_next = cache.layout_wrapped_line(text, px(14.), &runs, wrap_width, Some(1));
-        assert!(clamped_next.wrap_boundaries.is_empty());
+        cache.finish_frame();
+        let clamped_prev = cache.layout_wrapped_line(text, px(14.), &runs, wrap_width, Some(2));
+        assert_eq!(clamped_prev.wrap_boundaries.len(), 1);
+
+        // Next frame: only the clamped entry is in `previous_frame`. An unclamped lookup must not
+        // promote it.
         cache.finish_frame();
         let unclamped_next = cache.layout_wrapped_line(text, px(14.), &runs, wrap_width, None);
         assert_eq!(unclamped_next.wrap_boundaries, same_frame.wrap_boundaries);
