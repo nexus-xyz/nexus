@@ -29,6 +29,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
             _ => None,
         },
         requested: |mode, _| mode_id(mode),
+        at_start: |_, _| false,
         accepts_unreported_opening: false,
         confirm_opening: true,
     }),

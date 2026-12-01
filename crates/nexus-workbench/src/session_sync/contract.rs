@@ -96,6 +96,16 @@ pub trait Backend: Send + Sync {
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
         Box::pin(async { Ok(Vec::new()) })
     }
+    /// One thread's commands, as [`Backend::control_commands`] checks them. A CLI run reads only its own thread, so
+    /// other threads' commands cannot fill its read. By default, the device inbox, kept to `thread`.
+    fn control_thread_commands(&self, thread: &str) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
+        let thread = thread.to_string();
+        Box::pin(async move {
+            let mut commands = self.control_commands().await?;
+            commands.retain(|command| command.thread_id == thread);
+            Ok(commands)
+        })
+    }
     fn control_claim(&self, _thread: &str, _id: &str) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async { Ok(false) })
     }

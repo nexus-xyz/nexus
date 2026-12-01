@@ -100,7 +100,7 @@ Other repositories depend on `@nexus/kit` at a fixed commit of this repository. 
 asset's integrity:
 
 ```json
-"@nexus/kit": "https://github.com/nexus-xyz/nexus-apps/releases/download/kit-<commit sha>/nexus-kit.tgz"
+"@nexus/kit": "https://github.com/nexus-xyz/nexus/releases/download/kit-<commit sha>/nexus-kit.tgz"
 ```
 
 To bump a pin, change the sha to a newer `kit-*` release and run `npm install`.

@@ -27,6 +27,7 @@ import { DEVELOPMENT_GATEWAY, DEVELOPMENT_NAMESPACE } from "./development";
 import { DEFAULT_GATEWAY, movedSignIn, uiOrigin, uiPage } from "./links";
 import { useManagedConfig } from "./managed";
 import { needsManagedSwitch } from "./managed-config";
+import { revokePushDevice } from "./push-device";
 import { accountKey, shareInbox } from "./share-inbox-native";
 import { forgetAll, forgetCaches, load, remove, save } from "./store";
 import { tokenWatch } from "./token-watch";
@@ -332,6 +333,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Revoke the token on the Gateway; sign out locally even when it cannot be reached. A request still in flight
         // on it then gets a 401, which must not say "Your sign-in expired" on the sign-in screen.
         if (saved) watch.retire(saved.token);
+        // This phone takes no more push for this sign-in, while its token still works.
+        await revokePushDevice();
         await (saved && connect(saved.gateway, saved.token).logout().catch(() => undefined));
         // The device key for synced sessions goes too: the next person to sign in here pairs the phone afresh.
         await forgetDeviceKey().catch(() => undefined);

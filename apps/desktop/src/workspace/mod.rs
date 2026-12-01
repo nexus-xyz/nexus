@@ -4,6 +4,7 @@
 //! The parts draw in their own files: [`sidebar`], [`transcript`] (the messages), [`composer`] (the prompt box
 //! and its model menu) and [`code_view`] (a Code session). This file holds the state they share and what changes it.
 
+mod account_chip;
 mod account_states;
 mod agent_setup;
 mod agents_tool;
@@ -125,6 +126,7 @@ pub(crate) mod nexus_sign_in;
 mod no_key;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
 mod notice_host;
+mod opencode_rows;
 mod org_menu;
 mod org_scope;
 #[cfg(test)]

@@ -10,6 +10,7 @@
 
 mod add;
 mod details;
+mod rename;
 mod server_row;
 mod state;
 
@@ -32,6 +33,9 @@ use server_row::Confirm;
 
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
+
+/// How long a Copy button reads "Copied".
+const COPIED: Duration = Duration::from_millis(1200);
 
 fn host_source_requires_account(source: &nexus_remote::install::Source) -> bool {
     match source {
@@ -95,10 +99,16 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
             ssh,
             draft: None,
             save_problem: None,
+            highlight: None,
             opened: Instant::now(),
+            draft_closing: false,
+            leaving: HashSet::new(),
+            copied: None,
+            confirm_focus: cx.focus_handle(),
             new: HashSet::new(),
             confirm: None,
             menu: None,
+            renaming: None,
             seen: HashMap::new(),
             tick: None,
             saving: false,
@@ -174,14 +184,26 @@ struct ServersPage {
     /// The draft row, while a server is being added, and why its save failed.
     draft: Option<add::Draft>,
     save_problem: Option<SharedString>,
+    /// The host highlighted in the draft's ~/.ssh/config list, moved with ↑ and ↓.
+    highlight: Option<usize>,
     /// When the page opened: the skeleton waits out `HOLD_OFF` from here.
     opened: Instant,
+    /// The draft is collapsing away (Cancel, Esc), before it is dropped.
+    draft_closing: bool,
+    /// Rows collapsing away before their removal saves.
+    leaving: HashSet<String>,
+    /// The Copy button that reads "Copied", and since when.
+    copied: Option<(String, Instant)>,
+    /// A confirm strip's Cancel, which takes the focus when the strip opens.
+    confirm_focus: FocusHandle,
     /// Servers added in this visit: their first connection reads "Installing…".
     new: HashSet<String>,
     /// The row asking once more before it removes, or updates while sessions run there.
     confirm: Option<(String, Confirm)>,
     /// The row whose "…" menu is open.
     menu: Option<String>,
+    /// The row whose name is a field, while it is renamed.
+    renaming: Option<rename::Renaming>,
     /// Each server's status and when the page saw it arrive, for the "Next try in" countdown.
     seen: HashMap<String, (nexus_remote::machine::Status, Instant)>,
     /// Redraws once a second while a countdown shows.
@@ -289,6 +311,14 @@ impl ServersPage {
         save_settings(&self.ctx, cx, change, |this, saved, cx| {
             this.saving = false;
             this.confirm = None;
+            match &saved {
+                // A removed row is off the list now; a failed removal brings its row back.
+                Ok((settings, _)) => {
+                    let listed = ssh_servers(settings);
+                    this.leaving.retain(|id| listed.iter().any(|server| server.id == *id));
+                }
+                Err(_) => this.leaving.clear(),
+            }
             match saved {
                 Ok((settings, added)) => {
                     this.servers = Load::Ready(ssh_servers(&settings));
@@ -318,12 +348,73 @@ impl ServersPage {
         self.ssh.read(cx).value().trim().to_string()
     }
 
-    /// Forgets server `id`, once its confirm strip's Remove is pressed.
+    /// Forgets server `id`, once its confirm strip's Remove is pressed. Its row fades and collapses first (COLLAPSE),
+    /// then the save drops it; a save that fails brings the row back with the error.
     fn remove(&mut self, id: String, cx: &mut Context<Self>) {
         if self.sign_in.as_ref().is_some_and(|sign_in| sign_in.machine == id) {
             self.cancel_sign_in(cx);
         }
-        self.save(move |settings| remove_server(settings, &id).map(|()| None), cx);
+        self.leaving.insert(id.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::motion::COLLAPSE).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.saving {
+                    // Another change is saving: the row comes back, and Remove can be asked again.
+                    this.leaving.remove(&id);
+                    this.error = Some("Another change was saving. Remove it again.".into());
+                    cx.notify();
+                    return;
+                }
+                // The row stays collapsed until the save answers (`save` lets go of it).
+                this.save(move |settings| remove_server(settings, &id).map(|()| None), cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Asks once more before `confirm` on server `id`: the strip under its row, with the focus on its Cancel, so Esc
+    /// and Enter both answer it safely.
+    fn ask(&mut self, id: String, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm = Some((id, confirm));
+        window.focus(&self.confirm_focus, cx);
+        cx.notify();
+    }
+
+    /// Copies `text` and marks `key`'s button "Copied" for `COPIED`.
+    fn copy(&mut self, key: String, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let at = Instant::now();
+        self.copied = Some((key, at));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copied.as_ref().is_some_and(|(_, since)| *since == at) {
+                    this.copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Whether `key`'s button reads "Copied" now.
+    fn copied(&self, key: &str) -> bool {
+        self.copied.as_ref().is_some_and(|(copied, _)| copied == key)
+    }
+
+    /// Esc on the page: it closes what is open, the nearest first: a confirm, a menu, then the draft.
+    fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.confirm.take().is_some() || self.menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.draft.as_ref().is_some_and(add::Draft::cancellable) {
+            self.cancel_draft(cx);
+            return true;
+        }
+        false
     }
 
     fn update_requires_sign_in(&self) -> bool {
@@ -331,14 +422,13 @@ impl ServersPage {
     }
 
     /// "Update": asked once more while sessions run there, since they stop.
-    fn update(&mut self, id: String, cx: &mut Context<Self>) {
+    fn update(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.update_requires_sign_in() {
             return;
         }
         let busy = self.machine(&id).map_or(0, |machine| machine.busy);
         if busy > 0 {
-            self.confirm = Some((id, Confirm::Update));
-            cx.notify();
+            self.ask(id, Confirm::Update, window, cx);
             return;
         }
         self.update_now(id, cx);
@@ -551,6 +641,11 @@ impl Render for ServersPage {
         }
         let mut page = v_flex()
             .w_full()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.escape(cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(ui::lead(
                 "Run Code sessions on your own Linux server over SSH. They keep going when this computer sleeps.",
                 palette,
@@ -567,8 +662,11 @@ impl Render for ServersPage {
                 page.child(self.render_empty(palette, cx))
             }
             Load::Ready(servers) => {
+                // The draft arrives (rise and fade) and leaves by collapsing (`cancel_draft`).
                 let draft = self.draft.as_ref().map(|draft| {
-                    crate::motion::arrive(self.render_draft(draft, palette, cx), "server-draft", 4.).into_any_element()
+                    let body = crate::motion::arrive(self.render_draft(draft, palette, cx), "server-draft", 4.);
+                    crate::motion::reveal("server-draft-area", !self.draft_closing, Some(body.into_any_element()))
+                        .into_any_element()
                 });
                 let rows: Vec<Option<AnyElement>> = std::iter::once(draft)
                     .chain(

@@ -22,7 +22,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { crc32, deflateSync } from "node:zlib";
 
-// Nexus UI's `public/brand/nexus-mark.svg`, byte for byte; Nexus UI moved to nexus-web-service.
+// Nexus UI's `public/brand/nexus-mark.svg`, byte for byte; Nexus UI has since moved to a private repository.
 const source = new URL("../../desktop-gpui/assets/marks/nexus.svg", import.meta.url);
 const assets = new URL("../assets/", import.meta.url);
 

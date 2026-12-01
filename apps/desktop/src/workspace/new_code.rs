@@ -43,7 +43,7 @@ const LAUNCH_BODY: f32 = 352.;
 const PANEL_WIDTH: f32 = 572.;
 
 /// How far a menu under its chip drops as it opens (`motion::Phase::menu`: negative is down, away from the chip).
-const DROP: f32 = -4.;
+pub(super) const DROP: f32 = -4.;
 
 /// The new session's menus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +54,8 @@ pub(super) enum LaunchMenu {
     Machine,
     /// The model panel: the agent and its model, who pays, the reasoning and the permissions.
     Model,
+    /// Which of the agent's plan accounts new sessions start on (`account_chip.rs`).
+    Account,
     /// The screen's background (`backdrop.rs`).
     Background,
 }
@@ -1271,9 +1273,11 @@ impl Workspace {
             model: form
                 .selected_server_model()
                 .map(str::to_owned)
-                .or_else(|| form.model.clone()),
+                .or_else(|| self.opencode_model(form.agent, form.model.clone())),
             permission_mode: form.mode.as_str().to_string(),
-            effort: form.effort,
+            effort: form
+                .effort
+                .filter(|_| self.opencode_model(form.agent, form.model.clone()) == form.model),
             via: form.effective_via(),
             provider: form.provider.clone(),
             worktree: (form.worktree || form.review.on) && git,
@@ -1386,6 +1390,10 @@ impl Workspace {
         self.overlay.close_model_menu();
         if self.overlay.launch_menu() == Some(LaunchMenu::Model) {
             self.refresh_harness(cx);
+        }
+        // The account menu shows what each account has left: a reading older than a minute is read again.
+        if self.overlay.launch_menu() == Some(LaunchMenu::Account) {
+            self.probe_plans(cx);
         }
         if self.overlay.launch_menu() == Some(LaunchMenu::Workspace)
             && self.code_form.worktree
@@ -2156,6 +2164,8 @@ impl Workspace {
             .h(px(28.))
             .min_w_0()
             .gap(px(4.))
+            // Whose plan account, then which model: the account chip shows when the agent has two or more.
+            .children(self.render_account_chip(palette, cx))
             .child(div().relative().min_w_0().child(model_chip).when_some(
                 motion::presence("launch-model-menu", model_open, cx),
                 |frame, phase| {
@@ -2172,8 +2182,12 @@ impl Workspace {
         super::model_menu::listed_models(&self.agent_catalog(agent))
     }
 
-    /// The agent's models as it reported them.
+    /// The agent's models as it reported them. OpenCode on Gateway runs Gateway's models, not those of its own
+    /// providers, so its rows are Gateway's catalog then ([`Workspace::opencode_on_gateway`]).
     pub(super) fn agent_catalog(&self, agent: SessionAgent) -> Vec<nexus_workbench::agent_models::Model> {
+        if self.opencode_on_gateway(agent) {
+            return super::opencode_rows::gateway_models(&self.models);
+        }
         let info = if matches!(self.view, View::Code(_)) {
             self.picker_harness_info(agent)
         } else {
@@ -3595,7 +3609,7 @@ fn home_note(note: SharedString, action: Option<AnyElement>, palette: Palette) -
 
 /// A chip in the composer's toolbar: 28 tall, the 14 icon and 13 text, `menu-hover` while hovered or open. `icon_only`
 /// makes it a 28 square (narrow panes, or a chip with no words).
-fn toolbar_chip(id: &'static str, open: bool, icon_only: bool, palette: Palette) -> Stateful<Div> {
+pub(super) fn toolbar_chip(id: &'static str, open: bool, icon_only: bool, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id(id)
         .role(Role::Button)
@@ -3620,7 +3634,7 @@ fn toolbar_chip(id: &'static str, open: bool, icon_only: bool, palette: Palette)
 
 /// A menu opened from a control in the Home composer's toolbar: 8px under the box (the toolbar sits 10px above its
 /// bottom edge), left- or right-aligned to the control.
-fn menu_under_box(menu: AnyElement, right: bool) -> impl IntoElement {
+pub(super) fn menu_under_box(menu: AnyElement, right: bool) -> impl IntoElement {
     let corner = div().absolute().top(px(28.));
     let corner = if right { corner.right_0() } else { corner.left_0() };
     corner.child(

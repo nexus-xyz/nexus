@@ -361,11 +361,12 @@ impl Workspace {
     }
 
     /// The organization's switcher (`OrgSwitcher` in Nexus UI's `shell.tsx`). With a logo it shows it, the name and
-    /// "by NEXUS" under it (`OrgBrand`); without one, the initials.
+    /// "by NEXUS" under it (`OrgBrand`); without one, the initials. A build without the wordmark (`WORDMARK_HELD`) shows
+    /// the name alone.
     fn render_org(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let (name, mark) = self.org_mark(palette);
         let has_logo = self.account.as_ref().is_some_and(|account| account.org_logo.is_some());
-        let label = if has_logo {
+        let label = if has_logo && !crate::assets::WORDMARK_HELD {
             v_flex()
                 .flex_1()
                 .min_w(px(0.))

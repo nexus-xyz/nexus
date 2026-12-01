@@ -154,7 +154,8 @@ pub(super) struct CodeView {
     pub copied: Option<i64>,
     /// The turn a fork is being made from: its Fork waits, so a second click makes no second fork.
     pub forking: Option<i64>,
-    hovered_message: Option<i64>,
+    /// The message under the pointer, the person's or a linked session's: its actions show.
+    pub(super) hovered_message: Option<i64>,
     /// The row under the pointer and the turn it belongs to: a turn's footer actions show while any row of its answer
     /// is hovered, not only the footer.
     hovered_turn: Option<(usize, i64)>,
@@ -215,6 +216,9 @@ pub(super) struct CodeView {
     pub fold_moving: super::code_folds::Moving,
     /// The thoughts opened to their text, by the same keys.
     pub thoughts_open: HashSet<isize>,
+    /// The linked sessions' messages the person turned from how they start (`session_message.rs`): by the message's
+    /// event, and `Some(n)` for its batch's child `n`.
+    pub messages_turned: HashSet<(i64, Option<usize>)>,
     /// What the turn still running has cost so far: the working line's "$0.84 so far".
     pub turn_cost: Option<f64>,
     /// How long the session's prompt cache stays warm: the meter's "Cache warm · 4:12 left" (`code_meter.rs`).
@@ -293,6 +297,7 @@ impl CodeView {
             fold_all: HashSet::new(),
             fold_moving: Default::default(),
             thoughts_open: HashSet::new(),
+            messages_turned: HashSet::new(),
             turn_cost: None,
             cache: Default::default(),
             interrupted: false,
@@ -1363,7 +1368,7 @@ impl Workspace {
             *text = Some(entity);
         }
         self.mark_code_text(ix, cx);
-        let media = self.code_item_media(ix, palette, cx);
+        let mut media = self.code_item_media(ix, palette, cx);
         let images = self.code_user_images(ix, palette, cx);
         let View::Code(view) = &self.view else { unreachable!() };
         let entry = view.blocks.get(ix);
@@ -1452,14 +1457,17 @@ impl Workspace {
                     .child(render_agent_end(end, view.agent_draft(&end.call_id), palette))
             }
             // A linked session's message: attributed to it, never drawn as the person's (`session-message.tsx`).
+            // Its images fold with it, under its text (`session_message.rs`).
             Some(Block::User {
                 seq,
+                at,
                 text,
+                images,
                 from: Some(from),
                 ..
             }) => column
                 .pt(px(if first { 28. } else { 14. }))
-                .child(self.render_session_message(*seq, text, from, palette, cx)),
+                .child(self.render_session_message(ix, *seq, *at, text, from, (media.take(), *images), palette, cx)),
             Some(Block::Thinking(text, ms)) => {
                 let open = view.thoughts_open.contains(&(ix as isize - view.shifted as isize));
                 column.pt(top).child(self.thought_row(ix, text, *ms, open, palette, cx))

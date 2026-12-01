@@ -6,11 +6,10 @@ import type { NotificationGroup, NotificationItem, NotificationSetting } from "@
  */
 
 /**
- * Each group's name and what lands in it, from the sources the Gateway sends (`NotificationSource`). Your chats has
- * no source yet, so no line says what lands there.
+ * Each group's name and what lands in it, from the sources the Gateway sends (`NotificationSource`).
  */
 export const GROUPS: Record<NotificationGroup, { label: string; detail?: string }> = {
-  my_sessions: { label: "Your chats" },
+  my_sessions: { label: "Your sessions", detail: "A cloud session that needs you, finished or failed" },
   usage_and_billing: { label: "Usage and billing", detail: "Refused calls, credits, the free start, payments, and members who ask about billing" },
   requests_and_approvals: { label: "Requests and approvals", detail: "Access to what you shared, its reports, and skill reviews" },
   automations_and_integrations: { label: "Automations and integrations", detail: "Rejected provider keys and the GitHub App" },
@@ -64,9 +63,13 @@ const KINDS: Record<string, KindLook> = {
   // A contract's invoice due in 7 days or less, and the card that pays expiring: an owner acts before the date.
   "billing.contract_invoice_due": { icon: "billing", where: "Billing", attention: true },
   "billing.card_expiring": { icon: "wallet", where: "Billing", attention: true },
+  // A cloud session's state moved: only what waits on the person carries the mark.
+  "sessions.needs_you": { icon: "chats", where: "Sessions", attention: true },
+  "sessions.failed": { icon: "chats", where: "Sessions", attention: true },
+  "sessions.finished": { icon: "chats", where: "Sessions" },
 };
 const GROUP_LOOK: Record<NotificationGroup, KindLook> = {
-  my_sessions: { icon: "chats", where: "Your chats" },
+  my_sessions: { icon: "chats", where: "Your sessions" },
   usage_and_billing: { icon: "wallet", where: "Usage and billing" },
   requests_and_approvals: { icon: "mail", where: "Requests and approvals" },
   automations_and_integrations: { icon: "connector", where: "Integrations" },
@@ -94,11 +97,18 @@ export type Target =
   | "/audit"
   | "/keys"
   | "/repositories"
+  | { pathname: "/cloud-sessions/[id]"; params: Record<string, string> }
   | { web: string };
 
-export function itemTarget(item: Pick<NotificationItem, "sources">): Target | undefined {
+/**
+ * A tap on an item, or on its push, lands on the exact thing waiting: a cloud session opens on its machine and
+ * thread, with its requests open when it needs you (`ask`).
+ */
+export function itemTarget(item: Pick<NotificationItem, "sources"> & Partial<Pick<NotificationItem, "kind">>): Target | undefined {
   const source = item.sources[0];
   switch (source?.type) {
+    case "session":
+      return { pathname: "/cloud-sessions/[id]", params: { id: source.machineId, thread: source.threadId, ...(item.kind === "sessions.needs_you" ? { ask: "1" } : {}) } };
     case "artifact_access":
     case "artifact_access_answer":
     case "artifact_report":

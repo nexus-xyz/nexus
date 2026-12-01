@@ -19,6 +19,8 @@ pub struct Assets;
 
 /// Nexus's wordmark (Nexus UI's `public/brand/nexus-wordmark.svg`): "by NEXUS" under an organization's logo.
 pub const WORDMARK: &str = "brand/nexus-wordmark.svg";
+/// Whether `WORDMARK` is build.rs's generic ring, not the wordmark: the open-source tree leaves Nexus's marks out.
+pub const WORDMARK_HELD: bool = cfg!(nexus_wordmark_held);
 
 /// The app's icon (a dark tile and the white Nexus AI spiral), drawn in colour with `img`. Where the app shows Nexus's
 /// own logo as a picture (the app tile), it shows this.

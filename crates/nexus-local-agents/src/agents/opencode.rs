@@ -51,14 +51,15 @@ impl LocalAgentT for Opencode {
         Box::pin(async { None })
     }
 
+    /// The models OpenCode's own providers reach, from its server (`opencode api`), with their reasoning variants.
     fn models<'a>(
         &self,
-        _program: &'a Path,
-        _path: &'a str,
+        program: &'a Path,
+        path: &'a str,
         _version: Option<&'a str>,
-        _env: Option<&'a HashMap<String, String>>,
+        env: Option<&'a HashMap<String, String>>,
     ) -> ModelFuture<'a> {
-        Box::pin(async { None })
+        Box::pin(crate::opencode_models::discover(program, path, env))
     }
 
     fn settled_login(&self, _home: Option<&str>) -> Option<Login> {
@@ -92,9 +93,10 @@ impl LocalAgentT for Opencode {
             ..
         } = &credential
         {
+            let catalog = options.model_catalog.map(catalog_models).unwrap_or_default();
             env.insert(
                 "OPENCODE_CONFIG_CONTENT".into(),
-                gateway_config(core_url, session_id, team.as_deref(), options.model).to_string(),
+                gateway_config(core_url, session_id, team.as_deref(), options.model, &catalog).to_string(),
             );
         }
         if let Credential::Server {
@@ -208,9 +210,29 @@ impl LocalAgentT for Opencode {
     }
 }
 
+/// The Gateway models of a launch's model catalog (`{"models": [...]}`, nexus-workbench's `opencode_catalog`). Empty
+/// when the file is missing or unreadable.
+fn catalog_models(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|catalog| {
+            catalog.get("models")?.as_array().map(|models| {
+                models
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
 /// The config a Gateway launch injects (`OPENCODE_CONFIG_CONTENT`): only the `nexus` provider, at Gateway's
-/// OpenAI-compatible endpoint, with the session's headers and the model it runs.
-fn gateway_config(core: &str, session_id: &str, team: Option<&str>, model: Option<&str>) -> Value {
+/// OpenAI-compatible endpoint, with the session's headers, the model it runs, and the organization's other models
+/// (`catalog`), so a running session can change models. OpenCode lists only the models its config names.
+fn gateway_config(core: &str, session_id: &str, team: Option<&str>, model: Option<&str>, catalog: &[String]) -> Value {
     let selected = model
         .map(str::trim)
         .filter(|model| !model.is_empty())
@@ -227,6 +249,9 @@ fn gateway_config(core: &str, session_id: &str, team: Option<&str>, model: Optio
     models.insert(selected.into(), json!({ "name": selected }));
     if selected != OPENCODE_DEFAULT_MODEL {
         models.insert(OPENCODE_DEFAULT_MODEL.into(), json!({ "name": OPENCODE_DEFAULT_MODEL }));
+    }
+    for id in catalog {
+        models.entry(id.clone()).or_insert_with(|| json!({ "name": id }));
     }
 
     json!({
@@ -335,6 +360,50 @@ mod tests {
             parsed["provider"]["nexus"]["options"]["headers"],
             json!({ "x-nexus-session": "sess_default" })
         );
+    }
+
+    #[test]
+    fn opencode_gateway_launch_registers_the_catalogs_models() {
+        let dir = std::env::temp_dir().join(format!("nexus-opencode-catalog-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("directory");
+        let catalog = dir.join("models.json");
+        std::fs::write(
+            &catalog,
+            r#"{"models":["deepseek/deepseek-v4.1-flash","zai/glm-5.3","anthropic/claude-opus-4.6"]}"#,
+        )
+        .expect("written");
+        let (_, env) = Opencode.launch(LaunchOptions {
+            route: Route::Gateway,
+            core_url: "https://gateway.invalid",
+            api_key: "nk_test",
+            session_id: "sess_catalog",
+            team: None,
+            model: Some("deepseek/deepseek-v4.1-flash"),
+            model_catalog: Some(&catalog),
+            web_search: false,
+            args: vec!["acp".into()],
+            env: HashMap::new(),
+        });
+        let parsed: Value = serde_json::from_str(env.get("OPENCODE_CONFIG_CONTENT").expect("config")).expect("json");
+        let mut models: Vec<&str> = parsed["provider"]["nexus"]["models"]
+            .as_object()
+            .expect("models")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        models.sort_unstable();
+        assert_eq!(
+            models,
+            [
+                "anthropic/claude-opus-4.6",
+                "deepseek/deepseek-v4.1-flash",
+                "zai/glm-5.3"
+            ]
+        );
+        assert_eq!(parsed["model"], json!("nexus/deepseek/deepseek-v4.1-flash"));
+        // A missing catalog registers the session's model and the default only.
+        assert!(catalog_models(&dir.join("missing.json")).is_empty());
+        std::fs::remove_dir_all(dir).expect("cleanup");
     }
 
     #[test]

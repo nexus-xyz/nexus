@@ -89,9 +89,70 @@ fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
+#[test]
+fn only_a_message_landing_now_pops_in() {
+    let now = 1_800_000_000_000;
+    assert!(arrived_now(now - 200, now), "sent a moment ago: it pops in");
+    assert!(
+        !arrived_now(now - 60_000, now),
+        "loaded with the session: it sits still"
+    );
+    assert!(!arrived_now(now + 5_000, now), "a clock ahead of ours never pops");
+    assert!(!arrived_now(0, now), "no time recorded: it sits still");
+}
+
+fn turned(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    workspace.read_with(cx, |workspace, _| match &workspace.view {
+        View::Code(view) => view.messages_turned.contains(&(1, None)),
+        _ => false,
+    })
+}
+
+#[gpui_kit::test]
+fn a_linked_message_starts_folded_and_its_row_opens_it(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!turned(&workspace, cx), "a linked message starts folded");
+    let folded = cx.debug_bounds("session-message-1").expect("the message's row shows");
+    // The row's start, clear of its buttons.
+    cx.simulate_click(point(folded.left() + px(4.), folded.center().y), Modifiers::default());
+    cx.run_until_parked();
+    assert!(turned(&workspace, cx), "a click on the row opens the message");
+    draw(cx);
+    cx.simulate_click(point(folded.left() + px(4.), folded.center().y), Modifiers::default());
+    cx.run_until_parked();
+    assert!(!turned(&workspace, cx), "a second click folds it again");
+}
+
+#[gpui_kit::test]
+fn copy_on_the_row_copies_without_opening_the_message(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    cx.run_until_parked();
+    draw(cx);
+    let copy = cx.debug_bounds("session-message-copy-1").expect("Copy sits on the row");
+    cx.simulate_click(copy.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("Here are the two charts you asked for.")
+    );
+    assert!(!turned(&workspace, cx), "Copy leaves the fold as it was");
+}
+
 #[gpui_kit::test]
 fn a_linked_messages_images_show_under_it_and_open_full_size(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(
+        cx.debug_bounds("tool-image-0-0").is_none(),
+        "a folded message keeps its images inside"
+    );
+    let row = cx.debug_bounds("session-message-1").expect("the message's row shows");
+    cx.simulate_click(point(row.left() + px(4.), row.center().y), Modifiers::default());
     cx.run_until_parked();
     draw(cx);
     let first = cx.debug_bounds("tool-image-0-0").expect("the first image shows");

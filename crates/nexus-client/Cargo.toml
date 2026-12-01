@@ -36,6 +36,10 @@ tokio = { workspace = true, features = ["time"] }
 # (already in the tree through rustls) for Ed25519 and SHA-256, as Gateway verifies them; base64url as Gateway reads it.
 aes-gcm = { workspace = true, features = ["zeroize"] }
 hpke.workspace = true
+# Not used directly: only its `precomputed-tables` feature. hpke's x25519-dalek turns dalek's default features off. Then
+# dalek 5.1.0 does not compile for a target with AVX-512 IFMA (`-C target-cpu=native` on such a CPU): its IFMA backend
+# imports a table that only this feature defines. Drop this line when a dalek release gates that import.
+curve25519-dalek.workspace = true
 getrandom.workspace = true
 zeroize.workspace = true
 ring.workspace = true

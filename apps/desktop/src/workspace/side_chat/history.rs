@@ -158,7 +158,7 @@ impl SideChat {
                 None,
                 p,
                 Arc::new(|href, _, _, cx| crate::external_link::open(href, cx)),
-                None,
+                self.files.clone().map(|files| files.in_palette(p)),
             ));
         }
         tail.extend(self.history_working(p));
@@ -317,7 +317,8 @@ impl SideChat {
             Block::Text(_) => {
                 let link: crate::workspace::link_menu::LinkHandler =
                     Arc::new(|href, _, _, cx| crate::external_link::open(href, cx));
-                code_view::render_block(ix, block, self.texts.get(&ix).cloned(), None, None, p, link, None)
+                let files = self.files.clone().map(|files| files.in_palette(p));
+                code_view::render_block(ix, block, self.texts.get(&ix).cloned(), None, None, p, link, files)
             }
             Block::User {
                 seq,

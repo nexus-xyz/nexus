@@ -9,7 +9,7 @@
 import type { ApiError, ChatAttachmentRef, ChatMode, ChatSessionMessage, ChatSessionSummary, OrgSummary } from "./api";
 import { CoreError, newIdempotencyKey } from "./core-client";
 import { Etags, needsIfMatch, readPathOf } from "./if-match";
-import type { AskNexusOnPageBoardRequest, PageBoardAsk, PageBoardAsked, CreatePageCommentRequest, CreatePageRequest, PageComment, PageCommentAsked, PageComments, PageCommentsAsked, PageDetail, PageDoc, PageEvent, PageFile, PageFiles, PageFormat, PageFrame, PageList, PagePreviewEvent, PageRemixed, PageShareRole, PageStorageDeleted, PageStorageKeys, PageStorageScope, PageStorageValue, PageStorageWritten, PageVersion, PageWritten, PostPageDocRequest, SharePageRequest, SiteRoutes, WritePageVersionRequest, DesignSystem, DesignSystemDeleted, DesignSystemDetail, DesignSystemList, DesignSystemSaved, PageCheck, SaveDesignSystemRequest, PageQueryDeleted, PageQueryList, PageQueryResult, PageQuerySaved, SavePageQueryRequest } from "./pages";
+import type { AskNexusOnPageBoardRequest, PageBoardAsk, PageBoardAsked, CreatePageCommentRequest, CreatePageRequest, PageComment, PageCommentAsked, PageComments, PageCommentsAsked, PageDetail, PageDoc, PageEvent, PageFile, PageFiles, PageFormat, PageFrame, PageLink, PageList, PagePreviewEvent, PageRemixed, PageShareRole, PageStorageDeleted, PageStorageKeys, PageStorageScope, PageStorageValue, PageStorageWritten, PageVersion, PageWritten, PostPageDocRequest, SharePageRequest, SiteRoutes, WritePageVersionRequest, DesignSystem, DesignSystemDeleted, DesignSystemDetail, DesignSystemList, DesignSystemSaved, PageCheck, SaveDesignSystemRequest, PageQueryDeleted, PageQueryList, PageQueryResult, PageQuerySaved, SavePageQueryRequest } from "./pages";
 import type {
   CreateSkillRequest,
   DecideSkillPromotionRequest,
@@ -526,6 +526,7 @@ export function createArtifactsClient(options: { baseUrl: string; apiKey?: strin
       await send("DELETE", `/v1/pages/${id(pageId)}/trash`);
     },
     page: (pageId: string) => json<PageDetail>("GET", `/v1/pages/${id(pageId)}`),
+    pageLink: (pageId: string) => json<PageLink>("GET", `/v1/pages/${id(pageId)}/link`),
     writePageVersion: (pageId: string, body: WritePageVersionRequest) => json<PageWritten>("POST", `/v1/pages/${id(pageId)}/versions`, body),
     restorePage: (pageId: string, body: { version: number; baseVersion?: number }) => json<PageWritten>("POST", `/v1/pages/${id(pageId)}/restore`, body),
     pageVersion: (pageId: string, version: number | "latest") => json<PageVersion>("GET", `/v1/pages/${id(pageId)}/versions/${version}`),

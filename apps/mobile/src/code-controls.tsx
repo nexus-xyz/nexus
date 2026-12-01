@@ -252,6 +252,9 @@ function SlotActions({ slot, delivery, canStopChecking, canCancel, onRetry, onSt
   );
 }
 
+/** A request's card, with Allow, Deny with an optional note, and a question's choices: cloud sessions use it too. */
+export { ApprovalCard as CodeApprovalCard };
+
 function ApprovalCard({ approval, disabled, onSubmit }: { approval: Approval; disabled: boolean; onSubmit: (action: CodeAction) => void }) {
   const theme = useTheme();
   const questions = useMemo(() => codeQuestions(approval.input), [approval.input]);

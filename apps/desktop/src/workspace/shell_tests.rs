@@ -66,6 +66,9 @@ fn new_chat_leaves_the_open_chat_for_a_new_one(cx: &mut TestAppContext) {
 fn a_window_still_signing_in_does_the_row_once_its_account_arrives(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();
+    // The row opens Settings › This computer. Its Subsessions and Worktrees pages ask the held runner about the
+    // projects, and the runner answers from its own `nexus-code` threads, as in the app.
+    cx.executor().allow_parking();
     let (workspace, cx) = fixture(cx, &probe);
     let _data = hold_test_runner(&workspace, cx);
     workspace.update(cx, |workspace, _| workspace.account = None);

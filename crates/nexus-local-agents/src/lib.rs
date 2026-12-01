@@ -33,6 +33,7 @@ pub mod grok;
 pub mod launch;
 pub mod models;
 pub mod native_memory;
+pub mod opencode_models;
 mod output;
 pub use output::stdout_within;
 mod shell;

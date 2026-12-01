@@ -1,0 +1,104 @@
+import type { createArtifactsClient } from "@nexus/kit";
+import * as Notifications from "expo-notifications";
+import { router } from "expo-router";
+import { useEffect } from "react";
+import { AppState, Platform } from "react-native";
+import { useAuth, useStored } from "./auth";
+import { itemLanding, pushData, pushLanding } from "./push";
+import { registerPushDevice } from "./push-device";
+
+type Artifacts = ReturnType<typeof createArtifactsClient>;
+
+/** Android's channel for sessions (`app.json`'s `defaultChannel`): a push that names none lands in it. */
+const CHANNEL = "sessions";
+/** How often coming to the front registers the token again, so Gateway keeps it as seen. */
+const REFRESH_MS = 6 * 60 * 60_000;
+
+// A push that comes while the app is in front shows as a banner too: the person may be on another screen.
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false }),
+});
+
+/**
+ * Registers this phone's push token with the sign-in's Gateway, once the person allowed notifications. Android needs
+ * the build's Firebase file (`app.config.ts`); without it, the token does not come, and nothing registers.
+ */
+async function registerThisPhone(artifacts: Artifacts): Promise<void> {
+  const permission = await Notifications.getPermissionsAsync();
+  if (!permission.granted) return;
+  if (Platform.OS === "android") {
+    await Notifications.setNotificationChannelAsync(CHANNEL, { name: "Sessions that need you", importance: Notifications.AndroidImportance.HIGH });
+  }
+  const token = await Notifications.getDevicePushTokenAsync();
+  if (typeof token.data === "string" && token.data) await registerPushDevice(artifacts, Platform.OS === "ios" ? "ios" : "android", token.data);
+}
+
+/**
+ * Push for the signed-in app: this phone registers as the sign-in's push device, and a tap on a push lands on
+ * the exact thing waiting: a cloud session with its requests open, else the inbox item's screen, else the Inbox. A
+ * push the app opened from (`getLastNotificationResponseAsync`) lands once.
+ */
+export function usePush() {
+  const { artifacts } = useAuth();
+  useEffect(() => {
+    if (!artifacts) return;
+    let current = true;
+    let last = 0;
+    const attempt = () => {
+      last = Date.now();
+      void registerThisPhone(artifacts).catch(() => undefined);
+    };
+    attempt();
+    const tokens = Notifications.addPushTokenListener(() => { if (current) attempt(); });
+    const foreground = AppState.addEventListener("change", (state) => {
+      if (current && state === "active" && Date.now() - last > REFRESH_MS) attempt();
+    });
+    return () => { current = false; tokens.remove(); foreground.remove(); };
+  }, [artifacts]);
+
+  useEffect(() => {
+    if (!artifacts) return;
+    const landed = new Set<string>();
+    const land = (response: Notifications.NotificationResponse | null) => {
+      if (!response) return;
+      const request = response.notification.request;
+      if (landed.has(request.identifier)) return;
+      landed.add(request.identifier);
+      const trigger = request.trigger as { payload?: unknown; remoteMessage?: { data?: unknown } } | null;
+      const data = pushData(request.content.data, trigger?.payload, trigger?.remoteMessage?.data);
+      if (data.eventId) void artifacts.markNotificationRead(data.eventId).catch(() => undefined);
+      const landing = pushLanding(data);
+      if (landing.kind === "screen") router.push(landing.target);
+      else if (landing.kind === "inbox") router.push("/inbox");
+      else {
+        void artifacts.notifications({ group: "my_sessions" }).then(
+          (page) => router.push(itemLanding(page.items, landing.eventId)),
+          () => router.push("/inbox"),
+        );
+      }
+    };
+    void Notifications.getLastNotificationResponseAsync().then(land, () => undefined);
+    const taps = Notifications.addNotificationResponseReceivedListener(land);
+    return () => taps.remove();
+  }, [artifacts]);
+}
+
+/**
+ * Asks once for notifications, where they make sense: on a cloud session, which keeps going while the phone is
+ * locked. Allowed, this phone registers at once.
+ */
+export function usePushAsk() {
+  const { artifacts } = useAuth();
+  const asked = useStored<boolean>("choice", "push-asked");
+  useEffect(() => {
+    if (!artifacts || asked.load()) return;
+    asked.save(true);
+    void Notifications.getPermissionsAsync()
+      .then(async (permission) => {
+        if (permission.granted || !permission.canAskAgain) return;
+        const answer = await Notifications.requestPermissionsAsync();
+        if (answer.granted) await registerThisPhone(artifacts);
+      })
+      .catch(() => undefined);
+  }, [artifacts, asked]);
+}
