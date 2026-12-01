@@ -15,7 +15,7 @@ mod answer;
 
 /// The notices each phone command leaves in the session, in the same words on every runner (the CLI's too).
 pub mod notices {
-    pub use super::answer::{SENT, STOPPED, approval_notice};
+    pub use super::answer::{Rejection, SENT, STOPPED, approval_notice, rejected_notice};
 }
 
 pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
@@ -24,8 +24,56 @@ pub const WAIT_MS: i64 = 24 * 60 * 60 * 1000;
 /// The normal life of a phone command: Stop and approval answers older than this never run, even when they waited.
 const SHORT_MS: i64 = 60_000;
 /// How far the phone's clock may differ from this computer's.
-const SKEW_MS: i64 = 30_000;
+pub(crate) const SKEW_MS: i64 = 30_000;
 const UNAVAILABLE: &str = "Phone control needs encrypted session sync and a paired, trusted computer.";
+
+/// Why this computer refused a command addressed to it. The command is claimed and rejected, and nothing runs. Gateway
+/// only learns `rejected`; the session says why ([`notices::rejected_notice`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The sender is not one of the person's devices that this computer trusts.
+    UnknownSender,
+    /// The signature does not verify with the sender's key.
+    BadSignature,
+    /// The command does not open, or is too large.
+    Unreadable,
+    /// It expired before this computer read it.
+    Expired,
+    /// Its expiry is further ahead than a phone may sign: the two clocks are too far apart.
+    ClockOff,
+    /// The action is not one this computer runs, or its fields are invalid.
+    InvalidAction,
+    /// Its version does not match the way it was sent.
+    WrongVersion,
+}
+
+/// A command this computer can name but refuses. `verified`: the sender's signature verified, so the person sent it.
+#[derive(Debug, Clone)]
+pub struct Refused {
+    pub id: String,
+    pub thread_id: String,
+    pub expires_at: i64,
+    pub reason: Refusal,
+    pub verified: bool,
+}
+
+/// One read of this computer's inbox: the commands that opened, and the ones it refuses.
+#[derive(Default)]
+pub struct Inbox {
+    pub commands: Vec<Command>,
+    pub refused: Vec<Refused>,
+}
+
+/// Why Remote control cannot work on this computer now, as the backend saw it at its last directory read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hindrance {
+    /// Gateway lists no device with this computer's keys.
+    NotRegistered,
+    /// This computer is listed, but it is not trusted yet, or its approval chain does not verify.
+    NotTrusted,
+    /// The person has not confirmed this computer's approver by its code.
+    ApproverUnconfirmed,
+}
 
 /// A command opened and authenticated by the backend, never an arbitrary workbench call.
 #[derive(Clone, Deserialize)]
@@ -114,20 +162,80 @@ impl Action {
 pub struct Settings {
     pub available: bool,
     pub enabled: bool,
+    /// Why Remote control is unavailable, or can't take commands now. None when nothing stands in its way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// The words for each reason, on the Devices page beside the Remote control switch.
+const SYNC_OFF: &str = "Remote control needs session sync, which is off on this computer.";
+const NOT_REGISTERED: &str = "This computer isn't one of your devices yet. Pair it first.";
+const NOT_TRUSTED: &str = "This computer isn't a trusted device yet. Approve it from a device you trust.";
+const APPROVER_UNCONFIRMED: &str = "Confirm this computer's approver by its code first.";
+const CONTENT_STAYS: &str = "Your organization keeps session content on this computer, so your phone can't control it.";
+
+/// The note for a clock `skew_ms` away from Gateway's. Commands still work: this computer follows Gateway's clock.
+fn clock_note(skew_ms: i64) -> String {
+    let seconds = skew_ms.unsigned_abs() / 1000;
+    let off = if seconds < 120 {
+        format!("{seconds} seconds")
+    } else if seconds < 2 * 60 * 60 {
+        format!("{} minutes", seconds / 60)
+    } else {
+        format!("{} hours", seconds / 3600)
+    };
+    format!("This computer's clock is {off} off. Set it to update automatically.")
 }
 
 impl Workbench {
     pub fn code_control(&self) -> Result<Settings> {
         let backend = self.inner.host.session_sync();
         let current = backend.filter(|backend| self.sync_current(backend.as_ref()) && backend.supports_control());
+        let available = self.persistent() && current.is_some();
+        let reason = match &current {
+            _ if !available => Some(SYNC_OFF.to_string()),
+            Some(backend) => self.control_hindrance(backend.as_ref()),
+            None => None,
+        };
         Ok(Settings {
-            available: self.persistent() && current.is_some(),
+            available,
             enabled: current.as_ref().is_some_and(|backend| {
                 self.store()
                     .control_enabled_in(backend.identity(), backend.device_trust())
                     .unwrap_or(false)
             }),
+            reason,
         })
+    }
+
+    /// What stands in the way of Remote control for the current account: device trust first, then the content
+    /// policy last read, then a clock too far from Gateway's.
+    fn control_hindrance(&self, backend: &dyn super::Backend) -> Option<String> {
+        if let Some(hindrance) = backend.control_hindrance() {
+            return Some(
+                match hindrance {
+                    Hindrance::NotRegistered => NOT_REGISTERED,
+                    Hindrance::NotTrusted => NOT_TRUSTED,
+                    Hindrance::ApproverUnconfirmed => APPROVER_UNCONFIRMED,
+                }
+                .to_string(),
+            );
+        }
+        let policy = self
+            .inner
+            .control_policy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|(identity, _, _)| identity == backend.identity())
+            .map(|(_, _, policy)| *policy);
+        if policy == Some(super::ContentPolicy::NeverLeaves) {
+            return Some(CONTENT_STAYS.to_string());
+        }
+        backend
+            .control_skew()
+            .filter(|skew| skew.abs() > SKEW_MS)
+            .map(clock_note)
     }
 
     /// Stored beside the sessions, so the app and the background service share one local choice.

@@ -88,6 +88,35 @@ The desktop starts the worker and stops it during workbench shutdown.
 Headless hosts can call `run_session_sync_until_shutdown` with the same adapter.
 `nexus-host` does so when `NEXUS_HOST_SESSION_SYNC=1`, after `nexus-host pair` (`nexus-host/src/session_sync.rs`).
 
+## Phone control
+
+The phone sends signed, encrypted commands (Send, Stop, Approve) to this computer's inbox through Gateway.
+`control_loop.rs` claims each command, reserves it, runs it or rejects it, and finishes it.
+The runner judges expiry by Gateway's clock: `gateway/control.rs` keeps the offset from `serverTime` in the control answers.
+Lease expiry, presence expiry and command expiry use it, so a computer whose clock is off still looks online.
+Before the first lease, and after a lease Gateway refuses as malformed, the runner reads `GET /v1/threads/{threadId}/control` first.
+An older Gateway sends no `serverTime`, and the runner uses its own clock.
+The offset counts half the round trip as the way there.
+The runner follows an offset of at most 10 minutes: a Gateway that set its clock back could otherwise revive an expired command.
+A larger offset is only reported.
+An ended run's last lease follows any offset: it is disabled and turns nothing on.
+Every lease goes through one path (`put_lease`), for an ordinary lease and an ended run's last one alike.
+
+A command addressed to this computer that does not open is refused, with a reason (`control::Refusal`).
+Both reads refuse alike: the device inbox and one thread's inbox, each checked against the directory verified with it.
+The reasons are an untrusted or unknown sender, a bad signature, an unreadable body, an expiry passed or too far ahead, an invalid action and a wrong version.
+The loop claims a refused command and finishes it `rejected`. Nothing runs, and Gateway learns only `rejected`.
+A claim that fails leaves it to expire. A command for another computer, or one whose ids are not UUIDs, is dropped.
+Each command this computer rejects leaves a notice in its session (`control::notices::rejected_notice`), as Send and Stop do.
+The words are fixed and never carry an agent's or an error's text.
+A command whose sender did not verify may come from Gateway alone, so its notice comes at most once per thread in 10 minutes.
+A thread gone from this computer, or bound to another account, gets no notice.
+
+`code_control()` says why Remote control can't work (`Settings::reason`), and the Devices page shows it beside the switch.
+The reasons are sync off, a device that isn't registered or trusted yet, an approver not confirmed, a policy that keeps content on the computer, and a clock far from Gateway's.
+When this device's trust does not verify, its lease still goes out, disabled, signed by its own key for its own id.
+The phone then reads "Remote control off" and not "offline". An enabled lease always needs a verified directory.
+
 ## The CLI's sessions
 
 `nexus claude` and `nexus codex` sync with this engine and adapter too.

@@ -60,8 +60,10 @@ pub struct GatewayBackend {
     gateway_trust: AtomicBool,
     /// This device's id, and when the directory last verified it ([`GatewayBackend::me`]).
     verified_me: std::sync::Mutex<Option<(std::time::Instant, String)>>,
-    /// Gateway's clock, as the last lease's answer told it (`control::Clock`).
-    clock: std::sync::Mutex<Option<control::Clock>>,
+    /// Gateway's clock, from its control answers (`control::Clock`).
+    clock: control::Clock,
+    /// Why the last directory read refused this device, for the Devices page. None after one verifies.
+    hindrance: std::sync::Mutex<Option<super::control::Hindrance>>,
 }
 
 /// How long a verified directory names this device for a call that names only this device.
@@ -96,6 +98,16 @@ pub(crate) fn refusal(error: &ClientError) -> String {
             }
         },
         ClientError::Transport(_) => UNREACHABLE.to_string(),
+    }
+}
+
+/// Why a directory read refused this device, for the Devices page. `listed_here`: Gateway lists this device's key.
+fn hindrance(error: &str, listed_here: bool) -> super::control::Hindrance {
+    use super::control::Hindrance;
+    match error {
+        _ if !listed_here => Hindrance::NotRegistered,
+        trust::APPROVER_UNCONFIRMED => Hindrance::ApproverUnconfirmed,
+        _ => Hindrance::NotTrusted,
     }
 }
 
@@ -226,7 +238,8 @@ impl GatewayBackend {
             handed_over: tokio::sync::Mutex::new(None),
             gateway_trust: AtomicBool::new(false),
             verified_me: std::sync::Mutex::new(None),
-            clock: std::sync::Mutex::new(None),
+            clock: control::Clock::default(),
+            hindrance: std::sync::Mutex::new(None),
         };
         // The device list's trust, read now so the Remote control default is right before the first sync. An
         // unanswered read leaves approvals, and the next read of the list sets it.
@@ -272,6 +285,12 @@ impl GatewayBackend {
             .as_ref()
             .ok()
             .map(|trusted| (std::time::Instant::now(), trusted.me.id.clone()));
+        *self.hindrance.lock().unwrap_or_else(|p| p.into_inner()) = verified.as_ref().err().map(|error| {
+            let listed_here = listed
+                .iter()
+                .any(|device| trust::key32(&device.encryption_key) == Some(self.me.encryption));
+            hindrance(error, listed_here)
+        });
         Ok(verified?)
     }
 
@@ -547,12 +566,33 @@ impl Backend for GatewayBackend {
     }
 
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
+        Box::pin(async move { Ok(self.read_control().await?.commands) })
+    }
+
+    fn control_inbox(&self) -> BoxFuture<'_, Result<super::control::Inbox>> {
         Box::pin(async move { self.read_control().await })
     }
 
     fn control_thread_commands(&self, thread: &str) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
         let thread = thread.to_string();
+        Box::pin(async move { Ok(self.read_thread_control(&thread).await?.commands) })
+    }
+
+    fn control_thread_inbox(&self, thread: &str) -> BoxFuture<'_, Result<super::control::Inbox>> {
+        let thread = thread.to_string();
         Box::pin(async move { self.read_thread_control(&thread).await })
+    }
+
+    fn control_now(&self) -> i64 {
+        self.clock.now()
+    }
+
+    fn control_skew(&self) -> Option<i64> {
+        self.clock.skew()
+    }
+
+    fn control_hindrance(&self) -> Option<super::control::Hindrance> {
+        *self.hindrance.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn control_claim(&self, thread: &str, id: &str) -> BoxFuture<'_, Result<bool>> {
