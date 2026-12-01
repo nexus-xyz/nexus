@@ -20,6 +20,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     sign_in: Some(Cow::Borrowed("cursor_login")),
     subscription_auth: None,
     sign_in_help: Cow::Borrowed("Run `cursor-agent login` in a terminal"),
+    gateway_provider: None,
     meta: || json!({}),
     modes: Some(ModeMapping {
         native: mode_id,

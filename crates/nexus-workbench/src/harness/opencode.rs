@@ -41,6 +41,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     sign_in: None,
     subscription_auth: None,
     sign_in_help: Cow::Borrowed("Configure a provider with `opencode auth login` in a terminal"),
+    gateway_provider: Some("nexus"),
     meta: || json!({}),
     modes: Some(ModeMapping {
         native: agent_of,

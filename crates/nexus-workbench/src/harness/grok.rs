@@ -23,6 +23,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         optional: &["cached_token"],
     }),
     sign_in_help: Cow::Borrowed("Run `grok login` in a terminal"),
+    gateway_provider: None,
     meta: || json!({}),
     modes: Some(ModeMapping {
         native: mode_id,
