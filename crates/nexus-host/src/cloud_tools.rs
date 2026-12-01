@@ -50,6 +50,7 @@ pub fn launch(
             url: None,
             secrets: Vec::new(),
             tool_timeout_sec: None,
+            plugin: None,
         })
         .collect::<Vec<_>>();
     let Some((mut server, mut values)) = mcp_servers::builtin(&named, &program.to_string_lossy(), gateway, token)
