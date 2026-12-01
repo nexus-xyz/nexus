@@ -135,6 +135,7 @@ mod outside_prompt;
 mod overlay;
 mod page_canvas;
 mod page_card;
+mod page_card_menu;
 mod page_header;
 mod page_loading;
 mod page_panel;

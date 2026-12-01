@@ -133,7 +133,7 @@ impl Workspace {
     }
 
     /// `/app/<org><path>`, Nexus UI's address of an organization's page.
-    fn org_path(&self, path: &str) -> String {
+    pub(in crate::workspace) fn org_path(&self, path: &str) -> String {
         match &self.account {
             Some(account) => format!("/app/{}{path}", account.org),
             None => format!("/app?next={path}"),

@@ -2597,6 +2597,27 @@ pub(crate) fn menu_box(id: impl Into<ElementId>, width: f32, palette: Palette) -
         .text_color(palette.foreground)
 }
 
+/// `menu_box` for a short menu that never scrolls, on the floating ground (`glass::FloatingGround`): on a see-through
+/// window its `menu` fill lies on the glass's blur, so the text under it blurs instead of reading through, at the
+/// Transparency setting's Blur; on an opaque window the fill is solid. The ground is its first child: add the rows
+/// after it. A menu that can outgrow the window keeps `menu_box`, since the glass cannot scroll with its rows.
+pub(crate) fn glass_menu_box(id: impl Into<ElementId>, width: f32, palette: Palette) -> Stateful<Div> {
+    use super::glass::FloatingGround;
+    v_flex()
+        .id(id)
+        .occlude()
+        .relative()
+        .w(px(width.max(crate::tokens::menu::MIN_WIDTH)))
+        .p(px(4.))
+        .gap(px(1.))
+        .rounded(px(crate::tokens::radius::CARD))
+        .border_1()
+        .border_color(palette.menu_ring())
+        .shadow(palette.pop_drop())
+        .text_color(palette.foreground)
+        .floating_ground(crate::tokens::radius::CARD, palette.menu, true, &palette)
+}
+
 /// The hover of an item in a menu (`menu_box`): the `--nx-fill-strong` fill of Nexus UI's menu items. Use it for
 /// every hover on a menu's background. `palette.hover` is the menu's own color in the dark theme, so it shows nothing.
 pub(crate) fn menu_item_hover(style: StyleRefinement, palette: Palette) -> StyleRefinement {
