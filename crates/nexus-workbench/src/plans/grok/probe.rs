@@ -317,8 +317,8 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
     } else {
         prefer(last, log)
     };
-    if plan.log_checked_at.is_some() || unsupported {
-        plan.log_checked_at = Some(checked_at);
+    if !plan.source.is_live() || unsupported {
+        plan.source = crate::plans::PlanSource::Cached { checked_at };
     }
     plan
 }
@@ -466,7 +466,7 @@ mod tests {
         let log = |at| PlanUsage {
             signed_in: true,
             fetched_at: Some(at),
-            log_checked_at: Some(at),
+            source: crate::plans::PlanSource::Cached { checked_at: at },
             ..signed_out()
         };
         assert_eq!(prefer(Some(live.clone()), Some(log(49))), live);

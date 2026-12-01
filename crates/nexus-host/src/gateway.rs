@@ -115,8 +115,8 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
                         dir: None,
                         cwd: None,
                     },
-                    if agent.coding() == Some(nexus_client::agent_entries::Agent::Grok) {
-                        nexus_workbench::harness::PlanDepth::GrokLogOnly
+                    if nexus_workbench::harness::harness(agent).reads_plan_on_demand() {
+                        nexus_workbench::harness::PlanDepth::CachedOnly
                     } else {
                         nexus_workbench::harness::PlanDepth::Limits
                     },

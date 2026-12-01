@@ -143,12 +143,11 @@ pub(super) fn section(
     let seen = seen(page, cx);
     let local = page.account.is_none();
     let plan_open = local || (plan_locked(entry, access).is_none() && !access.unsupported);
-    let grok = crate::agents::grok_usage::applies(agent);
-    let title = if grok {
-        "Grok plan usage".into()
-    } else {
-        format!("{} accounts on this computer", vendor(agent))
-    };
+    let agent_ui = crate::agents::ui(agent);
+    let title = agent_ui
+        .plan_usage_section_title()
+        .map_or_else(|| format!("{} accounts on this computer", vendor(agent)), str::to_owned);
+    let sign_in_note = agent_ui.plan_sign_in_note();
     let list = match &seen.plans {
         Load::Loading => {
             return Some(
@@ -242,7 +241,7 @@ pub(super) fn section(
     let use_plan = plan_open && entry.route == Route::Gateway;
     // Never signed in: a suggestion, when the plan is open to the person and the agent pays with Nexus now.
     let own = list.iter().find(|plan| plan.agent == agent && plan.account.is_none());
-    let suggest = own.filter(|_| local || use_plan || grok);
+    let suggest = own.filter(|_| local || use_plan || sign_in_note.is_some());
     let note = seen
         .removed_note
         .clone()
@@ -334,9 +333,9 @@ pub(super) fn section(
     if let Some(own) = suggest {
         let open = accounts == 0;
         let connect = open.then(|| {
-            if grok {
+            if let Some(note) = sign_in_note {
                 return ui::card_row()
-                    .child(ui::setting_detail(crate::agents::ui(agent).sign_in_hint(), palette))
+                    .child(ui::setting_detail(note, palette))
                     .into_any_element();
             }
             let plans = page.plans.clone();
@@ -548,8 +547,8 @@ fn account_row(
         None
     };
     let now = nexus_workbench::now_ms();
-    let grok = crate::agents::grok_usage::details(plan, now);
-    let has_limits = grok.as_ref().is_none_or(|detail| detail.has_limit);
+    let usage = crate::agents::ui(agent).plan_usage_details(plan, now);
+    let has_limits = usage.as_ref().is_none_or(|detail| detail.has_limit);
     let foldable = row_folds(plan, &seen.copies);
     // The summary follows the person's fold, not the removal's: a row that folds while it is removed keeps its
     // controls' widths.
@@ -559,8 +558,8 @@ fn account_row(
         .flatten()
         .map(|limit| summary(limit, palette));
 
-    let detail = match &grok {
-        Some(grok) if !grok.has_limit && !open => grok.note.clone(),
+    let detail = match &usage {
+        Some(usage) if !usage.has_limit && !open => usage.note.clone(),
         _ => detail,
     };
     let confirming = seen.confirm_remove.as_ref() == Some(&(agent, plan.account.clone()));
@@ -630,7 +629,7 @@ fn account_row(
                 body.child(ui::error_line(error, palette))
             })
             .when(
-                grok.is_none() && plan.error.is_none() && plan.limits.is_empty(),
+                usage.is_none() && plan.error.is_none() && plan.limits.is_empty(),
                 |body| {
                     body.child(ui::setting_detail(
                         if plan.google_cloud {
@@ -649,7 +648,8 @@ fn account_row(
                     .map(|limit| meter(limit, now, palette)),
             )
             .children(
-                grok.filter(|detail| !detail.note.is_empty())
+                usage
+                    .filter(|detail| !detail.note.is_empty())
                     .map(|detail| ui::setting_detail(detail.note, palette)),
             )
             .children(banked_resets(page, seen, plan, now, palette))

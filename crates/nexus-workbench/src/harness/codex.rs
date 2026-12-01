@@ -188,6 +188,30 @@ impl Harness for Codex {
         true
     }
 
+    fn reads_plan_on_demand(&self) -> bool {
+        false
+    }
+
+    fn uses_plan_limits_for_launch(&self) -> bool {
+        true
+    }
+
+    fn plan_reading_updates_login(&self) -> bool {
+        true
+    }
+
+    fn plan_reading_matches_email(&self) -> bool {
+        true
+    }
+
+    fn reports_plan_snapshots(&self) -> bool {
+        false
+    }
+
+    fn offers_local_plan(&self) -> bool {
+        true
+    }
+
     fn read_plan(&self, probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {
         Some(Box::pin(plans::codex(
             probe.program,

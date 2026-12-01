@@ -26,7 +26,7 @@ fn login(agent: SessionAgent, account: Option<&str>, email: &str, signed_in: boo
         error: None,
         google_cloud: false,
         unavailable: false,
-        log_checked_at: None,
+        source: nexus_workbench::plans::PlanSource::Live,
         fetched_at: None,
     }
 }

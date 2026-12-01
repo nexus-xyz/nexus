@@ -162,11 +162,35 @@ impl Harness for Grok {
         cfg!(feature = "grok")
     }
 
+    fn reads_plan_on_demand(&self) -> bool {
+        true
+    }
+
+    fn uses_plan_limits_for_launch(&self) -> bool {
+        false
+    }
+
+    fn plan_reading_updates_login(&self) -> bool {
+        false
+    }
+
+    fn plan_reading_matches_email(&self) -> bool {
+        false
+    }
+
+    fn reports_plan_snapshots(&self) -> bool {
+        true
+    }
+
+    fn offers_local_plan(&self) -> bool {
+        true
+    }
+
     fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
         #[cfg(feature = "grok")]
         match depth {
             PlanDepth::Limits => Some(Box::pin(crate::plans::grok::read_live(probe))),
-            PlanDepth::GrokLogOnly => Some(Box::pin(crate::plans::grok::read(probe.env))),
+            PlanDepth::CachedOnly => Some(Box::pin(crate::plans::grok::read(probe.env))),
             PlanDepth::TierOnly => None,
         }
         #[cfg(not(feature = "grok"))]

@@ -151,7 +151,11 @@ fn from_billing(billing: Billing, at: i64, from_log: bool) -> PlanUsage {
         signed_in: true,
         limits: limit.into_iter().collect(),
         fetched_at: Some(at),
-        log_checked_at: from_log.then_some(at),
+        source: if from_log {
+            crate::plans::PlanSource::Cached { checked_at: at }
+        } else {
+            crate::plans::PlanSource::Live
+        },
         ..PlanUsage::signed_out(SessionAgent::Grok, None)
     }
 }
@@ -205,8 +209,8 @@ mod tests {
         ] {
             let log = billing(&config);
             let mut logged = read_line(log.as_bytes()).expect("parse the billing log fixture");
-            assert!(logged.log_checked_at.is_some());
-            logged.log_checked_at = None;
+            assert!(!logged.source.is_live());
+            logged.source = crate::plans::PlanSource::Live;
             let reply: serde_json::Value = serde_json::from_str(&format!(
                 r#"{{"config":{{{config}}},"subscription_tier":"Free","isUnifiedBillingUser":true}}"#
             ))

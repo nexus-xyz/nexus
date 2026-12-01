@@ -194,7 +194,7 @@ fn a_signed_in_grok_plan_alone_leaves_the_fork_subscription_link(cx: &mut TestAp
         });
         let grok = PlanUsage {
             signed_in: true,
-            ..PlanUsage::signed_out(SessionAgent::Grok, None)
+            ..PlanUsage::signed_out(crate::agents::grok_for_test(), None)
         };
         workspace.plan_usage = Some((std::time::Instant::now(), Ok(vec![grok])));
         workspace.plan_waiting.clear();

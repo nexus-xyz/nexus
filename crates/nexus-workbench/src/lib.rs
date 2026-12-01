@@ -232,8 +232,8 @@ fn tail(text: &str, max: usize) -> &str {
 
 /// What the workbench asks of the app around it.
 pub trait Host: Send + Sync + 'static {
-    /// Whether this local host displays Grok billing and may poll open sessions for it.
-    fn live_grok_usage(&self) -> bool {
+    /// Whether this host may poll live plan usage in open sessions.
+    fn allows_live_plan_usage(&self) -> bool {
         false
     }
 

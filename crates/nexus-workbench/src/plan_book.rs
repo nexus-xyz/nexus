@@ -13,6 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::event::SessionAgent;
+use crate::harness::harness;
 use crate::plans::{Limit, PlanUsage};
 
 /// Two reset times this close apart are one window: Claude Code says a window's reset in whole seconds in its
@@ -30,7 +31,7 @@ pub struct PlanReport {
     pub limits: Vec<Limit>,
     /// When the agent reported them (epoch milliseconds).
     pub at: i64,
-    /// A complete billing reading, including its tier and source, when supplied by Grok.
+    /// A complete billing reading, including its tier and source, when supplied by the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<Box<PlanUsage>>,
 }
@@ -41,8 +42,7 @@ pub struct PlanBook {
     /// By agent and account: a computer has a few logins.
     logins: Vec<((SessionAgent, Option<String>), Known)>,
     changes: u64,
-    #[cfg(feature = "grok")]
-    grok: Option<(i64, PlanUsage)>,
+    snapshots: Vec<PlanReport>,
 }
 
 #[derive(Debug, Default)]
@@ -82,24 +82,20 @@ impl PlanBook {
     /// limits (a failed one, or Claude Code's "unavailable" during a turn) changes nothing. A limit the reading no
     /// longer has is gone, such as a model's own week that ended.
     pub fn read(&mut self, plans: &[PlanUsage]) {
-        #[cfg(feature = "grok")]
-        if let Some((at, _)) = &self.grok
-            && plans.iter().any(|plan| {
-                plan.agent == SessionAgent::Grok
+        let before = self.snapshots.len();
+        self.snapshots.retain(|report| {
+            !plans.iter().any(|plan| {
+                plan.agent == report.agent
+                    && plan.account == report.account
                     && !plan.signed_in
-                    && plan
-                        .log_checked_at
-                        .or(plan.fetched_at)
-                        .is_some_and(|checked| checked >= *at)
+                    && plan.checked_at().is_some_and(|checked| checked >= report.at)
             })
-        {
-            self.grok = None;
+        });
+        if self.snapshots.len() != before {
             self.changes += 1;
         }
         for plan in plans.iter().filter(|plan| plan.signed_in && plan.error.is_none()) {
-            // A Grok reading describes the entire plan. Do not merge individual limits.
-            #[cfg(feature = "grok")]
-            if plan.agent == SessionAgent::Grok {
+            if harness(plan.agent).reports_plan_snapshots() {
                 continue;
             }
             let known = self.known_mut(plan.agent, &plan.account);
@@ -138,12 +134,17 @@ impl PlanBook {
 
     /// A running session's report: each limit it names joins the login's.
     pub fn reported(&mut self, report: &PlanReport) {
-        #[cfg(feature = "grok")]
-        if report.agent == SessionAgent::Grok {
-            if let Some(plan) = report.snapshot.as_deref()
-                && self.grok.as_ref().is_none_or(|(at, _)| report.at >= *at)
-            {
-                self.grok = Some((report.at, plan.clone()));
+        if harness(report.agent).reports_plan_snapshots() {
+            if report.snapshot.is_some() {
+                match self
+                    .snapshots
+                    .iter_mut()
+                    .find(|last| last.agent == report.agent && last.account == report.account)
+                {
+                    Some(last) if report.at >= last.at => *last = report.clone(),
+                    Some(_) => return,
+                    None => self.snapshots.push(report.clone()),
+                }
                 self.changes += 1;
             }
             return;
@@ -173,13 +174,15 @@ impl PlanBook {
         plans
             .iter()
             .map(|plan| {
-                #[cfg(feature = "grok")]
-                if plan.agent == SessionAgent::Grok
-                    && let Some((at, snapshot)) = &self.grok
-                    && plan
-                        .log_checked_at
-                        .or(plan.fetched_at)
-                        .is_none_or(|checked| *at > checked)
+                if let Some(snapshot) = self
+                    .snapshots
+                    .iter()
+                    .find(|report| {
+                        report.agent == plan.agent
+                            && report.account == plan.account
+                            && plan.checked_at().is_none_or(|checked| report.at > checked)
+                    })
+                    .and_then(|report| report.snapshot.as_deref())
                 {
                     return PlanUsage {
                         active: plan.active,
@@ -284,7 +287,7 @@ mod tests {
             error: None,
             google_cloud: false,
             unavailable: false,
-            log_checked_at: None,
+            source: crate::plans::PlanSource::Live,
             fetched_at,
         }
     }

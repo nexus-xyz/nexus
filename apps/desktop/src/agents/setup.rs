@@ -36,16 +36,7 @@ pub(crate) fn gap(error: &str) -> Option<Gap> {
 
 /// The anchor of the agent's section in Settings › Coding agents (`pages/agents.rs`).
 pub(crate) fn anchor(agent: SessionAgent) -> &'static str {
-    match agent {
-        SessionAgent::Claude => "agent-claude",
-        SessionAgent::Codex => "agent-codex",
-        SessionAgent::Nexus => "agent-nexus",
-        SessionAgent::Antigravity => "agent-antigravity",
-        SessionAgent::Cursor => "agent-cursor",
-        SessionAgent::Opencode => "agent-opencode",
-        #[cfg(feature = "grok")]
-        SessionAgent::Grok => "agent-grok",
-    }
+    super::ui(agent).settings_anchor()
 }
 
 /// The vendor's install command for this computer or a server.
@@ -159,8 +150,8 @@ mod tests {
         } else {
             server
         };
-        assert_eq!(install_command(SessionAgent::Grok, true), local);
-        assert_eq!(install_command(SessionAgent::Grok, false), server);
+        assert_eq!(install_command(crate::agents::grok_for_test(), true), local);
+        assert_eq!(install_command(crate::agents::grok_for_test(), false), server);
     }
 
     #[test]

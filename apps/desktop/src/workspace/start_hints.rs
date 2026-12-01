@@ -170,7 +170,7 @@ mod tests {
     #[gpui_kit::test]
     fn an_installed_grok_without_a_plan_login_leaves_the_setup_hint_visible(cx: &mut TestAppContext) {
         let _agents = crate::code_run::fixture_agents(vec![AgentInfo {
-            agent: SessionAgent::Grok,
+            agent: crate::agents::grok_for_test(),
             path: Some("/fixture/grok".into()),
             version: None,
             models: None,
@@ -194,14 +194,14 @@ mod tests {
         workspace.update_in(cx, |workspace, _, cx| {
             workspace.view = View::NewCode;
             workspace.cloud_ui.on = false;
-            workspace.code_form.agent = SessionAgent::Grok;
+            workspace.code_form.agent = crate::agents::grok_for_test();
             workspace.code_form.access = Some(AgentAccess {
                 subscriptions: true,
                 answer: None,
             });
             workspace.code_form.setup_line = setup_line::State::default();
             workspace.plan_waiting.clear();
-            let mut grok = PlanUsage::signed_out(SessionAgent::Grok, None);
+            let mut grok = PlanUsage::signed_out(crate::agents::grok_for_test(), None);
             workspace.plan_usage = Some((std::time::Instant::now(), Ok(vec![grok.clone()])));
             assert!(workspace.offer_setup_line());
             let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);

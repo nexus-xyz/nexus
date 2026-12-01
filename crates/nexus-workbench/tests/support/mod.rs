@@ -59,7 +59,7 @@ pub struct TestHost {
 
 impl Host for TestHost {
     #[cfg(feature = "grok")]
-    fn live_grok_usage(&self) -> bool {
+    fn allows_live_plan_usage(&self) -> bool {
         self.grok_billing.load(Ordering::SeqCst)
     }
 

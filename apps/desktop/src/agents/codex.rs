@@ -7,6 +7,34 @@ use crate::pages::subscriptions::login::Mode;
 pub(super) struct Codex;
 
 impl AgentUi for Codex {
+    fn brand_slug(&self) -> &'static str {
+        "openai"
+    }
+
+    fn settings_anchor(&self) -> &'static str {
+        "agent-codex"
+    }
+
+    fn plan_usage_section_title(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn plan_usage_starts_open(&self) -> bool {
+        false
+    }
+
+    fn plan_sign_in_note(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn plan_usage_details(
+        &self,
+        _plan: &nexus_workbench::plans::PlanUsage,
+        _now: i64,
+    ) -> Option<super::PlanUsageDetails> {
+        None
+    }
+
     fn short_name(&self) -> &'static str {
         "Codex"
     }

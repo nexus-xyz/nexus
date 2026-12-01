@@ -330,7 +330,7 @@ async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailabl
     .await;
     let expired = read_billing(&probe).await;
     assert_eq!(expired.limits[0].used_percent, 9.);
-    assert!(expired.log_checked_at.is_none());
+    assert!(expired.source.is_live());
     assert_eq!(expired.plan.as_deref(), Some("Free"));
     assert_eq!(expired.limits[0].resets_at, Some(1000));
     assert_eq!(
@@ -423,7 +423,7 @@ async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailabl
             report
                 .snapshot
                 .as_ref()
-                .is_some_and(|plan| plan.log_checked_at.is_some() && plan.limits[0].used_percent == 3.)
+                .is_some_and(|plan| !plan.source.is_live() && plan.limits[0].used_percent == 3.)
         })
     })
     .await;
@@ -439,7 +439,7 @@ async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailabl
     until_stopped(&s.workbench, &second.id).await;
     s.workbench.stop(&thread.id).unwrap();
     until_stopped(&s.workbench, &thread.id).await;
-    assert!(read_billing(&probe).await.log_checked_at.is_some());
+    assert!(!read_billing(&probe).await.source.is_live());
     assert_eq!(
         std::fs::read_to_string(s.host.memory.join("args"))
             .unwrap()
@@ -457,7 +457,7 @@ async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailabl
     probe.program = program;
     let live = read_billing(&probe).await;
     assert_eq!(live.limits[0].used_percent, 9.);
-    assert!(live.log_checked_at.is_none());
+    assert!(live.source.is_live());
     assert!(!other.host.memory.join("prompts").exists());
     billing_log(&probe, true, false);
     trigger_with(&other, "billing-mode", "hang");

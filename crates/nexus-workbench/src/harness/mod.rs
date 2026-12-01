@@ -69,8 +69,8 @@ pub struct PlanProbe {
 pub enum PlanDepth {
     /// The login and its usage limits, as Settings displays them.
     Limits,
-    /// Read Grok's local log without starting a billing request.
-    GrokLogOnly,
+    /// Use the agent's cached reading if it normally starts an on-demand check.
+    CachedOnly,
     /// The plan tier, as the CLI sends it on a session open.
     TierOnly,
 }
@@ -300,6 +300,18 @@ pub trait Harness: Sync {
     fn default_mode(&self) -> PermissionMode;
     /// Whether `read_plan` supports `PlanDepth::Limits`. The composer checks this without creating a probe.
     fn reads_plan_usage(&self) -> bool;
+    /// Whether this reader starts live checks only while its usage is visible.
+    fn reads_plan_on_demand(&self) -> bool;
+    /// Whether usage limits from this reader can inform a launch.
+    fn uses_plan_limits_for_launch(&self) -> bool;
+    /// Whether the plan reading can supplement the agent's launch sign-in state.
+    fn plan_reading_updates_login(&self) -> bool;
+    /// Whether a session must match its plan reading by the reported email.
+    fn plan_reading_matches_email(&self) -> bool;
+    /// Whether reports replace whole plans instead of merging individual limits.
+    fn reports_plan_snapshots(&self) -> bool;
+    /// Whether a local session can select this agent's subscription directly.
+    fn offers_local_plan(&self) -> bool;
     /// A plan probe, if the agent supports this depth. The probe starts when polled on a Tokio runtime.
     fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture>;
     /// The contract tier for a normalized plan name, if the agent reports tiers.

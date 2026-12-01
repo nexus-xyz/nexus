@@ -356,7 +356,7 @@ impl Progress {
 /// choice in `settings.json`, while its folder is there.
 pub(crate) fn probe_each(
     progress: futures::channel::mpsc::UnboundedSender<Progress>,
-    show_grok: bool,
+    allow_live_probe: bool,
 ) -> Result<(), String> {
     use futures::StreamExt;
     let root = accounts_root();
@@ -384,8 +384,8 @@ pub(crate) fn probe_each(
                 dir,
                 cwd: None,
             };
-            let depth = if crate::agents::grok_usage::applies(agent) && !show_grok {
-                PlanDepth::GrokLogOnly
+            let depth = if harness(agent).reads_plan_on_demand() && !allow_live_probe {
+                PlanDepth::CachedOnly
             } else {
                 PlanDepth::Limits
             };
@@ -1332,9 +1332,9 @@ pub(crate) fn login_key(agent: SessionAgent, account: Option<&str>) -> String {
     format!("{}:{}", agent.as_str(), account.unwrap_or("own"))
 }
 
-/// Open a row that needs attention. Grok also opens to show when it last reported usage.
+/// Open a row that needs attention or an agent's dedicated usage row.
 pub(crate) fn starts_open(plan: &PlanUsage) -> bool {
-    crate::agents::grok_usage::applies(plan.agent)
+    crate::agents::ui(plan.agent).plan_usage_starts_open()
         || !plan.signed_in
         || plan.error.is_some()
         || tightest(plan).is_some_and(|limit| 100 - used_pct(limit) <= LOW_LEFT)
@@ -1356,7 +1356,7 @@ mod tests {
     #[cfg(feature = "grok")]
     #[test]
     fn grok_lists_only_its_own_login_and_opens_the_usage_row() {
-        let agent = SessionAgent::Grok;
+        let agent = crate::agents::grok_for_test();
         let mut plan = PlanUsage::signed_out(agent, None);
         let signed_out = [plan.clone()];
         let group = groups(&signed_out).pop().expect("Grok section");

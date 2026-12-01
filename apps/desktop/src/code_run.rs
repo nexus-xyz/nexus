@@ -2351,7 +2351,7 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
-    fn live_grok_usage(&self) -> bool {
+    fn allows_live_plan_usage(&self) -> bool {
         true
     }
 

@@ -70,9 +70,9 @@ pub(super) fn unreported_plan_note(agent: SessionAgent) -> String {
 /// What to show when the selected subscription has no signed-in account.
 pub(super) fn no_signed_in_note(source: Source) -> String {
     if let Source::Plan(agent) = source
-        && crate::agents::grok_usage::applies(agent)
+        && let Some(note) = crate::agents::ui(agent).plan_sign_in_note()
     {
-        return crate::agents::ui(agent).sign_in_hint().into();
+        return note.into();
     }
     format!("No signed-in {} plan for this session's account.", source.name())
 }
@@ -246,8 +246,8 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
     if let Some(error) = &plan.error {
         return note_with(head, format!("Could not read your {name} plan usage: {error}"), palette);
     }
-    let grok = crate::agents::grok_usage::details(plan, now);
-    if let Some(ref detail) = grok
+    let usage = crate::agents::ui(plan.agent).plan_usage_details(plan, now);
+    if let Some(ref detail) = usage
         && !detail.has_limit
     {
         return note_with(head, detail.note.clone(), palette);
@@ -270,7 +270,8 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
         .child(head)
         .children(rows)
         .children(
-            grok.filter(|detail| !detail.note.is_empty())
+            usage
+                .filter(|detail| !detail.note.is_empty())
                 .map(|detail| quiet(detail.note, palette)),
         )
         .children(banked(plan, palette))
@@ -402,7 +403,7 @@ mod tests {
         for agent in [
             SessionAgent::Cursor,
             #[cfg(feature = "grok")]
-            SessionAgent::Grok,
+            crate::agents::grok_for_test(),
         ] {
             assert!(matches!(
                 composer_plan_source(agent, Via::Subscription, None),

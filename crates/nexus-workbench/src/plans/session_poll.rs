@@ -18,7 +18,8 @@ impl SessionPoll {
         let _ = (agent, host, spawn);
         Self {
             #[cfg(feature = "grok")]
-            grok: (agent == SessionAgent::Grok && host.live_grok_usage()).then(|| super::grok::Session::open(spawn)),
+            grok: (agent == SessionAgent::Grok && host.allows_live_plan_usage())
+                .then(|| super::grok::Session::open(spawn)),
         }
     }
 

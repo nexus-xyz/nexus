@@ -66,6 +66,26 @@ pub struct Resets {
     pub expires_at: Option<i64>,
 }
 
+/// Whether the plan was read directly or recovered from a cache.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlanSource {
+    #[default]
+    Live,
+    Cached {
+        /// When the cached reading was selected, in epoch milliseconds.
+        #[serde(rename = "checkedAt")]
+        checked_at: i64,
+    },
+}
+
+impl PlanSource {
+    /// A direct reading has no cache timestamp.
+    pub fn is_live(&self) -> bool {
+        matches!(self, Self::Live)
+    }
+}
+
 /// One plan's limits, as its agent reports them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,9 +114,9 @@ pub struct PlanUsage {
     /// as it answers during a turn). [`crate::plan_book`] shows the login's last limits instead.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unavailable: bool,
-    /// When Grok's log was chosen as the usage source. The log's own timestamp remains in `fetched_at`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub log_checked_at: Option<i64>,
+    /// Source of the reading. `fetched_at` still dates the original report.
+    #[serde(default, skip_serializing_if = "PlanSource::is_live")]
+    pub source: PlanSource,
     /// When the agent fetched these limits (epoch milliseconds), when that is known: Claude Code may answer from a
     /// cache that is hours old ([`claude_fetched_at`]). None: not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,6 +124,14 @@ pub struct PlanUsage {
 }
 
 impl PlanUsage {
+    /// When this reading can supersede an earlier report.
+    pub fn checked_at(&self) -> Option<i64> {
+        match self.source {
+            PlanSource::Live => self.fetched_at,
+            PlanSource::Cached { checked_at } => Some(checked_at),
+        }
+    }
+
     /// A login with no known plan or usage.
     pub fn signed_out(agent: SessionAgent, account: Option<String>) -> PlanUsage {
         PlanUsage {
@@ -118,7 +146,7 @@ impl PlanUsage {
             error: None,
             google_cloud: false,
             unavailable: false,
-            log_checked_at: None,
+            source: crate::plans::PlanSource::Live,
             fetched_at: None,
         }
     }
@@ -841,7 +869,7 @@ mod tests {
                 error: None,
                 google_cloud: false,
                 unavailable: false,
-                log_checked_at: None,
+                source: crate::plans::PlanSource::Live,
                 fetched_at: None,
             }
         );
