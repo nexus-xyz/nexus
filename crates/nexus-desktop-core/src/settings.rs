@@ -756,7 +756,7 @@ impl Settings {
         self.cross_project_subsessions = Some(on);
     }
 
-    /// The switch and the limits, as the engine applies them (`Workbench::set_subsessions`).
+    /// The workbench settings for subsessions and watched command wake-ups.
     pub fn subsessions(&self) -> Subsessions {
         Subsessions {
             on: self.subsessions_on(),

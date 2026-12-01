@@ -31,7 +31,7 @@ pub fn definitions(steers_mid_turn: bool) -> Vec<Value> {
             json!({
                 "type": "boolean",
                 "default": false,
-                "description": "Notify this session once when the command exits. The notice names the command and gives its ID and exit code, and no output. Read the output with terminal_read. Nexus skips the notice if terminal_read is waiting or already read the exit, or if the person declines the command. The person can set the wake-up limit for local sessions in Desktop Settings. Any limit applies per session until the person sends a message."
+                "description": "Notify this session once when the command exits. The notice names the command and gives its ID and exit code, and no output. Read the output with terminal_read. Nexus skips the notice if terminal_read is waiting or already read the exit, or if the person declines the command. A session may have a notice limit. Any limit applies between messages from the person."
             }),
         );
     }
@@ -77,6 +77,18 @@ mod tests {
             .into_iter()
             .find(|tool| tool["name"] == "terminal_run")
             .expect("terminal_run is listed")
+    }
+
+    #[test]
+    fn watch_description_explains_the_optional_session_limit() {
+        let watched = run(true);
+        let description = watched["inputSchema"]["properties"]["watch"]["description"]
+            .as_str()
+            .expect("watch description");
+        assert!(
+            description
+                .ends_with("A session may have a notice limit. Any limit applies between messages from the person.")
+        );
     }
 
     /// An agent that can be woken mid-turn learns that `watch` replaces polling and a scheduled wake-up. One that

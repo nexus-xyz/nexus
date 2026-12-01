@@ -152,6 +152,18 @@ fn budget_caps_at_ten_refunds_matching_epoch_and_resets() {
 }
 
 #[test]
+fn a_drop_at_a_different_cap_is_noted_again() {
+    let mut budget = Budget::default();
+    let cap = |n| WatchNoticeLimit::try_from(Some(n)).expect("valid cap");
+    assert!(matches!(budget.try_take("t", cap(1)), Slot::Taken(_)));
+    assert_eq!(budget.try_take("t", cap(1)), Slot::FirstDrop);
+    assert_eq!(budget.try_take("t", cap(1)), Slot::Dropped);
+    assert!(matches!(budget.try_take("t", cap(3)), Slot::Taken(_)));
+    assert_eq!(budget.try_take("t", cap(2)), Slot::FirstDrop);
+    assert_eq!(budget.try_take("t", cap(2)), Slot::Dropped);
+}
+
+#[test]
 fn unlimited_budget_keeps_sending_past_the_largest_configurable_cap() {
     let mut budget = Budget::default();
     for _ in 0..=WatchNoticeLimit::MAX {

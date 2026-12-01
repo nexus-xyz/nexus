@@ -24,8 +24,8 @@ pub(crate) use queue::{Deliver, ExitQueue};
 /// Where a command goes when its notice is due ([`ExitQueue`]).
 pub(crate) type Exited = Arc<ExitQueue>;
 
-/// The row for the first notice dropped because the session's budget is spent. Later drops in the same budget period
-/// write nothing. It never matches the notice texts other readers look for ([`Workbench::steer_notice`]).
+/// The row for the first notice dropped at the current cap. Repeat drops at that cap write nothing.
+/// It never matches the notice texts other readers look for ([`Workbench::steer_notice`]).
 pub(crate) const BUDGET_SPENT: &str = "This session reached its wake-up limit for watched commands. Send a message to let watched commands wake it again.";
 
 /// One command's exit notice and what the agent's reads saw of it. The execution's state lock guards it.
@@ -113,8 +113,8 @@ impl Drop for ReaderGuard {
 struct Counter {
     sent: usize,
     epoch: u64,
-    /// A notice was dropped in this budget period, and its row written.
-    drop_noted: bool,
+    /// The cap at which the latest drop row was written this period.
+    drop_noted_at: Option<usize>,
 }
 
 /// What the budget allows for one notice.
@@ -122,7 +122,7 @@ struct Counter {
 pub(super) enum Slot {
     /// Send it. The epoch lets a failed delivery refund the slot.
     Taken(u64),
-    /// The budget is spent and this is the period's first drop: say so once.
+    /// The budget is spent and the previous drop row was for a different cap or period.
     FirstDrop,
     /// The budget is spent and the person was told already.
     Dropped,
@@ -138,11 +138,12 @@ impl Budget {
     /// Reserves one notice slot for `thread`, or reports a drop when the budget is spent.
     pub(super) fn try_take(&mut self, thread: &str, limit: WatchNoticeLimit) -> Slot {
         let entry = self.threads.entry(thread.into()).or_default();
-        if limit.cap().is_none_or(|cap| entry.sent < cap) {
+        let cap = limit.cap();
+        if cap.is_none_or(|cap| entry.sent < cap) {
             entry.sent = entry.sent.saturating_add(1);
             return Slot::Taken(entry.epoch);
         }
-        if std::mem::replace(&mut entry.drop_noted, true) {
+        if std::mem::replace(&mut entry.drop_noted_at, cap) == cap {
             Slot::Dropped
         } else {
             Slot::FirstDrop
@@ -162,7 +163,7 @@ impl Budget {
     pub(super) fn reset(&mut self, thread: &str) {
         let entry = self.threads.entry(thread.into()).or_default();
         entry.sent = 0;
-        entry.drop_noted = false;
+        entry.drop_noted_at = None;
         entry.epoch = entry.epoch.wrapping_add(1);
     }
 
@@ -417,16 +418,20 @@ impl Workbench {
         }
     }
 
+    /// The wake-up limit in use for watched commands.
+    pub fn watch_notice_limit(&self) -> WatchNoticeLimit {
+        self.inner
+            .config
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .watch_notice_limit
+    }
+
     /// Sends the notice within the session's budget, or writes the row that says why it was not sent.
     fn send_watch(&self, exit: &WatchExit) {
         let terminals = &self.inner.terminals;
         let thread_id = &exit.thread;
-        let limit = self
-            .inner
-            .config
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .watch_notice_limit;
+        let limit = self.watch_notice_limit();
         let epoch = match terminals.watch_budget(|budget| budget.try_take(thread_id, limit)) {
             Slot::Taken(epoch) => epoch,
             Slot::FirstDrop => {

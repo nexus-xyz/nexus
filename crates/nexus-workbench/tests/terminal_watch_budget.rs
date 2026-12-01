@@ -206,12 +206,16 @@ async fn a_live_limit_change_applies_to_the_next_exit() {
         watch_notice_limit: WatchNoticeLimit::try_from(Some(12)).expect("valid limit"),
         ..Default::default()
     });
-    let dropped = run_watched(wb, &thread.id, "capped-again", "printf capped").await;
+    run_watched(wb, &thread.id, "capped-again", "printf capped").await;
+    let events = wait_for(wb, &thread.id, |e| budget_rows(e) == 2).await;
+    assert_eq!(watch_notices(&events).len(), 12);
+
+    let dropped = run_watched(wb, &thread.id, "still-capped", "printf capped").await;
     wait_command_ended(wb, &thread.id, &dropped).await;
     settled(wb, &other.id, "settled-after-change").await;
     let events = wb.events(&thread.id, 0).expect("events");
     assert_eq!(watch_notices(&events).len(), 12);
-    assert_eq!(budget_rows(&events), 1);
+    assert_eq!(budget_rows(&events), 2);
 
     wb.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);

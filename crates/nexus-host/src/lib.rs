@@ -244,6 +244,7 @@ pub async fn serve_as(
     let mut features = workbench.features();
     if subsessions.is_some() {
         features.push(nexus_workbench::orchestra::LIMITS_FEATURE.into());
+        features.push(nexus_workbench::orchestra::WATCH_NOTICE_LIMIT_FEATURE.into());
     }
     if shells.is_some() {
         features.push(nexus_workbench::shell_pty::FEATURE.into());

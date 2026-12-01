@@ -37,6 +37,8 @@ pub const CONTROLS_FEATURE: &str = "orchestration-controls";
 
 /// A local desktop service supports reloading the saved bounds from its own settings.
 pub const LIMITS_FEATURE: &str = "linked-session-limits";
+/// The reload also applies the limit on wake-ups from watched commands.
+pub const WATCH_NOTICE_LIMIT_FEATURE: &str = "watch-notice-limit";
 pub const RELOAD_LIMITS_CALL: &str = "host_reload_linked_limits";
 /// How long an agent lets one call run: past the longest wait (600 s).
 pub const TOOL_TIMEOUT: Duration = Duration::from_secs(660);
