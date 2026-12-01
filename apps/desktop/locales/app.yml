@@ -194,6 +194,9 @@ _version: 2
 "Memory: share across projects":
   es: "Memoria: compartir entre proyectos"
   pt-BR: "Memória: compartilhar entre projetos"
+"Existing notes stay where they are. Move them in Settings › Shared memory.":
+  es: "Las notas existentes se quedan donde están. Muévelas en Ajustes › Memoria compartida."
+  pt-BR: "As notas existentes ficam onde estão. Mova-as em Ajustes › Memória compartilhada."
 "Memory did not change: {error}":
   es: "La memoria no cambió: {error}"
   pt-BR: "A memória não mudou: {error}"

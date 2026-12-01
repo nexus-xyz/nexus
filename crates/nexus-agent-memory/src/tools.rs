@@ -140,7 +140,7 @@ impl Session {
         let repository = Repository::discover(cwd);
         let sharing = match sharing {
             Some(value) => Sharing::from_env_value(value),
-            None => store.sharing(repository.as_ref()).unwrap_or_default(),
+            None => store.sharing_or_repository(repository.as_ref()),
         };
         Some(Self {
             store,
@@ -282,11 +282,19 @@ impl Session {
     /// Where a note this session can't see is kept, in plain words. None: there is no such note.
     fn where_else(&self, id: Uuid) -> Option<String> {
         match self.store.locate(id).ok()?? {
-            scope @ Scope::Repository(_) => Some(format!(
-                "That note is kept for {}, so this session can't see it. Ask the person to move it in Shared memory \
-                 settings if it applies here.",
-                scope_label(&scope).title
-            )),
+            // A repository with an origin is named as `owner/repo`; a local one stays unnamed, so its folder path
+            // does not reach the model.
+            Scope::Repository(key) => {
+                let place = if key.starts_with("remote:") {
+                    scope_label(&Scope::Repository(key)).title
+                } else {
+                    "another repository on this computer".into()
+                };
+                Some(format!(
+                    "That note is kept for {place}, so this session can't see it. Ask the person to move it in \
+                     Shared memory settings if it applies here."
+                ))
+            }
             Scope::Shared => Some(
                 "That note is shared across projects, but this project keeps notes to its repository, so this \
                  session can't see it."

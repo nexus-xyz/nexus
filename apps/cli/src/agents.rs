@@ -497,7 +497,10 @@ fn launch_instructions(
         return Ok((text, store.enabled()?.then_some(store)));
     }
     let guidance = nexus_agent_memory::tools::launch_guidance(crate::mcp::MEMORY_SERVER, agent == Agent::Claude);
-    let notes = store.instructions(cwd, Some(&guidance))?;
+    // A launch from inside a Desktop session inherits its mode; otherwise the repository's CLI choice applies.
+    let inherited =
+        env(nexus_agent_memory::tools::SHARING_ENV).map(|value| nexus_agent_memory::Sharing::from_env_value(&value));
+    let notes = store.render_startup(cwd, Some(&guidance), usize::MAX, inherited)?;
     if notes.is_empty() {
         return Ok((text, None));
     }
@@ -544,7 +547,10 @@ fn add_codex_batch_memory(
     let mut limit = setting_budget.saturating_sub(batch_argument_chars(&setting(&prefix)));
     let guidance = nexus_agent_memory::tools::launch_guidance(crate::mcp::MEMORY_SERVER, false);
     while limit >= guidance.len() {
-        let notes = memory.instructions_with_limit(cwd, Some(&guidance), limit)?;
+        let inherited = std::env::var(nexus_agent_memory::tools::SHARING_ENV)
+            .ok()
+            .map(|value| nexus_agent_memory::Sharing::from_env_value(&value));
+        let notes = memory.render_startup(cwd, Some(&guidance), limit, inherited)?;
         if !notes.starts_with(&guidance) {
             break;
         }

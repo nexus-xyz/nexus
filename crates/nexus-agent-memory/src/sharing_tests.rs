@@ -218,6 +218,50 @@ fn move_and_copy_keep_agent_notes_shared_and_the_persons_personal() {
 }
 
 #[test]
+fn a_broken_choices_file_keeps_sessions_to_their_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = store(tmp.path());
+    let (a, repository) = repo(tmp.path(), "a");
+    std::fs::write(store.root().join("sharing.json"), "{ truncated").unwrap();
+    assert!(store.sharing(Some(&repository)).is_err());
+    assert_eq!(store.sharing_or_repository(Some(&repository)), Sharing::Repository);
+    let unset = tools::Session::with_store(store.clone(), &a, None, None, None).unwrap();
+    assert_eq!(unset.sharing, Sharing::Repository);
+    // A save never writes over choices it could not read.
+    assert!(store.set_sharing(&repository, Sharing::Shared).is_err());
+    assert_eq!(
+        std::fs::read_to_string(store.root().join("sharing.json")).unwrap(),
+        "{ truncated"
+    );
+}
+
+#[test]
+fn a_hidden_note_in_a_local_repository_is_not_named_by_its_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = store(tmp.path());
+    let (a, _) = repo(tmp.path(), "a");
+    let local = tmp.path().join("secret-client");
+    std::fs::create_dir(&local).unwrap();
+    git(&local, &["init", "-q"]);
+    let hidden = store
+        .remember(
+            Repository::discover(&local).unwrap().scope(),
+            Source::Person,
+            "Elsewhere",
+        )
+        .unwrap();
+    let session = session(&store, &a, "shared");
+    for tool in ["recall", "edit"] {
+        let answer = session
+            .call(tool, &json!({"id": hidden.id, "text": "Changed"}))
+            .unwrap_err();
+        assert!(answer.contains("another repository on this computer"), "{answer}");
+        assert!(!answer.contains("secret-client"), "{answer}");
+    }
+    assert_eq!(store.all_entries().unwrap().entries[0].text, "Elsewhere");
+}
+
+#[test]
 fn forget_all_and_the_off_check_include_shared_notes() {
     let tmp = tempfile::tempdir().unwrap();
     let store = store(tmp.path());

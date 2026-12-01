@@ -390,7 +390,9 @@ impl Store {
         self.render_startup(cwd, tool_guidance, STARTUP_LIMIT, Some(sharing))
     }
 
-    fn render_startup(
+    /// Startup memory within `limit` bytes, in `sharing`, or the repository's CLI choice when None: a CLI launch
+    /// passes the mode it inherited from Desktop (`tools::SHARING_ENV`), if any.
+    pub fn render_startup(
         &self,
         cwd: &Path,
         tool_guidance: Option<&str>,
@@ -403,7 +405,7 @@ impl Store {
         let repository = Repository::discover(cwd);
         let sharing = match sharing {
             Some(sharing) => sharing,
-            None => self.sharing(repository.as_ref())?,
+            None => self.sharing_or_repository(repository.as_ref()),
         };
         let entries = self.entries_for(repository.as_ref(), sharing)?.entries;
         Ok(render_instructions(&entries, tool_guidance, limit.min(STARTUP_LIMIT)))

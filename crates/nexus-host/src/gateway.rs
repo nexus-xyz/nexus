@@ -738,6 +738,11 @@ impl Host for HeadlessHost {
             )
             .await?;
             let mut env = agent_env(&shell);
+            // A memory server the person configured themselves inherits the session's mode too.
+            env.insert(
+                nexus_agent_memory::tools::SHARING_ENV.into(),
+                request.memory_sharing.as_str().into(),
+            );
             if let Some(dir) = &request.account_dir
                 && let Some(variable) = accounts::account_variable(request.agent)
             {

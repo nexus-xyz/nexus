@@ -99,6 +99,10 @@ impl Workspace {
                     match result {
                         Ok(saved) => {
                             this.memory_menu.read.insert(id, saved);
+                            // Notes never move on their own: say so, and where to move them.
+                            this.composer_note = Some(tr(
+                                "Existing notes stay where they are. Move them in Settings › Shared memory.",
+                            ));
                         }
                         Err(error) => {
                             let note = tr("Memory did not change: {error}").replace("{error}", &error);

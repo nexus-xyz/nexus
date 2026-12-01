@@ -106,7 +106,8 @@ impl SharedMemory {
                 .gap_2()
                 .child(ui::footnote(
                     format!(
-                        "Move or copy “{}” to: For a repository with no notes yet, choose its folder above first.",
+                        "Choose where to move or copy “{}”. To pick a repository with no notes yet, choose its \
+                         folder above first.",
                         row.preview
                     ),
                     palette,

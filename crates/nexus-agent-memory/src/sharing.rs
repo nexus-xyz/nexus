@@ -82,6 +82,15 @@ impl Store {
         Ok(choices.get(repository.key()).copied().unwrap_or_default())
     }
 
+    /// [`Store::sharing`] for a launch: when the choices do not read, keep the session to its repository rather than
+    /// share what the person may have kept apart.
+    pub fn sharing_or_repository(&self, repository: Option<&Repository>) -> Sharing {
+        self.sharing(repository).unwrap_or_else(|error| {
+            eprintln!("Could not read the shared memory choices, so notes stay in this repository: {error}");
+            Sharing::Repository
+        })
+    }
+
     /// Keep the CLI's choice for `repository`.
     pub fn set_sharing(&self, repository: &Repository, sharing: Sharing) -> io::Result<()> {
         let _lock = self.lock()?;
@@ -99,8 +108,17 @@ impl Store {
 
     fn sharing_choices(&self) -> io::Result<BTreeMap<String, Sharing>> {
         match std::fs::read(self.root.join(SHARING_FILE)) {
-            // A file that does not read is no choice: every repository shares, as by default.
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+            // A file that does not parse is an error, not "no choice": reading it as empty would share every
+            // repository the person kept apart, and the next save would overwrite their other choices.
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "The shared memory choices in {} do not read. Fix or delete the file, then set them again.",
+                        self.root.join(SHARING_FILE).display()
+                    ),
+                )
+            }),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
             Err(error) => Err(error),
         }

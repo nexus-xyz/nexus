@@ -2626,6 +2626,11 @@ impl Host for GpuiHost {
             )
             .await?;
             let mut env = agent_env();
+            // A memory server the person configured themselves (one named nexus) inherits the session's mode too.
+            env.insert(
+                nexus_agent_memory::tools::SHARING_ENV.into(),
+                request.memory_sharing.as_str().into(),
+            );
             // Read Settings only for agents with an app-tool transport.
             let mut servers = if offers_tools {
                 crate::mcp::session_servers(&crate::desktop_settings::load())

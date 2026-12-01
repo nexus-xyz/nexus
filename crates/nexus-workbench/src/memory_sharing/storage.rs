@@ -14,8 +14,8 @@ create table if not exists project_memory_sharing (
 ";
 
 impl Store {
-    /// The project's Memory choice: shared unless the person chose this repository only. A value an older or newer
-    /// build wrote that this one does not know shares too.
+    /// The project's Memory choice: shared unless the person chose this repository only. A stored value this build
+    /// does not know (a newer build's) keeps notes to the repository: it never widens what the person chose.
     pub fn memory_sharing(&self, project_id: &str) -> Result<Sharing> {
         let stored: Option<String> = self
             .db
@@ -26,7 +26,9 @@ impl Store {
             )
             .optional()
             .map_err(sql)?;
-        Ok(stored.map(|value| Sharing::from_env_value(&value)).unwrap_or_default())
+        Ok(stored.map_or(Sharing::Shared, |value| {
+            Sharing::parse(&value).unwrap_or(Sharing::Repository)
+        }))
     }
 
     /// Keeps the person's choice.
