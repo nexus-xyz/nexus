@@ -55,6 +55,17 @@ pub fn enabled(ctx: &Context) -> bool {
     on_by(ctx.var(SWITCH).as_deref())
 }
 
+/// Whether the person turned session sync on by name (`NEXUS_SESSION_SYNC=1`), not only by default. A run says why it
+/// cannot sync only then: on by default, an agent sync does not cover runs without a word.
+pub fn asked(ctx: &Context) -> bool {
+    asked_by(ctx.var(SWITCH).as_deref())
+}
+
+/// Whether [`SWITCH`] with this value names session sync on.
+fn asked_by(value: Option<&str>) -> bool {
+    value.is_some_and(|value| !value.trim().is_empty()) && on_by(value)
+}
+
 /// Whether [`SWITCH`] with this value leaves session sync on.
 fn on_by(value: Option<&str>) -> bool {
     !value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
@@ -486,6 +497,14 @@ mod tests {
         }
         assert!(on_by(Some("yes")));
         assert!(on_by(Some("")), "an empty value is unset");
+    }
+
+    #[test]
+    fn only_a_switch_set_on_asks_for_session_sync_by_name() {
+        assert!(!asked_by(None), "on by default is not asked");
+        assert!(!asked_by(Some(" ")), "an empty value is unset");
+        assert!(asked_by(Some("1")));
+        assert!(!asked_by(Some("0")));
     }
 
     #[test]

@@ -198,9 +198,10 @@ impl Home {
     }
 
     fn json(&self, argv: &[&str]) -> Value {
-        let (code, out, err) = self.nexus(argv);
-        assert!(code == 0 || code == 1, "{argv:?}: {code} {out} {err}");
-        serde_json::from_str(&out).unwrap_or_else(|_| panic!("{argv:?}: {out} {err}"))
+        // The messages name the command and its exit, not its output: a command's output can hold account details.
+        let (code, out, _) = self.nexus(argv);
+        assert!(code == 0 || code == 1, "{argv:?} exited {code}");
+        serde_json::from_str(&out).unwrap_or_else(|_| panic!("{argv:?} printed no JSON"))
     }
 
     fn has_key(&self) -> bool {
@@ -378,10 +379,13 @@ fn a_remembered_answer_costs_a_run_no_request_and_no_line() {
         assert_eq!(said, "", "said once per answer");
         assert_eq!(requests(&fake), asked, "Gateway is not asked again");
     }
-    // Another sign-in on this computer is asked once.
-    let (_, said) = run_start(&home, &url, "nxc_other", true);
-    assert!(said.contains("not paired yet"), "{said}");
-    assert!(requests(&fake) > asked);
+    // A new sign-in goes through `nexus auth login`, which forgets the answer (`a_sign_in_clears_the_remembered_answer`).
+    // Nothing is derived from the token itself.
+    let remembered = std::fs::read_to_string(home.path().join("device-registration.json")).unwrap_or_default();
+    assert!(
+        !remembered.contains("nxc_person") && !remembered.contains("token"),
+        "{remembered}"
+    );
 }
 
 #[test]

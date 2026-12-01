@@ -244,35 +244,28 @@ fn write_outcomes(ctx: &Context, outcomes: &serde_json::Map<String, Value>) {
     let _ = crate::config::write_private(&outcomes_path(ctx), format!("{text}\n").as_bytes());
 }
 
-/// The sign-in an outcome belongs to: a hash of its token, never the token.
-fn token_mark(api_key: &str) -> String {
-    use sha2::Digest as _;
-    hex::encode(sha2::Sha256::digest(api_key.as_bytes()))[..16].to_string()
-}
-
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }
 
-/// The outcome a run remembers for this Gateway and sign-in, while it holds.
-fn remembered(ctx: &Context, gateway: &str, api_key: &str) -> Option<String> {
+/// The outcome a run remembers for this Gateway, while it holds. It belongs to the sign-in saved now: every new
+/// sign-in goes through `nexus auth login`, which forgets it ([`forget`]), so nothing is derived from the token.
+fn remembered(ctx: &Context, gateway: &str) -> Option<String> {
     let entry = read_outcomes(ctx).get(gateway).cloned()?;
     let at = entry.get("at").and_then(Value::as_u64)?;
-    (s(&entry, "token") == Some(token_mark(api_key).as_str()) && now_secs().saturating_sub(at) < RECHECK.as_secs())
+    (now_secs().saturating_sub(at) < RECHECK.as_secs())
         .then(|| s(&entry, "outcome").map(String::from))
         .flatten()
 }
 
 /// Keeps what Gateway answered for this sign-in when it left this computer without a key, and forgets it otherwise.
 /// Returns the outcome it replaced, so a run says a line only when the outcome is new.
-pub fn note(ctx: &Context, gateway: &str, api_key: &str, outcome: &Result<Registered>) -> Option<String> {
+pub fn note(ctx: &Context, gateway: &str, outcome: &Result<Registered>) -> Option<String> {
     let mut outcomes = read_outcomes(ctx);
-    let mark = token_mark(api_key);
     let before = outcomes
         .remove(gateway)
-        .filter(|entry| s(entry, "token") == Some(mark.as_str()))
         .and_then(|entry| s(&entry, "outcome").map(String::from));
     // Trusted needs no memory: the key is stored. A failure is asked again next time.
     if let Ok(Registered {
@@ -287,7 +280,6 @@ pub fn note(ctx: &Context, gateway: &str, api_key: &str, outcome: &Result<Regist
         outcomes.insert(
             gateway.to_string(),
             serde_json::json!({
-                "token": mark,
                 "outcome": registration.name(),
                 "at": now_secs(),
             }),
@@ -327,7 +319,7 @@ fn run_client(gateway: &str, api_key: &str) -> Client {
 /// say nothing until it changes or [`RECHECK`] passes. Only an interactive run says a line. The caller checked
 /// `AllowLocalCache` already.
 pub fn for_run(ctx: &Context, gateway: &str, api_key: &str, say: &dyn Fn(&str)) -> Option<DeviceKey> {
-    if remembered(ctx, gateway, api_key).is_some() {
+    if remembered(ctx, gateway).is_some() {
         return None;
     }
     let say = |line: &str| {
@@ -342,7 +334,7 @@ pub fn for_run(ctx: &Context, gateway: &str, api_key: &str, say: &dyn Fn(&str)) 
         &crate::devices::device_name(ctx),
         true,
     );
-    let before = note(ctx, gateway, api_key, &outcome);
+    let before = note(ctx, gateway, &outcome);
     let registered = match outcome {
         Ok(registered) => registered,
         Err(Error::Transport(_)) => {

@@ -1412,10 +1412,12 @@ fn session_log_start(
         }
     };
     if session_log::workbench_agent(agent).is_none() {
-        say(&format!(
-            "Session sync: not available for {} yet.",
-            agent.entry().identity.name
-        ));
+        if session_log::asked(ctx) {
+            say(&format!(
+                "Session sync: not available for {} yet.",
+                agent.entry().identity.name
+            ));
+        }
         return None;
     }
     if !session_log::allow_local_cache() {

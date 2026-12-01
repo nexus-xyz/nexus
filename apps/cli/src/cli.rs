@@ -1360,8 +1360,8 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         crate::session_log::allow_local_cache(),
                     );
                     // What Gateway said holds for the next runs, which then ask nothing until it changes.
-                    if let Some(token) = saved.api_key.as_deref() {
-                        crate::this_computer::note(ctx, url, token, &registered);
+                    if saved.api_key.is_some() {
+                        crate::this_computer::note(ctx, url, &registered);
                     }
                     let this_computer = match &registered {
                         Ok(registered) => registered.registration.name(),
