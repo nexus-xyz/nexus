@@ -150,6 +150,7 @@ def main(argv: list[str] | None = None, desktop: Path = DESKTOP, baseline_path: 
         if now > base:
             failed = True
             print(f"\nFAIL {name}: {now}, baseline {base}. {ADVICE[name]}")
+            print("  If the growth is truly needed, raise the baseline in this PR and say why in the PR body.")
         elif now < base:
             print(
                 f"\nNote: {name} went down ({now}, baseline {base}). Nice. Run "
