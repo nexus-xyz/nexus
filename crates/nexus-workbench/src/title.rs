@@ -181,6 +181,11 @@ impl Protocol for Titled {
         self.inner.poll_plan()
     }
 
+    #[cfg(feature = "grok")]
+    fn plan_version(&self) -> Option<&str> {
+        self.inner.plan_version()
+    }
+
     fn quiet_after(&self) -> Option<std::time::Duration> {
         self.inner.quiet_after()
     }

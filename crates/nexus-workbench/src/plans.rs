@@ -11,6 +11,7 @@
 
 #[cfg(feature = "grok")]
 pub(crate) mod grok;
+pub(crate) mod session_poll;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

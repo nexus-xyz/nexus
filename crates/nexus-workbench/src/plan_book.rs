@@ -83,11 +83,17 @@ impl PlanBook {
     /// longer has is gone, such as a model's own week that ended.
     pub fn read(&mut self, plans: &[PlanUsage]) {
         #[cfg(feature = "grok")]
-        if plans
-            .iter()
-            .any(|plan| plan.agent == SessionAgent::Grok && !plan.signed_in)
-            && self.grok.take().is_some()
+        if let Some((at, _)) = &self.grok
+            && plans.iter().any(|plan| {
+                plan.agent == SessionAgent::Grok
+                    && !plan.signed_in
+                    && plan
+                        .log_checked_at
+                        .or(plan.fetched_at)
+                        .is_some_and(|checked| checked >= *at)
+            })
         {
+            self.grok = None;
             self.changes += 1;
         }
         for plan in plans.iter().filter(|plan| plan.signed_in && plan.error.is_none()) {
@@ -169,7 +175,6 @@ impl PlanBook {
             .map(|plan| {
                 #[cfg(feature = "grok")]
                 if plan.agent == SessionAgent::Grok
-                    && plan.signed_in
                     && let Some((at, snapshot)) = &self.grok
                     && plan
                         .log_checked_at

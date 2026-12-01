@@ -1,7 +1,7 @@
 //! Parse the billing data Grok returns over ACP and writes to its own log.
 
 mod probe;
-pub(crate) use probe::{METHOD, Session, read_live, session_output};
+pub(crate) use probe::{BillingReply, METHOD, Session, auth_required, read_live, signed_out};
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -51,26 +51,24 @@ struct Period {
 /// Search the last MiB of Grok's own log after the existing check finds a saved plan login.
 /// Keep the timestamp from a billing line even if its limit is unsupported.
 pub(crate) async fn read(env: HashMap<String, String>) -> PlanUsage {
-    tokio::task::spawn_blocking(move || {
-        let Some(profile) = profile(&env) else {
-            return PlanUsage::signed_out(SessionAgent::Grok, None);
-        };
-        if signed_in(&profile) {
-            read_log(&profile)
-        } else {
-            PlanUsage::signed_out(SessionAgent::Grok, None)
-        }
-    })
-    .await
-    .unwrap_or_else(|_| PlanUsage::signed_out(SessionAgent::Grok, None))
+    match profile(&env) {
+        Some(path) => probe::fallback(path, tokio::time::Instant::now() + std::time::Duration::from_secs(1))
+            .await
+            .unwrap_or_else(|| PlanUsage::signed_out(SessionAgent::Grok, None)),
+        None => PlanUsage::signed_out(SessionAgent::Grok, None),
+    }
 }
 
 fn profile(env: &HashMap<String, String>) -> Option<std::path::PathBuf> {
     local_agents::grok::profile_dir(&|key| env.get(key).cloned())
 }
 
-fn signed_in(profile: &Path) -> bool {
-    local_agents::agents::grok_login(profile) == Some(Login::Plan)
+fn read_verified_log(profile: &Path) -> PlanUsage {
+    if local_agents::agents::grok_login(profile) == Some(Login::Plan) {
+        read_log(profile)
+    } else {
+        PlanUsage::signed_out(SessionAgent::Grok, None)
+    }
 }
 
 #[cfg(test)]

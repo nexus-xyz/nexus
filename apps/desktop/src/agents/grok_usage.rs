@@ -30,7 +30,11 @@ pub(crate) fn details(plan: &PlanUsage, now: i64) -> Option<Details> {
         None => (false, "Run `grok` in a terminal to load your Grok plan usage.".into()),
         Some(limit) if limit.resets_at.is_some_and(|at| at <= now) => (
             false,
-            "Run `grok` in a terminal to load this week's Grok plan usage.".into(),
+            if plan.log_checked_at.is_some() {
+                "Run `grok` in a terminal to load this week's Grok plan usage.".into()
+            } else {
+                "A Grok limit just reset. Reading it again…".into()
+            },
         ),
         Some(_)
             if plan.log_checked_at.is_some() || plan.fetched_at.is_some_and(|at| now.saturating_sub(at) > 600_000) =>
@@ -101,6 +105,10 @@ mod tests {
             resets_at: Some(600_000),
         });
         assert_eq!(details(&plan, 0).unwrap().note, "");
+        assert_eq!(
+            details(&plan, 600_000).unwrap().note,
+            "A Grok limit just reset. Reading it again…"
+        );
         plan.log_checked_at = plan.fetched_at;
         let current = details(&plan, 0).unwrap();
         assert!(current.has_limit);

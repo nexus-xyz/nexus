@@ -182,7 +182,10 @@ mod tests {
         };
         assert_eq!(super::shown(std::slice::from_ref(&fallback)), [fallback.clone()]);
         assert_eq!(super::current(agent, &None), None);
-        let signed_out = PlanUsage::signed_out(agent, None);
+        let signed_out = PlanUsage {
+            fetched_at: Some(4),
+            ..PlanUsage::signed_out(agent, None)
+        };
         assert_eq!(super::read(std::slice::from_ref(&signed_out)), [signed_out.clone()]);
         assert_eq!(super::shown(std::slice::from_ref(&signed_out)), [signed_out.clone()]);
     }

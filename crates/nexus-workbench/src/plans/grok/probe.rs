@@ -1,15 +1,17 @@
 //! Read Grok billing without creating a conversation or sending a prompt.
+//! Only sessions in this desktop process suppress its standalone probe.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::time::Instant;
 
-use super::{from_acp, profile, read_log, signed_in};
+use super::{from_acp, profile, read_verified_log};
+use crate::driver::{Out, Protocol};
 use crate::event::SessionAgent;
 use crate::harness::PlanProbe;
 use crate::plans::PlanUsage;
@@ -18,6 +20,9 @@ use crate::process::{self, Spawn};
 pub(crate) const METHOD: &str = "_x.ai/billing";
 const DEADLINE: Duration = Duration::from_secs(10);
 const INTERVAL: Duration = Duration::from_secs(300);
+const FRESH: Duration = Duration::from_secs(60);
+const PREFLIGHT: Duration = Duration::from_secs(4);
+const LOG_BUDGET: Duration = Duration::from_secs(1);
 
 /// The installed build at this path. Replacing or updating the file invalidates method discovery.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -39,15 +44,43 @@ impl Binary {
 struct Cache {
     open: usize,
     next: Option<Instant>,
-    last: HashMap<(PathBuf, Binary), PlanUsage>,
-    // Keep the ACP version when the agent advertises one. The file identity avoids
-    // launching the same installation just to rediscover its version.
-    unsupported: HashMap<Binary, Option<String>>,
+    last: HashMap<(Option<PathBuf>, Binary), PlanUsage>,
+    last_live_at: Option<Instant>,
+    last_poll_at: Option<Instant>,
+    versions: HashMap<Binary, Option<String>>,
+    unsupported: HashSet<(Binary, Option<String>)>,
 }
 
 impl Cache {
-    fn reserve(&mut self, binary: &Binary, now: Instant) -> bool {
-        if self.open != 0 || self.unsupported.contains_key(binary) || self.next.is_some_and(|next| now < next) {
+    fn unsupported(&self, binary: &Binary, version: Option<&str>) -> bool {
+        self.unsupported.contains(&(binary.clone(), version.map(str::to_owned)))
+    }
+
+    fn known_unsupported(&self, binary: &Binary) -> bool {
+        // On Windows a launcher can stay in place while the agent behind it changes.
+        // Initialize to discover its actual version before suppressing billing.
+        !cfg!(windows)
+            && self
+                .versions
+                .get(binary)
+                .is_some_and(|version| self.unsupported(binary, version.as_deref()))
+    }
+
+    fn mark_unsupported(&mut self, binary: &Binary, version: Option<String>) {
+        self.versions.insert(binary.clone(), version.clone());
+        self.unsupported.insert((binary.clone(), version));
+        self.last.retain(|(_, installed), _| installed != binary);
+    }
+
+    fn poll_at(&self, now: Instant) -> Instant {
+        const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+        let fresh = self.last_live_at.map(|last| last + FRESH);
+        let outstanding = self.last_poll_at.map(|last| last + REPLY_TIMEOUT);
+        fresh.into_iter().chain(outstanding).max().map_or(now, |at| at.max(now))
+    }
+
+    fn reserve(&mut self, now: Instant) -> bool {
+        if self.open != 0 || self.next.is_some_and(|next| now < next) {
             return false;
         }
         self.next = Some(now + INTERVAL);
@@ -75,68 +108,53 @@ impl Session {
         }
     }
 
-    /// Verify the existing login on a worker. This never delays opening a conversation.
-    pub(crate) async fn can_poll(&self) -> bool {
-        if cache().unsupported.contains_key(&self.binary) {
-            return false;
+    pub(crate) fn poll_at(&self, protocol: &dyn Protocol) -> Option<Instant> {
+        let due = protocol.plan_poll_at()?;
+        let cache = cache();
+        if cache.unsupported(&self.binary, protocol.plan_version()) {
+            return None;
         }
-        let Some(profile) = self.profile.clone() else {
-            return false;
-        };
-        tokio::time::timeout(DEADLINE, tokio::task::spawn_blocking(move || signed_in(&profile)))
-            .await
-            .is_ok_and(|result| result.unwrap_or(false))
+        Some(due.max(cache.poll_at(Instant::now())))
     }
 
-    pub(crate) fn record(&self, plan: PlanUsage) {
-        if let Some(profile) = &self.profile {
-            cache().last.insert((profile.clone(), self.binary.clone()), plan);
-        }
-    }
-
-    pub(crate) fn method_missing(&self, version: Option<String>) {
+    pub(crate) fn poll_plan(&self, protocol: &mut dyn Protocol) -> Vec<Out> {
         let mut cache = cache();
-        cache.unsupported.insert(self.binary.clone(), version);
-        if let Some(profile) = &self.profile {
-            cache.last.remove(&(profile.clone(), self.binary.clone()));
+        let now = Instant::now();
+        if cache.unsupported(&self.binary, protocol.plan_version()) || cache.poll_at(now) > now {
+            return Vec::new();
         }
+        let out = protocol.poll_plan();
+        if !out.is_empty() {
+            cache.last_poll_at = Some(now);
+        }
+        out
     }
 
-    pub(crate) fn log_path(&self) -> Option<PathBuf> {
-        self.profile.clone()
-    }
-}
-
-/// Publish a complete reading without sending it through account rotation or turn history.
-pub(crate) fn session_output(
-    session: Option<&Session>,
-    host: &std::sync::Arc<dyn crate::Host>,
-    out: crate::driver::Out,
-) -> Option<crate::driver::Out> {
-    use crate::driver::Out;
-    match out {
-        Out::PlanUsage(plan) => {
-            if let Some(session) = session {
-                session.record(plan.clone());
+    pub(crate) fn answered(&self, host: &Arc<dyn crate::Host>, reply: BillingReply) {
+        match reply {
+            BillingReply::Usage(plan) => {
+                let mut cache = cache();
+                if plan.signed_in {
+                    cache.last_live_at = Some(Instant::now());
+                }
+                cache
+                    .last
+                    .insert((self.profile.clone(), self.binary.clone()), plan.clone());
+                drop(cache);
                 emit(host.as_ref(), plan);
             }
-            None
-        }
-        Out::PlanMethodMissing { version } => {
-            if let Some(session) = session {
-                session.method_missing(version);
-                if let Some(path) = session.log_path() {
+            BillingReply::Missing(version) => {
+                cache().mark_unsupported(&self.binary, version);
+                if let Some(path) = self.profile.clone() {
                     let host = host.clone();
-                    tokio::task::spawn_blocking(move || {
-                        if signed_in(&path) {
-                            emit(host.as_ref(), read_log(&path));
+                    tokio::spawn(async move {
+                        if let Some(plan) = fallback(path, Instant::now() + LOG_BUDGET).await {
+                            emit(host.as_ref(), plan);
                         }
                     });
                 }
             }
-            None
         }
-        other => Some(other),
     }
 }
 
@@ -156,83 +174,191 @@ impl Drop for Session {
     }
 }
 
-enum Reply {
+#[derive(Debug, Clone, PartialEq)]
+pub enum BillingReply {
     Usage(PlanUsage),
     Missing(Option<String>),
 }
 
-pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
-    let signed_out = || PlanUsage::signed_out(SessionAgent::Grok, None);
-    let end = Instant::now() + DEADLINE;
-    let checked_at = crate::now_ms();
-    let Some(profile) = profile(&probe.env) else {
-        return signed_out();
-    };
-    let binary = Binary::new(probe.program.clone());
-    let path = profile.clone();
-    let fallback = tokio::time::timeout_at(
-        end,
-        tokio::task::spawn_blocking(move || signed_in(&path).then(|| read_log(&path))),
-    )
-    .await;
-    let Ok(Ok(Some(mut fallback))) = fallback else {
-        cache().last.remove(&(profile, binary));
-        return signed_out();
-    };
-    fallback.log_checked_at = Some(checked_at);
-    let key = (profile.clone(), binary.clone());
-    {
-        let mut cache = cache();
-        if cache.unsupported.contains_key(&binary) {
-            return fallback;
-        }
-        if !cache.reserve(&binary, Instant::now()) {
-            return cache.last.get(&key).cloned().unwrap_or(fallback);
-        }
+pub(crate) fn auth_required(message: &Value) -> bool {
+    matches!(
+        message.pointer("/error/code").and_then(Value::as_i64),
+        Some(crate::acp::AUTH_REQUIRED | 401)
+    ) || message.pointer("/result/authRequired").and_then(Value::as_bool) == Some(true)
+        || message
+            .pointer("/result/authMethods")
+            .and_then(Value::as_array)
+            .is_some_and(|methods| {
+                methods.iter().any(|method| {
+                    method["required"].as_bool() == Some(true) || method["isRequired"].as_bool() == Some(true)
+                })
+            })
+}
+
+pub(crate) fn signed_out() -> PlanUsage {
+    PlanUsage {
+        fetched_at: Some(crate::now_ms()),
+        ..PlanUsage::signed_out(SessionAgent::Grok, None)
     }
-    let cwd = probe.cwd.unwrap_or_else(std::env::temp_dir);
-    let mut env = probe.env;
-    nexus_local_agents::grok::subscription_env(&mut env);
-    let program = probe.program;
-    let result = tokio::time::timeout_at(end, async {
-        crate::agent_launch::check_grok_subscription(program.clone(), cwd.clone(), env.clone())
+}
+
+/// Check saved sign-in only when reading the log. Share its refresh window across callers.
+pub(super) async fn fallback(path: PathBuf, end: Instant) -> Option<PlanUsage> {
+    type Readings = HashMap<PathBuf, (Instant, PlanUsage)>;
+    static LOG: LazyLock<tokio::sync::Mutex<Readings>> = LazyLock::new(Default::default);
+    tokio::time::timeout_at(end, async {
+        let mut log = LOG.lock().await;
+        let now = Instant::now();
+        if let Some((at, plan)) = log.get(&path)
+            && now.duration_since(*at) < FRESH
+        {
+            return Some(plan.clone());
+        }
+        let previous = log
+            .get(&path)
+            .map(|(_, plan)| plan.clone())
+            .unwrap_or_else(|| PlanUsage::signed_out(SessionAgent::Grok, None));
+        log.insert(path.clone(), (now, previous));
+        let profile = path.clone();
+        let plan = tokio::task::spawn_blocking(move || read_verified_log(&profile))
             .await
             .ok()?;
-        let child = {
-            let cache = cache();
-            if cache.open != 0 || cache.unsupported.contains_key(&binary) {
-                return None;
-            }
-            process::spawn(&Spawn {
-                program,
-                args: crate::harness::grok::stdio_args(),
-                env,
-                cwd,
-            })
-            .ok()?
-        };
-        exchange(ProbeChild(child)).await
+        log.insert(path, (now, plan.clone()));
+        Some(plan)
     })
     .await
     .ok()
-    .flatten();
-    let mut cache = cache();
-    if let Some(Reply::Missing(version)) = result {
-        cache.unsupported.insert(binary, version);
-        cache.last.remove(&key);
-        return fallback;
+    .flatten()
+}
+
+fn recent_log(path: &Path) -> bool {
+    std::fs::metadata(path.join("logs/unified.jsonl"))
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age < FRESH)
+}
+
+fn prefer(last: Option<PlanUsage>, log: Option<PlanUsage>) -> PlanUsage {
+    match (last, log) {
+        (Some(last), Some(log)) if log.signed_in && log.fetched_at > last.fetched_at => log,
+        (Some(last), _) => last,
+        (None, Some(log)) => log,
+        (None, None) => PlanUsage::signed_out(SessionAgent::Grok, None),
     }
-    if cache.open != 0 || cache.unsupported.contains_key(&binary) {
-        return cache.last.get(&key).cloned().unwrap_or(fallback);
-    }
-    let plan = match result {
-        Some(Reply::Usage(plan)) => plan,
-        _ => fallback,
+}
+
+pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
+    let end = Instant::now() + DEADLINE;
+    let checked_at = crate::now_ms();
+    let path = profile(&probe.env);
+    let binary = Binary::new(probe.program.clone());
+    let key = (path.clone(), binary.clone());
+    let recent = path.as_deref().is_some_and(recent_log);
+    let (attempt, unsupported, last) = {
+        let mut cache = cache();
+        let unsupported = cache.known_unsupported(&binary);
+        let last = cache.last.get(&key).cloned();
+        if !unsupported
+            && cache.open != 0
+            && let Some(plan) = last
+        {
+            return plan;
+        }
+        (
+            !recent && !unsupported && cache.reserve(Instant::now()),
+            unsupported,
+            last,
+        )
     };
-    cache.last.insert(key, plan.clone());
+    let result = if attempt {
+        tokio::time::timeout_at(end - LOG_BUDGET, probe_live(probe, &binary))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let unsupported = match result {
+        Some(ProbeReply::Billing(BillingReply::Usage(plan))) => {
+            let mut cache = cache();
+            if plan.signed_in {
+                cache.last_live_at = Some(Instant::now());
+            }
+            cache.last.insert(key, plan.clone());
+            return plan;
+        }
+        Some(ProbeReply::Billing(BillingReply::Missing(version))) => {
+            cache().mark_unsupported(&binary, version);
+            true
+        }
+        Some(ProbeReply::KnownUnsupported) => true,
+        None if !attempt && !recent && !unsupported && last.is_some() => return prefer(last, None),
+        None => unsupported,
+    };
+    let log = if let Some(path) = path {
+        fallback(path, end).await
+    } else {
+        None
+    };
+    // Only an actual newer log entry replaces a live reading after a temporary failure.
+    let last = (!unsupported)
+        .then(|| cache().last.get(&key).cloned().or(last))
+        .flatten();
+    let mut plan = if recent
+        && log
+            .as_ref()
+            .is_some_and(|plan| plan.signed_in && plan.fetched_at.is_some())
+    {
+        prefer(None, log)
+    } else {
+        prefer(last, log)
+    };
+    if plan.log_checked_at.is_some() || unsupported {
+        plan.log_checked_at = Some(checked_at);
+    }
     plan
 }
 
+enum ProbeReply {
+    Billing(BillingReply),
+    KnownUnsupported,
+}
+
+async fn probe_live(probe: PlanProbe, binary: &Binary) -> Option<ProbeReply> {
+    let cwd = probe.cwd.unwrap_or_else(std::env::temp_dir);
+    let mut env = probe.env;
+    nexus_local_agents::grok::subscription_env(&mut env);
+    let spawn = Spawn {
+        program: probe.program,
+        args: crate::harness::grok::stdio_args(),
+        env,
+        cwd,
+    };
+    let preflight = Instant::now() + PREFLIGHT;
+    let (program, cwd, env) = (spawn.program.clone(), spawn.cwd.clone(), spawn.env.clone());
+    tokio::time::timeout_at(
+        preflight,
+        tokio::task::spawn_blocking(move || {
+            let limit = preflight.saturating_duration_since(Instant::now());
+            if limit.is_zero() {
+                return None;
+            }
+            nexus_local_agents::grok::check_subscription_within(&program, &cwd, &env, limit).ok()
+        }),
+    )
+    .await
+    .ok()?
+    .ok()??;
+    let child = {
+        let cache = cache();
+        if cache.open != 0 || cache.known_unsupported(binary) {
+            return None;
+        }
+        process::spawn(&spawn).ok()?
+    };
+    exchange(ProbeChild(child), binary).await
+}
 /// The deadline drops the exchange, also killing the whole process group.
 struct ProbeChild(tokio::process::Child);
 
@@ -243,7 +369,7 @@ impl Drop for ProbeChild {
     }
 }
 
-async fn exchange(mut child: ProbeChild) -> Option<Reply> {
+async fn exchange(mut child: ProbeChild, binary: &Binary) -> Option<ProbeReply> {
     let mut stdin = child.0.stdin.take()?;
     let stdout = child.0.stdout.take()?;
     let mut stderr = child.0.stderr.take()?;
@@ -256,23 +382,32 @@ async fn exchange(mut child: ProbeChild) -> Option<Reply> {
         });
         stdin.write_all(format!("{init}\n").as_bytes()).await.ok()?;
         let initialized = response(&mut reader, &mut buffer, 1).await?;
+        let version = initialized
+            .pointer("/result/agentInfo/version")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if auth_required(&initialized) {
+            return Some(ProbeReply::Billing(BillingReply::Usage(signed_out())));
+        }
         if !crate::harness::grok::AUTH.accepts(&initialized["result"]["authMethods"]) {
             return None;
+        }
+        if cache().unsupported(binary, version.as_deref()) {
+            return Some(ProbeReply::KnownUnsupported);
         }
         let request = json!({"jsonrpc":"2.0","id":2,"method":METHOD,"params":{}});
         stdin.write_all(format!("{request}\n").as_bytes()).await.ok()?;
         let reply = response(&mut reader, &mut buffer, 2).await?;
-        if reply.pointer("/error/code").and_then(Value::as_i64) == Some(-32601) {
-            let version = initialized
-                .pointer("/result/agentInfo/version")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            return Some(Reply::Missing(version));
-        }
-        if reply.get("error").is_some() {
+        let reply = if reply.pointer("/error/code").and_then(Value::as_i64) == Some(-32601) {
+            BillingReply::Missing(version)
+        } else if auth_required(&reply) {
+            BillingReply::Usage(signed_out())
+        } else if reply.get("error").is_some() {
             return None;
-        }
-        from_acp(reply.get("result")?, crate::now_ms()).map(Reply::Usage)
+        } else {
+            BillingReply::Usage(from_acp(reply.get("result")?, crate::now_ms())?)
+        };
+        Some(ProbeReply::Billing(reply))
     };
     tokio::pin!(rpc);
     // Drain stderr without collecting vendor output.
@@ -307,17 +442,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sessions_share_live_freshness_and_in_flight_requests() {
+        let now = Instant::now();
+        let cache = Cache {
+            last_live_at: Some(now),
+            last_poll_at: Some(now),
+            ..Cache::default()
+        };
+        assert_eq!(cache.poll_at(now + FRESH - Duration::from_secs(1)), now + FRESH);
+        assert_eq!(cache.poll_at(now + FRESH), now + FRESH);
+    }
+
+    #[test]
+    fn only_a_newer_verified_log_can_replace_the_last_live_reading() {
+        let live = PlanUsage {
+            signed_in: true,
+            fetched_at: Some(50),
+            ..signed_out()
+        };
+        let log = |at| PlanUsage {
+            signed_in: true,
+            fetched_at: Some(at),
+            log_checked_at: Some(at),
+            ..signed_out()
+        };
+        assert_eq!(prefer(Some(live.clone()), Some(log(49))), live);
+        assert_eq!(prefer(Some(live), Some(log(51))), log(51));
+    }
+
+    #[test]
     fn a_background_probe_reserves_five_minutes_and_waits_for_open_sessions() {
         let mut cache = Cache::default();
         let binary = Binary::new("fake-grok".into());
         let now = Instant::now();
         cache.open = 1;
-        assert!(!cache.reserve(&binary, now));
+        assert!(!cache.reserve(now));
         cache.open = 0;
-        assert!(cache.reserve(&binary, now));
-        assert!(!cache.reserve(&binary, now + INTERVAL - Duration::from_secs(1)));
-        assert!(cache.reserve(&binary, now + INTERVAL));
-        cache.unsupported.insert(binary.clone(), Some("2.0.5".into()));
-        assert!(!cache.reserve(&binary, now + 2 * INTERVAL));
+        assert!(cache.reserve(now));
+        assert!(!cache.reserve(now + INTERVAL - Duration::from_secs(1)));
+        assert!(cache.reserve(now + INTERVAL));
+        cache.mark_unsupported(&binary, Some("2.0.5".into()));
+        assert!(cache.unsupported(&binary, Some("2.0.5")));
+        assert!(!cache.unsupported(&binary, Some("2.0.6")));
     }
 }

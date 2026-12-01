@@ -136,7 +136,7 @@ fn mcp_tool_name(name: &str, servers: &[String]) -> Option<String> {
 const NO_SUCH_METHOD: i64 = -32601;
 
 /// ACP's code for a request that needs the person signed in (`auth_required`).
-const AUTH_REQUIRED: i64 = -32000;
+pub(crate) const AUTH_REQUIRED: i64 = -32000;
 
 /// What one of the client's requests was, for its answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -146,8 +146,6 @@ enum Asked {
     /// `session/new` or `session/load`.
     Open,
     Prompt,
-    #[cfg(feature = "grok")]
-    Billing,
     /// A request from the workbench: its answer is an [`Out::Ack`].
     Ack(String),
     /// A setting applied as the conversation opens: only a refusal is said.
@@ -822,31 +820,31 @@ impl Driver {
         self.profile.auto.as_ref().filter(|auto| auto.id == id)
     }
 
-    fn answered(&mut self, id: u64, message: &Value) -> Vec<Out> {
-        let Some(asked) = self.asked.remove(&id) else {
-            return Vec::new();
-        };
-        #[cfg(feature = "grok")]
-        if asked == Asked::Billing {
-            let missing = message.pointer("/error/code").and_then(Value::as_i64) == Some(NO_SUCH_METHOD);
-            if !self.plan_poll.answer(id, tokio::time::Instant::now(), missing) {
-                return Vec::new();
-            }
-            if missing {
-                return vec![Out::PlanMethodMissing {
-                    version: self.version.clone(),
-                }];
-            }
-            return self
-                .profile
+    #[cfg(feature = "grok")]
+    fn billing_answer(&mut self, id: u64, message: &Value) -> Out {
+        use crate::plans::grok::{BillingReply, auth_required, signed_out};
+        let missing = message.pointer("/error/code").and_then(Value::as_i64) == Some(NO_SUCH_METHOD);
+        let reply = if !self.plan_poll.answer(id, tokio::time::Instant::now(), missing) {
+            None
+        } else if missing {
+            Some(BillingReply::Missing(self.version.clone()))
+        } else if auth_required(message) {
+            Some(BillingReply::Usage(signed_out()))
+        } else {
+            self.profile
                 .plan_usage
                 .zip(message.get("result"))
                 .filter(|_| message.get("error").is_none())
                 .and_then(|(parse, result)| parse(result, crate::now_ms()))
-                .map(Out::PlanUsage)
-                .into_iter()
-                .collect();
-        }
+                .map(BillingReply::Usage)
+        };
+        Out::PlanReply(reply)
+    }
+
+    fn answered(&mut self, id: u64, message: &Value) -> Vec<Out> {
+        let Some(asked) = self.asked.remove(&id) else {
+            return Vec::new();
+        };
         let error = message.get("error").map(|error| {
             error
                 .get("message")
@@ -857,9 +855,15 @@ impl Driver {
         let signed_out = code == Some(AUTH_REQUIRED);
         let result = message.get("result").cloned().unwrap_or(Value::Null);
         match (asked, error) {
-            #[cfg(feature = "grok")]
-            (Asked::Billing, _) => Vec::new(),
             (Asked::Initialize, None) => {
+                #[cfg(feature = "grok")]
+                if self.profile.plan_usage.is_some() && crate::plans::grok::auth_required(message) {
+                    let mut out = vec![Out::PlanReply(Some(crate::plans::grok::BillingReply::Usage(
+                        crate::plans::grok::signed_out(),
+                    )))];
+                    out.extend(Driver::fail(self.profile.sign_in_help.to_string()));
+                    return out;
+                }
                 if let Some(auth) = &self.profile.subscription_auth {
                     if !auth.accepts(&result["authMethods"]) {
                         return Driver::fail(format!(
@@ -878,6 +882,14 @@ impl Driver {
                 vec![self.open_session()]
             }
             (Asked::Initialize, Some(error)) => {
+                #[cfg(feature = "grok")]
+                if self.profile.plan_usage.is_some() && crate::plans::grok::auth_required(message) {
+                    let mut out = vec![Out::PlanReply(Some(crate::plans::grok::BillingReply::Usage(
+                        crate::plans::grok::signed_out(),
+                    )))];
+                    out.extend(Driver::fail(self.profile.sign_in_help.to_string()));
+                    return out;
+                }
                 Driver::fail(format!("{} did not start its protocol: {error}", self.profile.name))
             }
             (Asked::Authenticate, None) => vec![self.open_session()],
@@ -890,7 +902,18 @@ impl Driver {
                 let params = json!({ "methodId": self.profile.sign_in.as_deref() });
                 vec![self.request(Asked::Authenticate, "authenticate", params)]
             }
-            (Asked::Open, Some(error)) if signed_out => Driver::fail(self.sign_in(&error)),
+            (Asked::Open, Some(error)) if signed_out => {
+                let out = Driver::fail(self.sign_in(&error));
+                #[cfg(feature = "grok")]
+                if self.profile.plan_usage.is_some() {
+                    return std::iter::once(Out::PlanReply(Some(crate::plans::grok::BillingReply::Usage(
+                        crate::plans::grok::signed_out(),
+                    ))))
+                    .chain(out)
+                    .collect();
+                }
+                out
+            }
             (Asked::Open, Some(error)) => {
                 self.loading = false;
                 let what = if self.resume { "reopen" } else { "start" };
@@ -1431,18 +1454,27 @@ impl Protocol for Driver {
     #[cfg(feature = "grok")]
     fn poll_plan(&mut self) -> Vec<Out> {
         let now = tokio::time::Instant::now();
-        if let Some(id) = self.plan_poll.expire(now) {
-            self.asked.remove(&id);
-        }
+        self.plan_poll.expire(now);
         if self
             .plan_poll_at()
             .is_some_and(|due| due <= tokio::time::Instant::now())
         {
-            let request = self.request(Asked::Billing, crate::plans::grok::METHOD, json!({}));
+            self.next_rpc += 1;
             self.plan_poll.send(self.next_rpc, now);
-            return vec![request];
+            return vec![Out::Reply(
+                json!({
+                    "jsonrpc":"2.0", "id": format!("nexus-billing-{}", self.next_rpc),
+                    "method":crate::plans::grok::METHOD, "params":{}
+                })
+                .to_string(),
+            )];
         }
         Vec::new()
+    }
+
+    #[cfg(feature = "grok")]
+    fn plan_version(&self) -> Option<&str> {
+        self.version.as_deref()
     }
 
     fn say(&mut self, say: Say) -> Vec<Out> {
@@ -1642,6 +1674,16 @@ impl Protocol for Driver {
             return Vec::new();
         };
         let method = message.get("method").and_then(Value::as_str);
+        #[cfg(feature = "grok")]
+        if method.is_none()
+            && let Some(id) = message
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| id.strip_prefix("nexus-billing-"))
+                .and_then(|id| id.parse().ok())
+        {
+            return vec![self.billing_answer(id, &message)];
+        }
         let rpc = message.get("id").cloned();
         match (method, rpc) {
             // the agent's own request: an approval, or something this client does not offer.
