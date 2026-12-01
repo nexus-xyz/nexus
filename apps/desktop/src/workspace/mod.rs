@@ -4589,8 +4589,8 @@ impl Workspace {
             View::TeamSessions => self.render_team_sessions(palette, cx),
             View::Library => {
                 let sidebar = if self.sidebar_open { self.sidebar_room() } else { 0. };
-                // The Workbench beside it takes its own width (it is not maximized: the library would not show).
-                let side = if self.side.open { self.side_width(window) } else { 0. };
+                // The Workbench beside it takes its own width; as a drawer it floats over the library instead.
+                let side = self.side_room(window);
                 let width = f32::from(window.viewport_size().width) - sidebar - side;
                 self.render_library(width, palette, cx).into_any_element()
             }

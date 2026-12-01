@@ -2226,6 +2226,16 @@ impl Workspace {
         nexus_desktop_core::pane_resize::clamp(self.side.width, self.side_maximum(window))
     }
 
+    /// The room the Workbench takes beside the session: its width when docked, none when it is shut, maximized, or a
+    /// drawer, which floats over the session instead.
+    pub(super) fn side_room(&self, window: &Window) -> f32 {
+        if self.side.open && !self.side.maximized && !self.side.layout.drawer {
+            self.side_width(window)
+        } else {
+            0.
+        }
+    }
+
     fn set_side_width(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) {
         self.side.width = nexus_desktop_core::pane_resize::clamp(width, self.side_maximum(window));
         let saved = self.side.width;
@@ -2630,8 +2640,14 @@ impl Workspace {
                 pane.w(px(frame.slide_width(width, full).unwrap_or(width))).flex_none()
             })
             .h_full()
-            // A pane on the page's fill, set off by one hairline on its left edge (below).
-            .bg(palette.background)
+            // A pane on the page's fill, set off by one hairline on its left edge (below). A drawer lies over the
+            // session's text, so on a see-through window it takes the floating tier, as a menu does: the page's fill
+            // there is barely tinted and the conversation read through it.
+            .bg(if drawer && palette.frosted {
+                palette.pop
+            } else {
+                palette.background
+            })
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Resize>, window, cx| {
                 if this.side.open {
                     this.resize_side(event.event.position.x, window, cx);

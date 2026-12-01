@@ -57,7 +57,8 @@ impl Default for ChatColumn {
 }
 
 impl Workspace {
-    /// The width the main area has: the window's, less the sidebar, the side pane and the page panel when open.
+    /// The width the main area has: the window's, less the sidebar and the docked side pane when open. A drawer floats
+    /// over the session and leaves it its room.
     fn chat_room(&self, window: &Window) -> f32 {
         let mut room = f32::from(window.viewport_size().width);
         if self.panel {
@@ -66,10 +67,7 @@ impl Workspace {
         if self.sidebar_open {
             room -= self.sidebar_room();
         }
-        if self.side.open && !self.side.maximized {
-            room -= self.side_width(window);
-        }
-        room
+        room - self.side_room(window)
     }
 
     /// Measure this frame's widths. A new choice keeps the lists' width, so they lay out their rows again; a new room
