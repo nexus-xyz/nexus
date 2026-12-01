@@ -242,6 +242,12 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
     if let Some(error) = &plan.error {
         return note_with(head, format!("Could not read your {name} plan usage: {error}"), palette);
     }
+    let grok = crate::agents::grok_usage::details(plan, now);
+    if let Some(ref detail) = grok
+        && !detail.has_limit
+    {
+        return note_with(head, detail.note.clone(), palette);
+    }
     let rows: Vec<AnyElement> = plan
         .limits
         .iter()
@@ -259,6 +265,7 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
         .gap(px(12.))
         .child(head)
         .children(rows)
+        .children(grok.map(|detail| quiet(detail.note, palette)))
         .children(banked(plan, palette))
         .into_any_element()
 }
@@ -392,8 +399,11 @@ mod tests {
         ] {
             assert!(matches!(
                 composer_plan_source(agent, Via::Subscription, None),
-                Some((Source::Plan(payer), Some(PlanRead::NotReported(reader))))
-                    if payer == agent && reader == agent
+                Some((Source::Plan(payer), read)) if payer == agent
+                    && match agent {
+                        SessionAgent::Cursor => matches!(read, Some(PlanRead::NotReported(SessionAgent::Cursor))),
+                        _ => read.is_none(),
+                    }
             ));
             assert!(matches!(
                 composer_plan_source(agent, Via::Nexus, None),

@@ -340,7 +340,9 @@ fn computer_line(entry: &AgentEntry, local: Option<&LocalAgent>) -> (String, Hea
 /// accounts check found a signed-in plan for new sessions (`allowance::plan_for`), that login counts.
 fn session_local(local: Option<&LocalAgent>, plans: &[PlanUsage]) -> Option<LocalAgent> {
     let mut local = local?.clone();
-    let Some(agent) = plan_agent(&local.agent).filter(|_| local.installed) else {
+    let Some(agent) =
+        plan_agent(&local.agent).filter(|agent| local.installed && !crate::agents::grok_usage::applies(*agent))
+    else {
         return Some(local);
     };
     if let Some(plan) = allowance::plan_for(plans, agent, allowance::Login::NewSession, None) {

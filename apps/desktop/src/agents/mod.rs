@@ -15,6 +15,7 @@ mod codex;
 mod cursor;
 #[cfg(feature = "grok")]
 mod grok;
+pub(crate) mod grok_usage;
 mod nexus;
 mod opencode;
 pub(crate) mod setup;
@@ -118,10 +119,16 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_page_reads_claude_codex_and_antigravity_in_order() {
+    fn the_plan_page_lists_the_agents_with_usage_in_order() {
         assert_eq!(
             plan_agents(),
-            [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Antigravity]
+            [
+                SessionAgent::Claude,
+                SessionAgent::Codex,
+                SessionAgent::Antigravity,
+                #[cfg(feature = "grok")]
+                SessionAgent::Grok,
+            ]
         );
     }
 

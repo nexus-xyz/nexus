@@ -18,6 +18,10 @@ struct Book {
 impl Book {
     fn keep(&mut self, plans: &[PlanUsage]) {
         for plan in plans {
+            // Grok's last interactive reading is only for display.
+            if crate::agents::grok_usage::applies(plan.agent) {
+                continue;
+            }
             match self
                 .readings
                 .iter_mut()
@@ -122,6 +126,24 @@ mod tests {
             unavailable: false,
             fetched_at: None,
         }
+    }
+
+    #[cfg(feature = "grok")]
+    #[test]
+    fn grok_readings_show_in_settings_but_do_not_supply_launch_limits() {
+        let agent = SessionAgent::Grok;
+        let mut grok = PlanUsage {
+            agent,
+            email: None,
+            ..plan(None, 100.)
+        };
+        grok.limits[0].label = "Weekly".into();
+        assert_eq!(super::read(std::slice::from_ref(&grok)), [grok.clone()]);
+        assert_eq!(super::current(agent, &None), None);
+
+        grok.limits.clear();
+        assert_eq!(super::read(std::slice::from_ref(&grok)), [grok.clone()]);
+        assert_eq!(super::shown(std::slice::from_ref(&grok)), [grok]);
     }
 
     #[test]

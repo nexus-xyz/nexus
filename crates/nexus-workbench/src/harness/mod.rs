@@ -477,7 +477,7 @@ mod tests {
                 SessionAgent::Antigravity => (true, false, true),
                 SessionAgent::Nexus => (false, false, false),
                 #[cfg(feature = "grok")]
-                SessionAgent::Grok => (false, false, false),
+                SessionAgent::Grok => (true, false, false),
                 #[cfg(feature = "cursor")]
                 SessionAgent::Cursor => (false, false, false),
                 #[cfg(feature = "opencode")]

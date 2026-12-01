@@ -15,9 +15,8 @@ impl AgentUi for Grok {
         "Stop this turn (Esc). The sub-agents it started may stop too."
     }
 
-    /// Check Grok's plan usage with `/usage` inside `grok`.
     fn plan_usage_help(&self) -> Option<&'static str> {
-        Some("Run `grok` in a terminal, then type `/usage` to see it.")
+        None
     }
 
     fn sign_in_hint(&self) -> &'static str {

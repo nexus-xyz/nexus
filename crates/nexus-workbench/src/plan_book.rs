@@ -78,6 +78,11 @@ impl PlanBook {
     /// longer has is gone, such as a model's own week that ended.
     pub fn read(&mut self, plans: &[PlanUsage]) {
         for plan in plans.iter().filter(|plan| plan.signed_in && plan.error.is_none()) {
+            // Grok's log is the entire reading. A missing entry must not bring back an older limit.
+            #[cfg(feature = "grok")]
+            if plan.agent == SessionAgent::Grok {
+                continue;
+            }
             let known = self.known_mut(plan.agent, &plan.account);
             if !known.is(plan) {
                 *known = Known::default();

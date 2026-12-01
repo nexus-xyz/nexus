@@ -1,9 +1,21 @@
 //! Subscription preflight shared by the native Grok launcher and the ACP workbench.
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
+
+/// Resolve Grok's profile using an absolute GROK_HOME, then HOME or USERPROFILE.
+pub fn profile_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    crate::profile_dir(nexus_agents::Agent::Grok, &|key| {
+        let value = env(key).filter(|value| !value.is_empty());
+        if key == "HOME" {
+            value.or_else(|| env("USERPROFILE"))
+        } else {
+            value.filter(|dir| Path::new(dir).is_absolute())
+        }
+    })
+}
 
 /// Grok still accepts third-party endpoints when API key sign-in is disabled.
 /// See <https://docs.x.ai/build/enterprise> and <https://docs.x.ai/build/settings>.

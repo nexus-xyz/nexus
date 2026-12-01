@@ -1,9 +1,7 @@
 //! Model discovery from Grok's local cache.
 
 use std::collections::HashMap;
-use std::path::Path;
 
-use nexus_agents::Agent;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -36,14 +34,7 @@ pub(crate) async fn discover(env: Option<&HashMap<String, String>>) -> Option<Ve
         Some(env) => env.get(key).cloned(),
         None => std::env::var(key).ok(),
     };
-    let profile = crate::profile_dir(Agent::Grok, &|key| {
-        let value = get(key).filter(|value| !value.is_empty());
-        if key == "HOME" {
-            value.or_else(|| get("USERPROFILE"))
-        } else {
-            value.filter(|dir| Path::new(dir).is_absolute())
-        }
-    })?;
+    let profile = crate::grok::profile_dir(&get)?;
     let bytes = tokio::fs::read(profile.join("models_cache.json")).await.ok()?;
     let cache: Cache = serde_json::from_slice(&bytes).ok()?;
     let models: Vec<_> = cache
@@ -69,6 +60,8 @@ pub(crate) async fn discover(env: Option<&HashMap<String, String>>) -> Option<Ve
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::LocalAgentT;
 

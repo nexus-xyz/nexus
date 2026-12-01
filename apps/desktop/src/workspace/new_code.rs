@@ -1106,7 +1106,8 @@ impl Workspace {
             Some((_, Ok(plans))) => {
                 let email = connection
                     .and_then(|c| c.account.as_ref())
-                    .and_then(|a| a.email.as_deref());
+                    .and_then(|a| a.email.as_deref())
+                    .filter(|_| !crate::agents::grok_usage::applies(agent));
                 match allowance::plan_for(plans, agent, login, email) {
                     // Its agent has not answered yet; the other agents' plans are already read.
                     None if self.plan_waiting.contains(&agent) => PlanRead::Checking,
@@ -3626,6 +3627,12 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
     if let Some(error) = &plan.error {
         return format!("Could not read your {name} plan usage: {error}");
     }
+    let grok = crate::agents::grok_usage::details(plan, now);
+    if let Some(ref detail) = grok
+        && !detail.has_limit
+    {
+        return detail.note.clone();
+    }
     if plan
         .limits
         .iter()
@@ -3633,7 +3640,7 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
     {
         return format!("A {name} limit just reset. Reading it again…");
     }
-    let lines: Vec<String> = plan
+    let mut lines: Vec<String> = plan
         .limits
         .iter()
         // A plan's shared limits, and every group's (Antigravity's model groups).
@@ -3653,6 +3660,9 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
         } else {
             format!("Your {name} plan reported no usage limits.")
         };
+    }
+    if let Some(detail) = grok {
+        lines.push(detail.note);
     }
     lines.join("\n")
 }
@@ -4114,21 +4124,53 @@ mod tests {
         for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Antigravity] {
             assert!(PlanRead::not_reported(Source::Plan(agent)).is_none());
         }
-        for (agent, expected) in [
-            (
-                SessionAgent::Cursor,
-                "Nexus can't read Cursor's plan usage. Check it in Cursor.",
-            ),
-            #[cfg(feature = "grok")]
-            (
-                SessionAgent::Grok,
-                "Nexus can't read Grok's plan usage. Run `grok` in a terminal, then type `/usage` to see it.",
-            ),
-        ] {
-            let source = allowance::source(agent, Via::Subscription, None).expect("the agent's plan pays");
-            let read = PlanRead::not_reported(source).expect("the agent has no plan reader");
-            assert_eq!(usage_hint(source, read, 0), expected);
-        }
+        let source = allowance::source(SessionAgent::Cursor, Via::Subscription, None).expect("the agent's plan pays");
+        let read = PlanRead::not_reported(source).expect("the agent has no plan reader");
+        assert_eq!(
+            usage_hint(source, read, 0),
+            "Nexus can't read Cursor's plan usage. Check it in Cursor."
+        );
+    }
+
+    #[cfg(feature = "grok")]
+    #[test]
+    fn grok_donut_shows_only_current_usage() {
+        use nexus_workbench::allowance::Source;
+        use nexus_workbench::plans::{Limit, PlanUsage};
+
+        let agent = SessionAgent::Grok;
+        let source = Source::Plan(agent);
+        let mut plan = PlanUsage::signed_out(agent, None);
+        assert_eq!(
+            usage_hint(source, PlanRead::Read(None), 0),
+            "No signed-in Grok plan for this session's account."
+        );
+
+        plan.signed_in = true;
+        assert_eq!(
+            usage_hint(source, PlanRead::Read(Some(&plan)), 0),
+            "Run `grok` in a terminal to load your Grok plan usage."
+        );
+        assert!(five_hour(Some(&plan), None, 0).is_none());
+
+        plan.fetched_at = Some(0);
+        plan.limits.push(Limit {
+            models: vec![],
+            label: "Weekly".into(),
+            used_percent: 6.,
+            resets_at: Some(600_000),
+        });
+        let fresh = usage_hint(source, PlanRead::Read(Some(&plan)), 0);
+        assert!(fresh.starts_with("Weekly limit: 94% left. Resets in 10 min"));
+        assert!(fresh.contains("As of today at "));
+        assert!(fresh.ends_with("Run `grok` to refresh."));
+        assert_eq!(five_hour(Some(&plan), None, 0).unwrap().left, 94);
+
+        assert_eq!(
+            usage_hint(source, PlanRead::Read(Some(&plan)), 600_000),
+            "Run `grok` in a terminal to load this week's Grok plan usage."
+        );
+        assert!(five_hour(Some(&plan), None, 600_000).is_none());
     }
 
     #[test]

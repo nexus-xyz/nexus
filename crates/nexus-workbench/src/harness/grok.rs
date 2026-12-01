@@ -151,11 +151,14 @@ impl Harness for Grok {
     }
 
     fn reads_plan_usage(&self) -> bool {
-        false
+        true
     }
 
-    fn read_plan(&self, _probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {
-        None
+    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
+        match depth {
+            PlanDepth::Limits => Some(Box::pin(crate::plans::grok::read(probe.env))),
+            PlanDepth::TierOnly => None,
+        }
     }
 
     fn plan_tier(&self, _name: &str) -> Option<&'static str> {

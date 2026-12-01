@@ -1324,9 +1324,12 @@ pub(crate) fn login_key(agent: SessionAgent, account: Option<&str>) -> String {
     format!("{}:{}", agent.as_str(), account.unwrap_or("own"))
 }
 
-/// A row starts open when it needs the person: not signed in, a failed read, or a limit nearly out.
+/// Open a row that needs attention. Grok also opens to show when it last reported usage.
 pub(crate) fn starts_open(plan: &PlanUsage) -> bool {
-    !plan.signed_in || plan.error.is_some() || tightest(plan).is_some_and(|limit| 100 - used_pct(limit) <= LOW_LEFT)
+    crate::agents::grok_usage::applies(plan.agent)
+        || !plan.signed_in
+        || plan.error.is_some()
+        || tightest(plan).is_some_and(|limit| 100 - used_pct(limit) <= LOW_LEFT)
 }
 
 /// The limit with the least left: what a folded row shows.
@@ -1341,6 +1344,26 @@ mod tests {
         login_command, plan_name, plan_payer, plans, resets_in, row_folds, starts_open, tightest, used_pct,
         window_label,
     };
+
+    #[cfg(feature = "grok")]
+    #[test]
+    fn grok_lists_only_its_own_login_and_opens_the_usage_row() {
+        let agent = SessionAgent::Grok;
+        let mut plan = PlanUsage::signed_out(agent, None);
+        let signed_out = [plan.clone()];
+        let group = groups(&signed_out).pop().expect("Grok section");
+        assert_eq!(group.accounts, 0);
+        assert_eq!(group.rows, [&plan]);
+
+        plan.signed_in = true;
+        plan.plan = Some("Free".into());
+        let signed_in = [plan.clone()];
+        let group = groups(&signed_in).pop().expect("Grok section");
+        assert_eq!(group.accounts, 1);
+        assert_eq!(group.rows, [&plan]);
+        assert_eq!(plan_name(&plan), "Free");
+        assert!(starts_open(&plan));
+    }
 
     #[test]
     fn an_account_added_twice_is_a_copy() {

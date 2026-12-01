@@ -7,7 +7,10 @@
 //! banked on the account, and uses one on `account/rateLimitResetCredit/consume` (checked against 0.167.0). Claude
 //! Code has no such request.
 //! Antigravity answers `agy -p "/usage" --output-format json` without a model turn ([`antigravity`]), checked against
-//! agy 1.5.8.
+//! agy 1.5.8. Grok's limits come from its own log.
+
+#[cfg(feature = "grok")]
+pub(crate) mod grok;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
