@@ -3621,7 +3621,7 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
         PlanRead::Checking => return format!("Checking your {name} plan usage…"),
         PlanRead::Failed(error) => return format!("Could not read your {name} plan usage: {error}"),
         PlanRead::NotReported(agent) => return unreported_plan_note(agent),
-        PlanRead::Read(None) => return format!("No signed-in {name} plan for this session's account."),
+        PlanRead::Read(None) => return super::usage_meter::no_signed_in_note(source),
         PlanRead::Read(Some(plan)) => plan,
     };
     if let Some(error) = &plan.error {
@@ -4143,7 +4143,7 @@ mod tests {
         let mut plan = PlanUsage::signed_out(agent, None);
         assert_eq!(
             usage_hint(source, PlanRead::Read(None), 0),
-            "No signed-in Grok plan for this session's account."
+            "Run `grok login` in your terminal."
         );
 
         plan.signed_in = true;
@@ -4154,6 +4154,12 @@ mod tests {
         assert!(five_hour(Some(&plan), None, 0).is_none());
 
         plan.fetched_at = Some(0);
+        assert_eq!(
+            usage_hint(source, PlanRead::Read(Some(&plan)), 0),
+            "Nexus can't read this Grok plan's usage yet. Run `grok` in a terminal, then type `/usage` to see it."
+        );
+        assert!(five_hour(Some(&plan), None, 0).is_none());
+
         plan.limits.push(Limit {
             models: vec![],
             label: "Weekly".into(),

@@ -4,21 +4,29 @@ use chrono::{Local, TimeZone};
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::plans::PlanUsage;
 
+/// Whether this agent uses Grok's interactive log for its plan usage.
 pub(crate) fn applies(agent: SessionAgent) -> bool {
     agent.coding() == Some(nexus_client::agent_entries::Agent::Grok)
 }
 
+/// The usage note and whether the reading can show a limit.
 pub(crate) struct Details {
+    /// Whether the log reported a supported limit whose window is still open.
     pub(crate) has_limit: bool,
+    /// When the number was fetched, or how the person can check or load usage.
     pub(crate) note: String,
 }
 
-/// Explain when the number was read, or how to load it if it is missing or expired.
+/// Explain when Grok fetched the number or how to check usage when it cannot be shown.
 pub(crate) fn details(plan: &PlanUsage, now: i64) -> Option<Details> {
     if !applies(plan.agent) || !plan.signed_in {
         return None;
     }
     let (has_limit, note) = match plan.limits.first() {
+        None if plan.fetched_at.is_some() => {
+            let help = super::ui(plan.agent).plan_usage_help().unwrap_or_default();
+            (false, format!("Nexus can't read this Grok plan's usage yet. {help}"))
+        }
         None => (false, "Run `grok` in a terminal to load your Grok plan usage.".into()),
         Some(limit) if limit.resets_at.is_some_and(|at| at <= now) => (
             false,
@@ -46,7 +54,10 @@ where
     } else {
         at.format("%b %-d, %Y").to_string()
     };
-    format!("As of {day} at {}. {REFRESH}", at.format("%H:%M"))
+    format!(
+        "As of {day} at {}. {REFRESH}",
+        nexus_workbench::limit_stop::plan_time(&at)
+    )
 }
 
 #[cfg(all(test, feature = "grok"))]
@@ -68,6 +79,13 @@ mod tests {
         assert_eq!(missing.note, "Run `grok` in a terminal to load your Grok plan usage.");
 
         plan.fetched_at = Some(0);
+        let unsupported = details(&plan, 0).unwrap();
+        assert!(!unsupported.has_limit);
+        assert_eq!(
+            unsupported.note,
+            "Nexus can't read this Grok plan's usage yet. Run `grok` in a terminal, then type `/usage` to see it."
+        );
+
         plan.limits.push(Limit {
             models: vec![],
             label: "Weekly".into(),
@@ -91,7 +109,7 @@ mod tests {
     fn the_refresh_note_dates_yesterdays_reading() {
         assert_eq!(
             refresh_note(Some(0), 86_400_000, &Utc),
-            "As of Jan 1, 1970 at 00:00. Run `grok` to refresh."
+            "As of Jan 1, 1970 at 12:00 AM. Run `grok` to refresh."
         );
     }
 }

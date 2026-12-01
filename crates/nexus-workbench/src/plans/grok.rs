@@ -38,33 +38,37 @@ struct Config {
 
 #[derive(Deserialize)]
 struct Period {
-    #[serde(rename = "type")]
+    #[serde(default, rename = "type")]
     kind: String,
-    end: String,
+    #[serde(default)]
+    end: serde_json::Value,
 }
 
-/// Search the last MiB of Grok's own log, using the existing local sign-in check.
-/// Keep the reset time so callers can tell an expired reading from a missing reading.
+/// Search the last MiB of Grok's own log after the existing check finds a saved plan login.
+/// Keep the timestamp from a billing line even if its limit is unsupported.
 pub(crate) async fn read(env: HashMap<String, String>) -> PlanUsage {
     tokio::task::spawn_blocking(move || {
         let Some(profile) = local_agents::grok::profile_dir(&|key| env.get(key).cloned()) else {
-            return usage(None, None);
+            return PlanUsage::signed_out(SessionAgent::Grok, None);
         };
         read_profile(&profile, local_agents::agents::grok_login(&profile))
     })
     .await
-    .unwrap_or_else(|_| usage(None, None))
+    .unwrap_or_else(|_| PlanUsage::signed_out(SessionAgent::Grok, None))
 }
 
 fn read_profile(profile: &Path, login: Option<Login>) -> PlanUsage {
-    if login == Some(Login::SignedOut) {
+    if login != Some(Login::Plan) {
         return PlanUsage::signed_out(SessionAgent::Grok, None);
     }
     let tail = read_tail(&profile.join("logs/unified.jsonl"));
-    usage(login, tail.as_deref())
+    usage(tail.as_deref())
 }
 
 fn read_tail(path: &Path) -> Option<Vec<u8>> {
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut file = File::open(path).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() {
@@ -87,12 +91,10 @@ fn read_tail(path: &Path) -> Option<Vec<u8>> {
     Some(tail)
 }
 
-fn usage(login: Option<Login>, tail: Option<&[u8]>) -> PlanUsage {
+fn usage(tail: Option<&[u8]>) -> PlanUsage {
     let mut plan = PlanUsage::signed_out(SessionAgent::Grok, None);
-    plan.signed_in = login != Some(Login::SignedOut);
-    if plan.signed_in
-        && let Some((tier, at, limit)) = tail.and_then(|tail| tail.rsplit(|byte| *byte == b'\n').find_map(read_line))
-    {
+    plan.signed_in = true;
+    if let Some((tier, at, limit)) = tail.and_then(|tail| tail.rsplit(|byte| *byte == b'\n').find_map(read_line)) {
         plan.plan = tier;
         plan.fetched_at = Some(at);
         plan.limits.extend(limit);
@@ -107,19 +109,18 @@ fn read_line(bytes: &[u8]) -> Option<(Option<String>, i64, Option<Limit>)> {
     }
     let at = chrono::DateTime::parse_from_rfc3339(line.ts).ok()?.timestamp_millis();
     let config = line.ctx.config;
-    let limit = match config.current_period {
-        Some(period) if period.kind == "USAGE_PERIOD_TYPE_WEEKLY" => Some(Limit {
-            models: Vec::new(),
-            label: "Weekly".into(),
-            used_percent: config.credit_usage_percent.clamp(0., 100.),
-            resets_at: Some(
-                chrono::DateTime::parse_from_rfc3339(&period.end)
-                    .ok()?
-                    .timestamp_millis(),
-            ),
-        }),
-        _ => None,
-    };
+    let limit = config
+        .current_period
+        .filter(|period| period.kind == "USAGE_PERIOD_TYPE_WEEKLY")
+        .and_then(|period| {
+            let end = chrono::DateTime::parse_from_rfc3339(period.end.as_str()?).ok()?;
+            Some(Limit {
+                models: Vec::new(),
+                label: "Weekly".into(),
+                used_percent: config.credit_usage_percent.clamp(0., 100.),
+                resets_at: Some(end.timestamp_millis()),
+            })
+        });
     Some((line.ctx.subscription_tier.filter(|tier| !tier.is_empty()), at, limit))
 }
 
@@ -169,7 +170,7 @@ mod tests {
         let bad_date = latest.replace("2026-12-01", "2026-99-01");
         let unrelated = latest.replace(BILLING_MESSAGE, "other message");
         let log = format!("{first}\n{latest}\n{malformed}\n{bad_date}\n{unrelated}\n{{");
-        let plan = usage(None, Some(log.as_bytes()));
+        let plan = usage(Some(log.as_bytes()));
         assert!(plan.signed_in);
         assert_eq!(plan.agent, SessionAgent::Grok);
         assert_eq!(plan.email, None);
@@ -190,10 +191,10 @@ mod tests {
     #[test]
     fn omitted_percent_is_zero_and_only_a_known_period_has_a_limit() {
         let zero = billing(WEEK);
-        assert_eq!(usage(None, Some(zero.as_bytes())).limits[0].used_percent, 0.);
+        assert_eq!(usage(Some(zero.as_bytes())).limits[0].used_percent, 0.);
         for newest in [billing(""), billing(&WEEK.replace("WEEKLY", "UNKNOWN"))] {
             let log = format!("{zero}\n{newest}");
-            let plan = usage(None, Some(log.as_bytes()));
+            let plan = usage(Some(log.as_bytes()));
             assert!(plan.signed_in);
             assert_eq!(plan.fetched_at, Some(AT));
             assert!(plan.limits.is_empty());
@@ -207,33 +208,65 @@ mod tests {
         let mut log = format!("{entry}\n").into_bytes();
         log.resize(log.len() + TAIL_BYTES as usize, b'x');
         write_log(profile.path(), &log);
-        assert!(read_profile(profile.path(), None).limits.is_empty());
+        assert!(read_profile(profile.path(), Some(Login::Plan)).limits.is_empty());
 
         // A matching JSON object inside an oversized line is not a log record.
         let mut fragment = format!("skip{entry}\n").into_bytes();
         fragment.resize(4 + TAIL_BYTES as usize, b'x');
         write_log(profile.path(), &fragment);
-        assert!(read_profile(profile.path(), None).limits.is_empty());
+        assert!(read_profile(profile.path(), Some(Login::Plan)).limits.is_empty());
 
         fragment[3] = b'\n';
         write_log(profile.path(), fragment);
-        assert_eq!(read_profile(profile.path(), None).limits.len(), 1);
+        assert_eq!(read_profile(profile.path(), Some(Login::Plan)).limits.len(), 1);
     }
 
     #[test]
-    fn missing_usage_leaves_sign_in_unknown_and_a_known_sign_out_wins() {
+    fn only_a_saved_plan_login_can_read_usage() {
         let profile = Fixture::new();
-        let missing = read_profile(profile.path(), Some(Login::Unknown));
-        assert!(missing.signed_in, "absence must not be shown as signed out");
+        let missing = read_profile(profile.path(), Some(Login::Plan));
+        assert!(missing.signed_in);
         assert!(missing.limits.is_empty());
         assert!(missing.fetched_at.is_none());
 
         write_log(profile.path(), billing(WEEK));
         assert_eq!(
-            read_profile(profile.path(), Some(Login::SignedOut)),
+            read_profile(profile.path(), None),
             PlanUsage::signed_out(SessionAgent::Grok, None)
         );
-        assert_eq!(read_profile(profile.path(), None).limits.len(), 1);
+        assert_eq!(read_profile(profile.path(), Some(Login::Plan)).limits.len(), 1);
+    }
+
+    #[test]
+    fn newest_billing_line_with_a_bad_end_keeps_its_tier_and_time_without_an_older_limit() {
+        let old = billing(WEEK);
+        let newest = old
+            .replace("2026-12-03T20:05:30.101+00:00", "bad timestamp")
+            .replace("2026-12-01T15:43:21.818Z", "2026-12-01T15:43:22.818Z")
+            .replace("Free", "SuperGrok");
+        let log = format!("{old}\n{newest}");
+        let plan = usage(Some(log.as_bytes()));
+        assert_eq!(plan.plan.as_deref(), Some("SuperGrok"));
+        assert_eq!(plan.fetched_at, Some(AT + 1_000));
+        assert!(plan.limits.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_a_fifo_without_opening_it() {
+        let profile = Fixture::new();
+        std::fs::create_dir(profile.path()).unwrap();
+        let fifo = profile.path().join("unified.jsonl");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (send, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(read_tail(&fifo)).ok());
+        assert!(read.recv_timeout(std::time::Duration::from_secs(2)).unwrap().is_none());
     }
 
     #[tokio::test]
@@ -247,6 +280,11 @@ mod tests {
             (override_dir.path().to_owned(), 3),
         ] {
             write_log(&profile, billing(&format!(r#"{WEEK},"creditUsagePercent":{percent}"#)));
+            std::fs::write(
+                profile.join("auth.json"),
+                r#"{"fixture":{"auth_mode":"oidc","refresh_token":"offline-fixture"}}"#,
+            )
+            .unwrap();
         }
         let mut env = HashMap::from([
             ("HOME".into(), home.path().to_str().unwrap().into()),

@@ -1000,7 +1000,13 @@ impl Workspace {
                             None
                         }
                         Some((_, Ok(plans))) => {
-                            let signed: Vec<_> = plans.iter().filter(|plan| plan.signed_in).collect();
+                            let signed: Vec<_> = plans
+                                .iter()
+                                .filter(|plan| {
+                                    plan.signed_in
+                                        && nexus_workbench::harness::harness(plan.agent).allows_subscription_fork()
+                                })
+                                .collect();
                             if signed.is_empty() && !self.plan_waiting.is_empty() {
                                 Some("Checking subscriptions…")
                             } else if signed.is_empty() {

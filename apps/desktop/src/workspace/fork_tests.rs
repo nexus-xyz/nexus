@@ -176,6 +176,35 @@ fn fork_offers_each_recorded_turn(cx: &mut TestAppContext) {
     assert_eq!(args["turn"], json!(4), "the picked turn is forked");
 }
 
+#[cfg(all(debug_assertions, feature = "grok"))]
+#[gpui_kit::test]
+fn a_signed_in_grok_plan_alone_leaves_the_fork_subscription_link(cx: &mut TestAppContext) {
+    use nexus_workbench::{event::SessionAgent, plans::PlanUsage};
+
+    let rpc = Rpc {
+        turns: json!([0, 4, 9]),
+        events: log(),
+        ..Rpc::default()
+    };
+    let (workspace, cx) = fixture(cx, &rpc);
+    workspace.update_in(cx, |workspace, _, _| {
+        workspace.code_form.access = Some(crate::code_run::AgentAccess {
+            subscriptions: true,
+            answer: None,
+        });
+        let grok = PlanUsage {
+            signed_in: true,
+            ..PlanUsage::signed_out(SessionAgent::Grok, None)
+        };
+        workspace.plan_usage = Some((std::time::Instant::now(), Ok(vec![grok])));
+        workspace.plan_waiting.clear();
+    });
+    open_fork(&workspace, cx);
+    assert!(shown(cx, "session-fork-turn-9-fork-source"));
+    assert!(shown(cx, "fork-link-subscription"));
+    assert!(!shown(cx, "session-fork-plan-0-fork-source"));
+}
+
 #[cfg(debug_assertions)]
 #[gpui_kit::test]
 fn fork_says_nothing_to_fork_yet_without_turns(cx: &mut TestAppContext) {

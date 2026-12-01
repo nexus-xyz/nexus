@@ -67,6 +67,16 @@ pub(super) fn unreported_plan_note(agent: SessionAgent) -> String {
     text
 }
 
+/// What to show when the selected subscription has no signed-in account.
+pub(super) fn no_signed_in_note(source: Source) -> String {
+    if let Source::Plan(agent) = source
+        && crate::agents::grok_usage::applies(agent)
+    {
+        return crate::agents::ui(agent).sign_in_hint().into();
+    }
+    format!("No signed-in {} plan for this session's account.", source.name())
+}
+
 impl Workspace {
     pub(super) fn toggle_usage_meter(&mut self, cx: &mut Context<Self>) {
         self.toggle_overlay(Overlay::UsageMeter);
@@ -223,13 +233,7 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
             );
         }
         PlanRead::NotReported(agent) => return note(title, unreported_plan_note(agent), palette),
-        PlanRead::Read(None) => {
-            return note(
-                title,
-                format!("No signed-in {name} plan for this session's account."),
-                palette,
-            );
-        }
+        PlanRead::Read(None) => return note(title, no_signed_in_note(source), palette),
         PlanRead::Read(Some(plan)) => plan,
     };
     // A Google Cloud sign-in is no Google AI plan: its badge names the project.

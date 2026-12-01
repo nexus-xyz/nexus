@@ -15,8 +15,9 @@ impl AgentUi for Grok {
         "Stop this turn (Esc). The sub-agents it started may stop too."
     }
 
+    /// Where to check usage when the log has no supported limit.
     fn plan_usage_help(&self) -> Option<&'static str> {
-        None
+        Some("Run `grok` in a terminal, then type `/usage` to see it.")
     }
 
     fn sign_in_hint(&self) -> &'static str {
