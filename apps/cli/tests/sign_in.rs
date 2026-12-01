@@ -242,7 +242,7 @@ fn under_gateway_trust_signing_in_registers_this_computer_and_phone_control_is_o
     assert!(out.contains("Signed in to acme"), "{out}");
     assert!(out.contains("This computer is a trusted device."), "{out}");
     // One line suggests the phone's way in. Nothing is installed.
-    assert!(out.contains("run `nexus devices serve --install`"), "{out}");
+    assert!(out.contains("run `nexus devices serve --install`"));
     assert!(!home.path().join("Library/LaunchAgents").exists());
     assert!(!home.path().join(".config/systemd").exists());
     assert_eq!(fake.registrations(), 1);
@@ -286,7 +286,7 @@ fn under_approvals_signing_in_registers_nothing_and_points_to_pairing() {
         "{out}"
     );
     assert_eq!(fake.registrations(), 0);
-    assert!(!out.contains("nexus devices serve"), "{out}");
+    assert!(!out.contains("nexus devices serve"));
     assert!(!home.has_key(), "the keychain is not touched under approvals");
     // Phone control stays off until the person turns it on.
     assert_eq!(

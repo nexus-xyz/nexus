@@ -1792,9 +1792,26 @@ fn conversation_block(mut lines: Vec<String>) -> String {
 impl Workbench {
     /// Opens the workbench over `store`. Sessions that were busy when the app last stopped are marked interrupted.
     pub fn new(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
+        let workbench = Self::open(store, host, config, true)?;
+        workbench.recover()?;
+        Ok(workbench)
+    }
+
+    /// Opens the workbench over `store` beside the process that owns it, for a short task such as connecting a phone
+    /// (`nexus devices phone`). It recovers nothing, so the owner's running sessions and commands stay as they are. It
+    /// starts no agent.
+    pub fn attach(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
+        Self::open(store, host, config, false)
+    }
+
+    fn open(store: Store, host: Arc<dyn Host>, config: Config, owner: bool) -> Result<Workbench> {
         let reader = store.reader();
         let store = Arc::new(Mutex::new(store));
-        let terminals = terminal::Terminals::with_store(store.clone())?;
+        let terminals = if owner {
+            terminal::Terminals::with_store(store.clone())?
+        } else {
+            terminal::Terminals::default()
+        };
         terminals.context(&config.scope, host.session_choice_identity());
         let workbench = Workbench {
             inner: Arc::new(Inner {
@@ -1848,7 +1865,6 @@ impl Workbench {
                 Workbench { inner }.deliver_terminal_watch(entry);
             }
         }));
-        workbench.recover()?;
         Ok(workbench)
     }
 

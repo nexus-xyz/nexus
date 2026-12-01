@@ -3004,7 +3004,7 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "devices",
-            "nexus devices [list|pair|revoke|org-key|control|trust|serve|folders] [--json]",
+            "nexus devices [list|pair|revoke|org-key|control|trust|serve|phone|folders] [--json]",
             "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here. With serve, your phone starts sessions on this computer without the desktop app",
             &[
                 "nexus devices pair",

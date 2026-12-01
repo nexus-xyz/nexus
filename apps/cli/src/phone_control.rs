@@ -100,7 +100,7 @@ pub fn on(core: &Client, ctx: &Context, gateway: &str) -> bool {
 }
 
 /// The session log's owner, as the run computes it: this Gateway and organization, and the signed-in person.
-fn identity(core: &Client, gateway: &str) -> Result<Identity> {
+pub(crate) fn identity(core: &Client, gateway: &str) -> Result<Identity> {
     let whoami = core.get("/v1/auth/whoami")?;
     let tenant = crate::json::s(&whoami, "tenantId").unwrap_or_default();
     let Some(user) = this_computer::person_of(&whoami) else {

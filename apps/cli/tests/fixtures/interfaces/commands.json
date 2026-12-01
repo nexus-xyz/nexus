@@ -3887,7 +3887,7 @@
     },
     {
       "name": "devices",
-      "usage": "nexus devices [list|pair|revoke|org-key|control|trust|serve|folders] [--json]",
+      "usage": "nexus devices [list|pair|revoke|org-key|control|trust|serve|phone|folders] [--json]",
       "description": "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here. With serve, your phone starts sessions on this computer without the desktop app",
       "examples": [
         "nexus devices pair",
@@ -4012,6 +4012,18 @@
               "name": "--uninstall",
               "description": "Stop it, and no longer start it at login"
             },
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "devices phone",
+          "usage": "nexus devices phone [list|revoke <device-id>] [--json]",
+          "description": "Connect a phone to this computer, as the desktop's Connect phone does: scan the QR code with the phone's Connect a computer screen, compare its code and approve it here. When your org approves new devices, `nexus devices serve` answers only the phones you connected. `list` shows them and `revoke` disconnects one",
+          "flags": [
             {
               "name": "--json",
               "description": "Print only JSON on stdout"

@@ -66,6 +66,24 @@ pub fn set_cli_control(store: &crate::store::Store, identity: &super::Identity, 
     store.set_control_enabled(identity, enabled)
 }
 
+/// The CLI service's Remote control (`nexus devices serve`): the CLI's switch, scoped to the phones this computer
+/// granted. Under approvals only a granted device may control it, as the desktop's pairing preview scopes it. Under
+/// Gateway's trust any of the person's trusted devices may, as on the desktop. A write happens only on a change.
+pub fn set_granted_control(store: &crate::store::Store, identity: &super::Identity, enabled: bool) -> Result<()> {
+    store.set_granted_control(identity, enabled)
+}
+
+/// The devices this computer granted control, oldest first: the phones a connection code approved
+/// (`Api::phone_invitation_approve`).
+pub fn device_grants(store: &crate::store::Store, identity: &super::Identity) -> Result<Vec<String>> {
+    store.control_grants(identity)
+}
+
+/// Takes a device's grant back. Answers whether it had one.
+pub fn revoke_device_grant(store: &crate::store::Store, identity: &super::Identity, device_id: &str) -> Result<bool> {
+    store.control_revoke(identity, device_id)
+}
+
 /// One CLI run's thread, and the lease this process last published for it. Only the lease pass writes it, so the
 /// command pass can run beside it.
 pub struct ThreadControl {

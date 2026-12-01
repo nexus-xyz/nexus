@@ -8,10 +8,13 @@
 //! `nexus claude` runs keep theirs. It shares their device key and inbox: it claims only its own sessions' commands
 //! (`Host::shares_device_inbox`). The phone may start in the folders the person added with `nexus devices folders`, as
 //! the desktop's are the projects the person opened. Remote control is this computer's Phone control switch
-//! (`nexus devices control`). When the desktop app answers the phone on this computer, the service waits.
+//! (`nexus devices control`). Under approvals it admits only the phones this computer granted with a connection code
+//! (`nexus devices phone`, the desktop's Connect phone and Approve phone), and under Gateway's trust any of the person's
+//! trusted devices, as the desktop does. When the desktop app answers the phone on this computer, the service waits.
 
 mod host;
 pub mod install;
+mod phone;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -25,7 +28,7 @@ use nexus_client::{Client, ClientOptions};
 use nexus_workbench::api::Api;
 use nexus_workbench::computer::ClientTransport as _;
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::session_sync::control_loop::{cli_control_in, set_cli_control};
+use nexus_workbench::session_sync::control_loop::{cli_control_in, set_granted_control};
 use nexus_workbench::session_sync::{Backend as _, GatewayBackend, KeyStore};
 use nexus_workbench::store::{Reader, Store};
 use nexus_workbench::{Config, Workbench};
@@ -37,6 +40,7 @@ use crate::error::{CliError, Result, usage};
 use crate::style::Style;
 
 pub use host::{ServeHost, ServeMachine, agent_env};
+pub use phone::phone_command;
 
 /// The service's store, in [`dir`].
 const STORE_FILE: &str = "sessions.sqlite3";
@@ -243,6 +247,20 @@ async fn connect(
     ))
 }
 
+/// The service's workbench settings.
+fn config(host: &ServeHost, places: &Places) -> Config {
+    Config {
+        scope: host.backend().identity().scope.clone(),
+        worktrees: Some(places.home.join("nexus-worktrees")),
+        attachments: Some(places.dir.join("attachments")),
+        // No app tools reach its agents, so they start no subsessions. It runs unattended: none is offered.
+        subsessions: false,
+        // A phone connects with a signed decision, and its approval grants it this computer (`phone.rs`).
+        remote_pairing_preview: true,
+        ..Config::default()
+    }
+}
+
 /// Opens the service's store and workbench over `host`, named `name` in the phone's list.
 pub async fn open(host: ServeHost, places: &Places, name: &str) -> std::result::Result<Serving, String> {
     std::fs::create_dir_all(&places.dir)
@@ -250,18 +268,7 @@ pub async fn open(host: ServeHost, places: &Places, name: &str) -> std::result::
     let store = Store::open(&places.store())?;
     let reader = store.reader();
     let host = Arc::new(host);
-    let workbench = Workbench::new(
-        store,
-        host.clone(),
-        Config {
-            scope: host.backend().identity().scope.clone(),
-            worktrees: Some(places.home.join("nexus-worktrees")),
-            attachments: Some(places.dir.join("attachments")),
-            // No app tools reach its agents, so they start no subsessions. It runs unattended: none is offered.
-            subsessions: false,
-            ..Config::default()
-        },
-    )?;
+    let workbench = Workbench::new(store, host.clone(), config(&host, places))?;
     let machine = Arc::new(ServeMachine {
         home: places.home.clone(),
         host: host.clone(),
@@ -276,16 +283,27 @@ pub async fn open(host: ServeHost, places: &Places, name: &str) -> std::result::
     })
 }
 
-/// The service's copy of the Phone control switch follows the CLI's (`nexus devices control`), under the trust the
-/// engine follows. Written only when it changed: a write renews every lease.
+/// The service's store and workbench beside a running service, for `nexus devices phone`: it recovers nothing and
+/// starts no agent (`Workbench::attach`).
+pub fn attach(host: ServeHost, places: &Places) -> std::result::Result<Api, String> {
+    std::fs::create_dir_all(&places.dir)
+        .map_err(|error| format!("Could not open {}: {error}", places.dir.display()))?;
+    let host = Arc::new(host);
+    let workbench = Workbench::attach(Store::open(&places.store())?, host.clone(), config(&host, places))?;
+    let machine = Arc::new(ServeMachine {
+        home: places.home.clone(),
+        host,
+    });
+    Ok(Api::new(workbench, machine))
+}
+
+/// The service's Remote control follows the CLI's Phone control switch (`nexus devices control`), under the trust the
+/// engine follows. Under approvals it stays scoped to the phones this computer granted (`nexus devices phone`).
 fn follow_switch(places: &Places, host: &ServeHost, ours: &Store) -> std::result::Result<(), String> {
     let backend = host.backend();
     let (identity, trust) = (backend.identity(), backend.device_trust());
     let wanted = cli_control_in(&Store::open(&places.log)?, identity, trust)?;
-    if cli_control_in(ours, identity, trust)? != wanted {
-        set_cli_control(ours, identity, wanted)?;
-    }
-    Ok(())
+    set_granted_control(ours, identity, wanted)
 }
 
 /// The line for a session the phone started, with how to open it here.

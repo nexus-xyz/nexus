@@ -35,7 +35,7 @@ Under Gateway's device trust, signing in trusts it and Phone control is on. Unde
 - The person keeps using the agent in the terminal. An approval shows in both places, and the first answer wins.
 - If this cannot start, the agent runs as before, and one line says that the phone only reads the session.
 - While the person has unsent text in Claude Code, a phone's message is refused. A closed terminal reads as offline.
-- Without the desktop app, the phone starts sessions in `nexus devices folders` while `nexus devices serve` runs.
+- Without the desktop app, `nexus devices serve` takes phone starts in `nexus devices folders`. Under approvals, only from phones `nexus devices phone` connected.
 
 ## Roles
 

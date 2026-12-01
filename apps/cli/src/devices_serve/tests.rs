@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use nexus_client::e2e::{self, DeviceKey};
+use nexus_workbench::computer::Invitation;
 use nexus_workbench::session_sync::Identity;
+use nexus_workbench::session_sync::control_loop::{device_grants, revoke_device_grant, set_cli_control};
 use serde_json::{Value, json};
 use sha2::Digest as _;
 
@@ -24,6 +26,20 @@ struct Fake {
     /// Each request: its computer, id, state, envelope, hash and reply.
     requests: Mutex<Vec<Value>>,
     inbox_reads: Mutex<usize>,
+    /// `gateway` or `approvals`, as `GET /v1/devices` names it.
+    trust: Mutex<&'static str>,
+    /// The phones' sealed connection requests, and the decisions this computer published.
+    pairings: Mutex<Vec<Value>>,
+    decisions: Mutex<Vec<Value>>,
+}
+
+/// A device that `approver` approved, as Gateway lists it under approvals.
+fn approved(id: &str, key: &DeviceKey, approver: (&str, &DeviceKey)) -> Value {
+    let mut listed = device(id, key, "trusted");
+    let message = e2e::approval_message(id, &key.encryption_key(), &key.signing_key()).expect("approval");
+    listed["approvedBy"] = json!(approver.0);
+    listed["approvalSignature"] = json!(e2e::b64u(&approver.1.sign(&message)));
+    listed
 }
 
 fn device(id: &str, key: &DeviceKey, state: &str) -> Value {
@@ -47,8 +63,22 @@ impl Fake {
             }
             ("GET", ["v1", "devices"]) => (
                 200,
-                json!({ "trust": "gateway", "devices": *self.devices.lock().expect("devices") }),
+                json!({ "trust": *self.trust.lock().expect("trust"), "devices": *self.devices.lock().expect("devices") }),
             ),
+            ("GET", ["v1", "devices", _, "pairing-requests"]) => {
+                let rows: Vec<Value> = self
+                    .pairings
+                    .lock()
+                    .expect("pairings")
+                    .iter()
+                    .map(|envelope| json!({ "state": "pending", "envelope": envelope }))
+                    .collect();
+                (200, json!({ "requests": rows }))
+            }
+            ("POST", ["v1", "devices", _, "pairing-requests", _, "finish"]) => {
+                self.decisions.lock().expect("decisions").push(body);
+                (200, json!({ "state": "finished" }))
+            }
             ("GET", ["v1", "orgs", "settings"]) => (200, json!({ "sessionContent": "user" })),
             ("GET", ["v1", "computers"]) => {
                 let presences: Vec<Value> = self.presences.lock().expect("presences").values().cloned().collect();
@@ -240,6 +270,9 @@ impl World {
             presences: Mutex::default(),
             requests: Mutex::default(),
             inbox_reads: Mutex::default(),
+            trust: Mutex::new("gateway"),
+            pairings: Mutex::default(),
+            decisions: Mutex::default(),
         });
         let url = serve(fake.clone());
         let agent = root.join("bin").join("claude");
@@ -283,6 +316,24 @@ impl World {
 
     /// The service's workbench over the stand-in Gateway, with the stand-in agent.
     async fn serving(&self) -> Serving {
+        open(self.host().await, &self.places, NAME).await.expect("open")
+    }
+
+    /// A world where the organization approves new devices: this computer is the root, and it approved the phone.
+    fn approvals() -> World {
+        let world = World::new();
+        *world.fake.trust.lock().expect("trust") = "approvals";
+        *world.fake.devices.lock().expect("devices") = vec![
+            device("dev_cli", &world.cli, "trusted"),
+            approved("dev_phone", &world.phone, ("dev_cli", &world.cli)),
+        ];
+        set_cli_control(&Store::open(&world.places.log).expect("log"), &world.identity(), true)
+            .expect("Phone control on");
+        world
+    }
+
+    /// The service's host over the stand-in Gateway, with the stand-in agent.
+    async fn host(&self) -> ServeHost {
         let client = Client::new(ClientOptions {
             api_key: Some("token".into()),
             ..ClientOptions::new(&self.url)
@@ -305,7 +356,7 @@ impl World {
                 self.marker.to_string_lossy().into_owned(),
             ),
         ]);
-        let host = ServeHost::new(
+        ServeHost::new(
             Arc::new(backend),
             client,
             &self.url,
@@ -313,8 +364,7 @@ impl World {
             env,
             self.places.dir.clone(),
         )
-        .starting_directly(self.agent.clone());
-        open(host, &self.places, NAME).await.expect("open")
+        .starting_directly(self.agent.clone())
     }
 
     /// Waits for this computer's presence, as the service published it.
@@ -441,14 +491,14 @@ async fn a_trusted_phone_starts_a_headless_session_in_a_folder_the_person_added(
     beside(&world, &serving, &said, async {
         // The presence is this computer's, signed with its device key, so the phone lists it.
         let presence = world.presence(true).await;
-        assert!(presence_signed_by(&presence, &world.cli), "{presence}");
+        assert!(presence_signed_by(&presence, &world.cli));
         assert_eq!(presence["name"], NAME);
         assert_eq!(presence["scope"]["tenantId"], TENANT);
         let phone = ("dev_phone", &world.phone);
 
         let described = world.ask(&presence, phone, json!({ "kind": "describeProjects" }));
         let projects = world.reply(&described).await;
-        assert_eq!(projects["kind"], "projects", "{projects}");
+        assert_eq!(projects["kind"], "projects");
         let choice = &projects["projects"][0];
         assert_eq!(choice["id"], folder);
         assert_eq!(choice["name"], "repo");
@@ -461,7 +511,7 @@ async fn a_trusted_phone_starts_a_headless_session_in_a_folder_the_person_added(
             json!({"kind":"startSession","projectId":folder,"revision":choice["revision"],"text":"Fix the flaky test"}),
         );
         let created = world.reply(&started).await;
-        assert_eq!(created["kind"], "created", "{created}");
+        assert_eq!(created["kind"], "created");
         assert_eq!(created["origin"]["kind"], "computer");
         assert_eq!(created["origin"]["name"], NAME);
         // The engine started the agent headless, in stream-json, on its own conversation id.
@@ -471,7 +521,7 @@ async fn a_trusted_phone_starts_a_headless_session_in_a_folder_the_person_added(
                 .filter(|starts| starts.contains("--session-id"))
         })
         .await;
-        assert!(starts.contains("stream-json"), "{starts}");
+        assert!(starts.contains("stream-json"));
         let line = until("the service's line", || {
             said.lock()
                 .expect("said")
@@ -480,12 +530,15 @@ async fn a_trusted_phone_starts_a_headless_session_in_a_folder_the_person_added(
                 .cloned()
         })
         .await;
-        assert!(line.contains("nexus claude --resume "), "{line}");
+        assert!(line.contains("nexus claude --resume "));
     })
     .await;
     let threads = serving.workbench.threads().expect("threads");
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].project_id, folder);
+    // Under Gateway's trust the phone needed no connection code.
+    let store = Store::open(&world.places.store()).expect("store");
+    assert!(device_grants(&store, &world.identity()).expect("grants").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -599,9 +652,154 @@ async fn while_the_desktop_app_answers_here_the_service_stays_out_of_the_list() 
         let listed = world.fake.presences.lock().expect("presences").clone();
         assert!(
             listed.values().all(|presence| presence["runnerDeviceId"] != "dev_cli"),
-            "the service published no presence: {listed:?}"
+            "the service published no presence"
         );
         assert_eq!(*world.fake.inbox_reads.lock().expect("reads"), 0);
+    })
+    .await;
+}
+
+/// Whether `invitation` is signed by `key` over the fields the kit's `phoneInvitationMessage` frames.
+fn invitation_signed(invitation: &Invitation, key: &DeviceKey) -> bool {
+    let scope = serde_json::to_value(&invitation.scope).expect("scope");
+    let message = frame(
+        &format!("nexus-phone-invitation-v{}", invitation.version),
+        &scope,
+        &[
+            invitation.invite_id.clone(),
+            invitation.computer_id.clone(),
+            invitation.computer_name.clone(),
+            invitation.inviter_device_id.clone(),
+            invitation.encryption_key.clone(),
+            invitation.signing_key.clone(),
+            invitation.expires_at.to_string(),
+            e2e::b64u(&sha2::Sha256::digest(b64u(&invitation.secret))),
+        ],
+    );
+    e2e::verify(&key.signing_key(), &message, &b64u(&invitation.signature))
+}
+
+/// The phone's sealed request for `invitation`, as the kit's `sealPhonePairing` seals it after a scan.
+fn phone_pairing(invitation: &Invitation, phone: (&str, &DeviceKey)) -> Value {
+    let id = uuid::Uuid::new_v4().to_string();
+    let scope = serde_json::to_value(&invitation.scope).expect("scope");
+    let expires = invitation.expires_at;
+    let payload = json!({"version":1,"kind":"phonePairing","scope":scope,"id":id,"inviteId":invitation.invite_id,
+        "computerId":invitation.computer_id,"inviterDeviceId":invitation.inviter_device_id,"senderDeviceId":phone.0,
+        "expiresAt":expires,"secret":invitation.secret,"encryptionKey":e2e::b64u(&phone.1.encryption_key()),
+        "signingKey":e2e::b64u(&phone.1.signing_key())});
+    let public: [u8; 32] = b64u(&invitation.encryption_key).try_into().expect("public key");
+    let key = e2e::ContentKey::generate(0);
+    let locked = e2e::b64u(&key.lock_for(&id, &invitation.inviter_device_id, &public).expect("lock"));
+    let sealed = e2e::b64u(
+        &key.seal_event(&id, 0, &serde_json::to_vec(&payload).expect("payload"))
+            .expect("seal"),
+    );
+    let message = frame(
+        "nexus-phone-pairing-v1",
+        &scope,
+        &[
+            id.clone(),
+            invitation.invite_id.clone(),
+            invitation.inviter_device_id.clone(),
+            phone.0.into(),
+            expires.to_string(),
+            locked.clone(),
+            sealed.clone(),
+        ],
+    );
+    json!({"version":1,"scope":scope,"id":id,"inviteId":invitation.invite_id,
+        "inviterDeviceId":invitation.inviter_device_id,"senderDeviceId":phone.0,"expiresAt":expires,
+        "lockedKey":locked,"sealed":sealed,"signature":e2e::b64u(&phone.1.sign(&message))})
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn under_approvals_only_a_phone_this_computer_connected_starts_sessions() {
+    let world = World::approvals();
+    let folder = world.add_folder();
+    let serving = world.serving().await;
+    // `nexus devices phone` beside the running service.
+    let connecting = attach(world.host().await, &world.places).expect("attach");
+    let said = Mutex::new(Vec::new());
+    let phone = ("dev_phone", &world.phone);
+    let describe = || json!({ "kind": "describeProjects" });
+    beside(&world, &serving, &said, async {
+        let presence = world.presence(true).await;
+        // A trusted phone this computer never connected is refused, and starts nothing.
+        let refused = world.ask(&presence, phone, describe());
+        assert_eq!(world.reply(&refused).await["code"], "device_not_connected");
+        let start = world.ask(
+            &presence,
+            phone,
+            json!({"kind":"startSession","projectId":folder,"revision":"any","text":"Not yet"}),
+        );
+        assert_eq!(world.reply(&start).await["code"], "device_not_connected");
+
+        // The desktop's invitation, as the phone scans it from the QR code.
+        let invitation = connecting.phone_invitation_begin().await.expect("invitation");
+        assert_eq!(invitation.version, 2, "the phone hears a signed decision");
+        assert_eq!(invitation.inviter_device_id, "dev_cli");
+        assert_eq!(invitation.computer_id, presence["computerId"]);
+        assert!(invitation_signed(&invitation, &world.cli));
+        let link = phone::link(&invitation, None).expect("link");
+        let encoded = link
+            .strip_prefix("xyz.nexus.app://connect#invite=")
+            .expect("the phone app's link");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&b64u(encoded)).expect("invitation"),
+            serde_json::to_value(&invitation).expect("invitation")
+        );
+        world
+            .fake
+            .pairings
+            .lock()
+            .expect("pairings")
+            .push(phone_pairing(&invitation, phone));
+        let asked = connecting
+            .phone_invitation_poll(invitation.invite_id.clone())
+            .await
+            .expect("poll");
+        assert_eq!(asked.state, "approving");
+        let code = e2e::short_code(&e2e::fingerprint(
+            &world.phone.encryption_key(),
+            Some(&world.phone.signing_key()),
+        ));
+        assert_eq!(asked.code.as_deref(), Some(code.as_str()), "the code the phone shows");
+        let done = connecting
+            .phone_invitation_approve(invitation.invite_id.clone(), "dev_phone".into(), code)
+            .await
+            .expect("approve phone");
+        assert_eq!(done.state, "connected");
+        let posted = world.fake.decisions.lock().expect("decisions")[0]["decision"].clone();
+        let decision: nexus_workbench::computer::PairingDecision = serde_json::from_value(posted).expect("decision");
+        assert_eq!(decision.state, "approved");
+        assert_eq!(decision.sender_device_id.as_deref(), Some("dev_phone"));
+        assert!(e2e::verify(
+            &world.cli.signing_key(),
+            &decision.message(),
+            &b64u(&decision.signature)
+        ));
+        let store = Store::open(&world.places.store()).expect("store");
+        assert_eq!(
+            device_grants(&store, &world.identity()).expect("grants"),
+            vec!["dev_phone".to_string()]
+        );
+
+        // Connected, the phone starts a session.
+        let described = world.ask(&presence, phone, describe());
+        let projects = world.reply(&described).await;
+        assert_eq!(projects["kind"], "projects");
+        let started = world.ask(
+            &presence,
+            phone,
+            json!({"kind":"startSession","projectId":folder,"revision":projects["projects"][0]["revision"],"text":"Now"}),
+        );
+        assert_eq!(world.reply(&started).await["kind"], "created");
+
+        // Disconnected, it is refused again.
+        assert!(revoke_device_grant(&store, &world.identity(), "dev_phone").expect("revoke"));
+        let again = world.ask(&presence, phone, describe());
+        assert_eq!(world.reply(&again).await["code"], "device_not_connected");
     })
     .await;
 }
