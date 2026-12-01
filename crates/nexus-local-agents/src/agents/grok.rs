@@ -11,13 +11,12 @@ use super::{CatalogFuture, LocalAgentT, ModelFuture};
 use crate::Login;
 use crate::launch::{CredentialEnv, LaunchOptions};
 
-/// Whether `grok login` left a sign-in in `<home>/.grok/auth.json`, read without running `grok` or the token.
+/// Whether `grok login` left a sign-in in `<profile>/auth.json`, read without running `grok` or the token.
+/// `profile` is Grok's folder: `GROK_HOME`, else `~/.grok`.
 /// A saved browser (OIDC) sign-in with a refresh token is [`Login::Plan`]. A missing or unreadable file is `None`:
-/// Grok may keep its sign-in elsewhere (`GROK_HOME`), so Nexus cannot call that signed out.
-pub fn grok_login(home: Option<&str>) -> Option<Login> {
-    let home = home.filter(|home| !home.is_empty())?;
-    let text =
-        std::fs::read_to_string(crate::shell::profile_under(Agent::Grok, Path::new(home)).join("auth.json")).ok()?;
+/// Nexus cannot call that signed out, because Grok may keep its sign-in elsewhere.
+pub fn grok_login(profile: &Path) -> Option<Login> {
+    let text = std::fs::read_to_string(profile.join("auth.json")).ok()?;
     let saved: serde_json::Value = serde_json::from_str(&text).ok()?;
     saved
         .as_object()?
@@ -49,8 +48,10 @@ impl LocalAgentT for Grok {
     }
 
     /// [`Login::Plan`] when `grok login` saved a sign-in under `home`. Grok has no status command.
+    /// Callers that know the environment use [`crate::settled_login_in`], which honors `GROK_HOME`.
     fn settled_login(&self, home: Option<&str>) -> Option<Login> {
-        grok_login(home)
+        let home = home.filter(|home| !home.is_empty())?;
+        grok_login(&crate::shell::profile_under(Agent::Grok, Path::new(home)))
     }
 
     fn read_status(&self, _stdout: &str, _stderr: &str) -> (Login, Option<String>) {
@@ -145,37 +146,84 @@ impl LocalAgentT for Grok {
 mod tests {
     use super::*;
 
-    fn home_with(auth: Option<&str>) -> PathBuf {
-        let home = std::env::temp_dir().join(format!("nexus-grok-login-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(home.join(".grok")).expect("create the test Grok folder");
-        if let Some(auth) = auth {
-            std::fs::write(home.join(".grok/auth.json"), auth).expect("write the test auth file");
+    const SIGNED_IN: &str = r#"{"https://auth.x.ai::a":{"auth_mode":"oidc","refresh_token":"r","key":"k"}}"#;
+
+    /// A folder that goes away with the test, even when an assertion fails.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(auth: Option<&str>) -> Self {
+            let dir = std::env::temp_dir().join(format!("nexus-grok-login-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(dir.join(".grok")).expect("create the test Grok folder");
+            if let Some(auth) = auth {
+                std::fs::write(dir.join(".grok/auth.json"), auth).expect("write the test auth file");
+            }
+            Self(dir)
         }
-        home
+
+        fn profile(&self) -> PathBuf {
+            self.0.join(".grok")
+        }
+
+        fn home(&self) -> &str {
+            self.0.to_str().expect("a UTF-8 temporary folder")
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
     fn a_saved_browser_sign_in_is_the_plan() {
-        let home = home_with(Some(
-            r#"{"https://auth.x.ai::a":{"auth_mode":"oidc","refresh_token":"r","key":"k"}}"#,
-        ));
-        assert_eq!(grok_login(home.to_str()), Some(Login::Plan));
-        let _ = std::fs::remove_dir_all(home);
+        let folder = Folder::new(Some(SIGNED_IN));
+        assert_eq!(grok_login(&folder.profile()), Some(Login::Plan));
+        assert_eq!(
+            crate::settled_login(Agent::Grok, Some(folder.home())),
+            Some(Login::Plan)
+        );
     }
 
     #[test]
-    fn no_file_an_unreadable_file_or_no_refresh_token_stays_unchecked() {
+    fn no_file_an_unreadable_file_or_no_usable_sign_in_stays_unchecked() {
         for auth in [
             None,
             Some("not json"),
             Some("{}"),
+            Some("[]"),
+            Some(r#"{"x":"not an object"}"#),
+            Some(r#"{"x":[1,2]}"#),
+            Some(r#"{"x":{"auth_mode":"oidc"}}"#),
+            Some(r#"{"x":{"auth_mode":"oidc","refresh_token":5}}"#),
             Some(r#"{"x":{"auth_mode":"oidc","refresh_token":""}}"#),
             Some(r#"{"x":{"auth_mode":"key","refresh_token":"r"}}"#),
         ] {
-            let home = home_with(auth);
-            assert_eq!(grok_login(home.to_str()), None, "{auth:?}");
-            let _ = std::fs::remove_dir_all(home);
+            let folder = Folder::new(auth);
+            assert_eq!(grok_login(&folder.profile()), None, "{auth:?}");
         }
-        assert_eq!(grok_login(None), None);
+        assert_eq!(crate::settled_login(Agent::Grok, None), None);
+        assert_eq!(crate::settled_login(Agent::Grok, Some("")), None);
+    }
+
+    #[test]
+    fn grok_home_decides_which_folder_is_read() {
+        let default = Folder::new(Some(SIGNED_IN));
+        let moved = Folder::new(None);
+        let moved_signed_in = Folder::new(Some(SIGNED_IN));
+        let env =
+            |grok_home: Option<String>| move |name: &str| (name == "GROK_HOME").then(|| grok_home.clone()).flatten();
+        let read =
+            |grok_home: Option<String>| crate::settled_login_in(Agent::Grok, Some(default.home()), &env(grok_home));
+        // Unset or empty: `~/.grok` under the home folder.
+        assert_eq!(read(None), Some(Login::Plan));
+        assert_eq!(read(Some(String::new())), Some(Login::Plan));
+        // Set: a stale sign-in under `~/.grok` does not count.
+        assert_eq!(read(Some(moved.profile().display().to_string())), None);
+        assert_eq!(
+            read(Some(moved_signed_in.profile().display().to_string())),
+            Some(Login::Plan)
+        );
     }
 }
