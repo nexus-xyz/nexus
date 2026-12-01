@@ -17,6 +17,8 @@ expo-env.d.ts
 *.p12
 *.key
 *.mobileprovision
+# Firebase's file for Android push names a store account (B12): app.config.ts reads NEXUS_MOBILE_GOOGLE_SERVICES_FILE.
+google-services.json
 
 # Metro
 .metro-health-check*

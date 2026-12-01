@@ -370,13 +370,15 @@ fn recorded_turns_stream_ask_and_end_with_their_tokens() {
                 input_tokens: 8646,
                 output_tokens: 111,
                 cache_read_tokens: 0,
-                cache_write_tokens: 0
+                cache_write_tokens: 0,
+                cache_writes: None,
             },
             &Usage {
                 input_tokens: 4677,
                 output_tokens: 452,
                 cache_read_tokens: 13419,
-                cache_write_tokens: 0
+                cache_write_tokens: 0,
+                cache_writes: None,
             },
         ]
     );
@@ -1775,3 +1777,29 @@ fn full_access_on_a_conversation_left_in_agys_auto_is_set_to_accept_edits() {
 }
 
 mod cursor;
+
+/// OpenCode on Nexus's route asks for no sign-in of its own: a sign-in error on a `nexus/` model is Gateway's refusal,
+/// and its advice is not `opencode auth login`. A model of its own provider keeps the sign-in advice.
+#[test]
+fn opencode_says_a_gateway_refusal_is_not_its_own_sign_in() {
+    let profile = || crate::harness::opencode::ACP_PROFILE;
+    let mut driver = Driver::new(&start(), profile());
+    driver.model = Some("nexus/zai/glm-5.3".into());
+    let text = driver.sign_in("Authentication required");
+    assert!(
+        text.starts_with("Nexus refused OpenCode's call to zai/glm-5.3"),
+        "{text}"
+    );
+    assert!(!text.contains("opencode auth login"), "{text}");
+
+    let picked = Start {
+        model: Some("nexus/anthropic/claude-sonnet-5.5"),
+        ..start()
+    };
+    let text = Driver::new(&picked, profile()).sign_in("Authentication required");
+    assert!(text.contains("call to anthropic/claude-sonnet-5.5"), "{text}");
+
+    let mut own = Driver::new(&start(), profile());
+    own.model = Some("anthropic/claude-sonnet-5.5".into());
+    assert!(own.sign_in("Authentication required").contains("opencode auth login"));
+}

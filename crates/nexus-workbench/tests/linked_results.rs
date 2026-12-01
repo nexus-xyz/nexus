@@ -53,6 +53,13 @@ fn started(events: &[nexus_workbench::event::StoredEvent]) -> bool {
     events.iter().any(|e| matches!(e.event, WbEvent::TurnStart { .. }))
 }
 
+// Workbench logs Session after spawning the process, even if a stop arrived during spawn.
+// These tests have not stopped the child yet, so its process is running.
+// TurnStart comes before spawn. An interrupt at that point cancels the launch in stop_turn.
+fn spawned(events: &[nexus_workbench::event::StoredEvent]) -> bool {
+    events.iter().any(|e| matches!(e.event, WbEvent::Session { .. }))
+}
+
 fn reads(events: &[nexus_workbench::event::StoredEvent]) -> Vec<i64> {
     events
         .iter()
@@ -214,7 +221,7 @@ async fn f5_result_waits_for_the_person() {
         )
         .await;
         let c = start(&s, &lead.id, agent, "Builder", "slow Build it").await;
-        wait_for(&s.workbench, &c.id, started).await;
+        wait_for(&s.workbench, &c.id, spawned).await;
         until("the reaper stops the lead", || {
             s.workbench.reap_idle();
             !s.workbench.is_live(&lead.id)
@@ -702,7 +709,7 @@ async fn revert_waits_for_the_crew_and_resets_the_cursor() {
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let first = last_end(&s, &lead.id);
     let c = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
-    wait_for(&s.workbench, &c.id, started).await;
+    wait_for(&s.workbench, &c.id, spawned).await;
     let refused = s
         .workbench
         .revert_to_turn(&lead.id, first)
@@ -829,7 +836,7 @@ async fn the_reaper_keeps_a_lead_whose_child_runs() {
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let plain = root(&s, new_root(&s.project, "Plan another")).await;
     let c = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
-    wait_for(&s.workbench, &c.id, started).await;
+    wait_for(&s.workbench, &c.id, spawned).await;
     until("the reaper stops the lead with no crew", || {
         s.workbench.reap_idle();
         !s.workbench.is_live(&plain.id)

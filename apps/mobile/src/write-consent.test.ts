@@ -22,9 +22,9 @@ vi.mock("react-native", () => {
   };
 });
 vi.mock("expo-web-browser", () => ({ openBrowserAsync: fixture.browse }));
+vi.mock("@/build-hosts", () => ({ BUILD_HOSTS: {} }));
 vi.mock("@/auth", () => ({ useAuth: () => ({ org: "acme" }), useCore: () => ({ startOAuth: fixture.startOAuth }), useStored: () => ({ load: () => undefined, save: () => undefined }) }));
 vi.mock("@/use-assistant-name", () => ({ useAssistantName: () => "Nexus" }));
-vi.mock("@/use-storefront", () => ({ useWebBilling: () => false }));
 vi.mock("@/markdown", () => ({ Markdown: ({ source }: { source: string }) => createElement("div", null, source), open: vi.fn() }));
 vi.mock("@/messages", () => ({ messageStyles: {} }));
 vi.mock("@/provider-mark", () => ({ ProviderMark: () => null }));

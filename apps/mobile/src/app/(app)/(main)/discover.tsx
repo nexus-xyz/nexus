@@ -1,7 +1,6 @@
 import {
   autonomyLadder,
   DISCOVER_IDEAS,
-  DISCOVER_NEWS,
   safeNextSteps,
   unseenNews,
   type AgentApprovalsView,
@@ -9,16 +8,16 @@ import {
   type AgentMemoryView,
 } from "@nexus/kit";
 import { router, type Href } from "expo-router";
-import * as WebBrowser from "expo-web-browser";
 import { useEffect, useState } from "react";
 import { askNexusHref } from "@/assistant-handoff";
 import { useAuth, useCore, useStored } from "@/auth";
-import { connectRows, keepsLine, newsTarget, seenIds, TEACH, type ConnectRow } from "@/discover-words";
+import { connectRows, keepsLine, newsTarget, PHONE_NEWS, seenIds, TEACH, type ConnectRow } from "@/discover-words";
 import { haptic } from "@/haptics";
 import { Blank, Empty, Footnote, Loading, Page, Row, Section } from "@/list";
 import { NoteSheet } from "@/memory-state";
 import { useToast } from "@/toast";
 import { useAssistantName } from "@/use-assistant-name";
+import { openWeb } from "@/web-links";
 
 /**
  * Discover (A15): what Nexus can do, and how to let it do more, as Nexus UI's Discover view
@@ -28,7 +27,7 @@ import { useAssistantName } from "@/use-assistant-name";
  * - Connect more: what each account unlocks. A tap opens the connector's page, where the person connects it.
  * - Autonomy: the approval tiers as a ladder, with the person's spend line and the kinds that still ask first.
  * - Teach it about you: how Nexus learns, "Tell Nexus something about you" (a note) and Open memory.
- * - What's new: a dot on each line until this phone has shown it once.
+ * - What's new: a dot on each line until this phone has shown it once. Only the lines the phone keeps (`PHONE_NEWS`).
  *
  * It opens from the empty chat and Account › Assistant. Each live part reads on its own: one that
  * cannot read says so in one line, and the rest of the page still works.
@@ -49,7 +48,7 @@ function DiscoverPage({ agent }: { agent: AgentClient }) {
   const toast = useToast();
   const seen = useStored<string[]>("cache", "discover-seen");
   // The lines unseen when the page opened keep their dot for this visit; then every line counts as seen.
-  const [fresh] = useState(() => new Set(unseenNews(seenIds(seen.load()))));
+  const [fresh] = useState(() => new Set(unseenNews(seenIds(seen.load()), PHONE_NEWS)));
   const [memory, setMemory] = useState<Part<AgentMemoryView>>({});
   const [approvals, setApprovals] = useState<Part<AgentApprovalsView>>({});
   const [rows, setRows] = useState<Part<ConnectRow[]>>({});
@@ -57,7 +56,7 @@ function DiscoverPage({ agent }: { agent: AgentClient }) {
   const [working, setWorking] = useState(false);
 
   useEffect(() => {
-    seen.save([...new Set([...seenIds(seen.load()), ...DISCOVER_NEWS.map((item) => item.id)])]);
+    seen.save([...new Set([...seenIds(seen.load()), ...PHONE_NEWS.map((item) => item.id)])]);
   }, [seen]);
 
   useEffect(() => {
@@ -151,7 +150,7 @@ function DiscoverPage({ agent }: { agent: AgentClient }) {
       ) : null}
       {uiLink ? (
         <Section>
-          <Row label="Open Approvals" tone="primary" onPress={() => void WebBrowser.openBrowserAsync(uiLink("/agent?view=approvals")).catch(() => undefined)} accessibilityRole="link" accessibilityHint="Opens it in Nexus on the web" />
+          <Row label="Open Approvals" tone="primary" onPress={() => void openWeb(uiLink("/agent?view=approvals"))} accessibilityRole="link" accessibilityHint="Opens Nexus on the web in Safari" />
         </Section>
       ) : null}
       <Section
@@ -164,10 +163,11 @@ function DiscoverPage({ agent }: { agent: AgentClient }) {
         {memory.data?.controls ? <Row label={`Tell ${assistant} something about you`} tone="primary" disabled={working} onPress={() => setAdding("")} /> : null}
         <Row label="Open memory" href="/assistant-memory" />
       </Section>
-      <Section title="What’s new" footer="A dot until you’ve seen it.">
-        {DISCOVER_NEWS.map((item) => {
+      {/* Only the lines about what the phone has for everyone (`PHONE_NEWS`); none, no section. */}
+      {PHONE_NEWS.length ? <Section title="What’s new" footer="A dot until you’ve seen it.">
+        {PHONE_NEWS.map((item) => {
           const target = newsTarget(item.action, uiLink);
-          const press = !target ? undefined : "href" in target ? () => go(target.href as Href) : () => void WebBrowser.openBrowserAsync(target.url).catch(() => undefined);
+          const press = !target ? undefined : "href" in target ? () => go(target.href as Href) : () => void openWeb(target.url);
           return (
             <Row
               key={item.id}
@@ -180,7 +180,7 @@ function DiscoverPage({ agent }: { agent: AgentClient }) {
             />
           );
         })}
-      </Section>
+      </Section> : null}
       <NoteSheet
         title={`Tell ${assistant} something about you`}
         text={adding}

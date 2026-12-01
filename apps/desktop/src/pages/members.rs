@@ -29,8 +29,6 @@ const MEMBER_WIDTH: f32 = 260.;
 /// How often the page reads the workspace's presence again. The workspace polls Gateway every 30 seconds; this only
 /// picks its answer up sooner.
 const LIVE_SECONDS: u64 = 5;
-/// The green of an online dot, as the sidebar's team section draws it.
-const ONLINE: u32 = 0x30d158;
 
 pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let view = cx.new(|cx| MembersPage::new(ctx, window, cx));
@@ -740,7 +738,7 @@ impl MembersPage {
                         .ml(px(-8.))
                         .px(px(8.))
                         .gap(px(4.))
-                        .rounded(px(8.))
+                        .rounded(px(crate::tokens::radius::CONTROL))
                         .text_size(px(13.))
                         .text_color(palette.foreground)
                         .cursor_pointer()
@@ -969,7 +967,13 @@ impl MembersPage {
             .text_size(px(13.))
             .text_color(if quiet { palette.faint } else { palette.foreground })
             .when(live.running, |cell| {
-                cell.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(ONLINE)))
+                cell.child(
+                    div()
+                        .flex_none()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(crate::palette::Palette::online()),
+                )
             })
             .child(div().min_w(px(0.)).truncate().child(live.text))
             .when(live.watch, |cell| {
@@ -1305,7 +1309,7 @@ fn field_with_access(state: &Entity<InputState>, disabled: bool, palette: Palett
         .min_w(px(0.))
         .h(px(32.))
         .px(px(6.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .bg(palette.hover)
         .text_size(px(13.))
         .child(
@@ -1327,7 +1331,7 @@ fn outcome_line(outcome: Outcome, palette: Palette) -> Div {
 /// A person's initials in a circle, with a green dot while online and an amber one while idle.
 fn avatar(who: &str, status: Option<Status>, palette: Palette) -> Div {
     let dot = match status {
-        Some(Status::Active) => Some(rgb(ONLINE).into()),
+        Some(Status::Active) => Some(crate::palette::Palette::online().into()),
         Some(Status::Idle) => Some(palette.warning),
         _ => None,
     };

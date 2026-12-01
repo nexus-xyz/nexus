@@ -4,6 +4,7 @@
 //! The parts draw in their own files: [`sidebar`], [`transcript`] (the messages), [`composer`] (the prompt box
 //! and its model menu) and [`code_view`] (a Code session). This file holds the state they share and what changes it.
 
+mod account_chip;
 mod account_states;
 mod agent_setup;
 mod agents_tool;
@@ -14,6 +15,7 @@ mod approval_keys;
 mod archive;
 mod artifact_picker;
 mod assistant;
+mod assistant_conversations;
 mod assistant_errands;
 mod assistant_title;
 mod backdrop;
@@ -65,6 +67,7 @@ mod code_title;
 mod code_view;
 pub(crate) mod commands_detach;
 mod composer;
+mod composer_indent;
 mod crash_prompt;
 mod crew_line;
 mod cross_project;
@@ -123,6 +126,7 @@ pub(crate) mod nexus_sign_in;
 mod no_key;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
 mod notice_host;
+mod opencode_rows;
 mod org_menu;
 mod org_scope;
 #[cfg(test)]
@@ -130,6 +134,8 @@ mod org_scope_tests;
 mod outside_prompt;
 mod overlay;
 mod page_canvas;
+mod page_card;
+mod page_card_menu;
 mod page_header;
 mod page_loading;
 mod page_panel;
@@ -145,6 +151,7 @@ mod project_list;
 mod project_match;
 mod project_menu;
 mod project_menu_github;
+mod project_trust_menu;
 mod prompt_history;
 mod pull_card;
 mod pull_stack;
@@ -174,6 +181,7 @@ pub(crate) use first_connection::tests as first_connection_tests;
 #[cfg(test)]
 mod live_fields_tests;
 mod local_mode;
+mod offline_strip;
 mod onboarding;
 mod queue_drag;
 mod queue_hold;
@@ -208,6 +216,7 @@ mod side_chat;
 mod side_chat_status;
 mod side_pane;
 mod sidebar;
+mod sidebar_awake;
 mod sidebar_budget;
 mod sidebar_edge_cue;
 mod sidebar_filter;
@@ -265,7 +274,7 @@ use gpui_kit::*;
 use crate::backend::Backend;
 use crate::code::{CodeProject, CodeStore};
 use crate::code_run::{CodeEvent, CodeRunner};
-use crate::gateway::{Account, Event, SearchHit};
+use crate::gateway::{Account, Event};
 use crate::model::{Message, ModelChoice, SessionSummary};
 use crate::owner::Owner;
 use crate::palette::{Palette, ThemeChoice};
@@ -546,23 +555,12 @@ pub struct Workspace {
     composer_layout: composer::ComposerLayout,
     /// The floating composer's height, for the room under the transcript's end (`floating_dock.rs`).
     dock_height: floating_dock::DockHeight,
-    /// The prompt after a crash (`crash_prompt.rs`).
-    crash_prompt: crash_prompt::CrashPrompt,
-    /// The first start's question about usage data (`usage_prompt.rs`).
-    usage_prompt: usage_prompt::UsagePrompt,
-    /// Send Feedback… (`feedback_dialog.rs`).
-    feedback: feedback_dialog::FeedbackDialog,
-    /// A verified update's toast, in an app window (`update_toast.rs`).
-    update_toast: update_toast::UpdateToast,
-    /// The notice for a withdrawn build, in an app window (`revoked_notice.rs`).
-    revoked_notice: revoked_notice::RevokedNotice,
-    update_restart: update_restart::UpdateRestart,
-    /// The notice at the foot of the window, with Undo after an archive (`notice_host.rs`).
-    notices: notice_host::NoticeState,
-    notice_motion: crate::command_tray::Motion,
-    closing_notice: Option<nexus_desktop_core::notice::Notice<notice_host::NoticeDo>>,
+    /// The notices and prompts over the window's content (`notice_host.rs`).
+    notices: notice_host::NoticeHost,
     /// Projects the person folded in the sidebar.
     folded_projects: HashSet<String>,
+    /// Projects whose session list is expanded past the default five rows (`sidebar.rs`).
+    project_show_all: HashSet<String>,
     /// The person's own projects and where each chat is filed (`sidebar_groups.rs`).
     groups: sidebar_groups::GroupsState,
     project_hover_motion: HashMap<String, folder_motion::Transition>,
@@ -591,6 +589,8 @@ pub struct Workspace {
     archived_fold_motion: folder_motion::Transition,
     archived_chats: Option<Result<Vec<SessionSummary>, String>>,
     archived_code: Vec<crate::code::CodeSession>,
+    /// This computer's archived projects, each with Unarchive in the "Archived" group.
+    archived_projects: Vec<crate::code::ArchivedProject>,
     renaming: Option<session_menu::Renaming>,
     /// The open Fork page's points (`fork_points.rs`).
     fork_points: Option<fork_points::ForkPoints>,
@@ -704,18 +704,12 @@ pub struct Workspace {
     model_older: bool,
     model_cursor: usize,
     model_cursor_on_open: bool,
+    /// The model panel row whose Who pays select is open; `None` when it is closed.
+    who_pays_open: Option<new_code::LaunchRow>,
     model_visible_rows: Vec<String>,
     model_scroll: ScrollHandle,
     /// The search palette's state ([`search`]).
-    palette_input: Entity<InputState>,
-    palette_query: String,
-    palette_cursor: usize,
-    palette_hits: Vec<SearchHit>,
-    /// The latest query's number; Gateway's results for older ones are dropped.
-    palette_seq: u64,
-    palette_searching: bool,
-    palette_failed: bool,
-    _palette_debounce: Option<Task<()>>,
+    palette: search::PaletteState,
     /// The artifact or page open in the Workbench's Artifacts tab (`page_panel.rs`).
     page: Option<page_panel::PagePanel>,
     /// Pages it showed lately, loaded but hidden, so going back to one is at once (`page_panel.rs`).
@@ -870,6 +864,7 @@ impl Workspace {
         let sign_in_url = gateway.url().to_string();
         let update_toast = update_toast::UpdateToast::new(panel, cx);
         let revoked_notice = revoked_notice::RevokedNotice::new(panel, gateway.revoked(), cx);
+        let offline_strip = offline_strip::OfflineStrip::new(panel, cx);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(PLACEHOLDER)
@@ -918,7 +913,7 @@ impl Workspace {
             cx.subscribe_in(&palette_input, window, |this, state, event: &InputEvent, _, cx| {
                 if let InputEvent::Change = event {
                     let query = state.read(cx).value().to_string();
-                    if query != this.palette_query {
+                    if query != this.palette.query {
                         this.palette_typed(query, cx);
                     }
                 }
@@ -1031,10 +1026,14 @@ impl Workspace {
             }
         });
         let working_tick = cx.spawn(async move |this, cx| {
+            // The sidebar's Keep awake card follows the worker: redraw when what holds the computer changed.
+            let mut awake_seen = crate::keep_awake::version();
             loop {
                 cx.background_executor()
                     .timer(crate::wakeups::pace(code_view::WORKING_TICK, cx))
                     .await;
+                let awake = crate::keep_awake::version();
+                let awake_changed = std::mem::replace(&mut awake_seen, awake) != awake;
                 let ticked = this.update(cx, |this, cx| {
                     if this.connection_open() {
                         return;
@@ -1049,6 +1048,8 @@ impl Workspace {
                                     || crate::plan_book::changes() != this.plan_book_seen
                             }))
                         || this.crew_clock_shown()
+                        || this.cache_clock_ticking()
+                        || awake_changed
                     {
                         cx.notify();
                     }
@@ -1221,16 +1222,9 @@ impl Workspace {
             claude_trust: Default::default(),
             composer_layout: Default::default(),
             dock_height: Default::default(),
-            crash_prompt: Default::default(),
-            usage_prompt: Default::default(),
-            feedback: Default::default(),
-            update_toast,
-            revoked_notice,
-            update_restart: Default::default(),
-            notices: Default::default(),
-            notice_motion: Default::default(),
-            closing_notice: None,
+            notices: notice_host::NoticeHost::new(update_toast, revoked_notice, offline_strip),
             folded_projects: HashSet::new(),
+            project_show_all: HashSet::new(),
             groups: Default::default(),
             project_hover_motion: HashMap::new(),
             project_fold_motion: HashMap::new(),
@@ -1249,6 +1243,7 @@ impl Workspace {
             archived_fold_motion: folder_motion::Transition::settled(0.),
             archived_chats: None,
             archived_code: Vec::new(),
+            archived_projects: Vec::new(),
             renaming: None,
             fork_points: None,
             forking: None,
@@ -1321,17 +1316,20 @@ impl Workspace {
             model_older: false,
             model_cursor: 0,
             model_cursor_on_open: false,
+            who_pays_open: None,
             model_visible_rows: Vec::new(),
             model_scroll: ScrollHandle::new(),
             sidebar_filter,
-            palette_input,
-            palette_query: String::new(),
-            palette_cursor: 0,
-            palette_hits: Vec::new(),
-            palette_seq: 0,
-            palette_searching: false,
-            palette_failed: false,
-            _palette_debounce: None,
+            palette: search::PaletteState {
+                input: palette_input,
+                query: String::new(),
+                cursor: 0,
+                hits: Vec::new(),
+                seq: 0,
+                searching: false,
+                failed: false,
+                _debounce: None,
+            },
             page: None,
             kept_pages: Vec::new(),
             side: side_pane::SidePane::new(),
@@ -1505,6 +1503,7 @@ impl Workspace {
                             Event::OrgSettings(_) => account_gateway.load_org_settings(),
                             Event::Inbox(_) => account_gateway.load_inbox(),
                             Event::NotificationSettings(_) => account_gateway.load_notification_settings(),
+                            Event::MonthReport(_) => account_gateway.load_month_report(),
                             Event::Tokens(_) => account_gateway.list_tokens(),
                             Event::Notifications { .. } if matches!(self.view, View::Inbox) => self.reload_inbox(),
                             Event::Library(_) if matches!(self.view, View::Library) => {
@@ -1706,11 +1705,21 @@ impl Workspace {
                 }
                 self.load_diff_comments();
                 // For checking a page without clicking to it: `NEXUS_OPEN_PAGE=settings/members nexus-desktop-gpui`,
-                // `code/new` for a new Code session, or `agent?c=<id>` for the Assistant on a conversation. Read once.
+                // `code/new` for a new Code session, `code/<id>` for one session, `inbox`, `artifacts`,
+                // `setup[/plan|/project]` for Set up Nexus at a step, or `agent?c=<id>` for the Assistant on a
+                // conversation. Read once.
                 let restored_primary = self.restore_primary_terminals(window, cx);
                 let page = launch.then(|| std::env::var("NEXUS_OPEN_PAGE").ok()).flatten();
                 match page {
                     Some(path) if path == "code/new" => self.open_new_code(window, cx),
+                    // `code/<session id>`: a Code session's transcript.
+                    Some(path) if path.starts_with("code/") => self.open_code(&path["code/".len()..], window, cx),
+                    Some(path) if path == "inbox" => self.open_inbox(window, cx),
+                    Some(path) if path == "artifacts" => self.open_library(window, cx),
+                    // Set up Nexus, as the person menu starts it, at a step: `setup`, `setup/plan`, `setup/project`.
+                    Some(path) if path == "setup" || path.starts_with("setup/") => {
+                        self.open_setup_at(&path, window, cx)
+                    }
                     // `pull/<session id>`: a Code session's pull request page.
                     Some(path) if path.starts_with("pull/") => self.open_pull(&path["pull/".len()..], window, cx),
                     // The Workbench's Browser with a tab per address: `browser?url=<a>&url=<b>`.
@@ -1731,7 +1740,8 @@ impl Workspace {
                     Some(path) if path.starts_with("palette?q=") => {
                         let query = path["palette?q=".len()..].to_string();
                         self.open_palette(window, cx);
-                        self.palette_input
+                        self.palette
+                            .input
                             .update(cx, |state, cx| state.set_value(query.clone(), window, cx));
                         self.palette_typed(query, cx);
                     }
@@ -2012,16 +2022,16 @@ impl Workspace {
             Event::Searched { seq, results } if seq & sidebar_filter::SEQ_BIT != 0 => {
                 self.filter_searched(seq, results, cx)
             }
-            Event::Searched { seq, results } if seq == self.palette_seq => {
-                self.palette_searching = false;
+            Event::Searched { seq, results } if seq == self.palette.seq => {
+                self.palette.searching = false;
                 match results {
                     Ok(hits) => {
-                        self.palette_hits = hits;
-                        self.palette_failed = false;
+                        self.palette.hits = hits;
+                        self.palette.failed = false;
                     }
                     Err(_) => {
-                        self.palette_hits.clear();
-                        self.palette_failed = true;
+                        self.palette.hits.clear();
+                        self.palette.failed = true;
                     }
                 }
             }
@@ -2042,7 +2052,10 @@ impl Workspace {
                     self.composer_note = Some(note);
                 }
             }
-            Event::Library(lists) => self.library_loaded(lists),
+            Event::Library(lists) => {
+                self.library_loaded(lists);
+                self.share_pending_card(window, cx);
+            }
             Event::ChatText(Ok(chat)) => self.open_chat_text(chat, cx),
             Event::ChatText(Err(error)) => {
                 self.library_opening = None;
@@ -2064,6 +2077,8 @@ impl Workspace {
             Event::Providers(Err(_)) if matches!(self.models_page.providers, Some(Ok(_))) => {}
             Event::Providers(providers) => self.models_page.providers = Some(providers),
             Event::NotificationSettings(channels) => self.channels_loaded(channels, cx),
+            Event::MonthReport(report) => self.settings.month_report.read(report),
+            Event::MonthReportSaved(report) => self.month_report_saved(report, cx),
             Event::Tokens(tokens) => self.tokens_loaded(tokens),
             Event::TokenCreated(made) => self.token_created(made, window, cx),
             Event::Created { .. }
@@ -2295,8 +2310,11 @@ impl Workspace {
 
     /// The Nexus app's settings were saved here: the Code sessions this build runs use the new folders and prefix.
     fn settings_saved(&mut self, settings: &nexus_desktop_core::settings::Settings) {
-        crate::keep_awake::configure(settings.keep_awake.unwrap_or(true));
-        self.agent = nexus_desktop_core::agent::configured(settings.agents_api_url.as_deref());
+        crate::keep_awake::configure(settings);
+        self.agent = nexus_desktop_core::agent::configured(
+            settings.agents_api_url.as_deref(),
+            &crate::gateway::app_gateway_url(),
+        );
         if let Some(account) = self.account_gateway() {
             account.sync_machines(&self.machine_source, settings);
         } else if self.is_local() {
@@ -2583,11 +2601,14 @@ impl Workspace {
                 }
             }
             let local = local.or_else(|| reopened.as_ref().map(CodeStore::reader));
-            let (projects, archived) = match local {
-                Some(reader) => reader.overview(),
+            let (projects, archived, archived_projects) = match local {
+                Some(reader) => {
+                    let (projects, archived) = reader.overview();
+                    (projects, archived, reader.archived_projects())
+                }
                 None => match opening_error {
-                    Some(error) => (Err(error), Ok(Vec::new())),
-                    None => (Ok(Vec::new()), Ok(Vec::new())),
+                    Some(error) => (Err(error), Ok(Vec::new()), Ok(Vec::new())),
+                    None => (Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())),
                 },
             };
             let (mut projects, local_error) =
@@ -2601,10 +2622,10 @@ impl Workspace {
                 archived.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
                 archived
             });
-            (projects, archived, local_error, reopened)
+            (projects, archived, archived_projects, local_error, reopened)
         });
         self.code_refresh = Some(cx.spawn(async move |this, cx| {
-            let (projects, archived, local_error, reopened) = read.await;
+            let (projects, archived, archived_projects, local_error, reopened) = read.await;
             let _ = this.update(cx, |this, cx| {
                 if this.code_scope != scope {
                     return;
@@ -2623,6 +2644,9 @@ impl Workspace {
                 }
                 if let Ok(archived) = archived {
                     this.archived_code = archived;
+                }
+                if let Ok(archived_projects) = archived_projects {
+                    this.archived_projects = archived_projects;
                 }
                 // A deleted row's slot goes once the lists no longer have its session: it has folded already.
                 let listed: HashSet<String> = this
@@ -3326,6 +3350,10 @@ impl Workspace {
         if !self.navigation_allowed() || (self.chat_execution.is_some() && !self.chat_binding_current(cx)) {
             return;
         }
+        // In a sub-agent's view, Stop is that agent's.
+        if self.stop_focused_agent(cx) {
+            return;
+        }
         if let View::Code(view) = &self.view
             && self.code_running()
             && let Some(runs) = self.runs(&view.id)
@@ -3622,7 +3650,8 @@ impl Workspace {
         self.open_agent(None, window, cx);
     }
 
-    /// Cmd+Shift+J (Ctrl+Shift+J): a new errand. Over typed text in the palette, the box holds that text.
+    /// Cmd+Shift+J (Ctrl+Shift+J): a new errand. Over typed text in the palette, the box holds that text. Over the
+    /// Assistant's thread, a new conversation.
     /// ⌃⌘O (Ctrl+Alt+O): open the account switcher, or close it, as the sidebar's header does.
     fn on_switch_account(&mut self, _: &SwitchAccount, _: &mut Window, cx: &mut Context<Self>) {
         if self.panel || !matches!(self.auth, Auth::SignedIn) {
@@ -3635,6 +3664,11 @@ impl Workspace {
     fn on_new_errand(&mut self, _: &NewErrand, window: &mut Window, cx: &mut Context<Self>) {
         if !self.assistant_available() {
             cx.propagate();
+            return;
+        }
+        // Over the thread, the key starts a new conversation. Over the palette or anywhere else, a new errand.
+        if matches!(self.view, View::Page(crate::pages::PageId::Agent)) && self.overlay.palette().is_none() {
+            self.new_assistant_conversation(window, cx);
             return;
         }
         let mut text = String::new();
@@ -4228,6 +4262,10 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_model_rows();
+        // The transcript's pane is cached: a focus set while drawing draws it again on the next frame.
+        if self.sync_agent_focus() {
+            cx.notify();
+        }
         let _span = crate::watchdog::span("Workspace::render");
         self.sync_team_presence(window, cx);
         self.sync_chat_skills(cx);
@@ -4443,6 +4481,7 @@ impl Render for Workspace {
             .child(self.usage_listener(window))
             .child(crate::selection::release_ends_selection())
             .child(self.render_title_bar(side_head, side_maximized, show_navigation, palette, cx))
+            .children(self.render_offline_strip(palette))
             .child(div().flex_1().min_h(px(0.)).child(body))
             .when(
                 self.overlay.model_menu()
@@ -4544,8 +4583,8 @@ impl Workspace {
             View::TeamSessions => self.render_team_sessions(palette, cx),
             View::Library => {
                 let sidebar = if self.sidebar_open { self.sidebar_room() } else { 0. };
-                // The Workbench beside it takes its own width (it is not maximized: the library would not show).
-                let side = if self.side.open { self.side_width(window) } else { 0. };
+                // The Workbench beside it takes its own width; as a drawer it floats over the library instead.
+                let side = self.side_room(window);
                 let width = f32::from(window.viewport_size().width) - sidebar - side;
                 self.render_library(width, palette, cx).into_any_element()
             }
@@ -4859,5 +4898,8 @@ mod tests {
 
 /// Whether this app has an agent API to ask, from the saved settings and `NEXUS_AGENTS_API_URL`.
 fn agent_configured() -> bool {
-    nexus_desktop_core::agent::configured(crate::desktop_settings::load().agents_api_url.as_deref())
+    nexus_desktop_core::agent::configured(
+        crate::desktop_settings::load().agents_api_url.as_deref(),
+        &crate::gateway::app_gateway_url(),
+    )
 }

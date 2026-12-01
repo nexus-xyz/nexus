@@ -29,8 +29,11 @@ const APPEARANCES: { value: AppearanceChoice; label: string }[] = [
   { value: "dark", label: "Dark" },
 ];
 
-/** Organizations is the switch row's page, and Profile the header's: the list leaves them out, Search finds them. */
-const OPENED_ELSEWHERE = ["/accounts", "/profile"];
+/**
+ * Profile is the header's page: the list leaves it out, Search finds it. Organizations stays in the list too: the switch
+ * row opens a sheet, and the page would otherwise be reachable only from Search (App Review 5.6).
+ */
+const OPENED_ELSEWHERE = ["/profile"];
 
 /**
  * Settings, a full-screen page as the chat apps lay out theirs, over the desktop's map (`settings-map.ts`): a search

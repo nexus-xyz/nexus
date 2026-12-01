@@ -184,6 +184,10 @@ impl Harness for Codex {
         PermissionMode::Auto
     }
 
+    fn reads_plan_usage(&self) -> bool {
+        true
+    }
+
     fn read_plan(&self, probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {
         Some(Box::pin(plans::codex(
             probe.program,

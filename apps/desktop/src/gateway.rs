@@ -223,10 +223,22 @@ pub enum Event {
     Providers(Result<Vec<crate::catalog::CatalogProvider>, String>),
     /// The person's notification channels per group (`GET` or `PUT /v1/notifications/settings`).
     NotificationSettings(Result<Vec<crate::settings::ChannelSetting>, String>),
+    /// The monthly usage report's switch (`GET /v1/notifications/settings/month-report`), or why it could not be read.
+    MonthReport(Result<crate::settings::MonthReport, String>),
+    /// The switch after a change (`PUT /v1/notifications/settings/month-report`), or why it was not saved.
+    MonthReportSaved(Result<crate::settings::MonthReport, String>),
     /// The person's API keys and sign-ins (`GET /v1/auth/tokens`).
     Tokens(Result<Vec<crate::settings::ApiToken>, String>),
     /// A key just made, with the key itself, shown once; or why it was not.
     TokenCreated(Result<crate::settings::NewToken, String>),
+}
+
+/// The monthly usage report's switch, read and written at one path.
+const MONTH_REPORT: &str = "/v1/notifications/settings/month-report";
+
+/// Gateway's answer for the monthly usage report's switch, or why it can't be read.
+fn month_report(answer: Value) -> Result<crate::settings::MonthReport, String> {
+    crate::settings::MonthReport::from_json(&answer).ok_or_else(|| "Gateway sent no month report setting.".to_string())
 }
 
 /// A shared chat to read in the page panel.
@@ -498,6 +510,19 @@ async fn voice_socket(client: Client) -> Result<Socket, Problem> {
     }
 }
 
+/// The Gateway this app uses: the organization's locked Gateway, else `NEXUS_URL`, else one picked at sign-in on an
+/// internal build, else the Nexus app's choice as its `settings::gateway_url` makes it (the person's, the managed one,
+/// production).
+pub fn app_gateway_url() -> String {
+    let policy = crate::managed::policy();
+    crate::managed::locked_gateway(policy)
+        .or_else(|| std::env::var("NEXUS_URL").ok().filter(|url| !url.is_empty()))
+        .or_else(crate::paths::app_gateway_url)
+        .unwrap_or_else(|| {
+            nexus_desktop_core::settings::gateway_url(&crate::desktop_settings::load(), policy.managed.as_ref())
+        })
+}
+
 impl Gateway {
     /// The Gateway in `NEXUS_URL`, else the Nexus app's, else production, signed out until [`Gateway::restore`].
     pub fn start() -> (Gateway, UnboundedReceiver<Event>) {
@@ -510,17 +535,8 @@ impl Gateway {
         // The runtime lives as long as the process. Tasks hold clones of the Gateway, and a runtime dropped by the
         // last one, on its own worker thread, would panic.
         let runtime = Box::leak(Box::new(runtime)).handle().clone();
-        let env = |name: &str| std::env::var(name).ok();
-        // `NEXUS_URL`, else the Gateway the Nexus app is set to, else production.
-        // The organization's locked Gateway, else `NEXUS_URL`, else one picked at sign-in on an internal build, else
-        // the Nexus app's choice as its `settings::gateway_url` makes it (the person's, the managed one, production).
-        let policy = crate::managed::policy();
-        let url = crate::managed::locked_gateway(policy)
-            .or_else(|| env("NEXUS_URL").filter(|url| !url.is_empty()))
-            .or_else(crate::paths::app_gateway_url)
-            .unwrap_or_else(|| {
-                nexus_desktop_core::settings::gateway_url(&crate::desktop_settings::load(), policy.managed.as_ref())
-            });
+        let url = app_gateway_url();
+        log::info!("Gateway {}", crate::logging::shown_url(&url));
         // The usage signals go with the signed-in client of the Gateway in use, after a switch too. Not in
         // the unit tests: their windows start a Gateway each, and the loop would outlive the test binary's last test.
         #[cfg(not(test))]
@@ -1671,6 +1687,7 @@ impl Gateway {
         match answer.recv_timeout(deadline) {
             Ok(token) => {
                 if !self.inner.restored.load(Ordering::SeqCst) {
+                    log_sign_in(&token);
                     self.set_token(token);
                     self.verify_saved();
                 }
@@ -1694,6 +1711,7 @@ impl Gateway {
     /// The keychain answered after the startup deadline: every window learns who is signed in now.
     fn finish_late_restore(&self, token: Option<String>) {
         let mut pending = self.inner.restore_pending.lock().expect("restore lock");
+        log_sign_in(&token);
         self.set_token(token);
         *pending = false;
         let signed_in = self.client().options().api_key.is_some();
@@ -1720,7 +1738,9 @@ impl Gateway {
         }
         let read = !self.inner.restored.swap(true, Ordering::SeqCst);
         if read {
-            self.set_token(saved());
+            let token = saved();
+            log_sign_in(&token);
+            self.set_token(token);
         }
         drop(pending);
         if read {
@@ -2196,6 +2216,30 @@ impl Gateway {
             write.finish();
             let (epoch,expected)=write.scope();
             gateway.send_read(epoch,expected,Event::NotificationSettings(settings));
+        });
+    }
+
+    /// The monthly usage report's switch for the person in this organization.
+    pub fn load_month_report(&self) {
+        self.read_event(MONTH_REPORT, |answer, _| {
+            vec![Event::MonthReport(answer.and_then(month_report))]
+        });
+    }
+
+    /// Turn the monthly usage report's email and push on or off. Gateway answers the new value.
+    pub fn set_month_report(&self, on: bool) {
+        let gateway = self.clone();
+        let mut write = self.begin_write(MONTH_REPORT);
+        let client = write.client();
+        self.inner.runtime.spawn(async move {
+            let saved = client
+                .put(MONTH_REPORT, json!({ "on": on }))
+                .await
+                .map_err(|error| error.to_string())
+                .and_then(month_report);
+            write.finish();
+            let (epoch, expected) = write.scope();
+            gateway.send_read(epoch, expected, Event::MonthReportSaved(saved));
         });
     }
 
@@ -3530,7 +3574,19 @@ fn saved_token(gateway: &str) -> Option<String> {
 /// `gateway`'s sign-in, as this run holds it (`keychain.rs`): the keychain is read once per launch. A sign-in the
 /// keychain would not give reads as none; the sign-in screen says why (`keychain::sign_in_notice`).
 pub fn keychain_token(gateway: &str) -> Option<String> {
-    crate::keychain::token(gateway).ok().flatten()
+    crate::keychain::token(gateway)
+        .inspect_err(|reason| log::warn!("sign-in: the keychain did not read ({reason})"))
+        .ok()
+        .flatten()
+}
+
+/// The start's sign-in line: whether a saved sign-in was found, and when. Never the token.
+fn log_sign_in(token: &Option<String>) {
+    log::info!(
+        "sign-in: {} (+{} ms)",
+        if token.is_some() { "signed in" } else { "not signed in" },
+        crate::logging::since_start_ms()
+    );
 }
 
 /// A failed call in the sign-in's words: an unreachable Gateway says so, a paused sign-in says how long to wait

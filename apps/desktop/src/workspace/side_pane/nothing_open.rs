@@ -1,5 +1,5 @@
 //! The Workbench with nothing open yet, as the Nexus web app's `NothingOpen`: in the
-//! Background tasks tab of a session with no plan and no agents, a title, one sentence, and the six tools with their keys. A
+//! Overview tab of a session with no plan and no agents, a title, one sentence, and the six tools with their keys. A
 //! tool this screen cannot open dims and takes no click. A click opens the tool, as its key does. The plan is
 //! `nexus_workbench::plan_steps`, folded off the UI thread in `agents_tool.rs`.
 

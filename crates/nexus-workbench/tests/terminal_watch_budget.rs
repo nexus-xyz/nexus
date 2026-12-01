@@ -1,9 +1,10 @@
-//! A session's budget of watch notices: at most 10 until the person types a message.
+//! A session's watch notice budget and what changes it.
 #![cfg(unix)]
 
 mod support;
 
 use nexus_workbench::event::Sender;
+use nexus_workbench::{Config, Limits, Subsessions, WatchNoticeLimit};
 use support::watch::*;
 use support::*;
 
@@ -18,7 +19,7 @@ fn rows(wb: &nexus_workbench::Workbench, thread_id: &str) -> usize {
     budget_rows(&wb.events(thread_id, 0).expect("events"))
 }
 
-/// A session receives at most 10 watch notices. `queue` (PR watcher) and linked `send_from` do not reset the budget;
+/// By default, a session receives at most 10 watch notices. `queue` (PR watcher) and linked `send_from` do not reset the budget;
 /// a person-typed message (`send_message`, `send_message_as`, `send_from(..., None)`) resets it. The first drop in each
 /// budget period writes one row, later drops write none, and a private command's drop writes the same row.
 #[tokio::test]
@@ -162,5 +163,60 @@ async fn a_refused_notice_gives_its_budget_slot_back() {
     }
 
     s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_live_limit_change_applies_to_the_next_exit() {
+    let limit = WatchNoticeLimit::try_from(Some(1)).expect("valid limit");
+    let s = setup_with("watch-limit-change", Limits::default(), false, |config| Config {
+        terminal: true,
+        shell: nexus_workbench::process::Shell::sh(),
+        watch_notice_limit: limit,
+        ..config
+    });
+    let thread = idle_session(&s).await;
+    let other = idle_session(&s).await;
+    let wb = &s.workbench;
+
+    assert_eq!(marker(wb, &thread.id, "first").await.len(), 1);
+    run_watched(wb, &thread.id, "capped", "printf capped").await;
+    let events = wait_for(wb, &thread.id, |e| budget_rows(e) == 1).await;
+    assert_eq!(watch_notices(&events).len(), 1);
+    assert_eq!(marker(wb, &other.id, "separate-budget").await.len(), 1);
+
+    let gate = s.root.join("cap-change-gate");
+    let pending = run_watched(wb, &thread.id, "pending", &gated(&gate, "printf pending")).await;
+    wb.set_subsessions(Subsessions {
+        watch_notice_limit: WatchNoticeLimit::UNLIMITED,
+        ..Default::default()
+    });
+    open(&gate);
+    let events = wait_for(wb, &thread.id, |e| {
+        watch_notices(e).iter().any(|notice| is_notice_for(notice, &pending, 0))
+    })
+    .await;
+    assert_eq!(watch_notices(&events).len(), 2);
+    for n in 3..=12 {
+        assert_eq!(marker(wb, &thread.id, &format!("unlimited-{n}")).await.len(), n);
+    }
+
+    // A finite limit still counts notices delivered while the limit was Unlimited.
+    wb.set_subsessions(Subsessions {
+        watch_notice_limit: WatchNoticeLimit::try_from(Some(12)).expect("valid limit"),
+        ..Default::default()
+    });
+    run_watched(wb, &thread.id, "capped-again", "printf capped").await;
+    let events = wait_for(wb, &thread.id, |e| budget_rows(e) == 2).await;
+    assert_eq!(watch_notices(&events).len(), 12);
+
+    let dropped = run_watched(wb, &thread.id, "still-capped", "printf capped").await;
+    wait_command_ended(wb, &thread.id, &dropped).await;
+    settled(wb, &other.id, "settled-after-change").await;
+    let events = wb.events(&thread.id, 0).expect("events");
+    assert_eq!(watch_notices(&events).len(), 12);
+    assert_eq!(budget_rows(&events), 2);
+
+    wb.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

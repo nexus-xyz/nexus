@@ -1104,6 +1104,7 @@ fn every_agent_tree_field_is_in_the_contract() {
             output_tokens: 0,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_writes: None,
             cost_usd: 0.0,
             parent: parent.clone(),
         },
@@ -1446,7 +1447,7 @@ async fn try_again_after_a_failed_agents_setup_needs_no_token() {
     std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
     let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     s.api
-        .begin_cloud_setup("acme/web".into(), file, Arc::new(Withdrawn(asks.clone())));
+        .begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks.clone())));
     assert_eq!(call(&s.api, "wb_cloud_setup", json!({})).await["state"], "failed");
     call(&s.api, "wb_cloud_setup_retry", json!({})).await;
     let mut view = Value::Null;

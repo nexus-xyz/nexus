@@ -41,7 +41,7 @@ enum State {
 /// The dial and quiet hours, for the Approvals view.
 pub struct ProactivityPanel {
     ctx: Ctx,
-    /// The Assistant's name, as the person named it: the lede says it.
+    /// The Assistant's name (Nexus): the lede says it.
     name: SharedString,
     state: State,
     /// What the last change did, or why it was not saved.

@@ -561,7 +561,7 @@ pub(crate) fn row_button(
             move || format!("row-{op}-{id}")
         })
         .h(px(24.))
-        .px(px(9.))
+        .px(px(8.))
         .flex()
         .items_center()
         .rounded(px(6.))

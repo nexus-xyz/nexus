@@ -593,8 +593,11 @@ impl Server {
         let running_turns = running.len();
         let mut status = serde_json::to_value(&self.info).map_err(|e| e.to_string())?;
         status["sessions"] = Value::Array(running);
-        // All scopes, including sub-agents between parent turns. Older clients ignore this field.
-        status["activeWork"] = json!(self.api.workbench().has_active_work());
+        // Each activity that holds the computer awake, wake-ups included: the app's keep-awake setting chooses which
+        // count. `activeWork` stays for older apps, which read only it.
+        let holds = self.api.workbench().holds();
+        status["activeWork"] = json!(!holds.is_empty() || self.api.workbench().has_active_work());
+        status["holds"] = json!(holds);
         // Additive: an older app ignores them. `idleSince` is null while a turn runs.
         status["runningTurns"] = json!(running_turns);
         // Every organization with an agent running, shown or not: the app keeps a token it switched away from until
@@ -1041,6 +1044,30 @@ mod tests {
             runners: None,
             tools_host: Some(host),
         }
+    }
+
+    #[tokio::test]
+    async fn local_service_reloads_the_watch_notice_limit() {
+        let server = local_service(false);
+        crate::local::set_subsessions_source(|| {
+            serde_json::from_value::<nexus_desktop_core::settings::Settings>(json!({"watchNoticeLimit": 27}))
+                .expect("saved Desktop settings")
+                .subsessions()
+        });
+        let workbench = server.api.workbench();
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(10));
+        let reply = server
+            .answer(
+                Request {
+                    id: 1,
+                    call: nexus_workbench::orchestra::RELOAD_LIMITS_CALL.into(),
+                    args: json!({}),
+                },
+                Peer::Local,
+            )
+            .await;
+        assert_eq!(reply.answer, Answer::Ok(Value::Null));
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(27));
     }
 
     async fn local_hello(server: &Server, peer: Peer, pending: bool) -> Result<(), String> {

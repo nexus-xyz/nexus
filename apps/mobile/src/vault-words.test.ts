@@ -18,7 +18,7 @@ const VIEW: AgentVaultView = {
 
 describe("Passwords and payments on the phone", () => {
   it("shows nothing linked where the agent API has no vault, and a failure as one", () => {
-    expect(pageOf({ kind: "off" })).toEqual({ view: UNLINKED, unlinked: true });
+    expect(pageOf({ kind: "off" })).toBe("off");
     expect(pageOf({ kind: "view", view: VIEW })).toEqual({ view: VIEW, unlinked: false });
     expect(pageOf({ kind: "failed", status: 502 })).toBe("failed");
   });

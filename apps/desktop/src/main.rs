@@ -6,9 +6,7 @@
 mod activity;
 mod agent;
 mod agents;
-mod app_id;
 mod app_socket;
-mod appearance;
 mod artifact_refs;
 mod assets;
 mod attachments;
@@ -18,13 +16,11 @@ mod canon_preview;
 mod catalog;
 mod channel;
 mod chat_bar;
-mod chat_width;
 mod cloud;
 mod code;
 mod code_media;
 mod code_run;
 mod command_tray;
-mod computer_name;
 mod connector_gap;
 mod crash;
 mod crew_route;
@@ -32,22 +28,17 @@ mod desktop_settings;
 mod dictation;
 mod docs;
 mod editor_choice;
-mod external_link;
 mod feedback;
 mod file_icons;
 mod frame_prefetch;
 mod frost;
 mod gateway;
-mod github_cli;
 #[cfg(test)]
 mod guest;
-mod http;
-mod i18n;
 mod inbox;
 mod internal_access;
 mod keep_awake;
 mod key_bindings;
-mod keychain;
 mod launch;
 mod layout_dump;
 mod library;
@@ -55,7 +46,7 @@ mod limit_stop;
 mod links;
 mod live_fields;
 mod local_providers_opt_in;
-mod local_store;
+mod logging;
 mod machine_view;
 mod machines;
 mod managed;
@@ -66,14 +57,11 @@ mod model;
 mod motion;
 mod notify;
 mod onboarding;
-mod os_motion;
-mod outbox;
 mod outside;
 mod owner;
 mod pages;
 mod palette;
 mod panel;
-mod panel_motion;
 mod path_notices;
 mod paths;
 mod pay_notice;
@@ -87,7 +75,6 @@ mod record;
 mod redact;
 mod revoked;
 mod rich_text;
-mod secret_request;
 mod selection;
 mod service;
 mod settings;
@@ -96,29 +83,28 @@ mod setup;
 mod shortcut_label;
 mod side;
 mod single_instance;
-mod snooze;
 mod sounds;
 #[cfg(unix)]
 mod stdio;
-mod stream;
-mod title_bar;
-mod tokens;
-mod touch_id;
 mod tray;
-mod ui_thread;
-mod update_recovery;
 mod updates;
-mod vault_device;
 #[cfg(test)]
 mod vendor_names_tests;
 mod voice;
-mod wakeups;
 mod warm_cache;
-mod watchdog;
 mod web;
 mod windows;
 mod workspace;
-mod zoom;
+
+mod services;
+mod ui;
+// Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
+#[rustfmt::skip]
+pub(crate) use services::{app_id, computer_name, connectivity, github_cli, http, keychain, local_store, outbox, secret_request, stream, ui_thread, update_recovery, vault_device, wakeups, watchdog};
+#[allow(unused_imports)]
+pub(crate) use services::touch_id;
+#[rustfmt::skip]
+pub(crate) use ui::{appearance, chat_width, external_link, i18n, os_motion, panel_motion, snooze, title_bar, tokens, zoom};
 
 use gpui_kit::*;
 
@@ -219,6 +205,8 @@ fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
 fn main() {
     // `npm run measure`'s first mark, the process start (`measure.rs`).
     measure::start();
+    // Log lines on stderr at `NEXUS_LOG`'s level (`logging.rs`), in every process this binary runs.
+    logging::install();
     // Chromium's helper processes, the web host process, Code sessions' built-in MCP server and the launcher of an
     // Antigravity session's servers, the background service that keeps agents running (`service.rs`) and the work on
     // a screen recording (`--process-recording`, `--frames`, `record.rs`) are this binary too: they stop here.
@@ -238,6 +226,12 @@ fn main() {
     // First in the app's own process: the version the core reports, and a panic anywhere after is kept for the next
     // start's crash prompt (`crash.rs`).
     crash::install();
+    log::info!(
+        "Nexus {} starting on {} (pid {})",
+        env!("CARGO_PKG_VERSION"),
+        crash::platform(),
+        std::process::id()
+    );
     // One copy per person: a second launch hands its arguments to the first, which comes forward, and exits.
     // A copy the running one started in its place (`workspace/sign_in.rs`) waits for it to quit instead.
     let run = paths::cache_dir().join("run");
@@ -248,9 +242,12 @@ fn main() {
     };
     let instance = match launch {
         single_instance::Launch::First(instance) => Some(instance),
-        single_instance::Launch::HandedOff => return,
+        single_instance::Launch::HandedOff => {
+            log::info!("another copy is running: it takes this launch, and this one exits");
+            return;
+        }
         single_instance::Launch::Unchecked(why) => {
-            eprintln!("nexus-desktop-gpui: starting without the single-instance check: {why}");
+            log::warn!("starting without the single-instance check: {why}");
             None
         }
     };
@@ -281,6 +278,7 @@ fn main() {
     if !(nexus_desktop_core::prefs::menu_bar_only(&desktop_settings::load()) || prefs::autostarted()) {
         workspace::prewarm_backdrop(palette::Palette::expected_at_launch());
     }
+    log::debug!("start: the Gateway client");
     let (gateway, events) = gateway::Gateway::start();
     // Who is signed in, before the first window: it opens on the workspace or on sign-in, never on one then the other.
     gateway.preload(std::time::Duration::from_millis(1500));
@@ -289,12 +287,14 @@ fn main() {
     appearance::start();
     // The interface's language, before any text is drawn (`i18n.rs`).
     i18n::start();
+    log::debug!("start: GPUI");
     let mut app = gpui_kit::application().with_assets(assets::Assets);
     if let Some(http) = http::Http::new() {
         app = app.with_http_client(http);
     }
     app.run(move |cx: &mut App| {
         ui_thread::mark();
+        log::debug!("start: GPUI runs (+{} ms)", logging::since_start_ms());
         gpui_kit::init(cx);
         local_providers_opt_in::start(cx);
         pages::local_providers::start(cx);
@@ -316,7 +316,7 @@ fn main() {
             .text_system()
             .add_fonts(fonts.into_iter().map(std::borrow::Cow::Borrowed).collect())
         {
-            eprintln!("nexus-desktop-gpui: fonts: {error}");
+            log::warn!("fonts: {error}");
         }
         // The keys a person set in Settings › Keyboard shortcuts (`key_bindings.rs`), before the keymap is made.
         key_bindings::load();
@@ -363,6 +363,9 @@ fn main() {
             cx.set_activation_policy(ActivationPolicy::Accessory);
         }
         let open_now = commands.is_none() || window_at_launch;
+        if !open_now {
+            log::info!("no window at start (menu-bar only, or started at login): the tray opens one");
+        }
         windows::start(gateway, events, arrivals, commands, open_now, cx);
         // Development and checks: open the panel once launched, as the tray's Ask Nexus does.
         if std::env::var("NEXUS_DESKTOP_SHOW_PANEL").is_ok_and(|value| !value.is_empty()) {

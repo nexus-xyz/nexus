@@ -324,7 +324,7 @@ fn build_full_and_frost(art: Art, back: [u8; 4], ink: [u8; 4]) -> Option<(Arc<Re
 fn levels(art: Art) -> Option<GrayImage> {
     image::load_from_memory_with_format(art.bytes(), ImageFormat::Png)
         .map(|image| image.to_luma8())
-        .inspect_err(|error| eprintln!("nexus-desktop-gpui: background {}: {error}", art.key()))
+        .inspect_err(|error| log::warn!("background {}: {error}", art.key()))
         .ok()
 }
 
@@ -911,14 +911,14 @@ impl Workspace {
                     .h(px(28.))
                     .px(px(10.))
                     .gap(px(6.))
-                    .rounded(px(8.))
-                    .text_size(px(12.5))
+                    .rounded(px(crate::tokens::radius::CONTROL))
+                    .text_size(px(12.))
                     .text_color(if open { palette.foreground } else { palette.muted })
                     .border_1()
                     .border_color(palette.border)
                     .when(open, |button| button.bg(palette.hover))
                     .child(frost_or(
-                        8.,
+                        crate::tokens::radius::CONTROL,
                         palette.solid().raised.opacity(0.55),
                         Some(palette.solid().border),
                         palette.frosted.then_some(palette.pop),

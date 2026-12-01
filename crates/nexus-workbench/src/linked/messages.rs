@@ -155,7 +155,8 @@ impl Workbench {
     }
 
     /// Subscribes `caller_id` to session `target_id`'s next result (`subscribe_session`): when it finishes a turn, its
-    /// last message goes to the caller as a message from it. Once: subscribe again for the one after.
+    /// last message goes to the caller. A direct child's next finished turn uses the linked result path.
+    /// A peer's result arrives as a message once the caller is idle. Subscribe again for another result.
     ///
     /// Refused: the caller's own checks (`org_mismatch`, `off`); the caller itself, an unknown or archived session
     /// (`bad_input`).
@@ -165,8 +166,11 @@ impl Workbench {
             return refuse(OrchCode::Halted, "This session is stopped.");
         }
         if self.direct_child(caller_id, target_id).is_ok() {
-            // The existing result channel already reports children to their lead.
-            return Ok(());
+            return if self.store().subscribe_to_child(caller_id, target_id)? {
+                Ok(())
+            } else {
+                refuse(OrchCode::NotYourSession, "That session is no longer a direct child.")
+            };
         }
         let target = self.other_session(&caller, target_id)?;
         let mut subs = self.subscriptions();

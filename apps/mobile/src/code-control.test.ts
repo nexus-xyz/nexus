@@ -2,7 +2,7 @@ import { createCoreClient, type CodeAction, type CodeCommand, type CodeCommandEn
 import { generateDeviceKey } from "@nexus/kit/e2e";
 import { fixtureDevice, fixtureDeviceKey, fixtureKeyCopy, FIXTURE } from "@nexus/kit/synced-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { codeControlSession, deliveryPending, deliveryText, POLL_MS, SLOW_POLL_MS } from "./code-control";
+import { CLAIM_STALL_MS, codeControlSession, deliveryPending, deliveryText, POLL_MS, SLOW_POLL_MS } from "./code-control";
 import type { CodeWait, CodeWaitStore } from "./code-draft";
 import { commandFeed } from "./command-feed";
 
@@ -187,6 +187,20 @@ describe("a waiting message after an app restart", () => {
       } finally {
         third.session.pause();
       }
+    } finally {
+      session.pause();
+    }
+  });
+
+  it("is journaled when it began waiting before the journal attached", async () => {
+    const journal = waitJournal();
+    const { session, posts } = await setup({ asleep: true });
+    try {
+      await session.submit({ kind: "send", text: "Sent before the person was known" }, { waits: true });
+      expect(journal.saved()).toBeUndefined();
+      session.attachWaits(journal.store);
+      await vi.waitFor(() => expect(journal.saved()?.envelope.id).toBe(posts[0]!.id));
+      expect(journal.saved()).toMatchObject({ text: "Sent before the person was known", waitsFor: fixtureDevice().name });
     } finally {
       session.pause();
     }
@@ -520,6 +534,25 @@ describe("a phone command's delivery", () => {
       expect(session.snapshot().delivery.kind).toBe("unconfirmed");
       expect(deliveryText(session.snapshot().delivery)).toContain("may already have run");
       expect(deliveryPending(session.snapshot().delivery)).toBe(false);
+      expect(posts).toHaveLength(1);
+    } finally {
+      session.pause();
+    }
+  });
+
+  it("lets the person stop checking a claimed message that gets no result, long before its day is up", async () => {
+    const { session, posts, sleeping, state } = await setup({ asleep: true });
+    try {
+      await session.submit({ kind: "send", text: "Run the slow suite" }, { waits: true });
+      sleeping.value = false;
+      state("claimed");
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(session.snapshot().delivery.kind).toBe("claimed");
+      expect(session.canStopChecking()).toBe(false);
+      await vi.advanceTimersByTimeAsync(CLAIM_STALL_MS);
+      expect(session.canStopChecking()).toBe(true);
+      session.stopChecking();
+      expect(session.snapshot().delivery.kind).toBe("unconfirmed");
       expect(posts).toHaveLength(1);
     } finally {
       session.pause();

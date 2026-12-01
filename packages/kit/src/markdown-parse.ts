@@ -41,7 +41,7 @@ export type MarkdownInline =
   | { kind: "code"; text: string }
   | { kind: "math"; text: string }
   | { kind: "strong" | "em" | "strike"; children: MarkdownInline[] }
-  | { kind: "link"; label: string; href: string }
+  | { kind: "link"; label: string; href: string; bare?: true }
   | { kind: "image"; alt: string; src: string }
   | { kind: "cite"; n: number };
 
@@ -179,10 +179,54 @@ function list(lines: string[]): MarkdownList {
  * prices ("$5 and $10") stay text.
  */
 const INLINE_MATH = String.raw`\\\((?:[^\\]|\\(?!\)))+?\\\)|\$(?=[^\s$])(?:[^$\n\\\x60]|\\.)+?(?<=[^\s\\])\$(?!\d)`;
+/**
+ * A bare http(s) URL, or one in angle brackets. A bare one starts outside a word and ends before closing
+ * punctuation, so "see https://x.com." keeps its period.
+ */
+const BARE_URL = String.raw`<https?:\/\/[^\s<>]+>|(?<![\w\/@.])https?:\/\/[^\s<>()\[\]"'\`]*[^\s<>()\[\]"'\`.,;:!?*_~]`;
 /** Bold and the two italics may hold code spans; a single `*` needs a non-space just inside it, so `2 * 3` stays text. */
 const INLINE = new RegExp(
-  String.raw`(\`[^\`]+\`|${INLINE_MATH}|\*\*(?:[^*\`]|\`[^\`]+\`)+\*\*|~~(?=\S)(?:[^~\`]|\`[^\`]+\`)+?~~|(?<!\w)_(?=[^_\s])(?:[^_\`]|\`[^\`]+\`)+?(?<=[^_\s])_(?!\w)|\*(?=[^*\s])(?:[^*\`]|\`[^\`]+\`)+?(?<=[^*\s])\*|!\[[^\]]*\]\([^)\s]+\)|\[[^\]]+\]\([^)\s]+\)|\[\d+\])`,
+  String.raw`(\`[^\`]+\`|${INLINE_MATH}|\*\*(?:[^*\`]|\`[^\`]+\`)+\*\*|~~(?=\S)(?:[^~\`]|\`[^\`]+\`)+?~~|(?<!\w)_(?=[^_\s])(?:[^_\`]|\`[^\`]+\`)+?(?<=[^_\s])_(?!\w)|\*(?=[^*\s])(?:[^*\`]|\`[^\`]+\`)+?(?<=[^*\s])\*|!\[[^\]]*\]\([^)\s]+\)|\[[^\]]+\]\([^)\s]+\)|\[\d+\]|${BARE_URL})`,
 );
+
+/** The most characters of a link's short form. */
+export const SHORT_URL_CHARS = 40;
+
+/**
+ * An http(s) URL as a person reads it in a chat bubble: its host and as much of its path as fits, as
+ * `github.com/nexus-xyz/nexus/pull/1`, with an ellipsis when the path, query or fragment is cut, as
+ * `dev.nexus.inc/app…`. GPUI's Assistant thread has the same rule (`apps/desktop/src/pages/agent/short_links.rs`).
+ */
+export function shortUrl(href: string, max = SHORT_URL_CHARS): string {
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return clip(href, max);
+  }
+  if (!url.hostname) return clip(href, max);
+  const host = url.hostname.replace(/^www\./, "");
+  const segments = url.pathname.split("/").filter(Boolean);
+  let label = host;
+  let shown = 0;
+  for (const segment of segments) {
+    if ([...label].length + 1 + [...segment].length > max) break;
+    label += `/${segment}`;
+    shown++;
+  }
+  // An empty `?` or `#` hides nothing, so it is not a cut.
+  const cut = shown < segments.length || url.search !== "" || url.hash !== "";
+  if (!cut) return clip(label, max);
+  return shown === 0 ? `${clip(label, max)}/…` : `${label}…`;
+}
+
+function clip(text: string, max: number): string {
+  const chars = [...text];
+  return chars.length <= max ? text : `${chars.slice(0, Math.max(0, max - 1)).join("")}…`;
+}
+
+/** Whether a link's label is a URL itself, so it reads better short. */
+const isUrlLabel = (label: string) => /^<?https?:\/\/\S+>?$/.test(label.trim());
 
 export function parseMarkdownInline(text: string): MarkdownInline[] {
   return text
@@ -198,9 +242,15 @@ export function parseMarkdownInline(text: string): MarkdownInline[] {
       const image = /^!\[([^\]]*)\]\(([^)\s]+)\)$/.exec(part);
       if (image) return { kind: "image", alt: image[1] ?? "", src: image[2] ?? "" };
       const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(part);
-      if (link) return { kind: "link", label: link[1] ?? "", href: link[2] ?? "" };
+      if (link) {
+        const [, label = "", href = ""] = link;
+        // A link labelled by its own URL reads short, as a bare one does.
+        return isUrlLabel(label) && /^https?:\/\//i.test(href) ? { kind: "link", label: shortUrl(href), href, bare: true } : { kind: "link", label, href };
+      }
       const cite = /^\[(\d+)\]$/.exec(part);
       if (cite) return { kind: "cite", n: Number(cite[1]) };
+      const bare = /^<?(https?:\/\/[^\s<>]+?)>?$/.exec(part);
+      if (bare?.[1]) return { kind: "link", label: shortUrl(bare[1]), href: bare[1], bare: true };
       return { kind: "text", text: part };
     });
 }

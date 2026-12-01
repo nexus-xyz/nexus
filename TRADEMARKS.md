@@ -7,9 +7,10 @@ The license covers the code only. It does not give you any rights to our names o
 Nexus Laboratories, Inc. owns the Nexus logo, related marks, and the name "Nexus" as used for our
 products.
 
-Our app icons are not in this repository. The app icon images here are neutral stand-ins (a white ring on grey, in
-`apps/desktop/assets/held/` and `apps/mobile/assets/`), which you may use and change under the MIT license. Official
-release builds replace them with our icons from a private source.
+Our logos and app icons are in this repository so that a build from source looks like Nexus. They are not covered
+by the MIT license: the rules on this page apply to them. Neutral stand-ins (a white ring on grey) are here too, which
+you may use and change under the MIT license: `apps/desktop/assets/held/` (the desktop app uses them for any logo you
+remove) and `apps/mobile/assets/make_stand_ins.py` (draws them over the phone app's icons).
 
 ## What you can do
 

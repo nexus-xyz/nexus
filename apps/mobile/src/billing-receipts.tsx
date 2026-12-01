@@ -3,6 +3,7 @@ import { useState } from "react";
 import { receiptLine, receiptLink, usd } from "@/billing";
 import { Row } from "@/list";
 import { open } from "@/markdown";
+import { shownError } from "@/shown-error";
 
 /**
  * Opens a receipt outside the app as `receiptLink` allows: Stripe's receipt page, minted on the tap, or a settled month's
@@ -15,7 +16,7 @@ export function useReceiptOpener(core: Pick<CoreClient, "receipt">) {
     if (link === "receipt") {
       return () => {
         setError(null);
-        core.receipt(r.id).then((answer) => open(answer.url), (e: Error) => setError(`The receipt did not open. ${e.message}`));
+        core.receipt(r.id).then((answer) => open(answer.url), (e: Error) => setError(`The receipt did not open. ${shownError(e, "")}`.trim()));
       };
     }
     if (link === "invoice" && r.url) {

@@ -3,6 +3,7 @@ import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { Alert } from "react-native";
 import { useAuth } from "@/auth";
+import { ERRANDS_ON } from "@/agent-errands";
 import { errandHref } from "@/drawer-places";
 import { Blank, Footnote, Loading, Page, Row, Section } from "@/list";
 import { NoteSheet, useMemory } from "@/memory-state";
@@ -68,7 +69,7 @@ function FilePage({ agent }: { agent: AgentClient }) {
   const where = (line: MemoryLine) => {
     const errand = line.note.source?.errand;
     Alert.alert("Learned from", learnedFrom(line, assistant), [
-      ...(errand ? [{ text: "Open the errand", onPress: () => router.push(errandHref(errand.id)) }] : []),
+      ...(errand && ERRANDS_ON ? [{ text: "Open the errand", onPress: () => router.push(errandHref(errand.id)) }] : []),
       { text: "Close", style: "cancel" as const },
     ]);
   };
@@ -102,7 +103,7 @@ function FilePage({ agent }: { agent: AgentClient }) {
           />
         ))}
       </Section>
-      {file.errand ? (
+      {file.errand && ERRANDS_ON ? (
         <Section>
           <Row label="Open the errand" tone="primary" onPress={() => router.push(errandHref(file.errand!.id))} />
         </Section>

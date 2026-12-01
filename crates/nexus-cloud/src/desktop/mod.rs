@@ -1312,12 +1312,13 @@ impl Cloud {
         let output = tokio::time::timeout(Duration::from_secs(20), local.output())
             .await
             .map_err(|_| "This computer's gh did not answer.".to_string())?
-            .map_err(|_| "gh is not installed on this computer.".to_string())?;
+            .map_err(|_| "gh is not installed on this computer. Install it from cli.github.com, then try again.")?;
         let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if !output.status.success() || token.is_empty() || token.contains(char::is_whitespace) {
             return Err(
-                "gh on this computer is not signed in to GitHub. Run `gh auth login` here first, or sign in on \
-                        a cloud machine instead."
+                // No "sign in on a cloud machine instead": a newcomer has no machine yet, and the code sign-in
+                // shows its own button when one runs.
+                "gh on this computer is not signed in to GitHub. Run `gh auth login` in a terminal, then try again."
                     .into(),
             );
         }

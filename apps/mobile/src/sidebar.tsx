@@ -9,6 +9,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AssistantNavRow } from "@/assistant-nav-row";
 import { useArtifacts, useAuth, useCore, useStored } from "@/auth";
 import { sessionHref, useSessionHistory } from "@/session-history";
+import { cloudHref } from "@/cloud-sessions";
+import { useCloudRows } from "@/use-cloud-rows";
 import { ChatMenu } from "@/chat-menu";
 import { keepProjectStart } from "@/connection-intent";
 import { assistantPlace, drawerPlaces, errandHref, mobilePlaceVisibility, opensInDrawer, type DrawerPlace } from "@/drawer-places";
@@ -17,7 +19,7 @@ import { DrawerSessions } from "@/drawer-sessions";
 import { initials } from "@/greeting";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
-import { unreadBadge } from "@/inbox";
+import { shownItem, unreadBadge } from "@/inbox";
 import { Initial } from "@/list";
 import { DURATION, timing } from "@/motion";
 import { NavIcon, NavRow } from "@/nav-row";
@@ -85,7 +87,7 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
     artifacts.notifications({ unread: true }).then(
       (page) => {
         if (!active) return;
-        const badge = unreadBadge(page.items.length, !!page.nextCursor);
+        const badge = unreadBadge(page.items.filter((x) => shownItem(x)).length, !!page.nextCursor);
         setUnread(badge);
         if (badge) unreadCache.save(badge);
         else unreadCache.remove();
@@ -95,6 +97,7 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
     return () => { active = false; };
   }, [opened, artifacts, unreadCache]);
   const history = useSessionHistory(core, DRAWER_SESSIONS);
+  const cloud = useCloudRows(core, opened);
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   // The head and foot float over the list; it scrolls under them.
   const [head, setHead] = useState(0);
@@ -102,14 +105,15 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
 
   const load = history.refresh;
   const refresh = history.refreshQuiet;
+  const refreshCloud = cloud.refresh;
   useEffect(() => {
     if (!opened) return;
-    const tick = () => { if (AppState.currentState === "active") refresh(); };
+    const tick = () => { if (AppState.currentState === "active") { refresh(); refreshCloud(); } };
     tick();
     const timer = setInterval(tick, DRAWER_REFRESH_MS);
     const foreground = AppState.addEventListener("change", tick);
     return () => { clearInterval(timer); foreground.remove(); };
-  }, [opened, refresh]);
+  }, [opened, refresh, refreshCloud]);
 
   const go = (to: Parameters<typeof router.push>[0], chat = false) => {
     Keyboard.dismiss();
@@ -227,6 +231,9 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
 
         <DrawerSessions
           sessions={history.sessions}
+          cloud={cloud.rows}
+          currentCloud={(row) => pathname === `/cloud-sessions/${row.sessionId ?? row.machineId}`}
+          onOpenCloud={(row) => go(cloudHref(row))}
           drawerOpen={opened && !appRowsHidden}
           drawerScroll={drawerScroll}
           onDragLock={setDragLocked}

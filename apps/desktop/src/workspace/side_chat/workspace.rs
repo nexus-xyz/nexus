@@ -46,12 +46,18 @@ impl Workspace {
             }
             _ => None,
         };
+        let palette = crate::palette::Palette::for_choice(self.theme, window.appearance());
+        let files = self.file_chips(palette, cx);
         for (id, (chat, _)) in &self.side.side_chats {
+            let files = files.clone().filter(|_| current == Some(id.as_str()));
             chat.update(cx, |chat, cx| {
+                chat.files = files;
                 chat.gateway_models(&self.models);
                 chat.active(current == Some(id.as_str()), window, cx)
             });
         }
+        // A side chat bound since the budget was read gets its line too (`budget.rs`).
+        self.push_side_budget(cx);
     }
 
     pub(in crate::workspace) fn show_side_chat(

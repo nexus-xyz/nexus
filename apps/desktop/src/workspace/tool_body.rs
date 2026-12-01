@@ -203,7 +203,7 @@ impl Workspace {
                 column.child(
                     div()
                         .pt(px(4.))
-                        .pl(px(30.))
+                        .pl(px(28.))
                         .text_size(px(12.))
                         .text_color(palette.destructive)
                         .child(error),
@@ -324,7 +324,7 @@ impl Workspace {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(11.))
                             .text_color(palette.faint)
                             .child(if output.error { "Error" } else { "Output" }),
                     )
@@ -356,7 +356,7 @@ impl Workspace {
         };
         v_flex()
             .w_full()
-            .pl(px(30.))
+            .pl(px(28.))
             .gap(px(6.))
             .child(tool_input(name, call, palette))
             .child(output)
@@ -434,10 +434,10 @@ pub(super) fn pre(text: String, palette: Palette) -> Div {
         .w_full()
         .px(px(12.))
         .py(px(8.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .bg(palette.raised)
         .font_family("Geist Mono")
-        .text_size(px(11.5))
+        .text_size(px(12.))
         .line_height(px(18.))
         .text_color(palette.muted)
         .child(text)
@@ -462,10 +462,10 @@ fn diff(before: &str, after: &str, palette: Palette) -> Option<AnyElement> {
             .w_full()
             .px(px(12.))
             .py(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .bg(palette.raised)
             .font_family("Geist Mono")
-            .text_size(px(11.5))
+            .text_size(px(12.))
             .line_height(px(18.))
             .children(rows.into_iter().map(|(sign, line)| {
                 let (mark, color) = match sign {

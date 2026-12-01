@@ -46,6 +46,11 @@ pub(super) struct LibraryState {
     /// The dialog came from the open page's header (`page_menu`, `share_page`), so it shows beside the page on any
     /// screen.
     pub dialog_beside_page: bool,
+    /// The dialog came from a page's card in a conversation (`share_card_page`): it shows there, with or without a
+    /// page open.
+    pub dialog_from_card: bool,
+    /// A card's Share waits for the lists to read its page: the page's id.
+    pub card_share_pending: Option<String>,
 }
 
 impl LibraryState {
@@ -60,6 +65,8 @@ impl LibraryState {
             scroll: ScrollHandle::new(),
             dialog: None,
             dialog_beside_page: false,
+            dialog_from_card: false,
+            card_share_pending: None,
         }
     }
 }
@@ -126,7 +133,7 @@ impl Workspace {
     }
 
     /// `/app/<org><path>`, Nexus UI's address of an organization's page.
-    fn org_path(&self, path: &str) -> String {
+    pub(in crate::workspace) fn org_path(&self, path: &str) -> String {
         match &self.account {
             Some(account) => format!("/app/{}{path}", account.org),
             None => format!("/app?next={path}"),
@@ -187,7 +194,7 @@ impl Workspace {
             .h(px(30.))
             .px(px(10.))
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .bg(palette.hover)
             .child(glyph(Lucide::Search, palette.faint))
             .child(
@@ -465,7 +472,7 @@ impl Workspace {
             .dropdown_caret(true)
             .h(px(30.))
             .px(px(10.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .bg(palette.hover)
             .text_size(px(13.))
             .text_color(if current == Kind::All {

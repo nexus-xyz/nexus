@@ -1,7 +1,7 @@
 use super::*;
 use core::prelude::v1::test;
 
-fn test_app() -> TestAppContext {
+pub(super) fn test_app() -> TestAppContext {
     let cx = TestAppContext::single();
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -128,7 +128,7 @@ fn finishing_a_save_restores_unfocused_rows_to_persisted_values() {
                 starts.update(cx, |state, cx| state.set_value("6", window, cx));
                 workers.update(cx, |state, cx| state.set_value("7", window, cx));
                 thumb.update(cx, |state, cx| state.set_value(7., window, cx));
-                page.finish_save(result, window, cx);
+                assert_eq!(page.finish_save(result, window, cx), None);
                 assert!(!page.saving);
                 assert_eq!(starts.read(cx).value().as_ref(), "5");
                 assert_eq!(workers.read(cx).value().as_ref(), "");
@@ -179,7 +179,7 @@ fn slider_release_during_save_is_ignored_and_focused_input_keeps_its_draft() {
             window.focus(&focus, cx);
             starts.update(cx, |state, cx| state.set_value("12", window, cx));
 
-            page.finish_save(Ok(page.settings.clone()), window, cx);
+            assert_eq!(page.finish_save(Ok(page.settings.clone()), window, cx), None);
             assert_eq!(page.limits[Limit::Workers as usize].slider.read(cx).value().start(), 2.);
             assert_eq!(starts.read(cx).value().as_ref(), "12");
             assert_eq!(page.settings.orchestration.as_ref().unwrap().max_starts, Some(5));

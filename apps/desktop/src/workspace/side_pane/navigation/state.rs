@@ -30,7 +30,7 @@ impl Target {
                 format!("{} · {id}", self.tool().label())
             }
             Self::File(path, _) => format!("Files · {path}"),
-            Self::Agents => "Background tasks".into(),
+            Self::Agents => "Overview".into(),
         }
     }
 }

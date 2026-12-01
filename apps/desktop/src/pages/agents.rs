@@ -14,6 +14,7 @@ mod sign_in_card;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -977,16 +978,24 @@ impl AgentsPage {
         }
         let mut setup = v_flex()
             .child(
-                ui::group_head("Finish setup", palette).child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(palette.faint)
-                        .child(format!("{done} of {} done", steps.len())),
-                ),
+                ui::group_head("Finish setup", palette)
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(format!("{done} of {} done", steps.len())),
+                    )
+                    // Beside the steps, so a person who just signed an agent in does not scroll up to the page's
+                    // button. The negative margin keeps the 12 px head line at its height.
+                    .child(
+                        div()
+                            .my(px(-(ui::CONTROL_HEIGHT - 12.) / 2.))
+                            .child(self.check_button(format!("agents-check-{}", entry.agent), cx)),
+                    ),
             )
             .child(ui::group(rows, palette))
             .child(ui::footnote(
-                "The steps update when you open this page again or press Check again.",
+                "The steps update when you open this page again or press the refresh button.",
                 palette,
             ));
         if has_recipe(&entry.agent)
@@ -1006,6 +1015,43 @@ impl AgentsPage {
             );
         }
         setup
+    }
+
+    /// Check again as a refresh icon: the page's, and one on each Finish setup line. While a check runs, every one
+    /// turns its icon and takes no click, because they run the same check. With less motion the icon stays still.
+    fn check_button(&self, id: impl Into<SharedString>, cx: &mut Context<Self>) -> AnyElement {
+        let palette = palette(cx);
+        let id = id.into();
+        let busy = self.detecting || self.plans.read(cx).checking;
+        if !busy {
+            return super::row::icon_button(id, Lucide::RefreshCw, "Check again", palette)
+                .on_click(cx.listener(|this, _, _, cx| this.check_all(cx)))
+                .into_any_element();
+        }
+        let icon = ui::icon(Lucide::RefreshCw, palette.faint);
+        let icon = if cx.reduce_motion() {
+            icon.into_any_element()
+        } else {
+            icon.with_animation(
+                SharedString::from(format!("{id}-spin")),
+                // A loop asks for frames at the display's rate unless capped (AGENTS.md, render rule 4).
+                Animation::new(std::time::Duration::from_millis(1000))
+                    .repeat()
+                    .with_max_fps(30.),
+                |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
+            )
+            .into_any_element()
+        };
+        h_flex()
+            .id(id)
+            .flex_none()
+            .size(px(ui::CONTROL_HEIGHT))
+            .justify_center()
+            .opacity(0.5)
+            .aria_label("Checking")
+            .tooltip(|window, cx| Tooltip::new("Checking…").build(window, cx))
+            .child(icon)
+            .into_any_element()
     }
 
     /// A command in monospace with a copy button.
@@ -1059,22 +1105,8 @@ fn refusal(error: &str) -> String {
 impl Render for AgentsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
-        let busy = self.detecting || self.plans.read(cx).checking;
         let problem = self.plans.read(cx).problem.clone();
-        let check = if busy {
-            h_flex()
-                .id("agents-check")
-                .flex_none()
-                .size(px(ui::CONTROL_HEIGHT))
-                .justify_center()
-                .opacity(0.5)
-                .child(ui::icon(Lucide::RefreshCw, palette.faint))
-                .into_any_element()
-        } else {
-            super::row::icon_button("agents-check", Lucide::RefreshCw, "Check again", palette)
-                .on_click(cx.listener(|this, _, _, cx| this.check_all(cx)))
-                .into_any_element()
-        };
+        let check = self.check_button("agents-check", cx);
         let column = v_flex()
             .w_full()
             .min_w(px(0.))

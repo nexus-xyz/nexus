@@ -21,7 +21,15 @@ export function useModelCatalog(core: Core): { models: Model[]; catalog: Model[]
   // The catalog as it was last time, until the Gateway answers.
   const cache = useStored<Model[]>("cache", "models");
   const [catalog, setCatalog] = useState<Model[]>(() => cache.load() ?? [AUTO_MODEL]);
+  // After an organization switch, the new organization's last catalog, not the previous one's, until Gateway answers.
+  const [catalogOf, setCatalogOf] = useState(cache);
+  if (catalogOf !== cache) {
+    setCatalogOf(cache);
+    setCatalog(cache.load() ?? [AUTO_MODEL]);
+  }
   useEffect(() => {
+    // After an organization switch, the previous organization's list may answer late: it must not replace this one.
+    let active = true;
     let list = lists.get(core);
     if (!list) {
       list = core
@@ -32,9 +40,13 @@ export function useModelCatalog(core: Core): { models: Model[]; catalog: Model[]
     }
     // A failed load (Auto alone) keeps the cached catalog.
     list.then((next) => {
-      if (next.length > 1 || !cache.load()) setCatalog(next);
       if (next.length > 1) cache.save(next);
+      if (!active) return;
+      if (next.length > 1 || !cache.load()) setCatalog(next);
     });
+    return () => {
+      active = false;
+    };
   }, [core, cache]);
   const models = useMemo(() => catalog.filter((model) => model.allowed !== false), [catalog]);
   return { models, catalog };

@@ -238,6 +238,17 @@ export interface CloudSetup {
    * none ran. It never changes `state`. An older host leaves it out.
    */
   resume?: string | null;
+  /**
+   * The project's other repositories that are not on the machine, and why (no access, a failed clone). Empty when
+   * all are there. An older host leaves it out.
+   */
+  leftOut?: CloudSetupLeftOut[];
+}
+
+/** A repository of the machine's project that its setup left out. `repo` is `owner/name`. */
+export interface CloudSetupLeftOut {
+  repo: string;
+  reason: string;
 }
 
 /** A session's own git worktree: where its agent works, its branch, and what the branch started from. */
@@ -677,7 +688,7 @@ export interface ThreadSummary {
   orchestration?: boolean;
   /** The linked sessions its agent's open wait covers. Absent: none, or an older core. Never stored. */
   waitsOn?: string[];
-  /** Its linked sessions' results it has not read yet; they go with its next message. Absent: none. Never stored. */
+  /** Number of linked sessions with an unread owed result or explicit report. Absent: none. Never stored. */
   pendingResults?: number;
   /** A choice before a linked session or its worktree exists. Absent from older hosts. */
   startChoices?: SessionStartChoice[];

@@ -15,9 +15,9 @@ impl AgentUi for Cursor {
         "Stop this turn (Esc). The sub-agents it started may stop too."
     }
 
-    /// Nexus does not read Cursor's plan.
-    fn reads_plan(&self) -> bool {
-        false
+    /// Check Cursor's plan usage in Cursor.
+    fn plan_usage_help(&self) -> Option<&'static str> {
+        Some("Check it in Cursor.")
     }
 
     fn sign_in_hint(&self) -> &'static str {

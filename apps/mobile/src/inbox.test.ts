@@ -1,6 +1,6 @@
 import type { NotificationItem } from "@nexus/kit";
 import { describe, expect, it } from "vitest";
-import { channelsLine, itemLine, itemTarget, kindLook, unreadBadge } from "./inbox";
+import { channelsLine, itemLine, itemSubject, itemTarget, kindLook, unreadBadge } from "./inbox";
 
 const item = (more: Partial<NotificationItem>): NotificationItem => ({
   id: "ntf_1",
@@ -40,6 +40,13 @@ describe("the inbox", () => {
     expect(itemTarget(item({ sources: [{ type: "skill_promotion", promotionId: "p" }] }))).toBeUndefined();
     expect(itemTarget(item({}))).toBeUndefined();
     expect(itemTarget(item({ sources: [{ type: "approval", approvalId: "apr_1" }] }))).toEqual({ web: "/app/approvals/apr_1" });
+  });
+
+  it("shows a referral reward as the referral on iOS, where the phone shows no reward", () => {
+    const reward = item({ kind: "usage.referral_rewarded", subjectText: "You got Nexus credit for a referral" });
+    expect(itemSubject(reward, true)).toBe("Someone you referred joined Nexus");
+    expect(itemSubject(reward, false)).toBe("You got Nexus credit for a referral");
+    expect(itemSubject(item({ kind: "billing.credits_low", subjectText: "Your Nexus credits are low" }), true)).toBe("Your Nexus credits are low");
   });
 
   it("counts what is unread for the drawer", () => {

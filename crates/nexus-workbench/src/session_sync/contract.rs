@@ -92,9 +92,24 @@ pub trait Backend: Send + Sync {
     fn control_lease(&self, _thread: &str, _enabled: bool) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }
+    /// An ended run's last lease: disabled, and it lapses about a second later by Gateway's clock, so the phone reads
+    /// the session offline. A backend without its own publishes a disabled lease.
+    fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.control_lease(thread, false)
+    }
     /// Decrypt only commands signed by the same person's freshly verified trusted devices.
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+    /// One thread's commands, as [`Backend::control_commands`] checks them. A CLI run reads only its own thread, so
+    /// other threads' commands cannot fill its read. By default, the device inbox, kept to `thread`.
+    fn control_thread_commands(&self, thread: &str) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
+        let thread = thread.to_string();
+        Box::pin(async move {
+            let mut commands = self.control_commands().await?;
+            commands.retain(|command| command.thread_id == thread);
+            Ok(commands)
+        })
     }
     fn control_claim(&self, _thread: &str, _id: &str) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async { Ok(false) })

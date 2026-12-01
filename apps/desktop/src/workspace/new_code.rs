@@ -28,10 +28,13 @@ use super::model_menu::{bottom_fade, maker_mark};
 use super::place_links::{LinkNote, MissingRepo};
 pub(super) use super::project_menu::ProjectPick;
 use super::project_menu::{Badge, pick_row};
+use super::usage_meter::{PlanRead, composer_plan_source, unreported_plan_note};
 use super::{Auth, Place, View, Workspace, glyph};
 use crate::code_run::{AgentAccess, NewSession, Payer};
 use crate::motion::{self, TweenExt as _};
 use crate::palette::Palette;
+
+mod who_pays;
 
 /// How many of the project's sessions show under the composer.
 const RECENTS: usize = 3;
@@ -41,7 +44,7 @@ const LAUNCH_BODY: f32 = 352.;
 const PANEL_WIDTH: f32 = 572.;
 
 /// How far a menu under its chip drops as it opens (`motion::Phase::menu`: negative is down, away from the chip).
-const DROP: f32 = -4.;
+pub(super) const DROP: f32 = -4.;
 
 /// The new session's menus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +55,12 @@ pub(super) enum LaunchMenu {
     Machine,
     /// The model panel: the agent and its model, who pays, the reasoning and the permissions.
     Model,
+    /// Which of the agent's plan accounts new sessions start on (`account_chip.rs`).
+    Account,
+    /// The effort chip's levels.
+    Effort,
+    /// The permission mode chip's modes.
+    Mode,
     /// The screen's background (`backdrop.rs`).
     Background,
 }
@@ -463,7 +472,7 @@ impl CodeForm {
     }
 
     /// An explicit permission pick also counts when it matches the project's default.
-    fn remember_mode(&mut self) {
+    pub(super) fn remember_mode(&mut self) {
         self.store_mode(self.agent, self.mode);
         self.remember();
     }
@@ -1085,7 +1094,10 @@ impl Workspace {
                 false,
             ),
         };
-        let source = allowance::source(agent, via, connection)?;
+        let (source, not_reported) = composer_plan_source(agent, via, connection)?;
+        if let Some(read) = not_reported {
+            return Some((source, read, limited));
+        }
         // A provider plan is not read for Nexus-routed calls, including their loading and failure states.
         let read = match &self.plan_usage {
             _ if source == Source::Nexus => PlanRead::Read(None),
@@ -1119,6 +1131,7 @@ impl Workspace {
         let reading = match read {
             PlanRead::Checking => Reading::Checking,
             PlanRead::Failed(_) => Reading::Failed,
+            PlanRead::NotReported(_) => Reading::NotReported,
             PlanRead::Read(plan) => {
                 Reading::Read(allowance::limiting_for(plan, model.as_deref(), crate::code::now_ms()))
             }
@@ -1269,9 +1282,11 @@ impl Workspace {
             model: form
                 .selected_server_model()
                 .map(str::to_owned)
-                .or_else(|| form.model.clone()),
+                .or_else(|| self.opencode_model(form.agent, form.model.clone())),
             permission_mode: form.mode.as_str().to_string(),
-            effort: form.effort,
+            effort: form
+                .effort
+                .filter(|_| self.opencode_model(form.agent, form.model.clone()) == form.model),
             via: form.effective_via(),
             provider: form.provider.clone(),
             worktree: (form.worktree || form.review.on) && git,
@@ -1385,6 +1400,10 @@ impl Workspace {
         if self.overlay.launch_menu() == Some(LaunchMenu::Model) {
             self.refresh_harness(cx);
         }
+        // The account menu shows what each account has left: a reading older than a minute is read again.
+        if self.overlay.launch_menu() == Some(LaunchMenu::Account) {
+            self.probe_plans(cx);
+        }
         if self.overlay.launch_menu() == Some(LaunchMenu::Workspace)
             && self.code_form.worktree
             && !self.code_form.review.on
@@ -1457,6 +1476,7 @@ impl Workspace {
     }
 
     pub(super) fn close_launch_menu(&mut self, cx: &mut Context<Self>) {
+        self.who_pays_open = None;
         if self.overlay.close_launch_menu().is_some() {
             cx.notify();
         }
@@ -2042,14 +2062,9 @@ impl Workspace {
             }
         }
         .into();
-        // The effort's word after the model, only when it is not Default ("Opus 5.5 High").
+        // The effort has its own chip after the model, hidden for a model without effort; the mode its shield after it.
         let efforts = self.form_efforts();
-        let effort = form.effort.filter(|_| !efforts.is_empty()).map(effort_name);
-        let (permissions, _) = permission_copy(form.agent, form.mode);
-        let effort_hint = match effort {
-            Some(effort) => format!("Effort: {effort}; permissions: {permissions}"),
-            None => format!("Permissions: {permissions}"),
-        };
+        let effort: SharedString = form.effort.map_or("Default", effort_name).into();
         let org = self
             .account
             .as_ref()
@@ -2118,7 +2133,7 @@ impl Workspace {
                 if pinned { ", picked by you" } else { "" }
             ),
         };
-        let tip = SharedString::from(format!("{} · {model}. {effort_hint}. {pay_tip}", label(form.agent)));
+        let tip = SharedString::from(format!("{} · {model}. {pay_tip}", label(form.agent)));
         // One chip, "[mark] Opus 5.5 High": the mark says who pays, and the chip opens the model panel, which also
         // holds who pays, the reasoning and the permissions.
         let model_open = open == Some(LaunchMenu::Model);
@@ -2135,24 +2150,24 @@ impl Workspace {
             )
             .child(mark)
             .when(!compact, |chip| {
-                chip.child(div().min_w_0().truncate().child(model))
-                    .children(effort.map(|effort| div().flex_none().text_color(palette.faint).child(effort)))
-                    .child(
-                        Icon::new(Lucide::ChevronDown)
-                            .size(px(14.))
-                            .text_color(palette.faint)
-                            .with_tween(
-                                "launch-model-chevron",
-                                if model_open { 1. } else { 0. },
-                                motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-                                |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
-                            ),
-                    )
+                chip.child(div().min_w_0().truncate().child(model)).child(
+                    Icon::new(Lucide::ChevronDown)
+                        .size(px(14.))
+                        .text_color(palette.faint)
+                        .with_tween(
+                            "launch-model-chevron",
+                            if model_open { 1. } else { 0. },
+                            motion::Tween::new(motion::COLLAPSE, motion::ease_out),
+                            |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
+                        ),
+                )
             });
         h_flex()
             .h(px(28.))
             .min_w_0()
             .gap(px(4.))
+            // Whose plan account, then which model: the account chip shows when the agent has two or more.
+            .children(self.render_account_chip(palette, cx))
             .child(div().relative().min_w_0().child(model_chip).when_some(
                 motion::presence("launch-model-menu", model_open, cx),
                 |frame, phase| {
@@ -2160,7 +2175,120 @@ impl Workspace {
                     frame.child(menu_under_box(phase.menu("launch-model-menu", DROP, menu), true))
                 },
             ))
+            .when(!efforts.is_empty(), |chips| {
+                let effort_open = open == Some(LaunchMenu::Effort);
+                let effort_tip = SharedString::from(format!("Effort · {effort}"));
+                chips.child(
+                    div()
+                        .relative()
+                        .child(
+                            super::code_dock::effort_chip(
+                                "launch-effort-chip",
+                                effort.clone(),
+                                effort_open,
+                                compact,
+                                Lucide::Brain,
+                                palette,
+                            )
+                            .tooltip(move |window, cx| Tooltip::new(effort_tip.clone()).build(window, cx))
+                            .menu_trigger(
+                                effort_open,
+                                cx,
+                                |this| this.overlay.launch_menu() == Some(LaunchMenu::Effort),
+                                |this, window, cx| this.toggle_launch_menu(LaunchMenu::Effort, window, cx),
+                            ),
+                        )
+                        .when_some(
+                            motion::presence("launch-effort-menu", effort_open, cx),
+                            |frame, phase| {
+                                let menu = self.render_launch_effort_menu(&efforts, palette, cx);
+                                frame.child(menu_under_box(phase.menu("launch-effort-menu", DROP, menu), true))
+                            },
+                        ),
+                )
+            })
+            .child({
+                let mode_open = open == Some(LaunchMenu::Mode);
+                let agent = form.agent;
+                let mode = mode_for_agent(agent, Some(form.mode));
+                div()
+                    .relative()
+                    .child(
+                        super::code_dock::mode_chip(
+                            "launch-mode-chip",
+                            agent,
+                            mode,
+                            mode_open,
+                            compact,
+                            false,
+                            palette,
+                        )
+                        .menu_trigger(
+                            mode_open,
+                            cx,
+                            |this| this.overlay.launch_menu() == Some(LaunchMenu::Mode),
+                            |this, window, cx| this.toggle_launch_menu(LaunchMenu::Mode, window, cx),
+                        ),
+                    )
+                    .when_some(motion::presence("launch-mode-menu", mode_open, cx), |frame, phase| {
+                        let menu = super::code_dock::mode_menu(
+                            self.launch_box("launch-mode-menu", 320., palette, cx),
+                            "launch-mode",
+                            agent,
+                            mode,
+                            palette,
+                            |row, mode| {
+                                row.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.code_form.mode = mode;
+                                    this.code_form.remember_mode();
+                                    this.close_launch_menu(cx);
+                                }))
+                            },
+                        );
+                        frame.child(menu_under_box(phase.menu("launch-mode-menu", DROP, menu), true))
+                    })
+            })
             .into_any_element()
+    }
+
+    /// The effort chip's menu for a new session: Default, then the levels the model takes.
+    fn render_launch_effort_menu(
+        &self,
+        efforts: &[(Effort, &'static str)],
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let current = self.code_form.effort;
+        self.launch_box("launch-effort-menu", 240., palette, cx)
+            .child(menu_label("Effort", palette))
+            .child(
+                menu_row(
+                    "launch-effort-default",
+                    "Default".into(),
+                    None,
+                    current.is_none(),
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.pick_launch_effort(None, cx))),
+            )
+            .children(efforts.iter().map(|&(effort, _)| {
+                menu_row(
+                    SharedString::from(format!("launch-effort-{}", effort.as_str())),
+                    effort_name(effort).into(),
+                    None,
+                    current == Some(effort),
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_launch_effort(Some(effort), cx)))
+            }))
+            .into_any_element()
+    }
+
+    /// An effort picked for the new session, kept with its model as the panel keeps it.
+    fn pick_launch_effort(&mut self, effort: Option<Effort>, cx: &mut Context<Self>) {
+        self.code_form.effort = effort;
+        self.code_form.remember_model();
+        self.close_launch_menu(cx);
     }
 
     /// An agent's models, as it reported them.
@@ -2169,8 +2297,12 @@ impl Workspace {
         super::model_menu::listed_models(&self.agent_catalog(agent))
     }
 
-    /// The agent's models as it reported them.
+    /// The agent's models as it reported them. OpenCode on Gateway runs Gateway's models, not those of its own
+    /// providers, so its rows are Gateway's catalog then ([`Workspace::opencode_on_gateway`]).
     pub(super) fn agent_catalog(&self, agent: SessionAgent) -> Vec<nexus_workbench::agent_models::Model> {
+        if self.opencode_on_gateway(agent) {
+            return super::opencode_rows::gateway_models(&self.models);
+        }
         let info = if matches!(self.view, View::Code(_)) {
             self.picker_harness_info(agent)
         } else {
@@ -2899,171 +3031,8 @@ impl Workspace {
                     })),
                 ),
             );
-        } else if !in_session && !self.is_local() && plan_only(row.agent) {
-            let plan = plan_payer_label(row.agent);
-            let off = (form.access.is_some() && !form.plans_allowed()).then(|| {
-                crate::setup::plans_off::off_for(self.account.as_ref().map_or("", |account| &account.org_name))
-            });
-            pane = pane.child(
-                v_flex()
-                    .id("launch-via-fixed-plan")
-                    .gap(px(6.))
-                    .child(section("Who pays"))
-                    .child(
-                        h_flex()
-                            .gap(px(5.))
-                            .text_size(px(12.5))
-                            .text_color(if off.is_some() {
-                                palette.muted
-                            } else {
-                                palette.foreground
-                            })
-                            .when(off.is_some(), |row| {
-                                row.child(Icon::new(Lucide::Lock).size(px(12.)).text_color(palette.icon))
-                            })
-                            .child(match &off {
-                                Some(off) => format!("{plan} · {off}"),
-                                None => plan,
-                            }),
-                    ),
-            );
         } else if !in_session && !self.is_local() {
-            let org = self
-                .account
-                .as_ref()
-                .map(|account| account.org_name.clone())
-                .unwrap_or_default();
-            let plans = form.plans_allowed();
-            let row_pay = form.row_pay(row.agent, &org);
-            let (pick, payer) = (row_pay.marked(), row_pay.payer);
-            // The organization's choice is named as the budget it counts toward (`payer_name`), never "key" or
-            // "credits".
-            let api = payer_name(Payer::Credits, row.agent, &org).unwrap_or_default();
-            // What Auto picks now, as its tooltip (`auto_row_hint`).
-            let auto_hint: SharedString = {
-                let resolved = form.access.as_ref().map(|access| {
-                    let auto = access.default_via(row.agent);
-                    access.payer(row.agent, auto, &org).0
-                });
-                auto_row_hint(resolved, plans, row.agent, &org).into()
-            };
-            // A locked plan says why under the track, never in a tooltip only.
-            let coding = row.agent.coding().is_some();
-            let installed = coding && self.agent_installed(row.agent);
-            let plan_reason = if !coding {
-                None
-            } else if !plans {
-                Some(self.plan_off_reason(&plan_payer_label(row.agent), &org, palette))
-            } else if !installed {
-                Some(self.plan_install_reason(row.agent, palette, cx))
-            } else {
-                None
-            };
-            let pay = |id: &'static str, name: AnyElement, on: bool, enabled: bool, pick: Option<Via>| {
-                let row = row.clone();
-                segment(id.into(), name, on, enabled).when(enabled, |button| {
-                    button.on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_launch_row(row.clone());
-                        match pick {
-                            Some(Via::Subscription) => this.code_form.pick_plan(row.agent),
-                            via => {
-                                this.code_form.provider = None;
-                                this.code_form.set_via(via);
-                            }
-                        }
-                        this.refresh_auto_route(cx);
-                        cx.notify();
-                    }))
-                })
-            };
-            let mut choices = track().child(
-                div()
-                    .id("launch-via-auto-tip")
-                    .flex_1()
-                    .min_w(px(0.))
-                    .tooltip(move |window, cx| Tooltip::new(auto_hint.clone()).build(window, cx))
-                    .child(pay(
-                        "launch-via-auto",
-                        "Auto".into_any_element(),
-                        pick.is_none(),
-                        true,
-                        None,
-                    )),
-            );
-            // A plan choice for a coding agent; Nexus's own agent has no plan.
-            if coding {
-                let plan = plan_payer_label(row.agent);
-                let name: AnyElement = if plans {
-                    plan.clone().into_any_element()
-                } else {
-                    h_flex()
-                        .gap(px(4.))
-                        .justify_center()
-                        .child(Icon::new(Lucide::Lock).size(px(11.)))
-                        .child(plan.clone())
-                        .into_any_element()
-                };
-                choices = choices.child(
-                    div()
-                        .id("launch-via-plan-tip")
-                        .flex_1()
-                        .min_w(px(0.))
-                        .when(plans && installed, |tip| {
-                            let hint: SharedString = format!("Runs with {}", label(row.agent)).into();
-                            tip.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-                        })
-                        .child(pay(
-                            "launch-via-plan",
-                            name,
-                            pick == Some(Via::Subscription),
-                            plans && installed,
-                            Some(Via::Subscription),
-                        )),
-                );
-            }
-            choices = choices.child(pay(
-                "launch-via-nexus",
-                api.into_any_element(),
-                pick == Some(Via::Nexus),
-                true,
-                Some(Via::Nexus),
-            ));
-            let budget = match payer {
-                Payer::Key | Payer::Credits => Some(div().text_color(palette.faint).child(format!(
-                    "Counts toward {}'s budget",
-                    if org.is_empty() {
-                        "your organization"
-                    } else {
-                        org.as_str()
-                    }
-                ))),
-                // The key source stays, with its reason; who may add a key gets the way to it.
-                Payer::None => Some(self.no_key_reason(row.agent, palette, cx)),
-                Payer::Checking => Some(div().text_color(palette.faint).child("Checking who pays…")),
-                Payer::Plan => None,
-            };
-            pane = pane.child(
-                v_flex()
-                    .gap(px(6.))
-                    .child(
-                        h_flex().justify_between().child(section("Who pays")).child(
-                            div()
-                                .id("launch-link-plan")
-                                .text_size(px(11.5))
-                                .text_color(palette.muted)
-                                .cursor_pointer()
-                                .hover(|style| style.text_color(palette.foreground))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_launch_menu(cx);
-                                    this.open_native(crate::pages::PageId::Subscriptions, window, cx);
-                                }))
-                                .child("Link a plan…"),
-                        ),
-                    )
-                    .child(choices)
-                    .children(plan_reason)
-                    .children(budget.map(|line| line.text_size(px(12.)))),
-            );
+            pane = pane.child(self.render_who_pays(&row, palette, cx));
         }
 
         // Reasoning: Default and the model's own levels.
@@ -3164,7 +3133,7 @@ impl Workspace {
             .iter()
             .filter(|(each, ..)| behavior.offered_modes().contains(each))
             .map(|&(each, ..)| {
-                let (name, _) = permission_copy(mode_agent, each);
+                let (name, _) = super::code_dock::mode_words(mode_agent, each);
                 let on = mode == each;
                 segment(
                     SharedString::from(format!("launch-mode-{}", each.as_str())),
@@ -3181,7 +3150,7 @@ impl Workspace {
                     cx.listener(move |this, _, _, cx| this.pick_panel_mode(row.clone(), each, cx))
                 })
             });
-        let (mode_name, mode_hint) = permission_copy(mode_agent, mode);
+        let (mode_name, mode_hint) = super::code_dock::mode_words(mode_agent, mode);
         pane.child(
             v_flex()
                 .gap(px(6.))
@@ -3626,15 +3595,6 @@ pub(super) fn mode_icon(mode: PermissionMode) -> Lucide {
     }
 }
 
-/// What the composer knows of the session's plan: still reading, the read failed (and why), or the plan read
-/// (None: no signed-in plan for this session's account).
-#[derive(Clone, Copy)]
-pub(super) enum PlanRead<'a> {
-    Checking,
-    Failed(&'a str),
-    Read(Option<&'a nexus_workbench::plans::PlanUsage>),
-}
-
 /// The limit the donut shows: the plan's 5-hour limit, else the tightest one the session's `model` works against. None
 /// when the plan cannot be read, as [`nexus_workbench::allowance::limiting_for`] decides.
 fn five_hour<'a>(
@@ -3659,6 +3619,7 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
     let plan = match read {
         PlanRead::Checking => return format!("Checking your {name} plan usage…"),
         PlanRead::Failed(error) => return format!("Could not read your {name} plan usage: {error}"),
+        PlanRead::NotReported(agent) => return unreported_plan_note(agent),
         PlanRead::Read(None) => return format!("No signed-in {name} plan for this session's account."),
         PlanRead::Read(Some(plan)) => plan,
     };
@@ -3755,7 +3716,7 @@ fn home_note(note: SharedString, action: Option<AnyElement>, palette: Palette) -
 
 /// A chip in the composer's toolbar: 28 tall, the 14 icon and 13 text, `menu-hover` while hovered or open. `icon_only`
 /// makes it a 28 square (narrow panes, or a chip with no words).
-fn toolbar_chip(id: &'static str, open: bool, icon_only: bool, palette: Palette) -> Stateful<Div> {
+pub(super) fn toolbar_chip(id: &'static str, open: bool, icon_only: bool, palette: Palette) -> Stateful<Div> {
     h_flex()
         .id(id)
         .role(Role::Button)
@@ -3780,7 +3741,7 @@ fn toolbar_chip(id: &'static str, open: bool, icon_only: bool, palette: Palette)
 
 /// A menu opened from a control in the Home composer's toolbar: 8px under the box (the toolbar sits 10px above its
 /// bottom edge), left- or right-aligned to the control.
-fn menu_under_box(menu: AnyElement, right: bool) -> impl IntoElement {
+pub(super) fn menu_under_box(menu: AnyElement, right: bool) -> impl IntoElement {
     let corner = div().absolute().top(px(28.));
     let corner = if right { corner.right_0() } else { corner.left_0() };
     corner.child(
@@ -4144,6 +4105,30 @@ mod tests {
         let hint = usage_hint(Source::Plan(SessionAgent::Antigravity), PlanRead::Read(Some(&plan)), 0);
         assert!(hint.contains("· Gemini"), "{hint}");
         assert!(hint.contains("· Claude and GPT"), "{hint}");
+    }
+
+    #[test]
+    fn the_donut_hover_explains_where_to_check_unreported_plan_usage() {
+        use nexus_workbench::allowance::{self, Source};
+        assert!(PlanRead::not_reported(Source::Nexus).is_none());
+        for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Antigravity] {
+            assert!(PlanRead::not_reported(Source::Plan(agent)).is_none());
+        }
+        for (agent, expected) in [
+            (
+                SessionAgent::Cursor,
+                "Nexus can't read Cursor's plan usage. Check it in Cursor.",
+            ),
+            #[cfg(feature = "grok")]
+            (
+                SessionAgent::Grok,
+                "Nexus can't read Grok's plan usage. Run `grok` in a terminal, then type `/usage` to see it.",
+            ),
+        ] {
+            let source = allowance::source(agent, Via::Subscription, None).expect("the agent's plan pays");
+            let read = PlanRead::not_reported(source).expect("the agent has no plan reader");
+            assert_eq!(usage_hint(source, read, 0), expected);
+        }
     }
 
     #[test]

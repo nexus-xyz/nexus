@@ -1102,7 +1102,7 @@ pub(super) fn text_field(state: &Entity<InputState>, palette: Palette) -> Div {
         .min_w(px(0.))
         .h(px(ui::CONTROL_HEIGHT))
         .px(px(10.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .bg(ui::inset(palette))
         .border_1()
         .border_color(palette.border)

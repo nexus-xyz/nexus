@@ -5,7 +5,7 @@ By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Before you start
 
-- Search the [issues](https://github.com/nexus-xyz/nexus-apps/issues) first. Someone may have reported it already.
+- Search the [issues](https://github.com/nexus-xyz/nexus/issues) first. Someone may have reported it already.
 - For a bug, open an issue with steps to reproduce, your platform and the app version.
 - For a large change or a new feature, open an issue and agree on the approach before you write code.
 - For a security problem, do not open an issue. Follow [SECURITY.md](SECURITY.md).
@@ -89,4 +89,4 @@ We aim to give a first response within a few working days.
 
 ## Help
 
-Ask questions in [GitHub Discussions](https://github.com/nexus-xyz/nexus-apps/discussions).
+Ask questions in [GitHub Discussions](https://github.com/nexus-xyz/nexus/discussions).

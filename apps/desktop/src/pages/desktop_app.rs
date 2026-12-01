@@ -257,6 +257,21 @@ impl DesktopAppPage {
         }
     }
 
+    /// Keep awake: its own page in Settings holds the choices, so this row says what is on and opens it. The panel has
+    /// no Settings nav: it keeps the master switch.
+    fn keep_awake_row(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let line = super::keep_awake::summary(&self.settings);
+        if self.panel {
+            let control = self.choice_switch("app-keep-awake", Choice::KeepAwake, palette, cx);
+            return ui::setting_row("Keep awake while agents work", line, control, palette);
+        }
+        let navigate = self.ctx.navigate_settings.clone();
+        let open = ui::button("app-keep-awake-open", "Open Keep awake", palette).on_click(move |_, window, cx| {
+            navigate("/settings/keep-awake".into(), window, cx);
+        });
+        ui::setting_row("Keep awake while agents work", line, open, palette)
+    }
+
     /// Restart now, while the switch as saved differs from what this launch does.
     fn service_restart(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
         let active = (self.ctx.code)(cx).service.is_some();
@@ -962,15 +977,7 @@ impl Render for DesktopAppPage {
                         )
                         .into_any_element(),
                 ),
-                Some(
-                    ui::setting_row(
-                        "Keep awake while agents work",
-                        crate::keep_awake::note(),
-                        self.choice_switch("app-keep-awake", Choice::KeepAwake, palette, cx),
-                        palette,
-                    )
-                    .into_any_element(),
-                ),
+                Some(self.keep_awake_row(palette, cx).into_any_element()),
                 Some(
                     ui::setting_row(
                         "Keep agents running when Nexus quits",

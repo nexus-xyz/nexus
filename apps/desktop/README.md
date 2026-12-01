@@ -228,6 +228,10 @@ Point it at another Gateway with `NEXUS_URL`, as the CLI does:
 NEXUS_URL=http://localhost:8080 cargo +1.97 run --locked --release
 ```
 
+The app logs to stderr. By default it prints warnings and one line for each step of its start: the Gateway, the
+sign-in, the window and its first frame. `NEXUS_LOG` sets the level with the Gateway's filter syntax, such as
+`NEXUS_LOG=debug` or `NEXUS_LOG=warn,nexus_desktop_gpui=debug`. Without it, the app reads `RUST_LOG`.
+
 ### Connect a phone
 
 Phone connection requires encrypted session sync.
@@ -317,7 +321,7 @@ The channels are stable (`desktop/stable/`), internal (`desktop/internal/`, Nexu
 (`desktop-oss/beta/`, the `-beta.<N>` releases of this repository). A build stays on its own channel: the beta is
 signed with its own key and a stable or internal build refuses a beta version. To try the beta from a stable or internal
 install, install a beta by hand from this repository's
-[releases](https://github.com/nexus-xyz/nexus-apps/releases); it then updates from the beta feed. A beta whose update
+[releases](https://github.com/nexus-xyz/nexus/releases); it then updates from the beta feed. A beta whose update
 key is broken sends you to that page too, not to the stable download page.
 
 - Linux: the new `.tar.xz` folder is unpacked beside this one and takes its place. The launcher entry still works.
@@ -346,9 +350,12 @@ A build without it, such as one from source, signs in as the shared third-party 
 A fork must also change `Channel::feed` in `crates/nexus-desktop-updates/src/lib.rs`, because the feed is hard-coded to
 `downloads.nexus.inc`.
 
+Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE.md](ARCHITECTURE.md) for the target shape.
+
 ## How it is built
 
 - `src/main.rs`: the app, the key bindings and the window.
+- `src/logging.rs`: the log lines on stderr, at the level `NEXUS_LOG` sets.
 - `src/helper.rs`: Chromium's helper processes on macOS, a separate small binary.
 - `src/single_instance.rs`: one running copy. A second launch hands its arguments to the first and exits.
 - `src/workspace/mod.rs`: the window's state, what changes it, the title bar and the sign-in.

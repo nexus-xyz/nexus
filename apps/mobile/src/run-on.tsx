@@ -8,9 +8,8 @@ import { haptic } from "./haptics";
 import { Icon } from "./icon";
 import { Sheet, SheetRow, SheetTitle } from "./sheet";
 import { font, text, useTheme } from "./theme";
+import { CLOUD_ON as cloudOn } from "./cloud-on";
 import { useCloudSessions } from "./use-cloud-sessions";
-
-const cloudOn = process.env.EXPO_PUBLIC_NEXUS_CLOUD_SESSIONS === "on";
 
 /** Run on is available only before a session starts. Existing sessions keep their origin. */
 export function RunOn({ computerId, draft = "", onLeaveChat, canRunOnComputer = true, disabled = false }: { computerId?: string; draft?: string; onLeaveChat?: () => void; canRunOnComputer?: boolean; disabled?: boolean }) {
