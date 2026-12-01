@@ -6,10 +6,16 @@
 #
 # It costs money (a builder machine and saved snapshots), so it builds only when an input changed: <hash> is the first 8
 # characters of a SHA-256 over the host's release version (the app's, without its pre-release: the host updates itself
-# on connect, so a new internal build of the same release does not need a new image), the pinned Claude Code, Codex, Playwright MCP,
-# uv and Nexus CLI versions, and cloud-image-install.sh itself. When the newest versioned snapshot already has this hash, and the
-# alias came from the same builder, it prints "unchanged" and calls boat for nothing but the two reads. FORCE=1 builds
-# anyway.
+# on connect, so a new internal build of the same release does not need a new image), the host's boot sources when
+# IMAGE_HOST_BOOT is set, the pinned Claude Code, Codex, Playwright MCP, uv and Nexus CLI versions, and
+# cloud-image-install.sh itself. When the newest versioned snapshot already has this hash, and the alias came from the
+# same builder, it prints "unchanged" and calls boat for nothing but the two reads. FORCE=1 builds anyway.
+#
+# "Updates itself on connect" does not cover the boot: a new machine boots the image's host, and its boot setup
+# (cloud.json, the clone, .agents/setup as its own OS user) runs before any app connects. A change there on the same
+# release line must still make a new image, so CI passes IMAGE_HOST_BOOT from cloud-image-boot-hash.sh: a hash of
+# those sources (cloud-image-boot-sources lists them), not of the binary, which changes on every build. Without it the
+# hash is what it was before, so a run by hand keeps working.
 #
 #   BOAT_API_KEY=boat_... NEXUS_HOST_URL=https://.../nexus-host_<v>_linux-x86_64.gz VERSION=<v> scripts/cloud-image.sh
 #
@@ -23,6 +29,8 @@
 #   VERSION           the desktop version the host is built from; names the snapshot (default: the app's version in
 #                     desktop-gpui/Cargo.toml)
 #   IMAGE_HOST_VERSION  the host's part of the hash (default: VERSION's release version, without its pre-release)
+#   IMAGE_HOST_BOOT   optional: the host's boot sources' part of the hash, `scripts/cloud-image-boot-hash.sh`'s output
+#                     for the commit the host was built from. Unset or empty: not part of the hash
 #   FORCE             1: build even when nothing changed
 #   IMAGE_NAME        the alias and the versioned snapshots' prefix (default nexus-cloud). Give a test image its own name,
 #                     one that does not start with "nexus-cloud-": this script deletes old snapshots by that prefix.
@@ -74,10 +82,14 @@ command -v jq >/dev/null && command -v curl >/dev/null || { echo "cloud-image: c
 # boat's saved-snapshot names: lowercase letters, digits and dashes.
 slug="$(printf '%s' "$version" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/-/g')"
 host_release="${IMAGE_HOST_VERSION:-${version%%-*}}"
-hash="$(printf 'host=%s\nclaude=%s\ncodex=%s\nopencode=%s\nplaywright=%s\nuv=%s\nnexus=%s\ninstall=%s\n' "$host_release" "$claude_version" \
-  "$codex_version" "$opencode_version" "$playwright" "$uv_version" "$nexus_cli_version" \
-  "$(sha256sum < "$here/cloud-image-install.sh" | cut -d ' ' -f 1)" \
-  | sha256sum | cut -c1-8)"
+# The boot line only when IMAGE_HOST_BOOT is set: without it the hashed text, so the hash, is byte for byte the one
+# without boot sources, and an existing image stays "unchanged".
+boot_line=""
+[ -z "${IMAGE_HOST_BOOT:-}" ] || boot_line="boot=$IMAGE_HOST_BOOT
+"
+hash="$({ printf 'host=%s\n%sclaude=%s\ncodex=%s\nopencode=%s\nplaywright=%s\nuv=%s\nnexus=%s\ninstall=%s\n' "$host_release" "$boot_line" \
+  "$claude_version" "$codex_version" "$opencode_version" "$playwright" "$uv_version" "$nexus_cli_version" \
+  "$(sha256sum < "$here/cloud-image-install.sh" | cut -d ' ' -f 1)"; } | sha256sum | cut -c1-8)"
 image_name="${IMAGE_NAME:-nexus-cloud}"
 name="$image_name-$slug-$hash"
 alias_name="$image_name"
