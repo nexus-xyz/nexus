@@ -329,21 +329,31 @@ fn pairing_under_gateway_trust_registers_a_key_left_pending_from_approvals_and_f
     assert_eq!(fake.devices.lock().expect("devices").len(), 1, "the same key");
 }
 
+/// What a run does at its start with no key: whether it got one, and the lines it said.
+fn run_start(home: &Home, url: &str, token: &str, interactive: bool) -> (bool, String) {
+    let captured = Rc::new(Captured::default());
+    let mut ctx = home.context(&captured);
+    ctx.interactive = interactive;
+    let said = std::cell::RefCell::new(Vec::<String>::new());
+    let key =
+        nexus_cli::this_computer::for_run(&ctx, url, token, &|line: &str| said.borrow_mut().push(line.to_string()));
+    let said = said.borrow().join("\n");
+    (key.is_some(), said)
+}
+
+fn requests(fake: &Fake) -> usize {
+    fake.seen.lock().expect("seen").len()
+}
+
 #[test]
 fn a_run_without_a_key_registers_under_gateway_trust_and_points_to_pairing_under_approvals() {
     for (trust, registers) in [("gateway", true), ("approvals", false)] {
         let fake = Fake::new(trust);
         let url = serve(fake.clone());
         let home = Home::signed_in(&url);
-        let captured = Rc::new(Captured::default());
-        let ctx = home.context(&captured);
-        let said = std::cell::RefCell::new(Vec::<String>::new());
-        let key = nexus_cli::this_computer::for_run(&ctx, &url, "nxc_person", &|line: &str| {
-            said.borrow_mut().push(line.to_string())
-        });
-        assert_eq!(key.is_some(), registers, "{trust}");
+        let (key, said) = run_start(&home, &url, "nxc_person", true);
+        assert_eq!(key, registers, "{trust}");
         assert_eq!(fake.registrations(), usize::from(registers), "{trust}");
-        let said = said.borrow().join("\n");
         if registers {
             assert!(said.contains("registered as a trusted device"), "{said}");
         } else {
@@ -351,6 +361,74 @@ fn a_run_without_a_key_registers_under_gateway_trust_and_points_to_pairing_under
             assert!(!home.has_key());
         }
     }
+}
+
+#[test]
+fn a_remembered_answer_costs_a_run_no_request_and_no_line() {
+    let fake = Fake::new("approvals");
+    let url = serve(fake.clone());
+    let home = Home::signed_in(&url);
+    let (key, said) = run_start(&home, &url, "nxc_person", true);
+    assert!(!key);
+    assert!(said.contains("not paired yet"), "{said}");
+    let asked = requests(&fake);
+    for interactive in [true, false] {
+        let (key, said) = run_start(&home, &url, "nxc_person", interactive);
+        assert!(!key);
+        assert_eq!(said, "", "said once per answer");
+        assert_eq!(requests(&fake), asked, "Gateway is not asked again");
+    }
+    // Another sign-in on this computer is asked once.
+    let (_, said) = run_start(&home, &url, "nxc_other", true);
+    assert!(said.contains("not paired yet"), "{said}");
+    assert!(requests(&fake) > asked);
+}
+
+#[test]
+fn a_non_interactive_run_stays_quiet() {
+    let fake = Fake::new("approvals");
+    let url = serve(fake.clone());
+    let home = Home::signed_in(&url);
+    let (key, said) = run_start(&home, &url, "nxc_person", false);
+    assert!(!key);
+    assert_eq!(said, "");
+}
+
+#[test]
+fn a_sign_in_clears_the_remembered_answer() {
+    let fake = Fake::new("approvals");
+    let url = serve(fake.clone());
+    let home = Home::signed_in(&url);
+    run_start(&home, &url, "nxc_person", true);
+    // The organization moves to Gateway's trust: a run still goes by what it remembers…
+    *fake.trust.lock().expect("trust") = "gateway";
+    let (key, _) = run_start(&home, &url, "nxc_person", true);
+    assert!(!key);
+    assert_eq!(fake.registrations(), 0);
+    // …until the person signs in again, which registers this computer and forgets the old answer.
+    let (code, out, err) = login(&home, &url);
+    assert_eq!(code, 0, "{out} {err}");
+    assert_eq!(fake.registrations(), 1);
+    let remembered = std::fs::read_to_string(home.path().join("device-registration.json")).unwrap_or_default();
+    assert!(!remembered.contains(&url), "{remembered}");
+}
+
+#[test]
+fn a_gateway_that_does_not_answer_lets_the_run_start_without_sync() {
+    // Connections queue on this socket, and nobody answers them.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    let home = Home::signed_in(&url);
+    let started = std::time::Instant::now();
+    let (key, said) = run_start(&home, &url, "nxc_person", true);
+    assert!(!key, "the agent starts without sync");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(said.contains("did not answer, so this run does not sync"), "{said}");
+    drop(listener);
 }
 
 /// Makes this computer one that relied on approvals: the person confirmed its approver here.

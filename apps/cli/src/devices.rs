@@ -274,6 +274,8 @@ fn mine_or_register(cmd: &Cmd, gateway: &str) -> Result<(DeviceKey, Value)> {
 fn pair(cmd: &Cmd) -> Result<i32> {
     let style = cmd.style;
     let gateway = cmd.config.url.clone();
+    // The next run asks Gateway again whether this computer can sync.
+    crate::this_computer::forget(cmd.ctx, &gateway);
     let directory = cmd.core.get("/v1/devices")?;
     if DeviceTrust::of(&directory) == DeviceTrust::Gateway {
         return pair_with_gateway(cmd, &gateway, &directory);
@@ -455,6 +457,7 @@ fn trust_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         .into());
     };
     let gateway = cmd.config.url.clone();
+    crate::this_computer::forget(cmd.ctx, &gateway);
     let directory = cmd.core.get("/v1/devices")?;
     if opt_in {
         if DeviceTrust::of(&directory) != DeviceTrust::Gateway {

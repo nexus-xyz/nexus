@@ -901,6 +901,8 @@ fn save(ctx: &Context, config: &Config) -> Result<()> {
 /// A sign-in from `nexus auth login`: `--url` also makes its Gateway the default, as it always did; without it, the
 /// sign-in is saved for the chosen Gateway (`NEXUS_GATEWAY`, else the saved one).
 fn save_login(ctx: &Context, args: &Args, config: &Config) -> Result<()> {
+    // A new sign-in: the next run asks Gateway again whether this computer can sync.
+    crate::this_computer::forget(ctx, &config.url);
     if args.flag("url").is_some() || args.flag("env").is_some() {
         save_with(ctx, config, save_default_config)
     } else {
@@ -1357,6 +1359,10 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         &crate::devices::device_name(ctx),
                         crate::session_log::allow_local_cache(),
                     );
+                    // What Gateway said holds for the next runs, which then ask nothing until it changes.
+                    if let Some(token) = saved.api_key.as_deref() {
+                        crate::this_computer::note(ctx, url, token, &registered);
+                    }
                     let this_computer = match &registered {
                         Ok(registered) => registered.registration.name(),
                         Err(_) => "failed",

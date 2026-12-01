@@ -19,8 +19,9 @@ use crate::error::{CliError, Error, Result};
 use crate::json::{a, s};
 use crate::style::Style;
 
-/// How long a run waits for Gateway before it starts the agent without registering.
-const RUN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// How long each of a run's calls waits for Gateway, sent once: the reads take at most about three seconds before the
+/// agent starts without sync.
+const RUN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// What to run when this computer keeps asking for approvals while Gateway trusts every device.
 pub const OPT_IN: &str = "Run `nexus devices trust gateway` to follow Gateway's trust.";
@@ -219,12 +220,135 @@ pub fn sign_in_line(style: &Style, outcome: &Result<Registered>, has_key: bool) 
     })
 }
 
-/// A run found no key: in gateway mode, register this computer now, as a sign-in does. None when the run cannot sync,
-/// and `say` gets one line. The caller checked `AllowLocalCache` already.
+/// Where the last answer that left this computer without a key is kept, per Gateway: for which sign-in (a hash of its
+/// token), what it was and when. A run that finds it asks Gateway nothing.
+const OUTCOMES_FILE: &str = "device-registration.json";
+/// How long such an answer holds before a run asks Gateway again.
+const RECHECK: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+fn outcomes_path(ctx: &Context) -> std::path::PathBuf {
+    crate::session_log::dir(ctx).join(OUTCOMES_FILE)
+}
+
+fn read_outcomes(ctx: &Context) -> serde_json::Map<String, Value> {
+    std::fs::read_to_string(outcomes_path(ctx))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn write_outcomes(ctx: &Context, outcomes: &serde_json::Map<String, Value>) {
+    let text = serde_json::to_string_pretty(outcomes).unwrap_or_default();
+    // A cache: when it cannot be written, the next run asks Gateway again.
+    let _ = crate::config::write_private(&outcomes_path(ctx), format!("{text}\n").as_bytes());
+}
+
+/// The sign-in an outcome belongs to: a hash of its token, never the token.
+fn token_mark(api_key: &str) -> String {
+    use sha2::Digest as _;
+    hex::encode(sha2::Sha256::digest(api_key.as_bytes()))[..16].to_string()
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// The outcome a run remembers for this Gateway and sign-in, while it holds.
+fn remembered(ctx: &Context, gateway: &str, api_key: &str) -> Option<String> {
+    let entry = read_outcomes(ctx).get(gateway).cloned()?;
+    let at = entry.get("at").and_then(Value::as_u64)?;
+    (s(&entry, "token") == Some(token_mark(api_key).as_str()) && now_secs().saturating_sub(at) < RECHECK.as_secs())
+        .then(|| s(&entry, "outcome").map(String::from))
+        .flatten()
+}
+
+/// Keeps what Gateway answered for this sign-in when it left this computer without a key, and forgets it otherwise.
+/// Returns the outcome it replaced, so a run says a line only when the outcome is new.
+pub fn note(ctx: &Context, gateway: &str, api_key: &str, outcome: &Result<Registered>) -> Option<String> {
+    let mut outcomes = read_outcomes(ctx);
+    let mark = token_mark(api_key);
+    let before = outcomes
+        .remove(gateway)
+        .filter(|entry| s(entry, "token") == Some(mark.as_str()))
+        .and_then(|entry| s(&entry, "outcome").map(String::from));
+    // Trusted needs no memory: the key is stored. A failure is asked again next time.
+    if let Ok(Registered {
+        registration:
+            registration @ (Registration::NotAPerson
+            | Registration::Approvals
+            | Registration::Managed
+            | Registration::Revoked),
+        ..
+    }) = outcome
+    {
+        outcomes.insert(
+            gateway.to_string(),
+            serde_json::json!({
+                "token": mark,
+                "outcome": registration.name(),
+                "at": now_secs(),
+            }),
+        );
+    }
+    write_outcomes(ctx, &outcomes);
+    before
+}
+
+/// Forgets what Gateway answered for this computer, so the next run asks again: after a sign-in, a pairing or a
+/// change of device trust.
+pub fn forget(ctx: &Context, gateway: &str) {
+    let mut outcomes = read_outcomes(ctx);
+    if outcomes.remove(gateway).is_some() {
+        write_outcomes(ctx, &outcomes);
+    }
+}
+
+/// The run's client: one try per call, each at most [`RUN_TIMEOUT`], so the agent never waits long.
+fn run_client(gateway: &str, api_key: &str) -> Client {
+    Client::new(crate::client::ClientOptions {
+        api_key: Some(api_key.to_string()),
+        headers: vec![(
+            crate::client::CLI_VERSION_HEADER.to_string(),
+            crate::VERSION.to_string(),
+        )],
+        idempotency: true,
+        retry: false,
+        client: Some(format!("cli/{}", crate::VERSION)),
+        timeout: RUN_TIMEOUT,
+        ..crate::client::ClientOptions::new(gateway)
+    })
+}
+
+/// A run found no key: in gateway mode, register this computer now, as a sign-in does. None when the run cannot sync.
+/// An answer that leaves this computer without a key is remembered ([`note`]), so later runs ask Gateway nothing and
+/// say nothing until it changes or [`RECHECK`] passes. Only an interactive run says a line. The caller checked
+/// `AllowLocalCache` already.
 pub fn for_run(ctx: &Context, gateway: &str, api_key: &str, say: &dyn Fn(&str)) -> Option<DeviceKey> {
-    let core = crate::cli::cli_client_with_timeout(gateway, Some(api_key), RUN_TIMEOUT);
-    let registered = match register(&core, ctx, gateway, &crate::devices::device_name(ctx), true) {
+    if remembered(ctx, gateway, api_key).is_some() {
+        return None;
+    }
+    let say = |line: &str| {
+        if ctx.interactive {
+            say(line);
+        }
+    };
+    let outcome = register(
+        &run_client(gateway, api_key),
+        ctx,
+        gateway,
+        &crate::devices::device_name(ctx),
+        true,
+    );
+    let before = note(ctx, gateway, api_key, &outcome);
+    let registered = match outcome {
         Ok(registered) => registered,
+        Err(Error::Transport(_)) => {
+            say("Session sync: Nexus Gateway did not answer, so this run does not sync.");
+            return None;
+        }
         Err(error) => {
             say(&format!(
                 "Session sync: this computer did not register ({}). Run `nexus devices pair` to try again.",
@@ -233,7 +357,8 @@ pub fn for_run(ctx: &Context, gateway: &str, api_key: &str, say: &dyn Fn(&str)) 
             return None;
         }
     };
-    match registered.registration {
+    let new = before.as_deref() != Some(registered.registration.name());
+    let line = match registered.registration {
         Registration::Trusted {
             registered: made,
             trust,
@@ -245,23 +370,23 @@ pub fn for_run(ctx: &Context, gateway: &str, api_key: &str, say: &dyn Fn(&str)) 
             } else if made {
                 say("Session sync: this computer registered as a trusted device.");
             }
-            registered.key
+            return registered.key;
         }
         Registration::Approvals => {
-            say("Session sync: this computer is not paired yet. Run `nexus devices pair` to sync your sessions.");
-            None
+            "Session sync: this computer is not paired yet. Run `nexus devices pair` to sync your sessions."
         }
         Registration::NotAPerson => {
-            say("Session sync: off. It needs a person's sign-in (`nexus auth login`), not an API key.");
-            None
+            "Session sync: off. It needs a person's sign-in (`nexus auth login`), not an API key."
         }
         Registration::Managed => {
-            say("Session sync: off here, because your organization keeps nothing on this computer (AllowLocalCache).");
-            None
+            "Session sync: off here, because your organization keeps nothing on this computer (AllowLocalCache)."
         }
         Registration::Revoked => {
-            say("Session sync: this computer's device key is revoked. Run `nexus devices pair` to register a new one.");
-            None
+            "Session sync: this computer's device key is revoked. Run `nexus devices pair` to register a new one."
         }
+    };
+    if new {
+        say(line);
     }
+    None
 }
