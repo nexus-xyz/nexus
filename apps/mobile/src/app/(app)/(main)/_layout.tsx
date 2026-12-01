@@ -1,6 +1,7 @@
 import { Stack, router } from "expo-router";
 import { Platform, Pressable, useColorScheme } from "react-native";
 import { useReducedMotion } from "react-native-reanimated";
+import { ERRANDS_ON } from "@/agent-errands";
 import { ToastProvider } from "@/toast";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
@@ -49,11 +50,11 @@ export default function MainLayout() {
         <Stack.Screen name="settings-group/[key]" options={{ title: "", ...grouped }} />
         <Stack.Screen name="privacy" options={{ title: "Privacy", ...grouped }} />
         <Stack.Screen name="assistant-settings" options={{ title: "Assistant", ...grouped }} />
-        {/* The errands and their History, from the Assistant's menu (A12). */}
-        <Stack.Screen name="errands" options={{ title: "Errands", ...grouped }} />
-        {/* Projects (A14) and one project, from the Assistant's menu. */}
-        <Stack.Screen name="assistant-projects" options={{ title: "Projects", ...grouped }} />
-        <Stack.Screen name="assistant-project" options={{ title: "", ...grouped }} />
+        {/* The errands and their History (A12), and Projects (A14), from the Assistant's menu. A build without
+            errands has no such routes (`scripts/route-blocklist.js`), so it declares no screens for them. */}
+        {ERRANDS_ON ? <Stack.Screen name="errands" options={{ title: "Errands", ...grouped }} /> : null}
+        {ERRANDS_ON ? <Stack.Screen name="assistant-projects" options={{ title: "Projects", ...grouped }} /> : null}
+        {ERRANDS_ON ? <Stack.Screen name="assistant-project" options={{ title: "", ...grouped }} /> : null}
         <Stack.Screen name="about" options={{ title: "About", ...grouped }} />
         <Stack.Screen name="profile" options={{ title: "Profile" }} />
         <Stack.Screen name="appearance" options={{ title: "Appearance" }} />
@@ -88,8 +89,6 @@ export default function MainLayout() {
         {/* A site's overview and deploys (P20 Site), from its page's More. */}
         <Stack.Screen name="site/[id]/index" options={{ title: "Site", ...grouped }} />
         <Stack.Screen name="site/[id]/deploys" options={{ title: "Deploys", ...grouped }} />
-        {/* Search draws its own field at the top, with Cancel (P94·B). */}
-        <Stack.Screen name="search" options={{ title: "Search", headerShown: false }} />
         <Stack.Screen name="agents" options={{ title: "Agents and plans" }} />
         {/* Find and notify (P35, P21): the inbox, from the drawer, and what notifies you, from it and from Account. */}
         <Stack.Screen name="inbox" options={{ title: "Inbox" }} />

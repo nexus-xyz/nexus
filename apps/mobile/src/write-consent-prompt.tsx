@@ -1,10 +1,10 @@
 import type { WriteConsent } from "@nexus/kit";
-import * as WebBrowser from "expo-web-browser";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { useCore } from "@/auth";
+import { useAuth, useCore } from "@/auth";
 import { haptic } from "@/haptics";
 import { font, type Theme } from "@/theme";
+import { openWeb } from "@/web-links";
 import { consentPage, WRITE_CONSENT_FAILED, writeConsentLine, writeConsentScopes, writeConsentTitle } from "@/write-consent";
 
 /**
@@ -15,6 +15,7 @@ import { consentPage, WRITE_CONSENT_FAILED, writeConsentLine, writeConsentScopes
  */
 export function WriteConsentPrompt({ consent, theme }: { consent: WriteConsent; theme: Theme }) {
   const core = useCore();
+  const { ui } = useAuth();
   const [hidden, setHidden] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
@@ -28,8 +29,8 @@ export function WriteConsentPrompt({ consent, theme }: { consent: WriteConsent; 
     setBusy(true);
     setProblem(undefined);
     const url = await consentPage(core, consent);
-    if (url) await WebBrowser.openBrowserAsync(url).catch(() => setProblem(WRITE_CONSENT_FAILED));
-    else setProblem(WRITE_CONSENT_FAILED);
+    // Where `web-links.ts` says, so a page that buys something never opens (App Review 5.6).
+    if (!url || !(await openWeb(url, { ui }))) setProblem(WRITE_CONSENT_FAILED);
     setBusy(false);
   };
   return (

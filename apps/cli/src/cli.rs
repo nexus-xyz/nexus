@@ -105,6 +105,11 @@ pub fn run_cli(argv: &[String], ctx: &Context) -> i32 {
     if argv.first().map(String::as_str) == Some("__memory_mcp") {
         return crate::mcp::serve_memory(&argv[1..], ctx);
     }
+    // Hidden: the hook a `nexus claude` run with phone control adds to Claude Code (`claude_remote/hook.rs`).
+    #[cfg(unix)]
+    if argv.first().map(String::as_str) == Some("__claude_hook") {
+        return crate::claude_remote::hook::serve(&argv[1..]);
+    }
     if argv.first().map(String::as_str) == Some("__complete") {
         for line in completion::complete(&argv[1..], VERSION) {
             ctx.io.out(&line);
@@ -901,6 +906,8 @@ fn save(ctx: &Context, config: &Config) -> Result<()> {
 /// A sign-in from `nexus auth login`: `--url` also makes its Gateway the default, as it always did; without it, the
 /// sign-in is saved for the chosen Gateway (`NEXUS_GATEWAY`, else the saved one).
 fn save_login(ctx: &Context, args: &Args, config: &Config) -> Result<()> {
+    // A new sign-in: the next run asks Gateway again whether this computer can sync.
+    crate::this_computer::forget(ctx, &config.url);
     if args.flag("url").is_some() || args.flag("env").is_some() {
         save_with(ctx, config, save_default_config)
     } else {
@@ -1347,6 +1354,24 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         granted.get("tenant"),
                     );
                     save_login(ctx, args, &saved)?;
+                    // A person signed in: under Gateway's device trust, this computer registers now, as the desktop
+                    // app does. A failure here never fails the sign-in.
+                    let had_key = crate::device_key::kept_in(ctx, url).is_some();
+                    let registered = crate::this_computer::register(
+                        &cli_client_with_timeout(url, saved.api_key.as_deref(), Duration::from_secs(30)),
+                        ctx,
+                        url,
+                        &crate::devices::device_name(ctx),
+                        crate::session_log::allow_local_cache(),
+                    );
+                    // What Gateway said holds for the next runs, which then ask nothing until it changes.
+                    if saved.api_key.is_some() {
+                        crate::this_computer::note(ctx, url, &registered);
+                    }
+                    let this_computer = match &registered {
+                        Ok(registered) => registered.registration.name(),
+                        Err(_) => "failed",
+                    };
                     let user = granted.get("user").cloned().unwrap_or(Value::Null);
                     let tenant = granted.get("tenant").cloned().unwrap_or(Value::Null);
                     let who = s(&user, "email")
@@ -1364,6 +1389,7 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                             ("role", granted.get("role").cloned()),
                             ("expiresAt", granted.get("expires_at").cloned()),
                             ("configPath", Some(json!(config_path))),
+                            ("thisComputer", Some(json!(this_computer))),
                         ])));
                         return Ok(0);
                     }
@@ -1399,6 +1425,10 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         ctx.io.out(&line);
                     }
                     ctx.io.out("");
+                    if let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key) {
+                        ctx.io.out(&line);
+                        ctx.io.out("");
+                    }
                     ctx.io.out(&format!(
                         "{} Next: {} lists the products on this Gateway.",
                         style.arrow,

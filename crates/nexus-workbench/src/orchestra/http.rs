@@ -65,7 +65,8 @@ const CREW_INSTRUCTIONS: &str = "Nexus's tools for starting subsessions, each in
     \"hand over\": use handoff_session only when the person asks to replace or archive this session. Otherwise first \
     commit your work on its branch, then start a session with `nexus sessions start` and name the branch in its \
     prompt. Leave this session as it is. For coordinated work in another open, trusted project, use start_session with \
-    project. If it answers project_not_open, project_untrusted or cross_project_off, tell the person why. \
+    project. Call list_projects to see which projects start_session can use. \
+    If start_session answers project_not_open, project_untrusted or cross_project_off, tell the person why. \
     For project_not_open, ask the person to open or unarchive the project. \
     For project_untrusted, ask the person to right-click the project in the Nexus sidebar and choose Trust project. \
     For cross_project_off, ask the person to turn on cross-project subsessions in Settings. \
@@ -434,11 +435,7 @@ async fn answer(checked: Checked) -> Response<Body> {
         }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
-            let args = params
-                .get("arguments")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+            let arguments = params.get("arguments");
             // Checked again here, and before a wait: the run may have ended or restarted since the request
             // authenticated, while its body was on its way.
             if !still_granted(&workbench, &caller, &grant) {
@@ -448,8 +445,13 @@ async fn answer(checked: Checked) -> Response<Body> {
                 return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
             }
             if grant.toolsets.terminal
-                && let Some(result) =
-                    crate::terminal::tools::call(&workbench, &caller, name, Value::Object(args.clone())).await
+                && let Some(result) = crate::terminal::tools::call(
+                    &workbench,
+                    &caller,
+                    name,
+                    Value::Object(arguments.and_then(Value::as_object).cloned().unwrap_or_default()),
+                )
+                .await
             {
                 if !still_granted(&workbench, &caller, &grant)
                     || grant.choice_identity != workbench.inner.host.session_choice_identity()
@@ -459,7 +461,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 return json_response(&rpc_result(&id, result));
             }
             let call = if grant.toolsets.crew || (grant.toolsets.report && name == tools::REPORT) {
-                tools::call(&workbench, &caller, name, &args).await
+                tools::call(&workbench, &caller, name, arguments).await
             } else {
                 None
             };
@@ -642,7 +644,8 @@ mod tests {
             "Start an independent session only when the person says so: \"independent\", \"I own it\"",
             "Then run `nexus sessions start \"<prompt>\" --project",
             "For coordinated work in another open, trusted project, use start_session with project.",
-            "If it answers project_not_open, project_untrusted or cross_project_off, tell the person why.",
+            "Call list_projects to see which projects start_session can use.",
+            "If start_session answers project_not_open, project_untrusted or cross_project_off, tell the person why.",
             "For project_not_open, ask the person to open or unarchive the project.",
             "For project_untrusted, ask the person to right-click the project in the Nexus sidebar and choose Trust project.",
             "For cross_project_off, ask the person to turn on cross-project subsessions in Settings.",

@@ -15,8 +15,8 @@ impl AgentUi for Antigravity {
         "Stop this turn (Esc). The sub-agents it started may stop too."
     }
 
-    fn reads_plan(&self) -> bool {
-        true
+    fn plan_usage_help(&self) -> Option<&'static str> {
+        None
     }
 
     fn sign_in_hint(&self) -> &'static str {

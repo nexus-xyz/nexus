@@ -28,7 +28,7 @@ import type {
   WithdrawSkillPromotionRequest,
   WriteSkillVersionRequest,
 } from "./skills";
-import { parseAskOwners, parseCollectedNotifications, parseNotificationDevice, parseNotificationDevices, parseNotificationItem, parseNotificationKinds, parseNotificationPage, parseNotificationPushKey, parseNotificationSettings, type BillingBlock, type NotificationDevicePlatform, type NotificationSettingChange, type NotificationsQuery } from "./notifications";
+import { parseAskOwners, parseCollectedNotifications, parseMonthReportSetting, parseNotificationDevice,parseNotificationDevices, parseNotificationItem, parseNotificationKinds, parseNotificationPage, parseNotificationPushKey, parseNotificationSettings, type BillingBlock, type NotificationDevicePlatform, type NotificationSettingChange, type NotificationsQuery } from "./notifications";
 import type { SessionSnapshot, ShareAgentSessionRequest } from "./session-share";
 
 /**
@@ -675,6 +675,10 @@ export function createArtifactsClient(options: { baseUrl: string; apiKey?: strin
     notificationSettings: async () => parseNotificationSettings(await json<unknown>("GET", "/v1/notifications/settings")),
     setNotificationSettings: async (settings: NotificationSettingChange[]) =>
       parseNotificationSettings(await json<unknown>("PUT", "/v1/notifications/settings", { settings })),
+    // The monthly usage report's email and push, for the caller in this organization; a PUT answers the new value.
+    monthReportSetting: async () => parseMonthReportSetting(await json<unknown>("GET", "/v1/notifications/settings/month-report")),
+    setMonthReportSetting: async (on: boolean) =>
+      parseMonthReportSetting(await json<unknown>("PUT", "/v1/notifications/settings/month-report", { on })),
     // A member asks the owners about a billing block: once per person, block and UTC day.
     askOwners: async (block: BillingBlock) => parseAskOwners(await json<unknown>("POST", "/v1/notifications/ask-owner", { block })),
     // Devices for push: the token goes in once and never comes back.

@@ -1,5 +1,6 @@
 import { CoreError, type CloudMachine, type Session } from "@nexus/kit";
 import { cloudSessionTitle } from "@nexus/kit/cloud-session-helpers";
+import { LIMIT_REACHED, shownError } from "./shown-error";
 
 export type CloudSessions = { state: "ready"; sessions: Session[] } | { state: "disabled" } | { state: "error"; error: string };
 
@@ -10,9 +11,14 @@ export function cloudError(error: unknown): string {
     if (error.code === "account_required") return "Choose the GitHub account that can read this repository.";
     if (error.code === "repo_setup_unavailable") return "The Nexus GitHub App cannot access this repository.";
     if (error.code === "session_ended") return "This session ended. Start a new one to go on.";
+    // Gateway's words for these name Billing as the way to run more, which the phone may not (App Review 3.1.1).
+    if (error.code === "cloud_trial_limit") return "This organization ran all the cloud time it has for now.";
+    if (error.code === "cloud_trial_busy") return "Another cloud machine is running. Put it to sleep or try again in a few minutes.";
+    if (error.code === "budget_exceeded") return LIMIT_REACHED;
     if (error.status === 404) return "This Gateway does not have Cloud sessions enabled.";
   }
-  return error instanceof Error ? error.message : "Could not reach Cloud sessions.";
+  // Any other words that send the person to pay become a fact (`shown-error.ts`).
+  return error instanceof Error ? shownError(error, "Could not reach Cloud sessions.") : "Could not reach Cloud sessions.";
 }
 
 export function cloudStatus(session: Session): string {

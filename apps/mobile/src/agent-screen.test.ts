@@ -110,6 +110,7 @@ vi.mock("@/auth", () => ({
 }));
 vi.mock("@/sheet", () => ({ Sheet: ({ visible, children }: { visible: boolean; children: ReactNode }) => (visible ? createElement("div", { role: "dialog" }, children) : null) }));
 vi.mock("@/consent-sheet", () => ({ keptConsent: {}, ConsentSheet: () => null }));
+vi.mock("@/answer-sheet", () => ({ AnswerSheet: () => null }));
 vi.mock("@/controls", () => ({ TextInput: ({ value, onChangeText, placeholder }: { value: string; onChangeText: (value: string) => void; placeholder?: string }) =>
   createElement("input", { value, placeholder, onInput: (event: FormEvent<HTMLInputElement>) => onChangeText(event.currentTarget.value) }) }));
 vi.mock("@/icon", () => ({ Icon: () => null }));

@@ -63,10 +63,10 @@ impl TabMotion {
     }
 }
 
-/// About how wide a tab named `label` is: its padding and icon, about 7px a letter at 12.5px, and a ×. The strip's
+/// About how wide a tab named `label` is: its padding and icon, about 7px a letter at 12px, and a ×. The strip's
 /// compact rule (`render_side_pane`) counts the same way.
 fn width(label: &str) -> f32 {
-    36. + 7. * label.len() as f32 + 20.
+    36. + 7. * label.len() as f32 + 24.
 }
 
 /// `tab`, growing into the strip since it joined at `since`. The frame is never narrower than the tab once grown.
@@ -98,10 +98,10 @@ pub(super) fn shrink(leaving: &Leaving, palette: Palette) -> AnyElement {
         .h(px(28.))
         .pl(px(8.))
         .gap(px(6.))
-        .rounded(px(7.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .overflow_hidden()
         .whitespace_nowrap()
-        .text_size(px(12.5))
+        .text_size(px(12.))
         .text_color(palette.muted)
         .child(Icon::new(leaving.icon).size(px(14.)))
         .child(leaving.label)

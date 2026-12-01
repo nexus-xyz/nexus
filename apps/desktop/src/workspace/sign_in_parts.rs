@@ -137,7 +137,7 @@ pub(super) fn button(
             .rounded_full()
             .bg(palette.selected)
             .text_color(palette.foreground)
-            .text_size(px(14.5))
+            .text_size(px(14.))
             .font_weight(FontWeight::MEDIUM)
             .hover(|style| style.bg(palette.hover)),
         Button::Ghost => base
@@ -145,7 +145,7 @@ pub(super) fn button(
             .px(px(12.))
             .rounded(px(8.))
             .text_color(palette.muted)
-            .text_size(px(13.5))
+            .text_size(px(13.))
             .hover(|style| style.bg(palette.hover).text_color(palette.foreground)),
     }
 }
@@ -163,7 +163,7 @@ pub(super) fn code_tiles(code: &str, expired: bool, palette: Palette) -> AnyElem
             .rounded(px(10.))
             .when(!dash, |tile| tile.bg(palette.raised))
             .font_family(crate::pages::ui::MONO)
-            .text_size(px(26.))
+            .text_size(px(24.))
             .text_color(if dash { palette.faint } else { palette.strong })
             .child(if dash { "–".to_string() } else { ch.to_string() });
         if expired {

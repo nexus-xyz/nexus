@@ -31,9 +31,15 @@ import { revokePushDevice } from "./push-device";
 import { accountKey, shareInbox } from "./share-inbox-native";
 import { forgetAll, forgetCaches, load, remove, save } from "./store";
 import { tokenWatch } from "./token-watch";
+import { setSignedInUi } from "./web-links";
 
 const uiOf = (saved: Saved) => saved.ui ?? saved.gateway;
 const CLIENT = "mobile/0.1.1";
+/**
+ * The Assistant's `x-nexus-client`, with the phone's OS as build metadata (`mobile/0.1.1+ios`), the form Gateway
+ * already reads (`cli/0.5.0+abc1234`). The agent API can then answer an iPhone with no way to buy (App Review 3.1.1).
+ */
+const AGENT_CLIENT = `${CLIENT}+${Platform.OS}`;
 /** What a sign-in calls the app: its token's label, and what Nexus UI's device page shows. */
 const LABEL = Platform.OS === "android" ? "Nexus for Android" : Platform.OS === "ios" && Platform.isPad ? "Nexus for iPad" : "Nexus for iPhone";
 const KEY = `nexus.auth${DEVELOPMENT_NAMESPACE}`;
@@ -245,7 +251,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const agent = useMemo(() => {
     const target = agentTarget(AGENT_VIA_GATEWAY, AGENTS_API_URL, signedGateway);
-    return signedToken && target ? createAgentClient({ ...target, apiKey: signedToken, client: CLIENT }) : null;
+    return signedToken && target ? createAgentClient({ ...target, apiKey: signedToken, client: AGENT_CLIENT }) : null;
   }, [signedToken, signedGateway]);
 
   const connectDevelopment = useCallback(async (deviceCode: string) => {
@@ -310,6 +316,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // switch it undoes, and its `switchOrg` must not ask with the token that switch revoked.
   const latest = useRef({ saved, core });
   latest.current = { saved, core };
+  // Every web link, Markdown's too, counts this sign-in's Nexus UI as Nexus's own: its purchase pages never open.
+  setSignedInUi(saved ? uiOf(saved) : undefined);
 
   const value = useMemo<Auth>(
     () => ({

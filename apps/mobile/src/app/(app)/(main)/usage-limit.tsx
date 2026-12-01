@@ -4,11 +4,11 @@ import { useEffect, useState } from "react";
 import { useCore } from "@/auth";
 import { limitInput, lowerLimitProblem, setting, usd } from "@/billing";
 import { Blank, Busy, Field, Footnote, Loading, Page, Row, Section } from "@/list";
+import { shownError } from "@/shown-error";
 
 /**
- * Lower the monthly usage limit, from Billing's usage limit row. A lower limit buys nothing, so every
- * storefront has it; raising it opens Nexus UI where the store allows a link (`storefront.ts`). Owners only: Gateway
- * refuses anyone else.
+ * Lower the monthly usage limit, from Billing's usage limit row. A lower limit buys nothing. The app has no way to
+ * raise it. Owners only: Gateway refuses anyone else.
  */
 export default function UsageLimit() {
   const core = useCore();
@@ -20,7 +20,7 @@ export default function UsageLimit() {
   useEffect(() => {
     core.billing().then(
       (billing) => setAfter(billing.afterTheFact ?? null),
-      (e: Error) => setError(e.message),
+      (e: Error) => setError(shownError(e)),
     );
   }, [core]);
 
@@ -36,7 +36,7 @@ export default function UsageLimit() {
       await core.setAfterTheFact({ enabled: true, limitUsd: limitInput(limit) });
       router.back();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "The limit didn't change.");
+      setError(shownError(e, "The limit didn't change."));
       setBusy(false);
     }
   };

@@ -296,6 +296,8 @@ pub trait Harness: Sync {
     fn offered_modes(&self) -> &'static [PermissionMode];
     /// The mode a new desktop Code session uses when the person has no saved choice.
     fn default_mode(&self) -> PermissionMode;
+    /// Whether `read_plan` supports `PlanDepth::Limits`. The composer checks this without creating a probe.
+    fn reads_plan_usage(&self) -> bool;
     /// A plan probe, if the agent supports this depth. The probe starts when polled on a Tokio runtime.
     fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture>;
     /// The contract tier for a normalized plan name, if the agent reports tiers.
@@ -482,6 +484,7 @@ mod tests {
                 SessionAgent::Opencode => (false, false, false),
             };
             let harness = harness(agent);
+            assert_eq!(harness.reads_plan_usage(), limits, "{agent:?}");
             for (depth, expected) in [(PlanDepth::Limits, limits), (PlanDepth::TierOnly, tier)] {
                 let probe = PlanProbe {
                     program: PathBuf::new(),

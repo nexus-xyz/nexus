@@ -50,7 +50,7 @@ Your prompt lists the available MCP servers.
 
 | Server | Tools | Who gets it |
 | --- | --- | --- |
-| `nexus_app` | Subsessions: `start_session`, `message_session`, `wait_sessions`, `list_sessions`, `stop_session`. Schedules: `schedule_session`, `list_schedules`, `cancel_schedule`. The Terminal tab: `terminal_run`, `terminal_read` and the other `terminal_` tools | Claude Code, Codex and you |
+| `nexus_app` | Subsessions: `start_session`, `message_session`, `wait_sessions`, `list_sessions`, `list_projects`, `stop_session`. Schedules: `schedule_session`, `list_schedules`, `cancel_schedule`. The Terminal tab: `terminal_run`, `terminal_read` and the other `terminal_` tools | Claude Code, Codex and you |
 | `nexus_browser` | The Browser tab: `browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_screenshot` and more | Claude Code and Codex. Not you yet |
 | `nexus` | Nexus itself: publish a page with `createPage` and `writePageVersion`, and more | Claude Code and Codex. Not you yet |
 | The person's own servers, from Settings | Their tools | Claude Code and Codex. Not you yet |

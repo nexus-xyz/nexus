@@ -25,12 +25,20 @@ struct Inbox {
     commands: Mutex<Vec<Command>>,
     claims: Mutex<Vec<String>>,
     leases: Mutex<Vec<(String, bool)>>,
+    /// The threads whose last lease ended (`control_lease_end`): disabled, and lapsing within a moment.
+    ends: Mutex<Vec<String>>,
     results: Mutex<HashMap<String, bool>>,
     reads: AtomicUsize,
     /// Each thread inbox read: the synced thread.
     thread_reads: Mutex<Vec<String>>,
     /// None: the policy read fails, as a Gateway timeout or 5xx does.
     policy: Mutex<Option<ContentPolicy>>,
+    /// Each open live command stream's wake-up.
+    streams: Mutex<Vec<Arc<tokio::sync::Notify>>>,
+    /// Each attempt to open the live command stream.
+    stream_opens: AtomicUsize,
+    /// The live command stream cannot open, as on a Gateway without it.
+    no_stream: AtomicBool,
 }
 
 struct Key;
@@ -54,11 +62,24 @@ impl Inbox {
             commands: Mutex::default(),
             claims: Mutex::default(),
             leases: Mutex::default(),
+            ends: Mutex::default(),
             results: Mutex::default(),
             reads: AtomicUsize::new(0),
             thread_reads: Mutex::default(),
             policy: Mutex::new(Some(ContentPolicy::UserOnly)),
+            streams: Mutex::default(),
+            stream_opens: AtomicUsize::new(0),
+            no_stream: AtomicBool::new(false),
         })
+    }
+    /// Announces a queued command on every open live stream, as Gateway does for this computer.
+    fn announce(&self) {
+        for wake in self.streams.lock().expect("streams").iter() {
+            wake.notify_one();
+        }
+    }
+    fn streams(&self) -> usize {
+        self.streams.lock().expect("streams").len()
     }
     fn push(&self, thread: &str, action: Action) -> String {
         let id = uuid::Uuid::new_v4().to_string();
@@ -81,6 +102,9 @@ impl Inbox {
     }
     fn last_lease(&self) -> Option<(String, bool)> {
         self.leases.lock().expect("leases").last().cloned()
+    }
+    fn ends(&self) -> Vec<String> {
+        self.ends.lock().expect("ends").clone()
     }
 }
 
@@ -120,6 +144,10 @@ impl Backend for Inbox {
         self.leases.lock().expect("leases").push((thread.into(), enabled));
         Box::pin(async { Ok(()) })
     }
+    fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.ends.lock().expect("ends").push(thread.into());
+        Box::pin(async { Ok(()) })
+    }
     /// As Gateway lists the device inbox: the oldest 20.
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<Command>>> {
         self.reads.fetch_add(1, Ordering::SeqCst);
@@ -144,12 +172,22 @@ impl Backend for Inbox {
         self.results.lock().expect("results").insert(id.into(), completed);
         Box::pin(async { Ok(()) })
     }
+    fn control_watch(&self, wake: Arc<tokio::sync::Notify>) -> BoxFuture<'_, Result<()>> {
+        self.stream_opens.fetch_add(1, Ordering::SeqCst);
+        if self.no_stream.load(Ordering::SeqCst) {
+            return Box::pin(async { Err("no live command stream".into()) });
+        }
+        self.streams.lock().expect("streams").push(wake);
+        Box::pin(futures::future::pending())
+    }
 }
 
 /// A stand-in agent: records what it ran.
 #[derive(Default)]
 struct Recorder {
     ready: AtomicBool,
+    /// Its agent exited.
+    ended: AtomicBool,
     ran: Mutex<Vec<(String, String)>>,
 }
 
@@ -167,6 +205,9 @@ impl Recorder {
 impl Performer for Recorder {
     fn ready(&self) -> bool {
         self.ready.load(Ordering::SeqCst)
+    }
+    fn ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
     fn perform<'a>(&'a self, local: &'a str, _: Option<i64>, action: Action) -> BoxFuture<'a, Result<()>> {
         let what = match action {
@@ -356,10 +397,55 @@ async fn the_lease_is_on_only_while_the_run_can_act_and_phone_control_is_on() {
         "an unchanged lease is renewed every 15 seconds, not every pass"
     );
 
-    // The terminal closes: its thread reads offline at once.
+    // The terminal closes: its thread's last lease ends within a moment, so it reads offline, not "Remote control
+    // off". Nothing follows it.
+    let leases = backend.leases.lock().expect("leases").len();
     s.workbench.control_thread_end(&run).await;
-    assert_eq!(backend.last_lease(), Some((sync, false)));
-    assert!(!run.enabled());
+    assert_eq!(backend.ends(), std::slice::from_ref(&sync));
+    assert!(!run.enabled() && run.ended());
+    s.workbench.control_thread_end(&run).await;
+    s.workbench.control_thread_once(&run, &agent).await;
+    assert_eq!(backend.ends(), [sync]);
+    assert_eq!(backend.leases.lock().expect("leases").len(), leases);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// The agent exits before the run finishes (it posts the session's end, then drains the log). Meanwhile the lease pass
+/// ends the lease at once: a disabled lease would read as "Remote control off" on the phone.
+#[tokio::test]
+async fn an_agent_that_exited_ends_its_lease_at_the_next_pass() {
+    let s = setup("cli-control-exited", bounded());
+    let backend = Inbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local, sync) = cli_thread(&s, &backend, "conversation").await;
+    phone_control(&s, &backend, true);
+    let agent = Recorder::ready();
+    let run = ThreadControl::new(&local);
+    s.workbench.control_thread_once(&run, &agent).await;
+    assert_eq!(backend.last_lease(), Some((sync.clone(), true)));
+    let leases = backend.leases.lock().expect("leases").len();
+
+    agent.ready.store(false, Ordering::SeqCst);
+    agent.ended.store(true, Ordering::SeqCst);
+    let command = backend.push(&sync, Action::Send { text: "late".into() });
+    let reads = backend.reads.load(Ordering::SeqCst);
+    s.workbench.control_thread_once(&run, &agent).await;
+    assert_eq!(backend.ends(), std::slice::from_ref(&sync));
+    assert_eq!(
+        backend.leases.lock().expect("leases").len(),
+        leases,
+        "no disabled lease that lasts"
+    );
+    assert_eq!(backend.reads.load(Ordering::SeqCst), reads, "no command is read");
+    assert_eq!(backend.result(&command), None);
+    assert!(agent.ran().is_empty());
+
+    // Later passes, and the run's own end, publish nothing more.
+    s.workbench.control_thread_once(&run, &agent).await;
+    s.workbench.control_thread_end(&run).await;
+    assert_eq!(backend.ends(), [sync]);
+    assert_eq!(backend.leases.lock().expect("leases").len(), leases);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
@@ -451,7 +537,7 @@ async fn the_lease_is_renewed_while_a_phone_command_runs() {
     worker.abort();
     let _ = worker.await;
     s.workbench.control_thread_end(&run).await;
-    assert_eq!(backend.last_lease(), Some((sync, false)));
+    assert_eq!(backend.ends(), [sync]);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
@@ -526,6 +612,175 @@ async fn a_slow_phone_command_does_not_hold_up_its_thread_s_uploads() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// The poll's period: a command that runs sooner was woken by the live stream.
+const PASS: Duration = Duration::from_secs(2);
+
+/// Waits on the paused clock, a millisecond at a time, until `done`.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..10_000 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("{what}");
+}
+
+/// A command the live stream announces runs at once, well before the run's next 2 s pass.
+#[tokio::test(start_paused = true)]
+async fn a_command_the_stream_announces_runs_before_the_next_pass() {
+    let s = setup("cli-control-stream", bounded());
+    let backend = Inbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local, sync) = cli_thread(&s, &backend, "conversation").await;
+    phone_control(&s, &backend, true);
+    let agent = Arc::new(Recorder::ready());
+    let run = Arc::new(ThreadControl::new(&local));
+    let worker = tokio::spawn({
+        let (workbench, agent, run) = (s.workbench.clone(), agent.clone(), run.clone());
+        async move { workbench.run_thread_control(&run, agent.as_ref()).await }
+    });
+    until("the run follows the live stream", || backend.streams() == 1).await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+
+    let started = tokio::time::Instant::now();
+    let send = backend.push(&sync, Action::Send { text: "now".into() });
+    backend.announce();
+    until("the announced command runs", || backend.result(&send).is_some()).await;
+    assert!(started.elapsed() < PASS / 4, "{:?}", started.elapsed());
+    assert_eq!(agent.ran(), [(local, "now".to_string())]);
+    assert_eq!(backend.streams(), 1, "one stream for the run");
+    worker.abort();
+    let _ = worker.await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A run whose agent cannot act reads no commands, so it opens no live stream either.
+#[tokio::test(start_paused = true)]
+async fn a_read_only_run_opens_no_stream() {
+    let s = setup("cli-control-stream-read-only", bounded());
+    let backend = Inbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local, _) = cli_thread(&s, &backend, "conversation").await;
+    phone_control(&s, &backend, true);
+    let agent = Arc::new(Recorder::default());
+    let run = Arc::new(ThreadControl::new(&local));
+    let worker = tokio::spawn({
+        let (workbench, agent, run) = (s.workbench.clone(), agent.clone(), run.clone());
+        async move { workbench.run_thread_control(&run, agent.as_ref()).await }
+    });
+    tokio::time::sleep(PASS * 3).await;
+    assert_eq!(backend.stream_opens.load(Ordering::SeqCst), 0);
+    agent.ready.store(true, Ordering::SeqCst);
+    until("the stream opens once the agent can act", || backend.streams() == 1).await;
+    worker.abort();
+    let _ = worker.await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// Without the live stream, the 2 s pass still takes the command.
+#[tokio::test(start_paused = true)]
+async fn without_the_stream_the_pass_still_takes_a_command() {
+    let s = setup("cli-control-no-stream", bounded());
+    let backend = Inbox::new();
+    backend.no_stream.store(true, Ordering::SeqCst);
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local, sync) = cli_thread(&s, &backend, "conversation").await;
+    phone_control(&s, &backend, true);
+    let agent = Arc::new(Recorder::ready());
+    let run = Arc::new(ThreadControl::new(&local));
+    let worker = tokio::spawn({
+        let (workbench, agent, run) = (s.workbench.clone(), agent.clone(), run.clone());
+        async move { workbench.run_thread_control(&run, agent.as_ref()).await }
+    });
+    until("the run tries the live stream", || {
+        backend.stream_opens.load(Ordering::SeqCst) > 0
+    })
+    .await;
+    let started = tokio::time::Instant::now();
+    let send = backend.push(&sync, Action::Send { text: "later".into() });
+    until("the pass takes the command", || backend.result(&send).is_some()).await;
+    assert!(started.elapsed() <= PASS, "{:?}", started.elapsed());
+    assert_eq!(agent.ran(), [(local, "later".to_string())]);
+    worker.abort();
+    let _ = worker.await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// Two runs on one computer both wake on a command for this computer. Each still takes only its own thread's.
+#[tokio::test(start_paused = true)]
+async fn two_runs_woken_by_the_stream_take_only_their_own_commands() {
+    let s = setup("cli-control-stream-two", bounded());
+    let backend = Inbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local_a, sync_a) = cli_thread(&s, &backend, "conversation-a").await;
+    let (local_b, sync_b) = cli_thread(&s, &backend, "conversation-b").await;
+    phone_control(&s, &backend, true);
+    let (agent_a, agent_b) = (Arc::new(Recorder::ready()), Arc::new(Recorder::ready()));
+    let spawn = |local: &str, agent: Arc<Recorder>| {
+        let (workbench, run) = (s.workbench.clone(), ThreadControl::new(local));
+        tokio::spawn(async move { workbench.run_thread_control(&run, agent.as_ref()).await })
+    };
+    let (run_a, run_b) = (spawn(&local_a, agent_a.clone()), spawn(&local_b, agent_b.clone()));
+    until("both runs follow the live stream", || backend.streams() == 2).await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+
+    let for_a = backend.push(&sync_a, Action::Send { text: "to a".into() });
+    backend.announce();
+    until("a's command runs", || backend.result(&for_a).is_some()).await;
+    let for_b = backend.push(&sync_b, Action::Send { text: "to b".into() });
+    backend.announce();
+    until("b's command runs", || backend.result(&for_b).is_some()).await;
+    tokio::time::sleep(PASS * 2).await;
+
+    assert_eq!(agent_a.ran(), [(local_a, "to a".to_string())]);
+    assert_eq!(agent_b.ran(), [(local_b, "to b".to_string())]);
+    assert_eq!(backend.reads.load(Ordering::SeqCst), 0, "the device inbox is not read");
+    for run in [run_a, run_b] {
+        run.abort();
+        let _ = run.await;
+    }
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// An event the run logs uploads at once, before the upload loop's next 250 ms tick.
+#[tokio::test(start_paused = true)]
+async fn a_logged_event_uploads_before_the_next_tick() {
+    let s = setup("cli-control-upload-wake", bounded());
+    let backend = Inbox::new();
+    *s.host.sync.lock().expect("sync") = Some(backend.clone());
+    let (local, sync) = cli_thread(&s, &backend, "conversation").await;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn({
+        let workbench = s.workbench.clone();
+        async move { workbench.run_session_uploads(stopped).await }
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let head = || backend.heads.lock().expect("heads").get(&sync).copied();
+    let before = head();
+    let started = tokio::time::Instant::now();
+    let notice = WbEvent::Notice {
+        text: "Your phone sent a message.".into(),
+    };
+    s.workbench
+        .cli_events(&local, &[(nexus_workbench::now_ms(), notice)])
+        .expect("live event");
+    until("the event uploads", || head() != before).await;
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "{:?}",
+        started.elapsed()
+    );
+    stop.send(true).expect("stop");
+    worker.await.expect("worker");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 #[tokio::test]
 async fn a_thread_gateway_does_not_have_yet_gets_no_lease() {
     let s = setup("cli-control-unconfirmed", bounded());
@@ -549,6 +804,7 @@ async fn a_thread_gateway_does_not_have_yet_gets_no_lease() {
     assert!(backend.leases.lock().expect("leases").is_empty());
     s.workbench.control_thread_end(&run).await;
     assert!(backend.leases.lock().expect("leases").is_empty());
+    assert!(backend.ends().is_empty());
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }

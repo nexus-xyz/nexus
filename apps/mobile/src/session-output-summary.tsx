@@ -1,5 +1,4 @@
 import { CoreError } from "@nexus/kit";
-import * as WebBrowser from "expo-web-browser";
 import { useState } from "react";
 import { ActivityIndicator, Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { haptic } from "@/haptics";
@@ -20,6 +19,7 @@ import {
 } from "@/session-output";
 import { PreviewProblem } from "@/session-preview";
 import { font, mono, text, useTheme, type Theme } from "@/theme";
+import { openWeb, webLinkKind } from "@/web-links";
 
 /**
  * A finished or paused session's Summary (DESIGN.md "Sessions on the phone", Summary): it answers "did it do the right
@@ -128,7 +128,8 @@ function PreviewCard({ preview, open, thumbnail, theme }: { preview: Preview; op
     try {
       const url = await open(preview);
       setOpening({ kind: "idle" });
-      await WebBrowser.openBrowserAsync(url);
+      // Where `web-links.ts` says, so a page that buys something never opens (App Review 5.6).
+      if (!(await openWeb(url))) throw new Error("The preview didn't open.");
     } catch (error) {
       haptic("error");
       setOpening({ kind: "failed", text: previewProblem(error) });
@@ -179,7 +180,9 @@ function PullRow({ pr, theme }: { pr: PullRequest; theme: Theme }) {
     <Pressable
       onPress={() => {
         haptic("tap");
-        void Linking.openURL(pr.url).catch(() => undefined);
+        // The system opens it, so GitHub's app can, but never a page that buys something (App Review 5.6).
+        const kind = webLinkKind(pr.url);
+        if (kind && kind !== "purchase") void Linking.openURL(pr.url).catch(() => undefined);
       }}
       android_ripple={ripple(theme)}
       style={({ pressed }) => [styles.pull, pressed && pressedFill(theme)]}

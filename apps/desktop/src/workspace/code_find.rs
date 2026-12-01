@@ -401,7 +401,8 @@ impl Workspace {
         let query = view.find.query.clone();
         self.close_code_find(window, cx);
         self.open_palette(window, cx);
-        self.palette_input
+        self.palette
+            .input
             .update(cx, |state, cx| state.set_value(query.clone(), window, cx));
         self.palette_typed(query, cx);
     }

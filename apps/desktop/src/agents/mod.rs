@@ -36,8 +36,8 @@ pub(crate) trait AgentUi: Sync {
     fn short_name(&self) -> &'static str;
     /// The Stop button's tooltip while a turn runs (`interrupt.ts`'s `interruptTitle`).
     fn interrupt_title(&self) -> &'static str;
-    /// Whether Settings › Subscriptions reads its plan: it has a section there.
-    fn reads_plan(&self) -> bool;
+    /// Where to check plan usage when the composer has no plan reader.
+    fn plan_usage_help(&self) -> Option<&'static str>;
     /// What to pick in its sign-in so the login bills the plan.
     fn sign_in_hint(&self) -> &'static str;
     /// Whether the sign-in card repeats [`AgentUi::sign_in_hint`] above the terminal command.
@@ -93,7 +93,7 @@ pub(crate) fn ui(agent: SessionAgent) -> &'static dyn AgentUi {
 pub(crate) fn plan_agents() -> Vec<SessionAgent> {
     SessionAgent::ALL
         .into_iter()
-        .filter(|agent| ui(*agent).reads_plan())
+        .filter(|agent| nexus_workbench::harness::harness(*agent).reads_plan_usage())
         .collect()
 }
 
@@ -123,6 +123,18 @@ mod tests {
             plan_agents(),
             [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Antigravity]
         );
+    }
+
+    #[test]
+    fn plans_without_a_reader_tell_people_where_to_check_usage() {
+        use nexus_workbench::harness::harness;
+
+        for agent in SessionAgent::ALL {
+            let harness = harness(agent);
+            if harness.plan_payer().is_some() && !harness.reads_plan_usage() {
+                assert!(crate::agents::ui(agent).plan_usage_help().is_some(), "{agent:?}");
+            }
+        }
     }
 
     #[test]

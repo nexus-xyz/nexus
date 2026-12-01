@@ -41,6 +41,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     sign_in: None,
     subscription_auth: None,
     sign_in_help: Cow::Borrowed("Configure a provider with `opencode auth login` in a terminal"),
+    gateway_provider: Some("nexus"),
     meta: || json!({}),
     modes: Some(ModeMapping {
         native: agent_of,
@@ -228,6 +229,10 @@ impl Harness for Opencode {
 
     fn default_mode(&self) -> PermissionMode {
         PermissionMode::Default
+    }
+
+    fn reads_plan_usage(&self) -> bool {
+        false
     }
 
     fn read_plan(&self, _probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {

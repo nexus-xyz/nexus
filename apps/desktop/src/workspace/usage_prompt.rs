@@ -21,12 +21,12 @@ impl Workspace {
     fn answer_usage(&mut self, on: bool, cx: &mut Context<Self>) {
         // A failed save leaves the setting unchosen, so the next start asks again.
         let _ = crate::paths::save_usage_data(on);
-        self.usage_prompt.answered = true;
+        self.notices.usage_prompt.answered = true;
         cx.notify();
     }
 
     pub(super) fn render_usage_prompt(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.usage_prompt.answered || !crate::paths::asks_usage_data() {
+        if self.notices.usage_prompt.answered || !crate::paths::asks_usage_data() {
             return None;
         }
         let button = |id: &'static str, label: SharedString| {

@@ -9,6 +9,9 @@ pub(crate) mod process;
 mod tests;
 pub(crate) mod tools;
 pub(crate) mod watch;
+mod watch_limit;
+
+pub use watch_limit::WatchNoticeLimit;
 
 /// How the notice of a command a provider ran outside the shared terminal starts (`observe.rs`), followed by its bypass
 /// code and `)`. An agent with its own shell bypasses on every command, so a reader may show only the first notice of

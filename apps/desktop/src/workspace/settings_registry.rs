@@ -813,6 +813,13 @@ impl Dest {
                         &["subsession", "orchestration", "delegation", "subagent", "limits"],
                         S::Page(PageId::Subsessions),
                     ),
+                    field(
+                        "Wake-ups from finished commands",
+                        "Set how many watched commands can wake a session before you send a message.",
+                        "watch-notice-limit",
+                        &["watch", "wake", "notices"],
+                        S::Page(PageId::Subsessions),
+                    ),
                     yours(field(
                         "Project setup scripts",
                         "Commands to run before a coding session starts.",
@@ -1291,7 +1298,7 @@ impl SettingsSection {
 /// The section an address opens: `/settings/computer#servers`, an old page (`/settings/mcp`) or a section's old
 /// address (`/settings/appearance`). None for an address that is not a section drawn here.
 pub(super) fn resolve(path: &str) -> Option<SettingsSection> {
-    if subsessions_anchor(path) {
+    if subsessions_anchor(path).is_some() {
         return Some(S::Page(PageId::Subsessions));
     }
     let (page, anchor) = match path.split_once('#') {
@@ -1600,7 +1607,13 @@ mod tests {
     }
 
     /// Fields managed by this app.
-    const ONLY_HERE: &[&str] = &["transparency", "language", "shared-memory", "subsessions"];
+    const ONLY_HERE: &[&str] = &[
+        "transparency",
+        "language",
+        "shared-memory",
+        "subsessions",
+        "watch-notice-limit",
+    ];
 
     #[test]
     fn fields_aliases_and_keywords_match_the_nexus_apps_registry() {
@@ -1784,6 +1797,30 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn watch_notice_limit_is_searchable_and_opens_its_row() {
+        let section = S::Page(PageId::Subsessions);
+        for path in [
+            "/settings/computer#watch-notice-limit",
+            "/settings/subsessions#watch-notice-limit",
+        ] {
+            assert_eq!(resolve(path), Some(section));
+            assert_eq!(resolve_field(path), Some((section, "watch-notice-limit")));
+        }
+        for term in ["watch", "wake", "notices"] {
+            assert!(
+                super::super::settings_search::search(term, &Visibility::all())
+                    .iter()
+                    .any(|hit| {
+                        hit.dest == Dest::Computer
+                            && hit.section == Some(section)
+                            && hit.anchor == Some("watch-notice-limit")
+                    }),
+                "{term}"
+            );
+        }
     }
 
     /// Subsessions is a section of This computer, after Hooks: no part of the nav holds it alone, and its old
@@ -2076,21 +2113,25 @@ mod tests {
     }
 }
 
-/// These anchors moved from Projects & worktrees to the Subsessions page.
-fn subsessions_anchor(path: &str) -> bool {
+/// Resolve Subsessions fields and their older Projects & worktrees addresses.
+fn subsessions_anchor(path: &str) -> Option<&'static str> {
     let path = path.trim_matches('/');
     let anchor = match path.split_once('#') {
         Some(("settings" | "settings/computer" | "settings/worktrees" | "settings/subsessions", anchor)) => anchor,
-        Some(_) => return false,
+        Some(_) => return None,
         None => path,
     };
-    matches!(anchor, "subsessions" | "session-starts" | "crew-spend-cap")
+    match anchor {
+        "subsessions" | "session-starts" | "crew-spend-cap" => Some("subsessions"),
+        "watch-notice-limit" => Some("watch-notice-limit"),
+        _ => None,
+    }
 }
 
 /// Resolve a known field independently of the caller's permissions. Visibility controls discovery, not routing.
 pub(super) fn resolve_field(path: &str) -> Option<(SettingsSection, &'static str)> {
-    if subsessions_anchor(path) {
-        return Some((S::Page(PageId::Subsessions), "subsessions"));
+    if let Some(field) = subsessions_anchor(path) {
+        return Some((S::Page(PageId::Subsessions), field));
     }
     let (page, anchor) = path.split_once('#').unwrap_or((path, ""));
     let dest = Dest::ALL.into_iter().find(|dest| {

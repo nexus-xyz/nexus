@@ -1,20 +1,21 @@
 import { answerTexts, rememberedNotes, safeUrl, type AgentErrand, type AgentMessage, type AgentRemembered } from "@nexus/kit";
 import { useState, type ReactNode } from "react";
-import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { answerLine, sourcesOf } from "@/agent-chat";
+import { ERRANDS_ON } from "@/agent-errands";
 import { ApprovalCard, type DecideWrite, type EditWrite } from "@/approval-card";
 import { useAuth } from "@/auth";
 import { connectCards, errandCard, OPENED_ERRAND, sessionCards } from "@/assistant-cards";
 import { ConnectCard } from "@/connect-card";
 import { Markdown, open } from "@/markdown";
 import { messageStyles } from "@/messages";
+import { refusalWords } from "@/plan";
 import { ProviderMark } from "@/provider-mark";
 import { afterUndo, rememberedRow, type RememberedState } from "@/remembered";
 import { TextCard } from "@/text-card";
 import { font, mono, text, type Theme } from "@/theme";
 import { ErrandCard, SessionCard } from "@/thread-cards";
 import { useAssistantName } from "@/use-assistant-name";
-import { useWebBilling } from "@/use-storefront";
 import { messageConsent } from "@/write-consent";
 import { WriteConsentPrompt } from "@/write-consent-prompt";
 
@@ -77,7 +78,7 @@ export function AgentReply({
     case "refused": {
       // A write that needs the person's consent at the service first: the prompt under the refusal.
       const consent = messageConsent(message);
-      const refused = <Refused detail={message.detail} billingUrl={message.billingUrl} theme={theme} />;
+      const refused = <Refused detail={message.detail} theme={theme} />;
       if (!consent) return refused;
       return (
         <View>
@@ -97,8 +98,9 @@ export function AgentReply({
           </View>
         );
       }
-      // The agent opened an errand for a bigger job (A1·5): the board's line, then the errand's link card.
-      const card = errandCard(message, errandNow);
+      // The agent opened an errand for a bigger job (A1·5): the board's line, then the errand's link card. A build
+      // without errands shows the notice's own words, with no card to a screen it does not have.
+      const card = ERRANDS_ON ? errandCard(message, errandNow) : undefined;
       if (card) {
         return (
           <View style={[messageStyles.answer, styles.cards]}>
@@ -228,20 +230,13 @@ function Note({ theme, label, children }: { theme: Theme; label?: string; childr
 }
 
 /**
- * A refusal, in the agent's words. Its billing link shows only where the store allows a link to a purchase outside the
- * app (`storefront.ts`), and opens in Safari, outside the app. Anywhere else the words stay, with no link.
+ * A refusal, in the agent's words, unless they send the person to pay (`refusalWords`). No link to billing: the app
+ * points to no purchase outside it (App Review 3.1.1).
  */
-function Refused({ detail, billingUrl, theme }: { detail: string; billingUrl?: string | null; theme: Theme }) {
-  const web = useWebBilling();
-  const billing = web ? safeUrl(billingUrl) : undefined;
+function Refused({ detail, theme }: { detail: string; theme: Theme }) {
   return (
     <Note theme={theme} label="Refused">
-      <Text style={[styles.body, { color: theme.foreground }]}>{detail}</Text>
-      {billing ? (
-        <Pressable onPress={() => void Linking.openURL(billing).catch(() => undefined)} accessibilityRole="link" accessibilityHint="Opens Nexus on the web in Safari" hitSlop={8}>
-          <Text style={[styles.body, styles.underline, { color: theme.primary }]}>Open billing on the web</Text>
-        </Pressable>
-      ) : null}
+      <Text style={[styles.body, { color: theme.foreground }]}>{refusalWords(detail)}</Text>
     </Note>
   );
 }

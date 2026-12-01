@@ -2,8 +2,8 @@
 #![cfg(feature = "grok")]
 mod support;
 
-use nexus_workbench::NewThread;
 use nexus_workbench::event::{Decision, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
+use nexus_workbench::{NewThread, ThreadPatch};
 use support::*;
 
 fn grok(s: &Setup, mode: PermissionMode, text: &str) -> NewThread {
@@ -173,4 +173,73 @@ async fn grok_refuses_competing_auth_signed_out_and_rejected_plan_before_prompt(
         s.workbench.shutdown().await;
         let _ = std::fs::remove_dir_all(&s.root);
     }
+}
+
+#[tokio::test]
+async fn grok_takes_a_picked_model_and_can_return_to_default_with_or_without_options() {
+    for no_options in [false, true] {
+        let s = setup("grok-default-model", Default::default());
+        if no_options {
+            s.host
+                .extra
+                .lock()
+                .expect("fake process environment")
+                .insert("FAKE_GROK_NO_MODEL_OPTIONS".into(), "1".into());
+        }
+        let mut request = grok(&s, PermissionMode::Default, "hello");
+        request.model = Some("grok-alt".into());
+        let opened = s
+            .workbench
+            .create_thread(request)
+            .await
+            .expect("create the Grok thread");
+        let id = &opened.id;
+        let events = wait_for(&s.workbench, id, |events| !turn_ends(events).is_empty()).await;
+        assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
+        assert!(!events.iter().any(|row| matches!(
+            &row.event,
+            WbEvent::Notice { text } if text.contains("did not take this session's model")
+        )));
+        let models = s.host.memory.join("models");
+        assert_eq!(
+            std::fs::read_to_string(&models).expect("recorded model").trim(),
+            "grok-alt"
+        );
+
+        s.workbench
+            .update(
+                id,
+                ThreadPatch {
+                    model: Some(None),
+                    ..Default::default()
+                },
+            )
+            .expect("pick Default");
+        wait_for(&s.workbench, id, |_| thread(&s.workbench, id).model.is_none()).await;
+        let picks = std::fs::read_to_string(models).expect("recorded model picks");
+        assert_eq!(picks.lines().collect::<Vec<_>>(), ["grok-alt", "grok-build"]);
+        s.workbench.shutdown().await;
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
+}
+
+#[tokio::test]
+async fn grok_shows_a_notice_when_it_rejects_the_picked_model() {
+    let s = setup("grok-model-refused", Default::default());
+    let mut request = grok(&s, PermissionMode::Default, "hello");
+    request.model = Some("grok-unavailable".into());
+    let thread = s
+        .workbench
+        .create_thread(request)
+        .await
+        .expect("create the Grok thread");
+    let events = wait_for(&s.workbench, &thread.id, |events| !turn_ends(events).is_empty()).await;
+    assert!(events.iter().any(|row| matches!(
+        &row.event,
+        WbEvent::Notice { text }
+            if text == "Grok did not take this session's model: Model refused by stand-in"
+    )));
+    assert_eq!(prompts(&s), ["hello"]);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
 }

@@ -1,4 +1,4 @@
-# The interface's translations (src/i18n.rs). Each key is the English text exactly as the code passes it to `tr`;
+# The interface's translations (src/ui/i18n.rs). Each key is the English text exactly as the code passes it to `tr`;
 # an entry gives every language in i18n::LANGUAGES but English. `every_text_in_tr_is_translated` fails on a missing one.
 # Spanish is Latin American (computadora, tú). Machine-drafted: a native speaker has not reviewed them yet.
 _version: 2
@@ -104,6 +104,9 @@ _version: 2
 "New session":
   es: "Nueva sesión"
   pt-BR: "Nova sessão"
+"Search":
+  es: "Buscar"
+  pt-BR: "Pesquisar"
 "Inbox":
   es: "Bandeja de entrada"
   pt-BR: "Caixa de entrada"
@@ -116,12 +119,24 @@ _version: 2
 "Sessions":
   es: "Sesiones"
   pt-BR: "Sessões"
+"Recents":
+  es: "Recientes"
+  pt-BR: "Recentes"
+"Show {hidden} more":
+  es: "Mostrar {hidden} más"
+  pt-BR: "Mostrar mais {hidden}"
 "No matches":
   es: "Sin resultados"
   pt-BR: "Nenhum resultado"
 "No sessions yet":
   es: "Todavía no hay sesiones"
   pt-BR: "Ainda não há sessões"
+"Couldn't load your sessions. Try again":
+  es: "No se pudieron cargar tus sesiones. Reintentar"
+  pt-BR: "Não foi possível carregar suas sessões. Tentar de novo"
+"No sessions yet. + starts one here.":
+  es: "Todavía no hay sesiones. + abre una aquí."
+  pt-BR: "Ainda não há sessões. + inicia uma aqui."
 "Sessions in no project show here":
   es: "Las sesiones sin proyecto aparecen aquí"
   pt-BR: "As sessões sem projeto aparecem aqui"

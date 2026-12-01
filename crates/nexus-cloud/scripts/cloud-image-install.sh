@@ -11,8 +11,14 @@
 #   HOST_FILE          a file already on this machine (same two forms)
 #   HOST_SHA256        the checksum of that file as downloaded: required with HOST_URL, optional with HOST_FILE
 #   CLAUDE_CODE_VERSION, CODEX_VERSION, OPENCODE_VERSION, PLAYWRIGHT_MCP (the package with its version, as link.rs names it), UV_VERSION
-#   STAGE              one of: host agents browser media finish. cloud-image.sh runs them in this order, one command
+#   NEXUS_CLI_VERSION, NEXUS_CLI_SHA256   the native Nexus CLI for linux-x64, and the checksum of its download
+#                      (required by the agents stage)
+#   NEXUS_CLI_URL      optional: where to download it (default: the stable release of NEXUS_CLI_VERSION)
+#   STAGE              one of: host agents browser finish. cloud-image.sh runs them in this order, one command
 #                      each, because boat ends a command after 10 minutes at most.
+#
+# boat's base image already has ffmpeg, Chrome, Node.js, gh, rg and jq (docs.boat.dev/machines/tools): this installs
+# none of them.
 set -eu
 umask 077
 : "${STAGE:?}" "${HOST_DIR:?}" "${CLAUDE_CODE_VERSION:?}" "${CODEX_VERSION:?}" "${OPENCODE_VERSION:?}" "${PLAYWRIGHT_MCP:?}" "${UV_VERSION:?}"
@@ -155,6 +161,30 @@ log "opencode $("$HOME/.local/bin/opencode" --version)"
 # 5. uv, pinned, in ~/.local/bin.
 curl -LsSf "https://astral.sh/uv/$UV_VERSION/install.sh" | UV_UNMANAGED_INSTALL="$HOME/.local/bin" sh
 "$HOME/.local/bin/uv" --version
+
+# The native Nexus CLI, pinned and checked, in the installer's layout (~/.nexus/lib/nexus, started by the wrapper
+# ~/.nexus/bin/nexus), so `nexus update` updates it and the host finds it for Nexus's agent. ~/.local/bin/nexus puts it
+# on the agents' PATH. It is not signed in: the image holds no Nexus key.
+: "${NEXUS_CLI_VERSION:?}" "${NEXUS_CLI_SHA256:?}"
+cli_url="${NEXUS_CLI_URL:-https://downloads.nexus.inc/cli/stable/$NEXUS_CLI_VERSION/nexus-linux-x64}"
+mkdir -p "$HOME/.nexus/lib" "$HOME/.nexus/bin"
+curl -fsSL --retry 3 --connect-timeout 15 -o "$HOME/.nexus/lib/nexus.part" "$cli_url"
+got="$(sha256sum "$HOME/.nexus/lib/nexus.part" | cut -d ' ' -f 1)"
+if [ "$got" != "$NEXUS_CLI_SHA256" ]; then
+  rm -f "$HOME/.nexus/lib/nexus.part"
+  echo "image: the Nexus CLI checksum is $got, not $NEXUS_CLI_SHA256" >&2
+  exit 1
+fi
+chmod 755 "$HOME/.nexus/lib/nexus.part"
+mv -f "$HOME/.nexus/lib/nexus.part" "$HOME/.nexus/lib/nexus"
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$HOME/.nexus/lib/nexus" > "$HOME/.nexus/bin/nexus"
+chmod 755 "$HOME/.nexus/bin/nexus"
+ln -sf "$HOME/.nexus/bin/nexus" "$HOME/.local/bin/nexus"
+case "$("$HOME/.local/bin/nexus" --version)" in
+  *"$NEXUS_CLI_VERSION"*) ;;
+  *) echo "image: nexus is not $NEXUS_CLI_VERSION" >&2; exit 1 ;;
+esac
+log "$("$HOME/.local/bin/nexus" --version)"
 }
 
 stage_browser() {
@@ -175,13 +205,6 @@ mkdir -p "$browsers"
 sudo -n env "PLAYWRIGHT_BROWSERS_PATH=$browsers" npx --yes "playwright@$playwright" install-deps chromium
 PLAYWRIGHT_BROWSERS_PATH="$browsers" npx --yes "playwright@$playwright" install chromium
 log "playwright $playwright: chromium in $browsers"
-}
-
-stage_media() {
-# ffmpeg, for the agents' video work.
-sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update -y
-sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y ffmpeg
-log "ffmpeg installed"
 }
 
 stage_finish() {
@@ -214,9 +237,9 @@ rm -rf "$HOME/.config/ascii"
 log "done"
 # The versions in the image, for whoever debugs a machine.
 host_dir="$(basename "$(dirname "$(ls -1t "$root"/*/nexus-host | head -n 1)")")"
-python3 - "$HOME/.nexus/cloud-image.json" "$host_dir" "$CLAUDE_CODE_VERSION" "$CODEX_VERSION" "$OPENCODE_VERSION" "$PLAYWRIGHT_MCP" "$UV_VERSION" <<'PY'
+python3 - "$HOME/.nexus/cloud-image.json" "$host_dir" "$CLAUDE_CODE_VERSION" "$CODEX_VERSION" "$OPENCODE_VERSION" "$PLAYWRIGHT_MCP" "$UV_VERSION" "$NEXUS_CLI_VERSION" <<'PY'
 import json, sys
-keys = ["hostDir", "claudeCode", "codex", "opencode", "playwrightMcp", "uv"]
+keys = ["hostDir", "claudeCode", "codex", "opencode", "playwrightMcp", "uv", "nexusCli"]
 with open(sys.argv[1], "w") as f:
     json.dump(dict(zip(keys, sys.argv[2:])), f, indent=2)
     f.write("\n")
@@ -227,7 +250,6 @@ case "$STAGE" in
   host) stage_host ;;
   agents) stage_agents ;;
   browser) stage_browser ;;
-  media) stage_media ;;
   finish) stage_finish ;;
   *) echo "image: unknown STAGE $STAGE" >&2; exit 1 ;;
 esac

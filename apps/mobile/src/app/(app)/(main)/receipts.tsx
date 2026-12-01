@@ -5,6 +5,7 @@ import { useCore } from "@/auth";
 import { receiptsByMonth } from "@/billing";
 import { ReceiptRow, useReceiptOpener } from "@/billing-receipts";
 import { Blank, Loading, Page, Row, Section } from "@/list";
+import { shownError } from "@/shown-error";
 import { useTheme } from "@/theme";
 
 /**
@@ -24,7 +25,7 @@ export default function Receipts() {
         setReceipts(r.receipts);
         setError(null);
       },
-      (e: Error) => setError(e.message),
+      (e: Error) => setError(shownError(e)),
     );
   }, [core]);
   useEffect(load, [load]);

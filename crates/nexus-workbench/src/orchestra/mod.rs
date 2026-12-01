@@ -8,6 +8,7 @@
 
 pub mod grant;
 pub mod http;
+mod list_projects;
 pub mod tools;
 
 use std::path::Path;
@@ -37,6 +38,8 @@ pub const CONTROLS_FEATURE: &str = "orchestration-controls";
 
 /// A local desktop service supports reloading the saved bounds from its own settings.
 pub const LIMITS_FEATURE: &str = "linked-session-limits";
+/// The reload also applies the limit on wake-ups from watched commands.
+pub const WATCH_NOTICE_LIMIT_FEATURE: &str = "watch-notice-limit";
 pub const RELOAD_LIMITS_CALL: &str = "host_reload_linked_limits";
 /// How long an agent lets one call run: past the longest wait (600 s).
 pub const TOOL_TIMEOUT: Duration = Duration::from_secs(660);
@@ -407,7 +410,7 @@ mod tests {
                      \"headers\":{{\"Authorization\":\"Bearer ${{NEXUS_APP_MCP_TOKEN}}\"}}}}}}}}"
                 ),
                 "--allowedTools=mcp__nexus_app__start_session,mcp__nexus_app__message_session,\
-                 mcp__nexus_app__wait_sessions,mcp__nexus_app__list_sessions,mcp__nexus_app__stop_session,\
+                 mcp__nexus_app__wait_sessions,mcp__nexus_app__list_sessions,mcp__nexus_app__list_projects,mcp__nexus_app__stop_session,\
                  mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__schedule_session,mcp__nexus_app__list_schedules,mcp__nexus_app__cancel_schedule"
                     .to_string(),
             ]

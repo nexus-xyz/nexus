@@ -7,6 +7,9 @@
 //! and toasts on Windows. A click comes back as `on_system_notification_response` on every platform, and opens the
 //! session ([`clicked`]).
 //!
+//! Its title says which session it is: a local session's name (else its title) and project, read from the store
+//! ([`headline`]); a remote one's as `machines.rs` names it, with its computer.
+//!
 //! A notification is shown unless "Your sessions" is off (Settings, Notifications, On this computer; `sessionNotifications` in
 //! the Nexus app's `settings.json`, on by default), or the person is looking at that session: a focused window with
 //! the session on screen ([`viewing`]). Each window reports what it shows; only the focused one counts.
@@ -15,7 +18,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-pub use nexus_desktop_core::notify::{AgentNames, Notifier, message, screen_key, wanted};
+pub use nexus_desktop_core::notify::{AgentNames, Notifier, body, context, message, screen_key, title, wanted};
+use nexus_workbench::event::ThreadSummary;
 
 /// What one window shows now, as its workspace last drew it.
 #[derive(Default)]
@@ -147,7 +151,7 @@ impl Notifier for GpuiNotifier {
 
     fn show(&self, machine: Option<&str>, thread_id: &str, title: &str, body: &str) {
         if let Some(state) = STATE.get() {
-            state.show(machine, thread_id, title, body, false);
+            state.show(machine, thread_id, &headline(machine, thread_id, title), body, false);
         }
     }
 }
@@ -155,7 +159,34 @@ impl Notifier for GpuiNotifier {
 /// A pull request change (`pr_watch.rs`): a click opens the session's pull request page.
 pub fn show_pull(machine: Option<&str>, thread_id: &str, title: &str, body: &str) {
     if let Some(state) = STATE.get() {
-        state.show(machine, thread_id, title, body, true);
+        state.show(machine, thread_id, &headline(machine, thread_id, title), body, true);
+    }
+}
+
+/// A session of this computer as its store holds it, and its project's name. None when the store has no such session.
+fn local_session(thread_id: &str) -> Option<(ThreadSummary, Option<String>)> {
+    let store = crate::local_store::open_reading_in(&crate::paths::data_dir()?).ok()??;
+    let session = store.thread(thread_id).ok()??.summary;
+    let project = store
+        .project(&session.project_id)
+        .ok()
+        .flatten()
+        .map(|project| project.name);
+    Some((session, project))
+}
+
+/// The title of a session's notification: its name (else its title, else `title`) and its project. A remote
+/// session's caller names it itself (`machines.rs`), from what its server pushed.
+fn headline(machine: Option<&str>, thread_id: &str, fallback: &str) -> String {
+    if machine.is_some() {
+        return match fallback.trim() {
+            "" => nexus_desktop_core::notify::UNTITLED.to_string(),
+            named => named.to_string(),
+        };
+    }
+    match local_session(thread_id) {
+        Some((session, project)) => title(Some(&session), fallback, project.as_deref(), None),
+        None => title(None, fallback, None, None),
     }
 }
 

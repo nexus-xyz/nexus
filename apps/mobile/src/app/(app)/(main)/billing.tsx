@@ -1,9 +1,9 @@
-import { BILLING_TERMS, TRY_AGAIN, allowanceRows, billingCutoff, billingStaleNote, planOf, v3Plan, type BillingResponse, type CurrentTenantResponse, type Receipt } from "@nexus/kit";
+import { BILLING_TERMS, TRY_AGAIN, allowanceRows, billingCutoff, billingStaleNote, planOf, type BillingResponse, type CurrentTenantResponse, type Receipt } from "@nexus/kit";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
-import { Alert, AppState, Linking, StyleSheet, Text, View } from "react-native";
+import { Alert, AppState, Platform, StyleSheet, Text, View } from "react-native";
 import { AskOwner } from "@/ask-owner";
-import { useAuth, useCore } from "@/auth";
+import { useCore } from "@/auth";
 import {
   ALWAYS_FREE,
   RECEIPTS_SHOWN,
@@ -28,9 +28,9 @@ import {
 } from "@/billing";
 import { ReceiptRow, useReceiptOpener } from "@/billing-receipts";
 import { Blank, Footnote, LargeTitle, Loading, Page, Row, Section, Share } from "@/list";
-import { payAsYouGoPitch, webBillingActions } from "@/storefront";
+import { phoneChargeNotice } from "@/phone-billing-words";
+import { shownError } from "@/shown-error";
 import { font, text, useTheme } from "@/theme";
-import { useWebBilling } from "@/use-storefront";
 
 /**
  * Billing for owners (pricing v2.0), as brand v5's P40·D draws it on the phone, read first: under the organization's
@@ -41,31 +41,27 @@ import { useWebBilling } from "@/use-storefront";
  * The usage limit row says the charge's phase in the kit's words; a charge an owner must act on also gets
  * an amber card.
  *
- * What an owner changes here follows the store. Every storefront: the changes that buy nothing, auto top-up
- * off and a lower usage limit. The US App Store only (`storefront.ts`): rows that open Nexus UI's Billing in Safari,
- * outside the app, for the rest. Anywhere else no screen points to a purchase outside the app.
+ * The app sells nothing and points to no purchase outside it, the same in every storefront and on every platform
+ * (App Review 3.1.1 and 5.6). An owner changes only what buys nothing here: auto top-up off and a lower usage limit.
  */
 export default function Billing() {
   const core = useCore();
-  const { uiLink } = useAuth();
-  const web = useWebBilling();
   const theme = useTheme();
   const [me, setMe] = useState<CurrentTenantResponse | null>(null);
   const [billing, setBilling] = useState<BillingResponse | null | undefined>();
   const [receipts, setReceipts] = useState<Receipt[] | undefined>();
-  const [planCore, setPlanCore] = useState<typeof core | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [receiptsError, setReceiptsError] = useState<string | null>(null);
   // A receipt that did not open (its Stripe page is minted on the tap) says so under the list.
   const { opener, error: linkError } = useReceiptOpener(core);
-  // A change that failed (auto top-up off), or a web page that did not open.
+  // A change that failed (auto top-up off).
   const [changeError, setChangeError] = useState<string | null>(null);
   const owner = !!me?.permissions?.includes("org.billing");
 
   const load = useCallback(() => {
-    core.me().then(setMe, (e: Error) => setError(e.message));
+    core.me().then(setMe, (e: Error) => setError(shownError(e)));
   }, [core]);
-  // Again on coming back: from the usage limit's screen, or to the app from Nexus UI in Safari.
+  // Again on coming back: from the usage limit's screen, or to the app.
   useFocusEffect(load);
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => state === "active" && load());
@@ -86,22 +82,12 @@ export default function Billing() {
               setReceipts(r.receipts);
               setReceiptsError(null);
             },
-            (e: Error) => setReceiptsError(e.message),
+            (e: Error) => setReceiptsError(shownError(e)),
           );
         },
-        (e: Error) => setError(e.message),
+        (e: Error) => setError(shownError(e)),
       );
   }, [core, owner, me]);
-
-  useEffect(() => {
-    if (!owner || !web || !uiLink || !billing) return;
-    let active = true;
-    void core.billingPlans().then(
-      (catalogue) => { if (active) setPlanCore(catalogue.plans.some(v3Plan) ? core : null); },
-      () => { if (active) setPlanCore(null); },
-    );
-    return () => { active = false; };
-  }, [billing, core, owner, web, uiLink]);
 
   if (me && !owner) {
     // A member who is not an owner: whose Billing is, where their own limit is, the owners and one tap to ask.
@@ -128,24 +114,24 @@ export default function Billing() {
     );
   }
   if (billing === undefined) return <Loading alone />;
-  if (billing === null) return <Blank title="Billing isn't on yet" body="Nexus doesn't take payments here yet, so nothing is charged." />;
+  if (billing === null) return <Blank title="Billing isn't on yet" body="Billing isn't set up for this organization. Nothing is charged." />;
 
   const plan = planOf(me?.tenant.kind === "personal", billing);
   // A paid plan only where Gateway sells plans (`NEXUS_PLANS`); it pays as it goes on top, as Nexus UI shows.
   const payg = plan.kind === "payg" || plan.kind === "paid";
   const payment = paymentLabel(billing);
   const atf = billing.afterTheFact;
-  // The charge's phase decides what the row and the card say (kit's `afterTheFactNotice`).
-  const pay = afterTheFactNoticeOf(billing);
+  // The charge's phase decides what the row and the card say (kit's `afterTheFactNotice`), without the kit's action
+  // for an owner: the phone says the fact (App Review 5.6).
+  const pay = phoneChargeNotice(afterTheFactNoticeOf(billing));
   const limitLine = usageLimitLine(atf, pay);
   const promotional = promotionalLine(billing);
   const due = receipts ? openReceipts(receipts) : 0;
   const topupOff = topupOffLine(billing.autoTopup);
   const topupAlert = topupOffAlert(billing.autoTopup);
   const account = me?.tenant.kind === "personal" ? "Personal" : me?.tenant.name;
-  const actions = web && uiLink ? webBillingActions(billing, payg, due, planCore === core) : [];
 
-  // Off charges nothing, so every storefront has it; it asks first, as Nexus UI turns it off at once.
+  // Off charges nothing; it asks first, as Nexus UI turns it off at once.
   const turnOffTopup = () =>
     Alert.alert(`Turn off ${BILLING_TERMS.autoTopup.toLowerCase()}?`, `${BILLING_TERMS.credits} are no longer bought when they run low.`, [
       { text: "Cancel", style: "cancel" },
@@ -154,16 +140,10 @@ export default function Billing() {
         style: "destructive",
         onPress: () => {
           setChangeError(null);
-          core.setAutoTopup({ enabled: false }).then(load, (e: Error) => setChangeError(`${BILLING_TERMS.autoTopup} didn't change. ${e.message}`));
+          core.setAutoTopup({ enabled: false }).then(load, (e: Error) => setChangeError(`${BILLING_TERMS.autoTopup} didn't change. ${shownError(e, "")}`.trim()));
         },
       },
     ]);
-  // Safari, outside the app, as guideline 3.1.1(a) asks of a US link; never an in-app browser.
-  const openWeb = (path: string) => {
-    if (!uiLink) return;
-    setChangeError(null);
-    Linking.openURL(uiLink(path)).catch(() => setChangeError("Nexus on the web didn't open. Try again."));
-  };
 
   return (
     <Page onRefresh={load}>
@@ -188,7 +168,7 @@ export default function Billing() {
           <Text style={[styles.body, { color: theme.muted }]}>
             {billing.pastDue.blockedFrom === null
               ? "Stripe is still trying to charge the card."
-              : `Model calls ${pastDueStopped(billing.pastDue) ? "stopped" : "stop"} on ${billingCutoff(billing.pastDue.blockedFrom)}${pastDueStopped(billing.pastDue) ? " and start again once it is paid" : " unless it is paid"}.`}
+              : `Model calls ${pastDueStopped(billing.pastDue) ? "stopped" : "stop"} on ${billingCutoff(billing.pastDue.blockedFrom)}.`}
           </Text>
         </View>
       ) : null}
@@ -226,17 +206,7 @@ export default function Billing() {
         {allowanceRows(billing.planAllowance).map(({ label, detail }) => <Row key={label} label={label} detail={detail} />)}
       </Section>}
 
-      {/* No way to pay yet: where the store allows a link, what pay as you go costs and one tap to set it
-          up, in Safari. */}
-      {!payg && actions.length ? (
-        <Section title={BILLING_TERMS.payAsYouGo} footer={`${payAsYouGoPitch(billing.pricing)} Opens Nexus on the web in Safari.`}>
-          {actions.map((action) => (
-            <Row key={action.label} label={action.label} tone="primary" chevron onPress={() => openWeb(action.path)} accessibilityRole="link" accessibilityHint="Opens Nexus on the web in Safari" />
-          ))}
-        </Section>
-      ) : null}
-
-      {/* Every storefront: what keeps working with no way to pay. Neither row is a purchase. */}
+      {/* What keeps working with no way to pay. Neither row is a purchase. */}
       {!payg ? (
         <Section title="Always free">
           {ALWAYS_FREE.map((way) => (
@@ -255,7 +225,8 @@ export default function Billing() {
           </>
         }
       >
-        {promotional && <Row label={BILLING_TERMS.promotionalCredit} value={promotional} monoValue detail="Referral and promotional rewards" />}
+        {/* Not "Referral" on iOS, where Referrals shows no rewards (`referrals.tsx`, App Review 3.1.1 and 5.6.3). */}
+        {promotional && <Row label={BILLING_TERMS.promotionalCredit} value={promotional} monoValue detail={Platform.OS === "ios" ? undefined : "Referral and promotional rewards"} />}
         {payg ? (
           <Row
             label={BILLING_TERMS.credits}
@@ -284,15 +255,6 @@ export default function Billing() {
           <Row label="Payment" value={payment ?? "None"} />
         ) : null}
       </Section>
-
-      {/* The US App Store only (`storefront.ts`): each row opens its part of Nexus UI's Billing in Safari. */}
-      {payg && actions.length ? (
-        <Section title="On the web" footer="Opens Nexus on the web in Safari.">
-          {actions.map((action) => (
-            <Row key={action.label} label={action.label} tone="primary" chevron onPress={() => openWeb(action.path)} accessibilityRole="link" accessibilityHint="Opens Nexus on the web in Safari" />
-          ))}
-        </Section>
-      ) : null}
 
       {payg || receipts?.length ? (
         <Section title="Receipts">

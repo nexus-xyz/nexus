@@ -32,8 +32,8 @@ impl Workspace {
                     Button::new("agent-panel-back")
                         .ghost()
                         .icon(Lucide::ArrowLeft)
-                        .label("Background tasks")
-                        .tooltip("Back to Background tasks (Esc)")
+                        .label("Overview")
+                        .tooltip("Back to Overview (Esc)")
                         .h(px(32.))
                         .on_click(cx.listener(|this, _, window, cx| this.back_to_agents(window, cx))),
                 ),
@@ -84,7 +84,7 @@ impl Workspace {
                     div()
                         .text_size(px(11.))
                         .text_color(p.faint)
-                        .child("Esc Back to Background tasks"),
+                        .child("Esc Back to Overview"),
                 ),
         );
         page.into_any_element()

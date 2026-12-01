@@ -198,7 +198,7 @@ impl Workspace {
             .h(px(30.))
             .px(px(10.))
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .bg(palette.hover)
             .child(glyph(Lucide::Search, palette.faint))
             .child(
@@ -476,7 +476,7 @@ impl Workspace {
             .dropdown_caret(true)
             .h(px(30.))
             .px(px(10.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .bg(palette.hover)
             .text_size(px(13.))
             .text_color(if current == Kind::All {

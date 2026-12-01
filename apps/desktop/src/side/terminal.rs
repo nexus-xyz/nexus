@@ -11,6 +11,7 @@ mod server_shell;
 pub use run_once::TerminalEvent;
 pub use server_shell::{MachineShells, ServerTarget, ShellHost};
 
+use crate::workspace::glass::FloatingGround;
 use crate::workspace::menu_item_hover;
 use std::cell::Cell;
 use std::io::{Read, Write};
@@ -38,7 +39,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use crate::palette::Palette;
 use crate::shortcut_label;
 
-const FONT_SIZE: f32 = 12.5;
+const FONT_SIZE: f32 = 12.;
 /// One line of the grid. A Commands well is sized in these (`side::well`).
 pub(crate) const LINE_HEIGHT: f32 = 18.;
 /// The grid's inset from the terminal's top and bottom edges.
@@ -780,7 +781,7 @@ impl Terminal {
                     .w(px(200.))
                     .p(px(4.))
                     .rounded(px(10.))
-                    .bg(palette.menu)
+                    .floating_ground(10.0, palette.menu, false, &palette)
                     .shadow(palette.pop_shadow(palette.pop_ring()))
                     .occlude()
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -1040,7 +1041,7 @@ impl Render for Terminal {
                         .px(px(PADDING_X))
                         .py(px(8.))
                         .bg(palette.hover)
-                        .text_size(px(12.5))
+                        .text_size(px(12.))
                         .text_color(palette.muted)
                         .child(note),
                 )
