@@ -628,6 +628,8 @@ impl Host for HeadlessHost {
                     commit_trailer::mark(&mut env, Surface::Desktop);
                 }
                 env.extend(fence_env.iter().cloned());
+                // The `nexus` its own shell commands run, signed in as the agent is.
+                files.nexus_cli(&gateway, &token, &mut env);
                 let runtime = tokio::task::spawn_blocking({
                     let env = env.clone();
                     move || nexus_runtime::select(&env)
@@ -735,6 +737,7 @@ impl Host for HeadlessHost {
                 &mut args,
                 &mut env,
             );
+            files.nexus_cli(&gateway, &token, &mut env);
             // The desktop app's service: the built-in Nexus server and Settings' servers, as the app's own agents get them.
             let mut app_names = Vec::new();
             let mut session_mcp = nexus_workbench::mcp_servers::SessionMcp::default();
