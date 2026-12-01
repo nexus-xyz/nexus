@@ -150,6 +150,7 @@ mod project_list;
 mod project_match;
 mod project_menu;
 mod project_menu_github;
+mod project_trust_menu;
 mod prompt_history;
 mod pull_card;
 mod pull_stack;

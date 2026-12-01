@@ -789,8 +789,7 @@ impl Workspace {
                     let id = project.id.clone();
                     cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        this.open_overlay(Overlay::ProjectMenu(id.clone()));
-                        cx.notify();
+                        this.open_sidebar_project_menu(&id, cx);
                     })
                 })
                 // The actions slide in on hover, so a press can land where "+" is going before its hitbox is there.
@@ -835,7 +834,7 @@ impl Workspace {
                     })
                 })
                 .when(menu_open, |head| {
-                    head.child(self.render_project_actions(project, &ids, palette, cx))
+                    head.child(self.render_project_actions(project, &ids, palette, window, cx))
                 });
             // While the group folds, its rows' moving marks fold and fade with it (`sidebar_marks::in_place_while`).
             let gliding = self.sidebar_hold.moving(&project.id, moment);
@@ -973,21 +972,13 @@ impl Workspace {
         cx.notify();
     }
 
-    fn toggle_project_menu(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.overlay.project_menu().map(String::as_str) == Some(id) {
-            self.overlay.close_project_menu();
-        } else {
-            self.open_overlay(Overlay::ProjectMenu(id.to_string()));
-        }
-        cx.notify();
-    }
-
-    /// A project's menu (`ProjectMenu`): Pin or Unpin, and Archive. Both act on every copy of its repository (`ids`).
+    /// The actions for a Code project.
     fn render_project_actions(
         &self,
         project: &code::CodeProject,
         ids: &[String],
         palette: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (pin_icon, pin_label) = if project.pinned {
@@ -1033,6 +1024,7 @@ impl Workspace {
                             cx.notify();
                         }))
                         .child(pin)
+                        .children(self.render_project_trust(project, palette, window, cx))
                         .child(archive),
                     ),
             )
@@ -1766,6 +1758,16 @@ fn icon_button(id: &'static str, icon: Lucide, palette: Palette) -> Stateful<Div
 }
 
 fn menu_row(id: &'static str, icon: Lucide, label: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
+    menu_row_with_icon_color(id, icon, label, palette, palette.icon)
+}
+
+pub(super) fn menu_row_with_icon_color(
+    id: &'static str,
+    icon: Lucide,
+    label: impl Into<SharedString>,
+    palette: Palette,
+    icon_color: Hsla,
+) -> Stateful<Div> {
     let label: SharedString = label.into();
     h_flex()
         .id(id)
@@ -1775,7 +1777,7 @@ fn menu_row(id: &'static str, icon: Lucide, label: impl Into<SharedString>, pale
         .rounded(px(8.))
         .cursor_pointer()
         .hover(|style| menu_item_hover(style, palette))
-        .child(glyph(icon, palette.icon).size(px(16.)))
+        .child(glyph(icon, icon_color).size(px(16.)))
         .child(label)
 }
 

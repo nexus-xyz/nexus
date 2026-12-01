@@ -24,8 +24,8 @@ const OFF: &str = "The person turned off \"Enable cross-project subsessions\", s
 /// Why a project nobody trusted is refused.
 fn untrusted(project: &Project) -> String {
     format!(
-        "The project {name} is not trusted in Nexus, so a subsession can't start there. The person can trust it in \
-         Settings › Computer › Projects › {name}: turn on \"Trust this project's Claude and OpenCode settings\".",
+        "The project {name} is not trusted in Nexus, so a subsession can't start there. The person can right-click \
+         the project {name} in the Nexus sidebar and choose Trust project.",
         name = project.name
     )
 }

@@ -1,39 +1,40 @@
 //! The New session question about a project's own Claude settings or OpenCode config (`nexus_workbench::claude_trust`).
 //! Until the person trusts the project, its Claude and OpenCode sessions load only the person's own settings. The
 //! question shows once, as the first item of the setup strip (`start_blockers.rs`), only for Claude and OpenCode and
-//! only when the chosen agent's project settings would turn something on. Trust or Don't trust answers it for good; the project's settings page changes it later.
+//! only when the chosen agent's project settings would turn something on.
+//! Choose Trust or Don't trust. Use the sidebar project menu to change the answer later.
 //!
 //! The answer is read from the project's own runner (this computer's, or its server's) when New session opens or the
 //! project changes. A runner that does not know the command (an older server) asks nothing. A send before the read
 //! answers is not held: that session starts with only the person's settings, and its transcript says why.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+use futures::channel::oneshot;
 
 use gpui_kit::*;
 use nexus_workbench::claude_trust::ClaudeTrust;
 use nexus_workbench::event::SessionAgent;
 use serde_json::{Value, json};
 
+use super::overlay::OverlaySlot;
 use super::{View, Workspace};
 
 /// Each project's last read answer, by project id.
 #[derive(Default)]
 pub(super) struct Asks {
-    read: HashMap<String, ClaudeTrust>,
+    pub(super) read: HashMap<String, ClaudeTrust>,
+    pub(super) menu_reading: HashMap<String, Task<()>>,
+    /// Copies that answered since the menu opened.
+    pub(super) menu_answers: HashSet<String>,
     /// The project being read now.
     reading: Option<(String, Task<()>)>,
-    /// An answer being kept.
-    saving: Option<Task<()>>,
+    pub(super) saving: HashMap<String, Task<()>>,
 }
 
-/// The read's answer: a runner that refuses the command (an older one) asks nothing.
-fn read_answer(answer: Result<Value, String>) -> ClaudeTrust {
-    answer
-        .and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string()))
-        .unwrap_or_else(|error| {
-            eprintln!("nexus-desktop: could not read the project's Claude settings answer: {error}");
-            ClaudeTrust::default()
-        })
+pub(super) async fn trust_reply(answer: oneshot::Receiver<Result<Value, String>>) -> Result<ClaudeTrust, String> {
+    let value = answer.await.map_err(|_| "The answer was lost.".to_string())??;
+    serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
 /// The setup item's title and text for `trust` and `agent`, when the question waits.
@@ -44,7 +45,7 @@ pub(super) fn question(trust: &ClaudeTrust, agent: SessionAgent) -> Option<(Stri
         format!("Trust this project's {name} settings?"),
         format!(
             "It would turn on {}. Until you trust it, {name} uses only your own settings here. You can change this \
-             later in the project's settings.",
+             later from the sidebar project menu.",
             found.summary()
         ),
     ))
@@ -65,11 +66,12 @@ impl Workspace {
         let Some(project) = self.code_form.project.clone().filter(|_| !self.cloud_ui.on) else {
             return;
         };
-        if self
-            .claude_trust
-            .reading
-            .as_ref()
-            .is_some_and(|(reading, _)| *reading == project)
+        if self.claude_trust.saving.contains_key(&project)
+            || self
+                .claude_trust
+                .reading
+                .as_ref()
+                .is_some_and(|(reading, _)| *reading == project)
         {
             return;
         }
@@ -79,10 +81,20 @@ impl Workspace {
         let answer = runs.call("wb_project_claude_trust", json!({ "projectId": project }));
         let id = project.clone();
         let task = cx.spawn(async move |this, cx| {
-            let trust = read_answer(answer.await.unwrap_or_else(|_| Err("the answer was lost".into())));
+            let trust = trust_reply(answer).await;
             this.update(cx, |this, cx| {
                 this.claude_trust.reading = None;
-                this.claude_trust.read.insert(id, trust);
+                match trust {
+                    Ok(trust) => {
+                        this.claude_trust.read.insert(id, trust);
+                    }
+                    Err(error) => {
+                        eprintln!("nexus-desktop: could not read the project's Claude settings answer: {error}");
+                        if this.overlay.project_menu().is_none() || !this.claude_trust.menu_answers.contains(&id) {
+                            this.claude_trust.read.remove(&id);
+                        }
+                    }
+                }
                 cx.notify();
             })
             .ok();
@@ -103,34 +115,44 @@ impl Workspace {
         let Some(project) = self.claude_trust_project().map(String::from) else {
             return;
         };
-        let Some(runs) = self.runs(&project) else {
+        self.save_project_trust(&project, trusted, cx);
+    }
+
+    pub(super) fn save_project_trust(&mut self, project: &str, trusted: bool, cx: &mut Context<Self>) {
+        let Some(runs) = self.runs(project) else {
             self.refuse_read_only();
             return;
         };
-        if self.claude_trust.saving.is_some() {
+        if self.claude_trust.saving.contains_key(project) {
             return;
+        }
+        self.claude_trust.menu_reading.remove(project);
+        if self.claude_trust.reading.as_ref().is_some_and(|(id, _)| id == project) {
+            self.claude_trust.reading = None;
         }
         let answer = runs.call(
             "wb_project_claude_trust_set",
             json!({ "projectId": project, "trusted": trusted }),
         );
-        self.claude_trust.saving = Some(cx.spawn(async move |this, cx| {
-            let saved = answer
-                .await
-                .unwrap_or_else(|_| Err("The answer was lost.".into()))
-                .and_then(|value| serde_json::from_value::<ClaudeTrust>(value).map_err(|error| error.to_string()));
+        let id = project.to_string();
+        let task = cx.spawn(async move |this, cx| {
+            let saved = trust_reply(answer).await;
             this.update(cx, |this, cx| {
-                this.claude_trust.saving = None;
+                this.claude_trust.saving.remove(&id);
                 match saved {
                     Ok(trust) => {
-                        this.claude_trust.read.insert(project, trust);
+                        if this.overlay.project_menu().is_some() {
+                            this.claude_trust.menu_answers.insert(id.clone());
+                        }
+                        this.claude_trust.read.insert(id, trust);
                     }
                     Err(error) => this.composer_note = Some(error.into()),
                 }
                 cx.notify();
             })
             .ok();
-        }));
+        });
+        self.claude_trust.saving.insert(project.to_string(), task);
     }
 }
 
@@ -201,12 +223,19 @@ mod tests {
     }
 
     #[test]
-    fn a_runner_that_refuses_the_read_asks_nothing() {
-        assert_eq!(read_answer(Err("Unknown command".into())), ClaudeTrust::default());
-        let read = read_answer(Ok(json!({
+    fn trust_replies_support_older_runners() {
+        let reply = |value| {
+            let (send, receive) = oneshot::channel();
+            send.send(value).unwrap();
+            futures::executor::block_on(trust_reply(receive))
+        };
+        assert_eq!(reply(Err("Unknown command".into())), Err("Unknown command".into()));
+        let read = reply(Ok(json!({
             "trusted": null,
             "found": { "hooks": 3, "allowed": 2, "mcpServers": 1, "other": false }
-        })));
+        })))
+        .unwrap();
         assert!(read.asks());
+        assert_eq!(read.opencode, Found::default());
     }
 }

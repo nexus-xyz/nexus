@@ -729,7 +729,9 @@ mod tests {
              Do nothing more unless the person asks |",
             "If `start_session` answers `project_not_open`, `project_untrusted` or `cross_project_off`, tell the \
              person why.",
-            "Say what they can do: open or unarchive the project, trust it, or turn the setting on.",
+            "For `project_not_open`, ask the person to open or unarchive the project.",
+            "For `project_untrusted`, ask the person to right-click the project in the Nexus sidebar and choose Trust project.",
+            "For `cross_project_off`, ask the person to turn on cross-project subsessions in Settings.",
             "Then wait. Do not start the work another way.",
             "\"independent\", \"I own it\", \"I'll take it from here\", \"don't wait for it\", \"no need to report back\"",
             "When the words are unclear, use `start_session`, and say which tool you chose and why.",

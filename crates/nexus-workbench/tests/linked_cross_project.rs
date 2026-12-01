@@ -115,8 +115,8 @@ async fn a_project_not_open_trusted_or_allowed_is_refused() {
     assert_eq!(code, OrchCode::ProjectUntrusted, "never asked: {message}");
     assert_eq!(
         message,
-        "The project elsewhere is not trusted in Nexus, so a subsession can't start there. The person can trust it \
-         in Settings › Computer › Projects › elsewhere: turn on \"Trust this project's Claude and OpenCode settings\"."
+        "The project elsewhere is not trusted in Nexus, so a subsession can't start there. The person can right-click \
+         the project elsewhere in the Nexus sidebar and choose Trust project."
     );
     s.workbench
         .set_claude_trust(&other.id, false)
