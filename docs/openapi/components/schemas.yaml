@@ -400,6 +400,7 @@ AgentId:
     - antigravity
     - cursor
     - opencode
+    - grok
 AgentLaunchRoute:
   type: object
   required:
@@ -569,6 +570,15 @@ AgentPolicy:
             defaultModel:
               type: string
         opencode:
+          type: object
+          properties:
+            allowedModels:
+              type: array
+              items:
+                type: string
+            defaultModel:
+              type: string
+        grok:
           type: object
           properties:
             allowedModels:
