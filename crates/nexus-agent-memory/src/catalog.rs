@@ -47,20 +47,51 @@ pub(crate) fn scope_label_in(scope: &Scope, home: Option<&Path>) -> ScopeLabel {
         .strip_prefix("git:")
         .or_else(|| key.strip_prefix("file:"))
         .unwrap_or(key);
-    let path = Path::new(path);
+    let path = without_verbatim(path);
+    let path = Path::new(&path);
     // A checkout's Git folder names the checkout: `/src/app/.git` is `/src/app`.
     let path = match path.parent() {
         Some(checkout) if path.file_name().is_some_and(|name| name == ".git") => checkout,
         _ => path,
     };
-    let title = match home.and_then(|home| path.strip_prefix(home).ok()) {
-        Some(inside) if !inside.as_os_str().is_empty() => format!("~/{}", inside.display()),
-        _ => path.display().to_string(),
+    let title = match home.and_then(|home| inside_home(path, home)) {
+        Some(inside) => format!("~/{inside}"),
+        None => path.display().to_string(),
     };
     ScopeLabel {
         title,
         detail: Some("This repository and its worktrees"),
     }
+}
+
+/// `\\?\C:\x` as `C:\x`, and `\\?\UNC\server\x` as `\\server\x`: Windows' long form of a path, as canonicalize
+/// gives it, in its usual form.
+fn without_verbatim(path: &str) -> String {
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{share}")
+    } else {
+        path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
+    }
+}
+
+/// The rest of `path` inside `home`, if any. Windows compares folder names without case.
+fn inside_home(path: &Path, home: &Path) -> Option<String> {
+    let path = path.to_string_lossy();
+    let home = without_verbatim(&home.to_string_lossy());
+    let home = home.trim_end_matches(['\\', '/']);
+    let head = path.get(..home.len())?;
+    let same = if cfg!(windows) {
+        head.eq_ignore_ascii_case(home)
+    } else {
+        head == home
+    };
+    // `/home/me2` is not inside `/home/me`: the rest starts at a folder separator.
+    let rest = &path[home.len()..];
+    if home.is_empty() || !same || !rest.starts_with(['\\', '/']) {
+        return None;
+    }
+    let rest = rest.trim_start_matches(['\\', '/']);
+    (!rest.is_empty()).then(|| rest.to_string())
 }
 
 /// Who saved a note, in the person's words: "You", "Agent", "Imported from Claude Code".
@@ -78,18 +109,6 @@ fn agent_name(agent: &str) -> &str {
         "codex" => "Codex",
         other => other,
     }
-}
-
-/// A note's date, as "Dec 1, 2026".
-pub fn saved_on(entry: &Entry) -> String {
-    i64::try_from(entry.created_at)
-        .ok()
-        .and_then(|seconds| time::OffsetDateTime::from_unix_timestamp(seconds).ok())
-        .map(|at| {
-            let month = at.month().to_string();
-            format!("{} {}, {}", &month[..3], at.day(), at.year())
-        })
-        .unwrap_or_default()
 }
 
 /// Whether the repository's checkout is gone from this computer. Only a repository with no origin can tell: its
@@ -281,7 +300,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rows_say_who_saved_a_note_and_when() {
+    fn rows_say_who_saved_a_note() {
         assert_eq!(saved_by(&Source::Person), "You");
         let session = Source::Session {
             agent: "codex".into(),
@@ -295,17 +314,6 @@ mod tests {
         };
         assert_eq!(saved_by(&imported("claude")), "Imported from Claude Code");
         assert_eq!(saved_by(&imported("codex")), "Imported from Codex");
-        let entry = Entry {
-            id: Uuid::nil(),
-            scope: Scope::Personal,
-            source: Source::Person,
-            created_at: 1_796_083_200, // 2026-12-01 00:00 UTC
-            created_at_nanos: None,
-            name: None,
-            description: None,
-            text: "Note".into(),
-        };
-        assert_eq!(saved_on(&entry), "Dec 1, 2026");
     }
 
     #[test]
@@ -353,6 +361,12 @@ mod tests {
         assert_eq!(local.detail, Some("This repository and its worktrees"));
         assert_eq!(label("git:/srv/bare.git").title, "/srv/bare.git");
         assert_eq!(label("file:/srv/origin").title, "/srv/origin");
+        // A Windows path that Git or canonicalize gave in its long form reads in its usual one.
+        assert_eq!(without_verbatim(r"\\?\C:\Users\me\src\app"), r"C:\Users\me\src\app");
+        assert_eq!(without_verbatim(r"\\?\UNC\server\share\app"), r"\\server\share\app");
+        assert_eq!(without_verbatim("/srv/app"), "/srv/app");
+        assert_eq!(label("git:/home/me2/app/.git").title, "/home/me2/app");
+        assert_eq!(label("git:/home/me/.git").title, "/home/me");
     }
 
     #[test]
@@ -390,6 +404,24 @@ mod tests {
         let left = store.all_entries().unwrap().entries;
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].text, "A, edited");
+    }
+
+    #[test]
+    fn markdown_export_of_everything_names_each_notes_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path().join("memory"));
+        store.set_enabled(true).unwrap();
+        store.remember(Scope::Personal, Source::Person, "Mine").unwrap();
+        for repo in ["a", "b"] {
+            let scope = Scope::Repository(format!("remote:github.com/o/{repo}"));
+            store.remember(scope, Source::Person, &format!("In {repo}")).unwrap();
+        }
+        let file = tmp.path().join("export.md");
+        assert_eq!(store.export_all_markdown(&file).unwrap(), 3);
+        let text = std::fs::read_to_string(file).unwrap();
+        for part in ["## All projects (", "Mine", "## o/a (", "In a", "## o/b (", "In b"] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
     }
 
     #[test]

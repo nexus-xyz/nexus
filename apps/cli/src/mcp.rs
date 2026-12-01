@@ -273,7 +273,7 @@ fn memory_response(memory: Option<&nexus_agent_memory::tools::Session>, request:
             .map(|_| nexus_agent_memory::tools::definitions().to_vec()).unwrap_or_default() }),
         Some("tools/call") => {
             let result = memory
-                .ok_or_else(|| "Shared memory is off. Turn it on to use these entries.".to_string())
+                .ok_or_else(|| "Shared memory is off. Turn it on to see and add notes.".to_string())
                 .and_then(|memory| {
                     memory.call(
                         request["params"]["name"].as_str().unwrap_or_default(),

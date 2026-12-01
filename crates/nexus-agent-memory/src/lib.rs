@@ -5,7 +5,7 @@ mod exchange;
 mod repository;
 pub mod tools;
 
-pub use catalog::{Counts, ScopeLabel, checkout_gone, saved_by, saved_on, scope_label};
+pub use catalog::{Counts, ScopeLabel, checkout_gone, saved_by, scope_label};
 pub use exchange::{NativeEntry, markdown};
 pub use repository::Repository;
 
@@ -201,7 +201,7 @@ impl Store {
         } else {
             Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "Shared memory is off. Turn it on to use these entries.",
+                "Shared memory is off. Turn it on to see and add notes.",
             ))
         }
     }

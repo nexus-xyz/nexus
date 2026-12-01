@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use nexus_agent_memory::{Entry, Scope, checkout_gone, saved_by, saved_on, scope_label};
+use nexus_agent_memory::{Counts, Entry, Scope, checkout_gone, saved_by, scope_label};
 
 /// The pill picked above the list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -72,13 +72,32 @@ pub(super) fn repositories(entries: &[Entry], chosen: Option<&Scope>) -> Vec<Rep
 
 /// A row's second line: where the note applies, who saved it, and when.
 pub(super) fn detail(entry: &Entry) -> String {
+    detail_in(entry, &chrono::Local)
+}
+
+/// [`detail`] with the date in `zone`: the computer's own in the app.
+fn detail_in<Z: chrono::TimeZone>(entry: &Entry, zone: &Z) -> String
+where
+    Z::Offset: std::fmt::Display,
+{
     let label = scope_label(&entry.scope);
-    let date = saved_on(entry);
     let mut parts = vec![label.title, saved_by(&entry.source)];
-    if !date.is_empty() {
-        parts.push(date);
-    }
+    let date = i64::try_from(entry.created_at)
+        .ok()
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        .map(|at| at.with_timezone(zone).format("%b %-d, %Y").to_string());
+    parts.extend(date);
     parts.join(" · ")
+}
+
+/// The Forget all question, with the unreadable files it deletes too.
+pub(super) fn forget_all_question(counts: &Counts, skipped: usize) -> String {
+    let question = counts.forget_question();
+    match skipped {
+        0 => question,
+        1 => format!("{question} This also deletes 1 unreadable note file."),
+        many => format!("{question} This also deletes {many} unreadable note files."),
+    }
 }
 
 /// What the list says when the picked pill has no notes.
@@ -152,13 +171,34 @@ mod tests {
     }
 
     #[test]
-    fn a_rows_detail_names_scope_source_and_date() {
-        assert_eq!(detail(&note(Scope::Personal)), "All projects · You · Dec 1, 2026");
+    fn a_rows_detail_names_scope_source_and_local_date() {
+        let utc = chrono::Utc;
+        assert_eq!(
+            detail_in(&note(Scope::Personal), &utc),
+            "All projects · You · Dec 1, 2026"
+        );
         let mut agent = note(Scope::Repository("remote:github.com/o/r".into()));
         agent.source = Source::Session {
             agent: "claude".into(),
             session: "s".into(),
         };
-        assert_eq!(detail(&agent), "o/r · Agent · Dec 1, 2026");
+        assert_eq!(detail_in(&agent, &utc), "o/r · Agent · Dec 1, 2026");
+        // Midnight UTC is still Nov 30 in California.
+        let california = chrono::FixedOffset::west_opt(8 * 3600).expect("an offset");
+        assert_eq!(detail_in(&agent, &california), "o/r · Agent · Nov 30, 2026");
+    }
+
+    #[test]
+    fn forget_all_names_unreadable_files_too() {
+        let counts = Counts {
+            repository_notes: 0,
+            repositories: 0,
+            personal_notes: 1,
+        };
+        assert_eq!(
+            forget_all_question(&counts, 2),
+            "Forget your 1 note for all projects? This also deletes 2 unreadable note files."
+        );
+        assert_eq!(forget_all_question(&counts, 0), "Forget your 1 note for all projects?");
     }
 }

@@ -135,6 +135,53 @@ fn a_repository_whose_folder_is_gone_can_be_forgotten(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn a_deleted_chosen_folder_does_not_stop_the_page(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().expect("fixture directory");
+    let checkout = git_checkout(temp.path(), "checkout");
+    let store = Store::new(temp.path().join("memory"));
+    store.set_enabled(true).expect("enable shared memory");
+    let note = store.remember(Scope::Personal, Source::Person, "Mine").expect("save");
+    let page = cx.update(|cx| build_view(Ok(store.clone()), None, cx));
+    cx.run_until_parked();
+    page.update(cx, |page, cx| page.select_repository(Some(checkout.clone()), cx));
+    cx.run_until_parked();
+    std::fs::remove_dir_all(&checkout).expect("delete the folder");
+
+    page.update(cx, |page, cx| page.forget(note.id, cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let page = page.read(cx);
+        assert_eq!(page.error, None);
+        assert_eq!(page.notice.as_deref(), Some("Forgot the note."));
+        assert!(page.snapshot.checkout.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn forget_all_asks_with_counts_read_when_it_opens(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().expect("fixture directory");
+    let store = Store::new(temp.path().join("memory"));
+    store.set_enabled(true).expect("enable shared memory");
+    store.remember(Scope::Personal, Source::Person, "Mine").expect("save");
+    let page = cx.update(|cx| build_view(Ok(store.clone()), None, cx));
+    cx.run_until_parked();
+    // An agent saves a note after the page last read the list.
+    store
+        .remember(Scope::Repository("remote:github.com/o/r".into()), Source::Person, "New")
+        .expect("save");
+    page.update(cx, |page, cx| page.ask_forget_all(cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let page = page.read(cx);
+        assert!(page.confirming_forget == Some(super::ForgetConfirmation::All));
+        assert_eq!(
+            page.snapshot.counts.forget_question(),
+            "Forget 1 note in 1 repository and your 1 note for all projects?"
+        );
+    });
+}
+
 struct SettingsFixture(Entity<SharedMemory>);
 
 impl Render for SettingsFixture {

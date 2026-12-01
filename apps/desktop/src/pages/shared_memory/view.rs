@@ -143,7 +143,7 @@ impl SharedMemory {
                 Some(
                     ui::setting_row(
                         "Export to",
-                        "Codex reads exported notes in every session on its default profile.",
+                        "Codex reads exported notes in every session of its main sign-in.",
                         h_flex()
                             .gap_2()
                             .child(native(SessionAgent::Claude, false, cx))
@@ -167,7 +167,10 @@ impl SharedMemory {
     fn confirm_forget_all(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         v_flex()
             .gap_2()
-            .child(ui::footnote(self.snapshot.counts.forget_question(), palette))
+            .child(ui::footnote(
+                filter::forget_all_question(&self.snapshot.counts, self.snapshot.skipped),
+                palette,
+            ))
             .child(
                 h_flex()
                     .gap_2()
@@ -214,13 +217,33 @@ impl SharedMemory {
                 cx,
             ));
         }
-        row.child(
-            ui::ghost_button("memory-repository", "Choose folder", palette).on_click(cx.listener(|this, _, _, cx| {
-                if !this.busy {
-                    this.browse(cx);
-                }
-            })),
-        )
+        let row = row
+            .child(
+                ui::ghost_button("memory-repository", "Choose folder", palette).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if !this.busy {
+                            this.browse(cx);
+                        }
+                    },
+                )),
+            )
+            .when(self.snapshot.checkout.is_some(), |row| {
+                row.child(
+                    ui::ghost_button("memory-clear-folder", "Clear folder", palette)
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_folder(cx))),
+                )
+            });
+        // A repository with no origin reads as a folder; say what its notes cover.
+        let covers = match &self.filter {
+            Filter::Repository(key) => {
+                let label = scope_label(&Scope::Repository(key.clone()));
+                label.detail.map(|detail| format!("{}: {detail}.", label.title))
+            }
+            Filter::All | Filter::Personal => None,
+        };
+        v_flex().child(row).when_some(covers, |column, covers| {
+            column.child(ui::footnote(covers, palette).mb(px(8.)))
+        })
     }
 
     fn entry_controls(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -242,8 +265,7 @@ impl SharedMemory {
                     .debug_selector(|| "memory-forget-all".into())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if !this.busy {
-                            this.confirming_forget = Some(ForgetConfirmation::All);
-                            cx.notify();
+                            this.ask_forget_all(cx);
                         }
                     })),
             );

@@ -56,6 +56,8 @@ enum RepositoryRequest {
 enum Update {
     Finished(Option<String>),
     ConfirmDisable,
+    /// Ask about Forget all with counts read just now.
+    ConfirmForgetAll,
 }
 
 #[derive(Default)]
@@ -205,13 +207,15 @@ impl SharedMemory {
                         .and_then(|file| std::fs::read(file).ok())
                         .and_then(|bytes| serde_json::from_slice::<PathBuf>(&bytes).ok())
                         .and_then(|folder| Repository::checkout(&folder)),
-                    RepositoryRequest::Choose(ref folder) | RepositoryRequest::Current(ref folder) => folder
+                    RepositoryRequest::Choose(ref folder) => folder
                         .as_deref()
                         .map(|folder| {
                             Repository::checkout(folder)
                                 .ok_or_else(|| io::Error::other("Choose a folder in a Git repository."))
                         })
                         .transpose()?,
+                    // A chosen folder deleted since is no folder: every other action keeps working.
+                    RepositoryRequest::Current(ref folder) => folder.as_deref().and_then(Repository::checkout),
                 };
                 let update = action(&store, checkout.as_deref())?;
                 let snapshot = Snapshot::load(&store, checkout)?;
@@ -236,12 +240,16 @@ impl SharedMemory {
                             _ => this.filter.clone(),
                         };
                         this.snapshot = snapshot;
+                        let forget_all = matches!(update, Update::ConfirmForgetAll);
                         this.notice = match update {
                             Update::Finished(notice) => notice,
-                            Update::ConfirmDisable => None,
+                            Update::ConfirmDisable | Update::ConfirmForgetAll => None,
                         };
                         this.editor = None;
                         this.set_filter(filter, cx);
+                        if forget_all {
+                            this.confirming_forget = Some(ForgetConfirmation::All);
+                        }
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -325,10 +333,10 @@ impl SharedMemory {
                     native_memory::export(store, coding, &profile, cwd)?
                 };
                 if importing && count == 0 {
-                    return Ok(Some("No new entries to import.".into()));
+                    return Ok(Some("No new notes to import.".into()));
                 }
                 let verb = if importing { "Imported" } else { "Exported" };
-                Ok(Some(format!("{verb} {count} entries.")))
+                Ok(Some(format!("{verb} {count} {}.", notes_word(count))))
             },
             cx,
         );
@@ -340,13 +348,13 @@ impl SharedMemory {
             let apply = match picked.await {
                 Ok(Ok(Some(destination))) => this.update(cx, |view, cx| {
                     view.operate(
-                        move |store, checkout| {
-                            let repository = checkout.and_then(Repository::discover);
-                            let count = store.export_markdown(repository.as_ref(), &destination)?;
+                        // The page lists every note, so the file holds every note.
+                        move |store, _| {
+                            let count = store.export_all_markdown(&destination)?;
                             if turn_off {
                                 store.set_enabled(false)?;
                             }
-                            Ok(Some(format!("Exported {count} entries.")))
+                            Ok(Some(format!("Exported {count} {}.", notes_word(count))))
                         },
                         cx,
                     )
@@ -401,6 +409,20 @@ impl SharedMemory {
             },
             cx,
         );
+    }
+
+    /// Read the notes again, then ask about Forget all with what is there now.
+    fn ask_forget_all(&mut self, cx: &mut Context<Self>) {
+        self.run(
+            RepositoryRequest::Current(self.snapshot.checkout.clone()),
+            |_, _| Ok(Update::ConfirmForgetAll),
+            cx,
+        );
+    }
+
+    /// Stop using the chosen folder for imports and exports.
+    fn clear_folder(&mut self, cx: &mut Context<Self>) {
+        self.select_repository(None, cx);
     }
 
     fn forget_all(&mut self, cx: &mut Context<Self>) {

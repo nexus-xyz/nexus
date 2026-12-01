@@ -80,6 +80,18 @@ impl Store {
         write_atomic(destination, markdown.as_bytes())?;
         Ok(entries.len())
     }
+
+    /// Every note on this computer, each under a heading that says where it applies.
+    pub fn export_all_markdown(&self, destination: &Path) -> io::Result<usize> {
+        let entries = self.all_entries()?.entries;
+        let mut markdown = String::from("# Nexus shared memory\n\n");
+        for entry in &entries {
+            let place = crate::scope_label(&entry.scope).title;
+            markdown.push_str(&format!("## {place} ({})\n\n{}\n\n", entry.id, entry.text));
+        }
+        write_atomic(destination, markdown.as_bytes())?;
+        Ok(entries.len())
+    }
 }
 
 // Earlier headers did not identify an account. Exact content can identify the old spelling.
