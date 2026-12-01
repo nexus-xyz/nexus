@@ -4012,7 +4012,7 @@ mod tests {
             #[cfg(feature = "grok")]
             (
                 SessionAgent::Grok,
-                "Nexus can't read Grok's plan usage. Run `grok usage` in a terminal to see it.",
+                "Nexus can't read Grok's plan usage. Run `grok` in a terminal, then type `/usage` to see it.",
             ),
         ] {
             let source = allowance::source(agent, Via::Subscription, None).expect("the agent's plan pays");
