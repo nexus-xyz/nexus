@@ -190,8 +190,8 @@ mod tests {
 
     fn write_log(profile: &Path, contents: impl AsRef<[u8]>) {
         let logs = profile.join("logs");
-        std::fs::create_dir_all(&logs).unwrap();
-        std::fs::write(logs.join("unified.jsonl"), contents).unwrap();
+        std::fs::create_dir_all(&logs).expect("create the log directory");
+        std::fs::write(logs.join("unified.jsonl"), contents).expect("write the billing log fixture");
     }
 
     #[test]
@@ -204,13 +204,13 @@ mod tests {
             WEEK.replace("2026-12-03T20:05:30.101+00:00", "invalid"),
         ] {
             let log = billing(&config);
-            let mut logged = read_line(log.as_bytes()).unwrap();
+            let mut logged = read_line(log.as_bytes()).expect("parse the billing log fixture");
             assert!(logged.log_checked_at.is_some());
             logged.log_checked_at = None;
             let reply: serde_json::Value = serde_json::from_str(&format!(
                 r#"{{"config":{{{config}}},"subscription_tier":"Free","isUnifiedBillingUser":true}}"#
             ))
-            .unwrap();
+            .expect("parse the ACP billing fixture");
             assert_eq!(from_acp(&reply, AT), Some(logged));
         }
     }
@@ -308,18 +308,22 @@ mod tests {
     #[test]
     fn skips_a_fifo_without_opening_it() {
         let profile = Fixture::new();
-        std::fs::create_dir(profile.path()).unwrap();
+        std::fs::create_dir(profile.path()).expect("create the FIFO fixture directory");
         let fifo = profile.path().join("unified.jsonl");
         assert!(
-            std::process::Command::new("mkfifo")
+            crate::process::command("mkfifo")
                 .arg(&fifo)
                 .status()
-                .unwrap()
+                .expect("run mkfifo")
                 .success()
         );
         let (send, read) = std::sync::mpsc::channel();
         std::thread::spawn(move || send.send(read_tail(&fifo)).ok());
-        assert!(read.recv_timeout(std::time::Duration::from_secs(2)).unwrap().is_none());
+        assert!(
+            read.recv_timeout(std::time::Duration::from_secs(2))
+                .expect("the reader did not block on the FIFO")
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -337,12 +341,21 @@ mod tests {
                 profile.join("auth.json"),
                 r#"{"fixture":{"auth_mode":"oidc","refresh_token":"offline-fixture"}}"#,
             )
-            .unwrap();
+            .expect("write the fake saved sign-in");
         }
         let mut env = HashMap::from([
-            ("HOME".into(), home.path().to_str().unwrap().into()),
-            ("USERPROFILE".into(), user.path().to_str().unwrap().into()),
-            ("GROK_HOME".into(), override_dir.path().to_str().unwrap().into()),
+            (
+                "HOME".into(),
+                home.path().to_str().expect("UTF-8 home fixture path").into(),
+            ),
+            (
+                "USERPROFILE".into(),
+                user.path().to_str().expect("UTF-8 user profile fixture path").into(),
+            ),
+            (
+                "GROK_HOME".into(),
+                override_dir.path().to_str().expect("UTF-8 Grok fixture path").into(),
+            ),
         ]);
         assert_eq!(read(env.clone()).await.limits[0].used_percent, 3.);
         env.insert("GROK_HOME".into(), "relative".into());
