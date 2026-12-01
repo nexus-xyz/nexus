@@ -110,7 +110,12 @@ Events a run logs wake the upload loop at once.
 The CLI's own client of that server starts, steers and interrupts turns, and answers approvals.
 Codex sends each approval to both clients, and the first answer wins.
 If that app-server cannot start, Codex runs as before, and the phone only reads the session.
-`nexus claude` sessions stay read-only from the phone.
+`nexus claude` runs Claude Code's own TUI in a terminal the CLI owns, with hooks added through `--settings`.
+A phone's message is typed into that TUI, and Stop presses Esc while a turn runs.
+Claude Code's permission hook hands each approval and question to the run over a private Unix socket.
+Claude Code shows its own dialog at the same time and takes the first answer.
+Once the person presses a key in the dialog, the phone's answer waits for theirs.
+If the terminal or the socket cannot start, Claude Code runs as before, and the phone only reads the session.
 
 ## Durable state
 

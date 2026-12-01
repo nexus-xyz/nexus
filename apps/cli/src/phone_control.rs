@@ -15,7 +15,7 @@ use crate::error::{CliError, Result, usage};
 use crate::json::s;
 
 /// What a run with Phone control on lets the phone do.
-pub const WHAT: &str = "Your phone can send a message to a `nexus codex` session, stop its turn and answer its approvals. `nexus claude` sessions stay read-only.";
+pub const WHAT: &str = "Your phone can send a message to a `nexus claude` or `nexus codex` session, stop its turn and answer its approvals and questions.";
 
 pub fn control_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     let wanted = match args.get(1).map(String::as_str) {

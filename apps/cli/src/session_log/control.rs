@@ -32,36 +32,58 @@ impl Performer for ReadOnly {
     }
 }
 
+/// A `nexus claude` run's phone control (`claude_remote`). None elsewhere than on Unix.
+#[cfg(unix)]
+pub type Claude = crate::claude_remote::control::Control;
+#[cfg(not(unix))]
+pub type Claude = std::convert::Infallible;
+
 /// The run's performer. With a Codex app-server socket, the CLI's client of that server (`codex_remote::client`): it
-/// attaches to the conversation once the log knows it, and its live events go to the run's thread. Otherwise, or when
+/// attaches to the conversation once the log knows it, and its live events go to the run's thread. With Claude Code's
+/// phone control, that control (`claude_remote::control`), whose approvals go to the run's thread. Otherwise, or when
 /// the server is not reachable, the run is read-only from the phone.
 pub async fn performer(
     socket: Option<&std::path::Path>,
+    claude: Option<Claude>,
     workbench: &Workbench,
     thread: watch::Receiver<Option<String>>,
     conversation: watch::Receiver<Option<String>>,
     stop: watch::Receiver<bool>,
 ) -> Arc<dyn Performer> {
     #[cfg(unix)]
+    if let Some(claude) = claude {
+        let (events, live) = tokio::sync::mpsc::unbounded_channel();
+        claude.attach_events(events);
+        tokio::spawn(log_live(workbench.clone(), thread, live));
+        return Arc::new(claude);
+    }
+    #[cfg(unix)]
     if let Some(socket) = socket {
-        let (events, mut live) = tokio::sync::mpsc::unbounded_channel();
+        let (events, live) = tokio::sync::mpsc::unbounded_channel();
         if let Ok(client) = crate::codex_remote::client::Client::connect(socket, events).await {
-            let logging = workbench.clone();
-            tokio::spawn(async move {
-                while let Some(event) = live.recv().await {
-                    let local = thread.borrow().clone();
-                    if let Some(local) = local {
-                        let _ = logging.cli_events(&local, &[(super::now_ms(), event)]);
-                    }
-                }
-            });
+            tokio::spawn(log_live(workbench.clone(), thread, live));
             tokio::spawn(attach(client.clone(), conversation, stop));
             return client;
         }
     }
     #[cfg(not(unix))]
-    let _ = (socket, workbench, thread, conversation, stop);
+    let _ = (socket, claude, workbench, thread, conversation, stop);
     Arc::new(ReadOnly)
+}
+
+/// Logs the performer's live events on the run's thread, once the log knows it.
+#[cfg(unix)]
+async fn log_live(
+    workbench: Workbench,
+    thread: watch::Receiver<Option<String>>,
+    mut live: tokio::sync::mpsc::UnboundedReceiver<nexus_workbench::event::WbEvent>,
+) {
+    while let Some(event) = live.recv().await {
+        let local = thread.borrow().clone();
+        if let Some(local) = local {
+            let _ = workbench.cli_events(&local, &[(super::now_ms(), event)]);
+        }
+    }
 }
 
 /// Attaches the client to the conversation once the log knows it. Codex refuses until the conversation's first turn

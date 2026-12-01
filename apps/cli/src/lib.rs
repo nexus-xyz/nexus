@@ -24,6 +24,8 @@ pub mod budgets;
 pub mod byo;
 pub mod catalog;
 pub mod chat;
+#[cfg(unix)]
+pub mod claude_remote;
 pub mod claude_transcript;
 pub mod cli;
 pub mod client;

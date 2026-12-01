@@ -30,10 +30,10 @@ Returning to Agents refreshes its mounted list from the saved cache. Responses f
 With session sync on (`NEXUS_SESSION_SYNC=1`) and the computer paired, the phone reads `nexus claude` and `nexus codex` sessions.
 `nexus devices control on` turns Phone control on for this computer's terminal sessions. It is off until the person turns it on. `off` turns it off, and `nexus devices control` says where it stands.
 
-- With it on, the phone can send a message to a `nexus codex` session, stop its turn and answer its approvals.
-- The person keeps using Codex in the terminal. An approval shows in both places, and the first answer wins.
-- For this, the CLI runs Codex's experimental app-server. If it cannot start, Codex runs as before, and one line says that the phone only reads the session.
-- `nexus claude` sessions stay read-only from the phone. A closed terminal reads as offline.
+- With it on, the phone can send a message to a `nexus claude` or `nexus codex` session, stop its turn and answer its approvals.
+- The person keeps using the agent in the terminal. An approval shows in both places, and the first answer wins.
+- If this cannot start, the agent runs as before, and one line says that the phone only reads the session.
+- While the person has unsent text in Claude Code, a phone's message is refused. A closed terminal reads as offline.
 
 ## Roles
 

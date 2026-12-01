@@ -144,6 +144,9 @@ pub struct Start {
     pub version: String,
     /// The run's Codex app-server socket (`codex_remote.rs`): the phone can then direct the run. None: read-only.
     pub codex: Option<PathBuf>,
+    /// The run's Claude Code phone control (`claude_remote.rs`): the phone can then direct the run. None: read-only.
+    #[cfg(unix)]
+    pub claude: Option<crate::claude_remote::control::Control>,
 }
 
 /// How the run ended, for a turn the agent left open.
@@ -351,8 +354,13 @@ async fn run(start: Start, mut finished: watch::Receiver<Option<Arc<Finish>>>) -
         let stopped = stopped.clone();
         tokio::spawn(async move { workbench.run_session_uploads(stopped).await })
     };
+    #[cfg(unix)]
+    let claude = start.claude.clone();
+    #[cfg(not(unix))]
+    let claude = None;
     let performer = control::performer(
         start.codex.as_deref(),
+        claude,
         &workbench,
         thread_id.clone(),
         conversation,
