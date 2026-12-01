@@ -51,6 +51,8 @@ pub(super) struct LibraryState {
     pub dialog_from_card: bool,
     /// A card's Share waits for the lists to read its page: the page's id.
     pub card_share_pending: Option<String>,
+    /// A card's More asked the lists to read again, for a page they did not have: the menu says so until they arrive.
+    pub card_menu_reading: bool,
 }
 
 impl LibraryState {
@@ -67,6 +69,7 @@ impl LibraryState {
             dialog_beside_page: false,
             dialog_from_card: false,
             card_share_pending: None,
+            card_menu_reading: false,
         }
     }
 }
@@ -103,6 +106,7 @@ impl Workspace {
             (Err(_), Some(Ok(_))) => {}
             (Err(error), _) => self.library.lists = Some(Err(error.into())),
         }
+        self.library.card_menu_reading = false;
         // The open page's ⋯ follows the lists: it appears for a page they now have, and goes with a deleted one.
         self.refresh_page_item();
     }

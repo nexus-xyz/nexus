@@ -2,7 +2,8 @@
 //! ground (`code_dock::glass_menu_box`), so it blurs what is under it on a see-through window and is solid on an opaque
 //! one, rows with their icons, and rules between the groups (`Action::group`). It lists the Library's actions for the
 //! page, less what the card already has and what ends access (`page_card::MORE_SKIPS`). Copy link says "Copied" in
-//! place for a moment, as the chat menu's Copy as Markdown does, then the menu closes.
+//! place for a moment, as the chat menu's Copy as Markdown does, then the menu closes. Before the Library has read the
+//! page, the usual rows show dimmed and the menu reads the lists.
 
 use std::time::Duration;
 
@@ -21,6 +22,18 @@ use crate::palette::Palette;
 
 /// How long Copy link says "Copied" before the menu closes.
 const COPIED_FOR: Duration = Duration::from_millis(900);
+
+/// The rows a page's menu usually has, shown dimmed but Open in browser while the Library has not read the page.
+const WAITING: [Action; 4] = [Action::Browser, Action::Reference, Action::Copy, Action::Versions];
+
+/// The line under the dimmed rows: the lists are being read, could not be read, or do not have the page.
+fn waiting_line(reading: bool, failed: bool) -> &'static str {
+    match (reading, failed) {
+        (true, _) => "Reading your Library…",
+        (false, true) => "Couldn't read your Library. Open in browser still works.",
+        (false, false) => "Not in your Library yet. Open in browser still works.",
+    }
+}
 
 /// The card whose menu is open.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +62,12 @@ impl Workspace {
         if self.overlay.card_menu().is_some_and(|open| open.card == card) {
             self.overlay.close_card_menu();
         } else {
+            // A page the lists have not read (none read since sign-in, or the page is new): read them, as Share does.
+            // The rows light up in place when they arrive.
+            if self.card_item(&page_id).is_none() && self.account_gateway().is_some() {
+                self.library.card_menu_reading = true;
+                self.reload_library();
+            }
             self.open_overlay(Overlay::CardMenu(CardMenu {
                 card,
                 page_id,
@@ -103,10 +122,12 @@ impl Workspace {
             this.overlay.close_card_menu();
             cx.notify();
         }));
-        // Before the Library has read the page, only its address in Nexus UI is known.
-        let actions = match self.card_item(&menu.page_id) {
-            Some(row) => card_actions(&row, self.org_admin()),
-            None => vec![Action::Browser],
+        // Before the Library has read the page, only its address in Nexus UI is known: the usual rows show dimmed, as
+        // the session menu dims a blocked row, and a line says why. Never a menu of one row.
+        let row = self.card_item(&menu.page_id);
+        let actions = match &row {
+            Some(row) => card_actions(row, self.org_admin()),
+            None => WAITING.to_vec(),
         };
         let mut group = None;
         for action in actions {
@@ -115,13 +136,28 @@ impl Workspace {
             }
             group = Some(action.group());
             let copied = menu.copied && action == Action::Copy;
-            let page_id = menu.page_id.clone();
-            body = body.child(card_menu_item(action, copied, palette).on_click(cx.listener(
-                move |this, _, window, cx| {
+            let item = card_menu_item(action, copied, palette);
+            body = body.child(if row.is_none() && action != Action::Browser {
+                item.opacity(0.45).cursor_default().hover(|style| style)
+            } else {
+                let page_id = menu.page_id.clone();
+                item.on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.card_action(action, &page_id, window, cx);
-                },
-            )));
+                }))
+            });
+        }
+        if row.is_none() {
+            let failed = matches!(self.library.lists, Some(Err(_)));
+            body = body.child(rule(palette)).child(
+                div()
+                    .debug_selector(|| "card-menu-waiting".into())
+                    .px(px(8.))
+                    .py(px(6.))
+                    .text_size(px(12.))
+                    .text_color(palette.muted)
+                    .child(waiting_line(self.library.card_menu_reading, failed)),
+            );
         }
         body
     }
