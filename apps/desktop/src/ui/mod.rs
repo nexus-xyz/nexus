@@ -1,0 +1,12 @@
+//! Widgets, tokens, motion and formatting. No app state lives here.
+
+pub(crate) mod appearance;
+pub(crate) mod chat_width;
+pub(crate) mod external_link;
+pub(crate) mod i18n;
+pub(crate) mod os_motion;
+pub(crate) mod panel_motion;
+pub(crate) mod snooze;
+pub(crate) mod title_bar;
+pub(crate) mod tokens;
+pub(crate) mod zoom;

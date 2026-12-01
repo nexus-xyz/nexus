@@ -6,9 +6,7 @@
 mod activity;
 mod agent;
 mod agents;
-mod app_id;
 mod app_socket;
-mod appearance;
 mod artifact_refs;
 mod assets;
 mod attachments;
@@ -18,14 +16,11 @@ mod canon_preview;
 mod catalog;
 mod channel;
 mod chat_bar;
-mod chat_width;
 mod cloud;
 mod code;
 mod code_media;
 mod code_run;
 mod command_tray;
-mod computer_name;
-mod connectivity;
 mod connector_gap;
 mod crash;
 mod crew_route;
@@ -33,22 +28,17 @@ mod desktop_settings;
 mod dictation;
 mod docs;
 mod editor_choice;
-mod external_link;
 mod feedback;
 mod file_icons;
 mod frame_prefetch;
 mod frost;
 mod gateway;
-mod github_cli;
 #[cfg(test)]
 mod guest;
-mod http;
-mod i18n;
 mod inbox;
 mod internal_access;
 mod keep_awake;
 mod key_bindings;
-mod keychain;
 mod launch;
 mod layout_dump;
 mod library;
@@ -56,7 +46,6 @@ mod limit_stop;
 mod links;
 mod live_fields;
 mod local_providers_opt_in;
-mod local_store;
 mod logging;
 mod machine_view;
 mod machines;
@@ -68,14 +57,11 @@ mod model;
 mod motion;
 mod notify;
 mod onboarding;
-mod os_motion;
-mod outbox;
 mod outside;
 mod owner;
 mod pages;
 mod palette;
 mod panel;
-mod panel_motion;
 mod path_notices;
 mod paths;
 mod pay_notice;
@@ -89,7 +75,6 @@ mod record;
 mod redact;
 mod revoked;
 mod rich_text;
-mod secret_request;
 mod selection;
 mod service;
 mod settings;
@@ -98,29 +83,28 @@ mod setup;
 mod shortcut_label;
 mod side;
 mod single_instance;
-mod snooze;
 mod sounds;
 #[cfg(unix)]
 mod stdio;
-mod stream;
-mod title_bar;
-mod tokens;
-mod touch_id;
 mod tray;
-mod ui_thread;
-mod update_recovery;
 mod updates;
-mod vault_device;
 #[cfg(test)]
 mod vendor_names_tests;
 mod voice;
-mod wakeups;
 mod warm_cache;
-mod watchdog;
 mod web;
 mod windows;
 mod workspace;
-mod zoom;
+
+mod services;
+mod ui;
+// Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
+#[rustfmt::skip]
+pub(crate) use services::{app_id, computer_name, connectivity, github_cli, http, keychain, local_store, outbox, secret_request, stream, ui_thread, update_recovery, vault_device, wakeups, watchdog};
+#[allow(unused_imports)]
+pub(crate) use services::touch_id;
+#[rustfmt::skip]
+pub(crate) use ui::{appearance, chat_width, external_link, i18n, os_motion, panel_motion, snooze, title_bar, tokens, zoom};
 
 use gpui_kit::*;
 
