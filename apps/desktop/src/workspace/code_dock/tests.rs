@@ -192,10 +192,11 @@ fn a_plan_offers_the_canons_four_answers_each_setting_its_mode() {
 }
 
 #[test]
-fn opencode_uses_permission_settings_for_mode_words() {
+fn opencode_reads_its_modes_in_claudes_words() {
+    // OpenCode now has real permission modes (no settings-only row), so it takes the default words.
     assert_eq!(
         mode_words(SessionAgent::Opencode, PermissionMode::Default),
-        ("OpenCode settings", "The agent decides when to ask")
+        ("Manual", "Asks before each edit and command.")
     );
 }
 
