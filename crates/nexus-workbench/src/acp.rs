@@ -483,8 +483,8 @@ impl Driver {
                 .map(String::from)
         };
         self.model = current("model");
-        self.model_values = option("model")
-            .and_then(|option| option.get("options"))
+        let model_options = option("model").and_then(|option| option.get("options"));
+        self.model_values = model_options
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
@@ -494,6 +494,10 @@ impl Driver {
             .and_then(|option| option.pointer("/options/0/value"))
             .and_then(Value::as_str)
             .map(String::from);
+        // A loaded conversation can already have a model selected.
+        if !self.resume && model_options.is_none_or(|options| options.as_array().is_some_and(Vec::is_empty)) {
+            self.default_model = self.model.clone();
+        }
         // A loaded conversation keeps its own level, which is not the default.
         if !self.resume
             && let Some(levels) = &self.profile.levels

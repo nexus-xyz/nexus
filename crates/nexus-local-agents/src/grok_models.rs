@@ -1,13 +1,18 @@
-use std::collections::{BTreeMap, HashMap};
+//! Model discovery from Grok's local cache.
+
+use std::collections::HashMap;
+use std::path::Path;
 
 use nexus_agents::Agent;
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use crate::models::Model;
 
 #[derive(Deserialize)]
 struct Cache {
-    models: BTreeMap<String, Entry>,
+    // serde_json's preserve_order keeps Grok's catalog order.
+    models: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -19,10 +24,12 @@ struct Entry {
 struct Info {
     id: String,
     name: Option<String>,
+    #[serde(default)]
     hidden: bool,
 }
 
 /// Read Grok's own `models_cache.json` from its profile directory.
+/// Ignore a relative profile override.
 /// Return `None` if the cache is missing, unreadable, invalid, or lists no visible models.
 pub(crate) async fn discover(env: Option<&HashMap<String, String>>) -> Option<Vec<Model>> {
     let get = |key: &str| match env {
@@ -34,14 +41,15 @@ pub(crate) async fn discover(env: Option<&HashMap<String, String>>) -> Option<Ve
         if key == "HOME" {
             value.or_else(|| get("USERPROFILE"))
         } else {
-            value
+            value.filter(|dir| Path::new(dir).is_absolute())
         }
     })?;
     let bytes = tokio::fs::read(profile.join("models_cache.json")).await.ok()?;
     let cache: Cache = serde_json::from_slice(&bytes).ok()?;
-    let mut models: Vec<_> = cache
+    let models: Vec<_> = cache
         .models
         .into_values()
+        .filter_map(|value| serde_json::from_value::<Entry>(value).ok())
         .map(|entry| entry.info)
         .filter(|info| !info.hidden && !info.id.is_empty())
         .map(|info| Model {
@@ -50,28 +58,26 @@ pub(crate) async fn discover(env: Option<&HashMap<String, String>>) -> Option<Ve
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| info.id.clone()),
             id: info.id,
+            // The Grok harness disables effort selection.
             efforts: Vec::new(),
             resolved_id: None,
             fast: false,
         })
         .collect();
-    models.sort_by(|left, right| left.id.cmp(&right.id));
     (!models.is_empty()).then_some(models)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
     use crate::LocalAgentT;
 
     const CACHE: &str = r#"{
         "grok_version": "1.0.97",
         "models": {
-            "first-key": {"info": {"id": "zeta", "name": "Zeta", "hidden": false}},
+            "z-key": {"info": {"id": "zeta", "name": "Zeta", "hidden": false}},
             "another-key": {"info": {"id": "internal", "name": "Internal", "hidden": true}},
-            "last-key": {"info": {"id": "alpha", "name": "", "hidden": false,
+            "a-key": {"info": {"id": "alpha", "name": "", "hidden": false,
                                   "reasoning_efforts": [{"value": "high"}]}}
         }
     }"#;
@@ -86,7 +92,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lists_visible_models_by_id_from_the_home_cache() {
+    async fn lists_visible_models_in_cache_file_order() {
         let home = tempfile::tempdir().expect("temporary directory");
         write_cache(&home.path().join(".grok"), CACHE);
         let env = fixture_env("HOME", home.path());
@@ -97,7 +103,7 @@ mod tests {
 
         assert_eq!(
             models,
-            [("alpha", "alpha"), ("zeta", "Zeta")].map(|(id, name)| Model {
+            [("zeta", "Zeta"), ("alpha", "alpha")].map(|(id, name)| Model {
                 id: id.into(),
                 name: name.into(),
                 efforts: Vec::new(),
@@ -133,6 +139,36 @@ mod tests {
         write_cache(&home.path().join(".grok"), r#"{"models":{}}"#);
         let mut env = fixture_env("HOME", home.path());
         env.extend(fixture_env("GROK_HOME", &profile));
+        assert!(discover(Some(&env)).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn skips_invalid_entries_and_keeps_models_without_a_hidden_flag() {
+        let profile = tempfile::tempdir().expect("temporary directory");
+        write_cache(
+            profile.path(),
+            r#"{
+            "models": {
+                "broken": {"info": {"id": 123}},
+                "missing-id": {"info": {"name": "Missing"}},
+                "empty-id": {"info": {"id": ""}},
+                "good": {"info": {"id": "visible"}}
+            }
+        }"#,
+        );
+        let env = fixture_env("GROK_HOME", profile.path());
+        let models = discover(Some(&env)).await.expect("visible models");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "visible");
+        assert_eq!(models[0].name, "visible");
+    }
+
+    #[tokio::test]
+    async fn ignores_relative_grok_home() {
+        let home = tempfile::tempdir().expect("temporary directory");
+        write_cache(&home.path().join(".grok"), CACHE);
+        let mut env = fixture_env("HOME", home.path());
+        env.insert("GROK_HOME".into(), "relative/cache".into());
         assert!(discover(Some(&env)).await.is_some());
     }
 
