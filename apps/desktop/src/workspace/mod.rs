@@ -273,7 +273,7 @@ use gpui_kit::*;
 use crate::backend::Backend;
 use crate::code::{CodeProject, CodeStore};
 use crate::code_run::{CodeEvent, CodeRunner};
-use crate::gateway::{Account, Event, SearchHit};
+use crate::gateway::{Account, Event};
 use crate::model::{Message, ModelChoice, SessionSummary};
 use crate::owner::Owner;
 use crate::palette::{Palette, ThemeChoice};
@@ -723,15 +723,7 @@ pub struct Workspace {
     model_visible_rows: Vec<String>,
     model_scroll: ScrollHandle,
     /// The search palette's state ([`search`]).
-    palette_input: Entity<InputState>,
-    palette_query: String,
-    palette_cursor: usize,
-    palette_hits: Vec<SearchHit>,
-    /// The latest query's number; Gateway's results for older ones are dropped.
-    palette_seq: u64,
-    palette_searching: bool,
-    palette_failed: bool,
-    _palette_debounce: Option<Task<()>>,
+    palette: search::PaletteState,
     /// The artifact or page open in the Workbench's Artifacts tab (`page_panel.rs`).
     page: Option<page_panel::PagePanel>,
     /// Pages it showed lately, loaded but hidden, so going back to one is at once (`page_panel.rs`).
@@ -935,7 +927,7 @@ impl Workspace {
             cx.subscribe_in(&palette_input, window, |this, state, event: &InputEvent, _, cx| {
                 if let InputEvent::Change = event {
                     let query = state.read(cx).value().to_string();
-                    if query != this.palette_query {
+                    if query != this.palette.query {
                         this.palette_typed(query, cx);
                     }
                 }
@@ -1351,14 +1343,16 @@ impl Workspace {
             model_visible_rows: Vec::new(),
             model_scroll: ScrollHandle::new(),
             sidebar_filter,
-            palette_input,
-            palette_query: String::new(),
-            palette_cursor: 0,
-            palette_hits: Vec::new(),
-            palette_seq: 0,
-            palette_searching: false,
-            palette_failed: false,
-            _palette_debounce: None,
+            palette: search::PaletteState {
+                input: palette_input,
+                query: String::new(),
+                cursor: 0,
+                hits: Vec::new(),
+                seq: 0,
+                searching: false,
+                failed: false,
+                _debounce: None,
+            },
             page: None,
             kept_pages: Vec::new(),
             side: side_pane::SidePane::new(),
@@ -1769,7 +1763,8 @@ impl Workspace {
                     Some(path) if path.starts_with("palette?q=") => {
                         let query = path["palette?q=".len()..].to_string();
                         self.open_palette(window, cx);
-                        self.palette_input
+                        self.palette
+                            .input
                             .update(cx, |state, cx| state.set_value(query.clone(), window, cx));
                         self.palette_typed(query, cx);
                     }
@@ -2050,16 +2045,16 @@ impl Workspace {
             Event::Searched { seq, results } if seq & sidebar_filter::SEQ_BIT != 0 => {
                 self.filter_searched(seq, results, cx)
             }
-            Event::Searched { seq, results } if seq == self.palette_seq => {
-                self.palette_searching = false;
+            Event::Searched { seq, results } if seq == self.palette.seq => {
+                self.palette.searching = false;
                 match results {
                     Ok(hits) => {
-                        self.palette_hits = hits;
-                        self.palette_failed = false;
+                        self.palette.hits = hits;
+                        self.palette.failed = false;
                     }
                     Err(_) => {
-                        self.palette_hits.clear();
-                        self.palette_failed = true;
+                        self.palette.hits.clear();
+                        self.palette.failed = true;
                     }
                 }
             }
