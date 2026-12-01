@@ -26,6 +26,10 @@ fn png() -> Image {
 }
 
 fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    fixture_with_text(cx, "Here are the two charts you asked for.")
+}
+
+fn fixture_with_text<'a>(cx: &'a mut TestAppContext, text: &str) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let (gateway, _) = crate::gateway::Gateway::start();
     let (_, events) = futures::channel::mpsc::unbounded();
@@ -56,7 +60,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         1,
         1,
         WbEvent::User {
-            text: "Here are the two charts you asked for.".into(),
+            text: text.into(),
             images: vec![png(), png()],
             from: Some(Sender::Session {
                 thread_id: "child".into(),
@@ -164,5 +168,37 @@ fn a_linked_messages_images_show_under_it_and_open_full_size(cx: &mut TestAppCon
     assert!(
         workspace.read_with(cx, |workspace, _| workspace.overlay.image_viewer().is_some()),
         "a click opens the image full size"
+    );
+}
+
+#[gpui_kit::test]
+fn unfolding_a_long_linked_message_wraps_every_line_inside_the_column(cx: &mut TestAppContext) {
+    let long_line = "word ".repeat(80);
+    let text = format!("Header line.\n{long_line}\n{long_line}");
+    let (_, cx) = fixture_with_text(cx, &text);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.run_until_parked();
+    // Draw folded first so the clamped preview populates GPUI's wrapped-line cache.
+    draw(cx);
+    let row = cx.debug_bounds("session-message-1").expect("the message's row shows");
+    cx.simulate_click(point(row.left() + px(4.), row.center().y), Modifiers::default());
+    cx.run_until_parked();
+    draw(cx);
+    let body = cx
+        .debug_bounds("session-message-body-1")
+        .expect("the unfolded message body shows");
+    // `fold_head` has `.w_full().mx(px(-6.))`, so its box shifts 6 px left of the column.
+    let column_right = row.right() + px(6.);
+    assert!(
+        body.right() <= column_right + px(0.5),
+        "unfolded text must stay inside the column: body right {:?} > column right {:?}",
+        body.right(),
+        column_right
+    );
+    // Without the `max_lines` cache-key fix, line 2 wraps once and line 3 not at all (4 visual lines = 88 px).
+    assert!(
+        body.size.height >= px(22. * 8.),
+        "unfolded text must wrap every line instead of reusing the clamped preview: height {:?}",
+        body.size.height
     );
 }

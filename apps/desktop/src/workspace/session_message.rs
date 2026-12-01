@@ -315,7 +315,10 @@ fn text_fold(
         rail(palette)
             .pt(px(4.))
             .gap(px(8.))
-            .child(message_body(text.to_string(), palette.foreground))
+            .child(
+                message_body(text.to_string(), palette.foreground)
+                    .debug_selector(move || format!("session-message-body-{key}")),
+            )
             .children(images)
             .into_any_element()
     });
@@ -419,7 +422,6 @@ fn status_mark(status: ResultStatus, palette: Palette) -> Icon {
 /// The rail an open fold's content hangs on: a 1 px line under the chevron, as sub-agents' rows hang.
 fn rail(palette: Palette) -> Div {
     v_flex()
-        .w_full()
         .ml(px(6.5))
         .pl(px(15.5))
         .border_l_1()
