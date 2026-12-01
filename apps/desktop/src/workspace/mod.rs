@@ -1523,6 +1523,7 @@ impl Workspace {
                             Event::OrgSettings(_) => account_gateway.load_org_settings(),
                             Event::Inbox(_) => account_gateway.load_inbox(),
                             Event::NotificationSettings(_) => account_gateway.load_notification_settings(),
+                            Event::MonthReport(_) => account_gateway.load_month_report(),
                             Event::Tokens(_) => account_gateway.list_tokens(),
                             Event::Notifications { .. } if matches!(self.view, View::Inbox) => self.reload_inbox(),
                             Event::Library(_) if matches!(self.view, View::Library) => {
@@ -2085,6 +2086,8 @@ impl Workspace {
             Event::Providers(Err(_)) if matches!(self.models_page.providers, Some(Ok(_))) => {}
             Event::Providers(providers) => self.models_page.providers = Some(providers),
             Event::NotificationSettings(channels) => self.channels_loaded(channels, cx),
+            Event::MonthReport(report) => self.settings.month_report.read(report),
+            Event::MonthReportSaved(report) => self.month_report_saved(report, cx),
             Event::Tokens(tokens) => self.tokens_loaded(tokens),
             Event::TokenCreated(made) => self.token_created(made, window, cx),
             Event::Created { .. }

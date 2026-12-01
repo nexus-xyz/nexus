@@ -240,6 +240,12 @@ impl Backend for BackendProbe {
     fn set_notification_setting(&self, _group: String, _channel: String, _on: bool) {
         self.called("set_notification_setting");
     }
+    fn load_month_report(&self) {
+        self.called("load_month_report");
+    }
+    fn set_month_report(&self, _on: bool) {
+        self.called("set_month_report");
+    }
     fn list_tokens(&self) {
         self.called("list_tokens");
     }
