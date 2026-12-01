@@ -2,13 +2,15 @@
 //! Code sessions over SSH, from the Nexus app's `settings.json` (`machines` of kind `ssh`). Add and Remove change that
 //! list here, through `nexus-desktop-core`, while this build owns the store.
 //!
-//! Each server's connection is `machines.rs`'s: its status, Retry, and Update now (the host's running sessions stop,
-//! as when the app quits). "Test connection" reaches a host before it is added, and "Add and install" saves it, after
-//! which the connection installs the Nexus host there. A server's Sign-ins show its host's Nexus sign-in (signed in
-//! from here with a device code) and Claude Code and Codex there, with the commands to install or sign them in.
+//! Each server is a row (`server_row.rs`) whose look comes from its connection's state (`state.rs`, from
+//! `machines.rs`). Its chevron opens its details (`details.rs`): its host's Nexus sign-in (signed in from here with a
+//! device code), Claude Code and Codex there, and whether the host starts on boot. "+ Add server" opens a draft row
+//! (`add.rs`) that checks a host before it is added; once saved, the connection installs the Nexus host there.
 //! Removing a server only forgets it here: its host and sessions keep running there.
 
+mod add;
 mod details;
+mod rename;
 mod server_row;
 mod state;
 
@@ -20,19 +22,20 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_core::servers::ServerCheck;
 use nexus_desktop_core::settings::{MachineSetting, Settings};
-use nexus_remote::machine::Status;
 
 use super::desktop_app::{read_only_note, save_settings};
 use super::{Ctx, DeviceCtx, Load, palette, ui};
-use crate::machine_view::{plain_error, status_view, suggested_name};
+use crate::machine_view::plain_error;
 use crate::machines::ServerView;
 use crate::palette::Palette;
 use server_row::Confirm;
 
 /// Whether the settings nav opens this page here (true) or in the browser.
 pub const NATIVE: bool = true;
+
+/// How long a Copy button reads "Copied".
+const COPIED: Duration = Duration::from_millis(1200);
 
 fn host_source_requires_account(source: &nexus_remote::install::Source) -> bool {
     match source {
@@ -44,26 +47,34 @@ fn host_source_requires_account(source: &nexus_remote::install::Source) -> bool 
 
 pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let view = cx.new(|cx| {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name, as Code shows it"));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("The host's name, unless you name it"));
         let ssh = cx.new(|cx| InputState::new(window, cx).placeholder("me@my-server.example.com"));
-        let subscription = cx.subscribe_in(
-            &ssh,
-            window,
-            |this: &mut ServersPage, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => {
-                    if this.tested_ok(cx) {
-                        this.add(window, cx);
-                    } else {
-                        this.test(cx);
-                    }
-                }
-                InputEvent::Change => {
-                    this.problem = None;
-                    cx.notify();
-                }
-                _ => {}
-            },
-        );
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &ssh,
+                window,
+                |this: &mut ServersPage, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.draft_enter(window, cx),
+                    InputEvent::Change => this.draft_edited(cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &name,
+                window,
+                |this: &mut ServersPage, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.draft_enter(window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ),
+        ];
+        // The skeleton waits out the hold-off: settings usually load sooner, and then nothing flashes.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::motion::HOLD_OFF).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         // The servers' connections as they change.
         let changes = cx.spawn(async move |this, cx| {
             let mut changes = crate::machines::get().subscribe();
@@ -86,13 +97,18 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
             hosts: Vec::new(),
             name,
             ssh,
-            tested: None,
-            busy: None,
-            problem: None,
-            added: None,
+            draft: None,
+            save_problem: None,
+            highlight: None,
+            opened: Instant::now(),
+            draft_closing: false,
+            leaving: HashSet::new(),
+            copied: None,
+            confirm_focus: cx.focus_handle(),
             new: HashSet::new(),
             confirm: None,
             menu: None,
+            renaming: None,
             seen: HashMap::new(),
             tick: None,
             saving: false,
@@ -102,7 +118,7 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
             acting: HashMap::new(),
             problems: HashMap::new(),
             sign_in: None,
-            _subscription: subscription,
+            _subscriptions: subscriptions,
             _changes: changes,
         };
         page.note_statuses();
@@ -147,13 +163,6 @@ fn boot_note(name: &str, starts: bool) -> String {
     }
 }
 
-/// What "Add a server" is doing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Busy {
-    Test,
-    Add,
-}
-
 /// A server's Nexus sign-in on its way: the code to approve once its host prints it.
 struct SignIn {
     machine: String,
@@ -169,21 +178,32 @@ struct ServersPage {
     machines: Vec<ServerView>,
     /// The hosts `~/.ssh/config` names, offered under the SSH field.
     hosts: Vec<String>,
-    /// "Add a server": its name and its SSH destination.
+    /// The draft row's fields: its SSH destination and its name.
     name: Entity<InputState>,
     ssh: Entity<InputState>,
-    /// What "Test connection" found, for the destination it tested.
-    tested: Option<(String, ServerCheck)>,
-    busy: Option<Busy>,
-    problem: Option<SharedString>,
-    /// The server just added: the form shows its setup until it is connected.
-    added: Option<String>,
+    /// The draft row, while a server is being added, and why its save failed.
+    draft: Option<add::Draft>,
+    save_problem: Option<SharedString>,
+    /// The host highlighted in the draft's ~/.ssh/config list, moved with ↑ and ↓.
+    highlight: Option<usize>,
+    /// When the page opened: the skeleton waits out `HOLD_OFF` from here.
+    opened: Instant,
+    /// The draft is collapsing away (Cancel, Esc), before it is dropped.
+    draft_closing: bool,
+    /// Rows collapsing away before their removal saves.
+    leaving: HashSet<String>,
+    /// The Copy button that reads "Copied", and since when.
+    copied: Option<(String, Instant)>,
+    /// A confirm strip's Cancel, which takes the focus when the strip opens.
+    confirm_focus: FocusHandle,
     /// Servers added in this visit: their first connection reads "Installing…".
     new: HashSet<String>,
     /// The row asking once more before it removes, or updates while sessions run there.
     confirm: Option<(String, Confirm)>,
     /// The row whose "…" menu is open.
     menu: Option<String>,
+    /// The row whose name is a field, while it is renamed.
+    renaming: Option<rename::Renaming>,
     /// Each server's status and when the page saw it arrive, for the "Next try in" countdown.
     seen: HashMap<String, (nexus_remote::machine::Status, Instant)>,
     /// Redraws once a second while a countdown shows.
@@ -196,7 +216,7 @@ struct ServersPage {
     acting: HashMap<String, Instant>,
     problems: HashMap<String, SharedString>,
     sign_in: Option<SignIn>,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
     _changes: Task<()>,
 }
 
@@ -290,21 +310,35 @@ impl ServersPage {
         self.error = None;
         save_settings(&self.ctx, cx, change, |this, saved, cx| {
             this.saving = false;
-            this.busy = None;
             this.confirm = None;
+            match &saved {
+                // A removed row is off the list now; a failed removal brings its row back.
+                Ok((settings, _)) => {
+                    let listed = ssh_servers(settings);
+                    this.leaving.retain(|id| listed.iter().any(|server| server.id == *id));
+                }
+                Err(_) => this.leaving.clear(),
+            }
             match saved {
                 Ok((settings, added)) => {
                     this.servers = Load::Ready(ssh_servers(&settings));
-                    if let Some(added) = &added {
-                        this.new.insert(added.clone());
-                    }
-                    if added.is_some() {
-                        this.added = added;
-                        this.tested = None;
+                    // The draft becomes the server's row in place.
+                    if let Some(added) = added {
+                        this.new.insert(added);
+                        this.draft = None;
                     }
                     this.read_machines(cx);
                 }
-                Err(error) => this.problem = Some(plain_error(&error).into()),
+                Err(error) => match this.draft.take() {
+                    Some(add::Draft::Saving { ssh, check, .. }) => {
+                        this.draft = Some(add::Draft::Checked { ssh, check });
+                        this.save_problem = Some(plain_error(&error).into());
+                    }
+                    draft => {
+                        this.draft = draft;
+                        this.error = Some(plain_error(&error).into());
+                    }
+                },
             }
         });
         cx.notify();
@@ -314,61 +348,73 @@ impl ServersPage {
         self.ssh.read(cx).value().trim().to_string()
     }
 
-    /// The destination typed was tested, and the Nexus host runs there.
-    fn tested_ok(&self, cx: &App) -> bool {
-        let ssh = self.ssh_value(cx);
-        self.tested
-            .as_ref()
-            .is_some_and(|(tested, check)| *tested == ssh && check.supported)
-    }
-
-    fn test(&mut self, cx: &mut Context<Self>) {
-        let ssh = self.ssh_value(cx);
-        if ssh.is_empty() || self.busy.is_some() {
-            return;
+    /// Forgets server `id`, once its confirm strip's Remove is pressed. Its row fades and collapses first (COLLAPSE),
+    /// then the save drops it; a save that fails brings the row back with the error.
+    fn remove(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.sign_in.as_ref().is_some_and(|sign_in| sign_in.machine == id) {
+            self.cancel_sign_in(cx);
         }
-        self.busy = Some(Busy::Test);
-        self.problem = None;
-        self.tested = None;
-        let answer = crate::machines::get().test(&ssh);
+        self.leaving.insert(id.clone());
         cx.spawn(async move |this, cx| {
-            let answer = answer.await.unwrap_or_else(|_| Err("The test was cancelled.".into()));
+            cx.background_executor().timer(crate::motion::COLLAPSE).await;
             let _ = this.update(cx, |this, cx| {
-                this.busy = None;
-                match answer {
-                    Ok(check) => this.tested = Some((ssh, check)),
-                    Err(error) => this.problem = Some(plain_error(&error).into()),
+                if this.saving {
+                    // Another change is saving: the row comes back, and Remove can be asked again.
+                    this.leaving.remove(&id);
+                    this.error = Some("Another change was saving. Remove it again.".into());
+                    cx.notify();
+                    return;
                 }
-                cx.notify();
+                // The row stays collapsed until the save answers (`save` lets go of it).
+                this.save(move |settings| remove_server(settings, &id).map(|()| None), cx);
             });
         })
         .detach();
         cx.notify();
     }
 
-    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ssh = self.ssh_value(cx);
-        if !self.tested_ok(cx) || self.busy.is_some() {
-            return;
-        }
-        let name = self.name.read(cx).value().trim().to_string();
-        let name = if name.is_empty() { suggested_name(&ssh) } else { name };
-        self.busy = Some(Busy::Add);
-        self.save(
-            move |settings| settings.add_ssh_machine(&name, &ssh).map(|machine| Some(machine.id)),
-            cx,
-        );
-        for input in [&self.name, &self.ssh] {
-            input.update(cx, |state, cx| state.set_value("", window, cx));
-        }
+    /// Asks once more before `confirm` on server `id`: the strip under its row, with the focus on its Cancel, so Esc
+    /// and Enter both answer it safely.
+    fn ask(&mut self, id: String, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm = Some((id, confirm));
+        window.focus(&self.confirm_focus, cx);
+        cx.notify();
     }
 
-    /// Forgets server `id`, once its confirm strip's Remove is pressed.
-    fn remove(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.sign_in.as_ref().is_some_and(|sign_in| sign_in.machine == id) {
-            self.cancel_sign_in(cx);
+    /// Copies `text` and marks `key`'s button "Copied" for `COPIED`.
+    fn copy(&mut self, key: String, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let at = Instant::now();
+        self.copied = Some((key, at));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copied.as_ref().is_some_and(|(_, since)| *since == at) {
+                    this.copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Whether `key`'s button reads "Copied" now.
+    fn copied(&self, key: &str) -> bool {
+        self.copied.as_ref().is_some_and(|(copied, _)| copied == key)
+    }
+
+    /// Esc on the page: it closes what is open, the nearest first: a confirm, a menu, then the draft.
+    fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.confirm.take().is_some() || self.menu.take().is_some() {
+            cx.notify();
+            return true;
         }
-        self.save(move |settings| remove_server(settings, &id).map(|()| None), cx);
+        if self.draft.as_ref().is_some_and(add::Draft::cancellable) {
+            self.cancel_draft(cx);
+            return true;
+        }
+        false
     }
 
     fn update_requires_sign_in(&self) -> bool {
@@ -376,14 +422,13 @@ impl ServersPage {
     }
 
     /// "Update": asked once more while sessions run there, since they stop.
-    fn update(&mut self, id: String, cx: &mut Context<Self>) {
+    fn update(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.update_requires_sign_in() {
             return;
         }
         let busy = self.machine(&id).map_or(0, |machine| machine.busy);
         if busy > 0 {
-            self.confirm = Some((id, Confirm::Update));
-            cx.notify();
+            self.ask(id, Confirm::Update, window, cx);
             return;
         }
         self.update_now(id, cx);
@@ -522,104 +567,27 @@ impl ServersPage {
         cx.notify();
     }
 
-    fn render_add(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        // Added: the setup's progress is the connection's, until it is connected or says why not.
-        if let Some(added) = &self.added
-            && let Some(machine) = self.machine(added)
-        {
-            let view = status_view(&machine.status);
-            let done = matches!(machine.status, Status::Connected { .. });
-            let connecting = matches!(machine.status, Status::Connecting { .. });
-            let title = if done {
-                format!("{} is ready", machine.name)
-            } else if connecting {
-                format!("Setting up {}…", machine.name)
+    /// The section's head: "Your servers", and "+ Add server" while there is a list to add to. While a draft is open
+    /// the button waits, so the page has one draft at a time.
+    fn render_head(&self, empty: bool, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let add: Option<AnyElement> = (!empty || self.draft.is_some()).then(|| {
+            if self.draft.is_some() || !crate::desktop_settings::writable() {
+                ui::disabled_button("server-add", "+ Add server", palette).into_any_element()
             } else {
-                format!("{}: {}", machine.name, view.label)
-            };
-            // Sessions can't start there until its host is signed in to Nexus: the setup's last step.
-            let signed_in = matches!(&machine.status, Status::Connected { host, .. } if host.org.is_some());
-            let detail = if done && signed_in {
-                Some("Start a session on it from its + in the sidebar.".to_string())
-            } else if done {
-                Some(format!(
-                    "Sign {} in to Nexus next: sessions can't start there until it is. Then start one from its + in \
-                     the sidebar.",
-                    machine.name
-                ))
-            } else if connecting {
-                Some("Installing and starting the Nexus host on it. The first time takes a minute.".to_string())
-            } else {
-                view.detail
-            };
-            return v_flex()
-                .py(px(12.))
-                .gap(px(8.))
-                .child(ui::label(title, palette))
-                .children(detail.map(|detail| ui::note(detail, palette)))
-                .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .when(done && !signed_in, |row| {
-                            let id = machine.id.clone();
-                            row.child(
-                                ui::primary_button(
-                                    "server-added-sign-in",
-                                    format!("Sign {} in to Nexus", machine.name),
-                                    palette,
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.added = None;
-                                    this.take_sign_in_for(id.clone(), cx);
-                                })),
-                            )
-                        })
-                        .child(
-                            ui::button("server-added-done", if done { "Done" } else { "Close" }, palette).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.added = None;
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                );
-        }
-        let editable = crate::desktop_settings::writable() && !self.saving;
-        let typed = !self.ssh_value(cx).is_empty();
-        let test = if typed && self.busy.is_none() {
-            ui::button("server-test", "Test connection", palette)
-                .on_click(cx.listener(|this, _, _, cx| this.test(cx)))
-                .into_any_element()
-        } else {
-            let label = if self.busy == Some(Busy::Test) {
-                "Testing…"
-            } else {
-                "Test connection"
-            };
-            ui::disabled_button("server-test", label, palette).into_any_element()
-        };
-        let add = if editable && self.busy.is_none() && self.tested_ok(cx) {
-            ui::primary_button("server-add", "Add and install", palette)
-                .on_click(cx.listener(|this, _, window, cx| this.add(window, cx)))
-                .into_any_element()
-        } else {
-            let label = if self.busy == Some(Busy::Add) {
-                "Adding…"
-            } else {
-                "Add and install"
-            };
-            ui::disabled_button("server-add", label, palette).into_any_element()
-        };
-        let ssh = self.ssh_value(cx);
-        let tested = self
-            .tested
-            .as_ref()
-            .filter(|(tested, _)| *tested == ssh)
-            .map(|(_, check)| check);
+                ui::button("server-add", "+ Add server", palette)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_draft(None, window, cx)))
+                    .into_any_element()
+            }
+        });
+        ui::group_head("Your servers", palette).children(add)
+    }
+
+    /// No servers yet: one way in, and the hosts ~/.ssh/config already names.
+    fn render_empty(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let writable = crate::desktop_settings::writable();
         let hosts: Vec<AnyElement> = self
             .hosts
             .iter()
-            .filter(|host| ssh.is_empty() || (host.contains(ssh.as_str()) && **host != ssh))
             .take(8)
             .map(|host| {
                 let picked = host.clone();
@@ -629,72 +597,36 @@ impl ServersPage {
                     false,
                     palette,
                 )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.ssh
-                        .update(cx, |state, cx| state.set_value(picked.clone(), window, cx));
-                    this.problem = None;
-                    cx.notify();
-                }))
+                .font_family(ui::MONO)
+                .when(writable, |chip| {
+                    chip.on_click(
+                        cx.listener(move |this, _, window, cx| this.open_draft(Some(picked.clone()), window, cx)),
+                    )
+                })
                 .into_any_element()
             })
             .collect();
-        v_flex()
-            .py(px(12.))
-            .gap(px(8.))
-            .child(ui::label("Add a server", palette))
-            .child(ui::field(
-                "SSH host: a name from ~/.ssh/config, or user@server",
-                ui::input_box(&self.ssh, palette).font_family(ui::MONO),
-                palette,
-            ))
-            .when(!hosts.is_empty(), |column| {
-                column.child(h_flex().flex_wrap().gap(px(6.)).children(hosts))
-            })
-            .child(ui::field(
-                "Name, as Code shows it",
-                ui::input_box(&self.name, palette),
-                palette,
-            ))
-            .child(ui::note(
-                "The app connects with your own ssh, keys and config, as your terminal does. It needs a key or \
-                 ssh-agent, not a password. Linux on x86-64 or arm64.",
-                palette,
-            ))
-            .children(tested.map(|check| check_summary(check, palette)))
-            .children(self.problem.clone().map(|problem| ui::error_line(problem, palette)))
-            .child(h_flex().gap(px(8.)).child(test).child(add))
-    }
-}
-
-/// What "Test connection" found, in a line.
-fn check_summary(check: &ServerCheck, palette: Palette) -> Div {
-    if !check.supported {
-        return ui::error_line(
-            format!(
-                "It runs {} on {}. The Nexus host runs on Linux (x86-64 or arm64) for now.",
-                check.os, check.arch
-            ),
+        let add = if writable {
+            ui::primary_button("server-add-first", "+ Add server", palette)
+                .on_click(cx.listener(|this, _, window, cx| this.open_draft(None, window, cx)))
+                .into_any_element()
+        } else {
+            ui::disabled_button("server-add-first", "+ Add server", palette).into_any_element()
+        };
+        ui::empty_state(
+            gpui_kit::assets::IconName::Server,
+            "No servers yet",
+            "Add one by its SSH host. Nexus installs its host there and keeps it connected.",
             palette,
-        );
+        )
+        .pt(px(40.))
+        .child(add)
+        .when(!hosts.is_empty(), |column| {
+            column
+                .child(div().pt(px(16.)).child(ui::label("In your ~/.ssh/config", palette)))
+                .child(h_flex().flex_wrap().justify_center().gap(px(6.)).children(hosts))
+        })
     }
-    let found: Vec<&str> = check
-        .agents
-        .iter()
-        .filter(|agent| agent.installed)
-        .map(|agent| agent_name(&agent.agent))
-        .collect();
-    let agents = if found.is_empty() {
-        "No Claude Code or Codex there yet: you can install them after adding it.".to_string()
-    } else {
-        format!("{} found there.", found.join(" and "))
-    };
-    v_flex()
-        .gap(px(4.))
-        .child(ui::note(
-            format!("Connected: {} on {}. {agents}", check.os, check.arch),
-            palette,
-        ))
-        .children(check.incomplete.clone().map(|incomplete| ui::note(incomplete, palette)))
 }
 
 fn agent_name(agent: &str) -> &str {
@@ -709,31 +641,44 @@ impl Render for ServersPage {
         }
         let mut page = v_flex()
             .w_full()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.escape(cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(ui::lead(
                 "Run Code sessions on your own Linux server over SSH. They keep going when this computer sleeps.",
                 palette,
             ))
-            .children(read_only_note(palette))
-            .child(ui::section_head("Your servers", palette));
+            .children(read_only_note(palette));
+        let empty = matches!(&self.servers, Load::Ready(servers) if servers.is_empty());
+        page = page.child(self.render_head(empty, palette, cx));
         page = match &self.servers {
+            // Settings usually load within the hold-off; only a slower read shows the skeleton.
+            Load::Loading if self.opened.elapsed() < crate::motion::HOLD_OFF => page,
             Load::Loading => page.child(ui::skeleton(2, palette)),
             Load::Failed(error) => page.child(ui::failed(error.clone(), palette)),
-            Load::Ready(servers) if servers.is_empty() => page.child(ui::empty_state(
-                gpui_kit::assets::IconName::Server,
-                "No servers yet",
-                "Add one by its SSH host, as in ~/.ssh/config.",
-                palette,
-            )),
+            Load::Ready(servers) if servers.is_empty() && self.draft.is_none() => {
+                page.child(self.render_empty(palette, cx))
+            }
             Load::Ready(servers) => {
-                let rows: Vec<Option<AnyElement>> = servers
-                    .iter()
-                    .map(|server| Some(self.render_server(server, palette, cx).into_any_element()))
+                // The draft arrives (rise and fade) and leaves by collapsing (`cancel_draft`).
+                let draft = self.draft.as_ref().map(|draft| {
+                    let body = crate::motion::arrive(self.render_draft(draft, palette, cx), "server-draft", 4.);
+                    crate::motion::reveal("server-draft-area", !self.draft_closing, Some(body.into_any_element()))
+                        .into_any_element()
+                });
+                let rows: Vec<Option<AnyElement>> = std::iter::once(draft)
+                    .chain(
+                        servers
+                            .iter()
+                            .map(|server| Some(self.render_server(server, palette, cx).into_any_element())),
+                    )
                     .collect();
                 page.child(ui::group(rows, palette))
             }
         };
-        page.child(self.render_add(palette, cx))
-            .children(self.error.clone().map(|error| ui::error_line(error, palette)))
+        page.children(self.error.clone().map(|error| ui::error_line(error, palette)))
     }
 }
 

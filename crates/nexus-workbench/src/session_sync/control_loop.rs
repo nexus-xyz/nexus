@@ -5,6 +5,8 @@
 //! The desktop takes the commands of every synced thread on this computer (`control_sessions_once`). A CLI run takes
 //! only its own thread's commands ([`ThreadControl`]): two runs share one device inbox, and neither claims the other's.
 
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -45,10 +47,13 @@ pub fn set_cli_control(store: &crate::store::Store, identity: &super::Identity, 
     store.set_control_enabled(identity, enabled)
 }
 
-/// One CLI run's thread, and the lease this process last published for it.
+/// One CLI run's thread, and the lease this process last published for it. Only the lease pass writes it, so the
+/// command pass can run beside it.
 pub struct ThreadControl {
     local: String,
-    leased: Option<(Instant, bool)>,
+    leased: Mutex<Option<(Instant, bool)>>,
+    /// The last lease pass found Phone control on, and Gateway holds an enabled lease. The inbox is read only then.
+    open: AtomicBool,
 }
 
 impl ThreadControl {
@@ -56,22 +61,59 @@ impl ThreadControl {
     pub fn new(local: impl Into<String>) -> Self {
         ThreadControl {
             local: local.into(),
-            leased: None,
+            leased: Mutex::new(None),
+            open: AtomicBool::new(false),
         }
     }
 
     /// Whether the last lease this process published was enabled.
     pub fn enabled(&self) -> bool {
-        self.leased.is_some_and(|(_, enabled)| enabled)
+        self.leased().is_some_and(|(_, enabled)| enabled)
+    }
+
+    fn leased(&self) -> Option<(Instant, bool)> {
+        *self.leased.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn lease(&self, enabled: bool) {
+        *self.leased.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), enabled));
     }
 }
 
 impl Workbench {
-    /// One pass for one CLI run: publish its thread's lease, deliver its results, then run its own commands. The lease
-    /// is enabled only while Phone control is on here, the content policy allows it and `performer` is ready.
-    pub async fn control_thread_once(&self, control: &mut ThreadControl, performer: &dyn Performer) {
+    /// Runs one CLI run's phone control until dropped. Leases renew on their own ticker: a phone command can run for
+    /// minutes, and a lapsed lease shows the terminal offline on the phone.
+    pub async fn run_thread_control(&self, control: &ThreadControl, performer: &dyn Performer) {
+        let leases = async {
+            let mut ticks = tokio::time::interval(super::CONTROL_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                self.control_thread_lease_once(control, performer).await;
+            }
+        };
+        let commands = async {
+            let mut ticks = tokio::time::interval(super::CONTROL_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                self.control_thread_commands_once(control, performer).await;
+            }
+        };
+        tokio::join!(leases, commands);
+    }
+
+    /// One pass for one CLI run: publish its thread's lease, deliver its results, then run its own commands.
+    pub async fn control_thread_once(&self, control: &ThreadControl, performer: &dyn Performer) {
+        self.control_thread_lease_once(control, performer).await;
+        self.control_thread_commands_once(control, performer).await;
+    }
+
+    /// Publishes the run's lease when it is due. It is enabled only while Phone control is on here, the content policy
+    /// allows it and `performer` is ready.
+    pub async fn control_thread_lease_once(&self, control: &ThreadControl, performer: &dyn Performer) {
         let Some((backend, target)) = self.control_thread_target(control) else {
-            return;
+            return control.open.store(false, Ordering::SeqCst);
         };
         let backend = backend.as_ref();
         let enabled = performer.ready()
@@ -81,29 +123,40 @@ impl Workbench {
                 .unwrap_or(false)
             && self.control_policy_allows(backend).await;
         let due = control
-            .leased
+            .leased()
             .is_none_or(|(at, was)| was != enabled || at.elapsed() >= RENEW);
-        if due && self.sync_current(backend) {
-            if remote(backend.control_lease(&target.sync_id, enabled)).await.is_err() {
-                return;
-            }
-            control.leased = Some((Instant::now(), enabled));
+        let leased = !due
+            || (self.sync_current(backend) && remote(backend.control_lease(&target.sync_id, enabled)).await.is_ok());
+        if due && leased {
+            control.lease(enabled);
         }
-        self.control_commands_once(backend, enabled, Some(&target.sync_id), performer)
+        // A lease that failed closes the inbox until a pass publishes it.
+        control.open.store(enabled && leased, Ordering::SeqCst);
+    }
+
+    /// Delivers the run's results, then runs its own commands while the lease pass found Phone control on. Publishes
+    /// no lease.
+    pub async fn control_thread_commands_once(&self, control: &ThreadControl, performer: &dyn Performer) {
+        let Some((backend, target)) = self.control_thread_target(control) else {
+            return;
+        };
+        let enabled = control.open.load(Ordering::SeqCst);
+        self.control_commands_once(backend.as_ref(), enabled, Some(&target.sync_id), performer)
             .await;
     }
 
     /// Ends the run's lease, so its closed terminal reads offline at once. Without this call the lease lapses in 45
     /// seconds.
-    pub async fn control_thread_end(&self, control: &mut ThreadControl) {
-        if control.leased.is_none() {
+    pub async fn control_thread_end(&self, control: &ThreadControl) {
+        control.open.store(false, Ordering::SeqCst);
+        if control.leased().is_none() {
             return;
         }
         let Some((backend, target)) = self.control_thread_target(control) else {
             return;
         };
         if self.sync_current(backend.as_ref()) && remote(backend.control_lease(&target.sync_id, false)).await.is_ok() {
-            control.leased = Some((Instant::now(), false));
+            control.lease(false);
         }
     }
 
@@ -136,8 +189,8 @@ impl Workbench {
         (target.identity == *backend.identity() && target.confirmed > 0 && !target.deleted).then_some((backend, target))
     }
 
-    /// Delivers waiting results, then, when `enabled`, reads the inbox and runs each command once. With `only`, takes
-    /// only that synced thread's commands and results: another run's command is never claimed.
+    /// Delivers waiting results, then, when `enabled`, reads the inbox and runs each command once. With `only`, reads
+    /// only that synced thread's commands and results: another run's command is never claimed, and cannot fill the read.
     pub(super) async fn control_commands_once(
         &self,
         backend: &dyn Backend,
@@ -150,7 +203,11 @@ impl Workbench {
             return;
         }
         // A failed read is retried on the next pass, as a lease is.
-        let Ok(commands) = remote(backend.control_commands()).await else {
+        let read = match only {
+            Some(thread) => backend.control_thread_commands(thread),
+            None => backend.control_commands(),
+        };
+        let Ok(commands) = remote(read).await else {
             return;
         };
         for command in commands {
@@ -177,42 +234,51 @@ impl Workbench {
             Ok(target) => target,
             Err(error) => return log(format_args!("the command's session could not be read: {error}")),
         };
-        let lock = target.as_ref().map(|target| self.session_sync_lock(&target.local));
-        let _guard = match &lock {
-            Some(lock) => Some(lock.lock().await),
-            None => None,
-        };
-        // Not claimed: another runner holds it, or the claim failed.
-        if !self.control_claim(backend, &command).await {
-            return;
-        }
-        // Reserve before the side effect. Even a hostile Gateway replay, or a restart between execution and
-        // acknowledgement, cannot run it twice. An interrupted reservation stays uncertain: it is never reported.
-        // Bound first: the store's guard is not held across the rejection's request.
-        let reserved = self.store().control_reserve(identity, &command.thread_id, &command.id);
-        match reserved {
-            Ok(true) => {}
-            // Reserved before: its own receipt reports it.
-            Ok(false) => return,
-            Err(error) => {
-                // Nothing ran, and with no receipt nothing can: say so now. Gateway delivers a claimed command once.
-                log(format_args!(
-                    "the command could not be reserved, so it is rejected: {error}"
-                ));
-                if let Err(kind) = remote(backend.control_finish(&command.thread_id, &command.id, false)).await {
-                    log(format_args!("the rejection was not delivered: {kind:?}"));
-                }
+        // The thread's sync lock orders the claim, the reservation and the checks against a deletion or a rebinding of
+        // the thread. It is released before the action: a send can wait minutes for the worktree's setup script, and
+        // the thread's uploads and its deletion wait on this lock. A thread deleted or rebound after the checks fails
+        // the action, and the command is rejected, as a local send would fail.
+        let run = {
+            let lock = target.as_ref().map(|target| self.session_sync_lock(&target.local));
+            let _guard = match &lock {
+                Some(lock) => Some(lock.lock().await),
+                None => None,
+            };
+            // Not claimed: another runner holds it, or the claim failed.
+            if !self.control_claim(backend, &command).await {
                 return;
             }
-        }
-        let now = crate::now_ms();
-        let completed = match target {
-            Some(target)
-                if command.action.valid()
+            // Reserve before the side effect. Even a hostile Gateway replay, or a restart between execution and
+            // acknowledgement, cannot run it twice. An interrupted reservation stays uncertain: it is never reported.
+            // Bound first: the store's guard is not held across the rejection's request.
+            let reserved = self.store().control_reserve(identity, &command.thread_id, &command.id);
+            match reserved {
+                Ok(true) => {}
+                // Reserved before: its own receipt reports it.
+                Ok(false) => return,
+                Err(error) => {
+                    // Nothing ran, and with no receipt nothing can: say so now. Gateway delivers a claimed command
+                    // once.
+                    log(format_args!(
+                        "the command could not be reserved, so it is rejected: {error}"
+                    ));
+                    if let Err(kind) = remote(backend.control_finish(&command.thread_id, &command.id, false)).await {
+                        log(format_args!("the rejection was not delivered: {kind:?}"));
+                    }
+                    return;
+                }
+            }
+            let now = crate::now_ms();
+            target.filter(|target| {
+                command.action.valid()
                     && command.fresh(now)
                     && performer.ready()
-                    && self.control_current(backend, &target, &command.sender_device_id) =>
-            {
+                    && self.control_current(backend, target, &command.sender_device_id)
+            })
+        };
+        let now = crate::now_ms();
+        let completed = match run {
+            Some(target) => {
                 // The error's words can come from the agent: they stay out of the log.
                 let done = performer
                     .perform(&target.local, command.waited(now), command.action)
@@ -223,7 +289,7 @@ impl Workbench {
                 }
                 done
             }
-            _ => false,
+            None => false,
         };
         if let Err(error) = self
             .store()

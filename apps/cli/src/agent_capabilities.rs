@@ -172,7 +172,7 @@ mod tests {
         let computed = fixture();
         let grok = Agent::ALL.contains(&Agent::Grok);
         if std::env::var(BLESS).is_ok_and(|value| value == "1") {
-            assert!(grok, "bless the fixture with `--features grok`: it lists Grok");
+            assert!(grok, "bless the fixture with the default CLI features");
             std::fs::write(&path, &computed).expect("write the fixture");
             return;
         }

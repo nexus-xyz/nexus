@@ -10,15 +10,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::work_folds::{self, Card, Segment, Step};
 
 use super::code_view::{CodeView, hidden_tool};
-use super::{View, Workspace, glyph};
+use super::{View, Workspace, disclosure};
 use crate::code::Block;
 use crate::palette::Palette;
 
@@ -186,6 +186,7 @@ impl CodeView {
     /// Lay the runs out again, and have the list measure the blocks whose place changed.
     pub fn relayout(&mut self) {
         let places = layout(&self.blocks, &self.fold_open, &self.fold_all, self.shifted);
+        self.fold_moving.note(&self.folds, &places, self.shifted);
         for (ix, place) in places.iter().enumerate() {
             if self.folds.get(ix) != Some(place) {
                 self.list.remeasure_items(ix..ix + 1);
@@ -193,7 +194,42 @@ impl CodeView {
         }
         self.folds = places;
     }
+
+    /// Row `ix`'s rail depth while its card or fold eases it in or out; `None` at rest.
+    pub fn fold_motion(&self, ix: usize) -> Option<u8> {
+        self.fold_moving.depth(ix, self.shifted)
+    }
 }
+
+/// The rows a card or fold just showed or hid, by key: when, and the rail depth they draw at while they ease
+/// (`motion::reveal`). A row closed at rest builds nothing; one that just closed draws until it has folded away.
+#[derive(Default)]
+pub struct Moving(HashMap<isize, (Instant, u8)>);
+
+impl Moving {
+    /// Note the rows whose hidden state changed from `old` to `new`, at the deeper of their two rail depths.
+    pub fn note(&mut self, old: &[Place], new: &[Place], shifted: usize) {
+        let now = Instant::now();
+        self.0.retain(|_, (at, _)| now.duration_since(*at) < MOVING);
+        for (ix, (old, new)) in old.iter().zip(new).enumerate() {
+            if old.hidden != new.hidden {
+                self.0
+                    .insert(ix as isize - shifted as isize, (now, old.depth.max(new.depth)));
+            }
+        }
+    }
+
+    /// Row `ix`'s rail depth while it eases in or out; `None` at rest.
+    pub fn depth(&self, ix: usize, shifted: usize) -> Option<u8> {
+        self.0
+            .get(&(ix as isize - shifted as isize))
+            .filter(|(at, _)| at.elapsed() < MOVING)
+            .map(|(_, depth)| *depth)
+    }
+}
+
+/// How long a row that a card or fold hid keeps drawing: the fold's own time and a margin, so it never cuts short.
+const MOVING: Duration = Duration::from_millis(crate::motion::COLLAPSE.as_millis() as u64 * 2);
 
 impl Workspace {
     /// Open or close the card or fold `key`, now `open` or closed.
@@ -274,7 +310,12 @@ impl Workspace {
                 thought_head("thought", ix, ms, open, palette)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_thought(ix, cx))),
             )
-            .when(open, |row| row.child(thought_body(text, palette)))
+            // The text unfolds and folds over `COLLAPSE`, as the chevron turns (`motion/reveal.rs`).
+            .child(crate::motion::reveal(
+                ("thought-body", ix),
+                open,
+                Some(thought_body(text, palette).into_any_element()),
+            ))
             .into_any_element()
     }
 }
@@ -293,14 +334,7 @@ pub(super) fn head_row(kind: &'static str, head: &Head, depth: u8, palette: Pale
         .gap(px(8.))
         .text_size(px(14.))
         .cursor_pointer()
-        .child(glyph(
-            if head.open {
-                Lucide::ChevronDown
-            } else {
-                Lucide::ChevronRight
-            },
-            palette.faint,
-        ))
+        .child(disclosure("chevron", head.open, palette.faint))
         .child(
             div()
                 .flex_none()
@@ -349,14 +383,7 @@ pub(super) fn thought_head(
         .gap(px(8.))
         .text_size(px(14.))
         .cursor_pointer()
-        .child(glyph(
-            if open {
-                Lucide::ChevronDown
-            } else {
-                Lucide::ChevronRight
-            },
-            palette.faint,
-        ))
+        .child(disclosure("chevron", open, palette.faint))
         .child(
             div()
                 .text_color(palette.muted)
@@ -540,6 +567,21 @@ mod tests {
         // An older page put two blocks above: the same card is now at 2, with the same key.
         let older = [Block::Text("a".into()), turn(), tool("Read"), tool("Bash"), turn()];
         assert!(!layout(&older, &open, &all, 2)[2].hidden);
+    }
+
+    #[test]
+    fn a_closing_card_keeps_its_rows_drawing_on_the_rail_while_they_fold() {
+        let blocks = [tool("Read"), tool("Bash"), Block::Text("Done".into()), turn()];
+        let (mut open, all) = no();
+        open.insert(Key::Card(0), true);
+        let opened = layout(&blocks, &open, &all, 0);
+        open.insert(Key::Card(0), false);
+        let closed = layout(&blocks, &open, &all, 0);
+        let mut moving = super::Moving::default();
+        moving.note(&opened, &closed, 0);
+        assert_eq!(moving.depth(0, 0), Some(1), "a step folds away at its rail depth");
+        assert_eq!(moving.depth(1, 0), Some(1));
+        assert_eq!(moving.depth(2, 0), None, "the answer under the card never moved");
     }
 
     #[test]

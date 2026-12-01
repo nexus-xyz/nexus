@@ -1,5 +1,5 @@
 //! Phone control of one CLI run. The run takes only its own thread's commands from this computer's device
-//! inbox (`control_thread_once`), so two runs never take each other's. Its thread's lease is enabled only while the
+//! inbox (`run_thread_control`), so two runs never take each other's. Its thread's lease is enabled only while the
 //! agent can apply commands and the person turned Phone control on here (`nexus devices control on`). When the run
 //! ends, its lease ends too, so the phone reads the closed terminal as offline.
 
@@ -11,7 +11,8 @@ use nexus_workbench::session_sync::control::Action;
 use nexus_workbench::session_sync::control_loop::{Performer, ThreadControl};
 use tokio::sync::watch;
 
-/// How often the run reads its commands: the desktop's pace.
+/// How often the Codex client tries again to attach.
+#[cfg(unix)]
 const PASS: Duration = Duration::from_secs(2);
 /// How long a closing run waits for Gateway to take the lease's end. Otherwise the lease lapses in 45 seconds.
 const END: Duration = Duration::from_secs(3);
@@ -89,37 +90,27 @@ async fn attach(
     }
 }
 
-/// Passes until `stop`, once the run's thread is known, then ends the thread's lease.
+/// Runs phone control until `stop`, once the run's thread is known, then ends the thread's lease.
 pub async fn run(
     workbench: Workbench,
     mut thread: watch::Receiver<Option<String>>,
     performer: Arc<dyn Performer>,
     mut stop: watch::Receiver<bool>,
 ) {
-    let mut control: Option<ThreadControl> = None;
-    let mut ticks = tokio::time::interval(PASS);
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        if *stop.borrow() {
-            break;
-        }
-        if control.is_none() {
-            control = thread.borrow_and_update().clone().map(ThreadControl::new);
-        }
-        // A pass dropped at the run's end is safe: a command is reserved before it runs, and is never run twice.
-        let pass = async {
-            if let Some(control) = control.as_mut() {
-                workbench.control_thread_once(control, performer.as_ref()).await;
-            }
-            ticks.tick().await;
-        };
-        tokio::select! {
-            biased;
-            _ = stop.changed() => break,
-            _ = pass => {}
-        }
+    let control = tokio::select! {
+        biased;
+        _ = stop.wait_for(|stopped| *stopped) => return,
+        known = thread.wait_for(Option::is_some) => match known {
+            Ok(local) => ThreadControl::new(local.clone().unwrap_or_default()),
+            Err(_) => return,
+        },
+    };
+    // Its lease renews beside its commands (`run_thread_control`), so a long command leaves the terminal online. A
+    // pass dropped at the run's end is safe: a command is reserved before it runs, and is never run twice.
+    tokio::select! {
+        biased;
+        _ = stop.wait_for(|stopped| *stopped) => {}
+        () = workbench.run_thread_control(&control, performer.as_ref()) => {}
     }
-    if let Some(mut control) = control {
-        let _ = tokio::time::timeout(END, workbench.control_thread_end(&mut control)).await;
-    }
+    let _ = tokio::time::timeout(END, workbench.control_thread_end(&control)).await;
 }

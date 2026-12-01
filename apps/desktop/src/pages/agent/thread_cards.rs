@@ -1,8 +1,8 @@
 //! The Assistant thread's cards and first open (brand v5 A1, A6·e, A9, A19), drawn from what
 //! `nexus_desktop_core::agent_cards` reads off the agent API's answers. `pages/agent.rs` places them in the thread.
 //!
-//! - The first open (A19): under the header's mark, Nexus and scope, one warm line, what the agent can read, up to
-//!   four starters and two quiet links.
+//! - The first open (A19, ASSISTANT.md §2): under the header's mark, Nexus and scope, one warm line, what the agent
+//!   can read, and up to three starters. No links under it: accounts and settings live in Settings.
 //! - The Connect card (A6·e): under an answer that needed an account. Connect opens the connector's card in Nexus UI.
 //! - The approval card (A9): a write that waits. Approve and Decline reach the agent API with the person's own token
 //!   (`decisions.rs`); a write that always asks is approved on its page in Nexus alone, so it has "Review in Nexus".
@@ -25,8 +25,8 @@ use nexus_desktop_core::agent_cards::{
 };
 
 impl AgentPage {
-    /// The first open (A19), under the header's mark, Nexus and scope: one warm line, what the agent can read, up to
-    /// four starters that each send their line, and two quiet links. Never a wizard.
+    /// The first open (A19), under the header's mark, Nexus and scope: one warm line, what the agent can read, and up
+    /// to three starters that each send their line (ASSISTANT.md §2). No links under it. Never a wizard.
     pub(super) fn first_open_view(&self, intro: &Intro, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.pane.busy();
         let headline = cards::intro_headline(intro, self.person.first_name.as_deref(), &self.name);
@@ -55,31 +55,6 @@ impl AgentPage {
                     .child(line.clone())
             })
             .collect();
-        let quiet = |id: &'static str| {
-            div()
-                .id(id)
-                .text_size(px(12.5))
-                .text_color(palette.muted)
-                .cursor_pointer()
-                .hover(|style| style.text_color(palette.strong).underline())
-        };
-        let mut links = h_flex().gap(px(16.)).justify_center();
-        if intro.accounts {
-            links = links.child(
-                quiet("agent-intro-accounts")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        (this.ctx.navigate_settings)("/settings/connectors".into(), window, cx)
-                    }))
-                    .child(INTRO_ACCOUNTS),
-            );
-        }
-        if intro.discover {
-            links = links.child(
-                quiet("agent-intro-discover")
-                    .on_click(cx.listener(|this, _, window, cx| this.start_with(cards::DISCOVER_LINE, window, cx)))
-                    .child(INTRO_DISCOVER),
-            );
-        }
         v_flex()
             .w_full()
             .items_center()
@@ -103,13 +78,8 @@ impl AgentPage {
                     .gap(px(8.))
                     .children(starters),
             )
-            .when(intro.accounts || intro.discover, |view| view.child(links))
     }
 }
-
-/// The first open's quiet links (A19): Accounts (A6) and Discover (A15).
-pub const INTRO_ACCOUNTS: &str = "Connect your accounts";
-pub const INTRO_DISCOVER: &str = "See what I can do";
 
 /// The Connect card (A6·e): the maker's mark, the service's name, one line of what Nexus would do with it, and
 /// Connect, which opens the connector's card in Nexus UI in the browser. A card, since it carries an action (A1·D).

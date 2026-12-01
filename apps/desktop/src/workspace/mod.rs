@@ -4,6 +4,7 @@
 //! The parts draw in their own files: [`sidebar`], [`transcript`] (the messages), [`composer`] (the prompt box
 //! and its model menu) and [`code_view`] (a Code session). This file holds the state they share and what changes it.
 
+mod account_chip;
 mod account_states;
 mod agent_setup;
 mod agents_tool;
@@ -14,6 +15,7 @@ mod approval_keys;
 mod archive;
 mod artifact_picker;
 mod assistant;
+mod assistant_conversations;
 mod assistant_errands;
 mod assistant_title;
 mod backdrop;
@@ -65,6 +67,7 @@ mod code_title;
 mod code_view;
 pub(crate) mod commands_detach;
 mod composer;
+mod composer_indent;
 mod crash_prompt;
 mod crew_line;
 mod cross_project;
@@ -123,6 +126,7 @@ pub(crate) mod nexus_sign_in;
 mod no_key;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
 mod notice_host;
+mod opencode_rows;
 mod org_menu;
 mod org_scope;
 #[cfg(test)]
@@ -146,6 +150,7 @@ mod project_list;
 mod project_match;
 mod project_menu;
 mod project_menu_github;
+mod project_trust_menu;
 mod prompt_history;
 mod pull_card;
 mod pull_stack;
@@ -209,6 +214,7 @@ mod side_chat;
 mod side_chat_status;
 mod side_pane;
 mod sidebar;
+mod sidebar_awake;
 mod sidebar_budget;
 mod sidebar_edge_cue;
 mod sidebar_filter;
@@ -592,6 +598,8 @@ pub struct Workspace {
     archived_fold_motion: folder_motion::Transition,
     archived_chats: Option<Result<Vec<SessionSummary>, String>>,
     archived_code: Vec<crate::code::CodeSession>,
+    /// This computer's archived projects, each with Unarchive in the "Archived" group.
+    archived_projects: Vec<crate::code::ArchivedProject>,
     renaming: Option<session_menu::Renaming>,
     /// The open Fork page's points (`fork_points.rs`).
     fork_points: Option<fork_points::ForkPoints>,
@@ -705,6 +713,8 @@ pub struct Workspace {
     model_older: bool,
     model_cursor: usize,
     model_cursor_on_open: bool,
+    /// The model panel row whose Who pays select is open; `None` when it is closed.
+    who_pays_open: Option<new_code::LaunchRow>,
     model_visible_rows: Vec<String>,
     model_scroll: ScrollHandle,
     /// The search palette's state ([`search`]).
@@ -1032,10 +1042,14 @@ impl Workspace {
             }
         });
         let working_tick = cx.spawn(async move |this, cx| {
+            // The sidebar's Keep awake card follows the worker: redraw when what holds the computer changed.
+            let mut awake_seen = crate::keep_awake::version();
             loop {
                 cx.background_executor()
                     .timer(crate::wakeups::pace(code_view::WORKING_TICK, cx))
                     .await;
+                let awake = crate::keep_awake::version();
+                let awake_changed = std::mem::replace(&mut awake_seen, awake) != awake;
                 let ticked = this.update(cx, |this, cx| {
                     if this.connection_open() {
                         return;
@@ -1050,6 +1064,8 @@ impl Workspace {
                                     || crate::plan_book::changes() != this.plan_book_seen
                             }))
                         || this.crew_clock_shown()
+                        || this.cache_clock_ticking()
+                        || awake_changed
                     {
                         cx.notify();
                     }
@@ -1250,6 +1266,7 @@ impl Workspace {
             archived_fold_motion: folder_motion::Transition::settled(0.),
             archived_chats: None,
             archived_code: Vec::new(),
+            archived_projects: Vec::new(),
             renaming: None,
             fork_points: None,
             forking: None,
@@ -1322,6 +1339,7 @@ impl Workspace {
             model_older: false,
             model_cursor: 0,
             model_cursor_on_open: false,
+            who_pays_open: None,
             model_visible_rows: Vec::new(),
             model_scroll: ScrollHandle::new(),
             sidebar_filter,
@@ -2300,7 +2318,10 @@ impl Workspace {
     /// The Nexus app's settings were saved here: the Code sessions this build runs use the new folders and prefix.
     fn settings_saved(&mut self, settings: &nexus_desktop_core::settings::Settings) {
         crate::keep_awake::configure(settings);
-        self.agent = nexus_desktop_core::agent::configured(settings.agents_api_url.as_deref());
+        self.agent = nexus_desktop_core::agent::configured(
+            settings.agents_api_url.as_deref(),
+            &crate::gateway::app_gateway_url(),
+        );
         if let Some(account) = self.account_gateway() {
             account.sync_machines(&self.machine_source, settings);
         } else if self.is_local() {
@@ -2587,11 +2608,14 @@ impl Workspace {
                 }
             }
             let local = local.or_else(|| reopened.as_ref().map(CodeStore::reader));
-            let (projects, archived) = match local {
-                Some(reader) => reader.overview(),
+            let (projects, archived, archived_projects) = match local {
+                Some(reader) => {
+                    let (projects, archived) = reader.overview();
+                    (projects, archived, reader.archived_projects())
+                }
                 None => match opening_error {
-                    Some(error) => (Err(error), Ok(Vec::new())),
-                    None => (Ok(Vec::new()), Ok(Vec::new())),
+                    Some(error) => (Err(error), Ok(Vec::new()), Ok(Vec::new())),
+                    None => (Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())),
                 },
             };
             let (mut projects, local_error) =
@@ -2605,10 +2629,10 @@ impl Workspace {
                 archived.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
                 archived
             });
-            (projects, archived, local_error, reopened)
+            (projects, archived, archived_projects, local_error, reopened)
         });
         self.code_refresh = Some(cx.spawn(async move |this, cx| {
-            let (projects, archived, local_error, reopened) = read.await;
+            let (projects, archived, archived_projects, local_error, reopened) = read.await;
             let _ = this.update(cx, |this, cx| {
                 if this.code_scope != scope {
                     return;
@@ -2627,6 +2651,9 @@ impl Workspace {
                 }
                 if let Ok(archived) = archived {
                     this.archived_code = archived;
+                }
+                if let Ok(archived_projects) = archived_projects {
+                    this.archived_projects = archived_projects;
                 }
                 // A deleted row's slot goes once the lists no longer have its session: it has folded already.
                 let listed: HashSet<String> = this
@@ -3330,6 +3357,10 @@ impl Workspace {
         if !self.navigation_allowed() || (self.chat_execution.is_some() && !self.chat_binding_current(cx)) {
             return;
         }
+        // In a sub-agent's view, Stop is that agent's.
+        if self.stop_focused_agent(cx) {
+            return;
+        }
         if let View::Code(view) = &self.view
             && self.code_running()
             && let Some(runs) = self.runs(&view.id)
@@ -3626,7 +3657,8 @@ impl Workspace {
         self.open_agent(None, window, cx);
     }
 
-    /// Cmd+Shift+J (Ctrl+Shift+J): a new errand. Over typed text in the palette, the box holds that text.
+    /// Cmd+Shift+J (Ctrl+Shift+J): a new errand. Over typed text in the palette, the box holds that text. Over the
+    /// Assistant's thread, a new conversation.
     /// ⌃⌘O (Ctrl+Alt+O): open the account switcher, or close it, as the sidebar's header does.
     fn on_switch_account(&mut self, _: &SwitchAccount, _: &mut Window, cx: &mut Context<Self>) {
         if self.panel || !matches!(self.auth, Auth::SignedIn) {
@@ -3639,6 +3671,11 @@ impl Workspace {
     fn on_new_errand(&mut self, _: &NewErrand, window: &mut Window, cx: &mut Context<Self>) {
         if !self.assistant_available() {
             cx.propagate();
+            return;
+        }
+        // Over the thread, the key starts a new conversation. Over the palette or anywhere else, a new errand.
+        if matches!(self.view, View::Page(crate::pages::PageId::Agent)) && self.overlay.palette().is_none() {
+            self.new_assistant_conversation(window, cx);
             return;
         }
         let mut text = String::new();
@@ -4232,6 +4269,10 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_model_rows();
+        // The transcript's pane is cached: a focus set while drawing draws it again on the next frame.
+        if self.sync_agent_focus() {
+            cx.notify();
+        }
         let _span = crate::watchdog::span("Workspace::render");
         self.sync_team_presence(window, cx);
         self.sync_chat_skills(cx);
@@ -4863,5 +4904,8 @@ mod tests {
 
 /// Whether this app has an agent API to ask, from the saved settings and `NEXUS_AGENTS_API_URL`.
 fn agent_configured() -> bool {
-    nexus_desktop_core::agent::configured(crate::desktop_settings::load().agents_api_url.as_deref())
+    nexus_desktop_core::agent::configured(
+        crate::desktop_settings::load().agents_api_url.as_deref(),
+        &crate::gateway::app_gateway_url(),
+    )
 }

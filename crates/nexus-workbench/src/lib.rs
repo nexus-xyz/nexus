@@ -76,6 +76,7 @@ pub mod limit_stop;
 pub mod lines;
 pub mod link_menu;
 pub mod linked;
+pub mod markdown_indent;
 pub mod markdown_newline;
 pub mod mcp_bridge;
 pub mod mcp_launch;
@@ -87,6 +88,7 @@ pub mod moving;
 pub mod nexus;
 pub mod nexus_runtime;
 pub mod open;
+pub mod opencode_catalog;
 pub mod orchestra;
 pub mod output_files;
 pub mod output_media;
@@ -103,6 +105,7 @@ pub mod process;
 pub mod project_defaults;
 pub mod project_files;
 pub mod project_lookup;
+pub mod prompt_cache;
 pub mod prompt_stash;
 pub mod provider;
 pub mod provision;
@@ -5192,6 +5195,11 @@ impl Workbench {
         };
         // OpenCode's limit on the project's own config (claude_trust.rs), over anything the host set.
         launch.spawn.env.extend(trust.env);
+        // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
+        #[cfg(feature = "opencode")]
+        if agent == SessionAgent::Opencode {
+            harness::opencode::with_mode(&mut launch.spawn.env, record.summary.permission_mode);
+        }
         let mut local_run = launch.local_run.take().map(|id| LocalRun {
             host: self.inner.host.clone(),
             id,
@@ -5927,6 +5935,7 @@ impl Workbench {
                         output_tokens: usage.output_tokens,
                         cache_read_tokens: usage.cache_read_tokens,
                         cache_write_tokens: usage.cache_write_tokens,
+                        cache_writes: usage.cache_writes,
                         cost_usd: cost,
                         parent,
                     },

@@ -1,5 +1,5 @@
 import { AGENT_NOTE_CHARS, memoryChangeProblem, memoryProblem, noteDraft, type AgentClient, type AgentMemoryChange, type AgentMemoryEdit, type AgentMemoryView } from "@nexus/kit";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, StyleSheet, Text } from "react-native";
 import { TextInput } from "@/controls";
 import { useScreenFocused } from "@/screen-focus";
@@ -25,30 +25,35 @@ function applied(view: AgentMemoryView, edit: AgentMemoryEdit, change: AgentMemo
  * The person's memory (A16) for a page of the phone: read each time the page shows, so the list and a file agree
  * after a change on the other. `change` sends one change with the person's own sign-in, and the view follows it. A
  * failure says what happened in an alert, in the kit's words.
+ *
+ * A read belongs to the client that made it. Another sign-in, such as another organization, starts from loading, so
+ * a change never reaches one account's notes from another account's list. A change also stops the read on its way, so
+ * a list read before the change never replaces the list after it.
  */
 export function useMemory(agent: AgentClient) {
   const focused = useScreenFocused();
-  const [read, setRead] = useState<MemoryRead>({ kind: "loading" });
+  const [held, setHeld] = useState<{ agent: AgentClient; read: MemoryRead }>({ agent, read: { kind: "loading" } });
+  const read: MemoryRead = held.agent === agent ? held.read : { kind: "loading" };
   const [reads, setReads] = useState(0);
   const [working, setWorking] = useState(false);
+  const reading = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!focused) return;
     const controller = new AbortController();
+    reading.current = controller;
+    const settle = (next: MemoryRead) => !controller.signal.aborted && setHeld({ agent, read: next });
     agent.memory(controller.signal).then(
-      (call) => {
-        if (controller.signal.aborted) return;
-        if (call.kind === "view") setRead({ kind: "view", view: call.view });
-        else setRead({ kind: "problem", ...memoryProblem(call.failure.status, call.failure) });
-      },
-      () => !controller.signal.aborted && setRead({ kind: "problem", ...memoryProblem(502) }),
+      (call) => settle(call.kind === "view" ? { kind: "view", view: call.view } : { kind: "problem", ...memoryProblem(call.failure.status, call.failure) }),
+      () => settle({ kind: "problem", ...memoryProblem(502) }),
     );
     return () => controller.abort();
   }, [agent, focused, reads]);
 
   /** Sends one change; the change once done, or undefined once the problem is shown. */
   const change = async (edit: AgentMemoryEdit): Promise<AgentMemoryChange | undefined> => {
-    if (working) return undefined;
+    if (working || read.kind !== "view") return undefined;
+    reading.current?.abort();
     setWorking(true);
     try {
       const call = await agent.changeMemory(edit);
@@ -58,7 +63,7 @@ export function useMemory(agent: AgentClient) {
         Alert.alert(problem.title, problem.detail);
         return undefined;
       }
-      setRead((now) => (now.kind === "view" ? { kind: "view", view: applied(now.view, edit, call) } : now));
+      setHeld((now) => (now.agent === agent && now.read.kind === "view" ? { agent, read: { kind: "view", view: applied(now.read.view, edit, call) } } : now));
       return call;
     } catch {
       const problem = memoryChangeProblem(502);

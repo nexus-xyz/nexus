@@ -132,6 +132,7 @@
         }
       ],
       ["expo-secure-store", { "faceIDPermission": false }],
+      ["expo-notifications", { "icon": "./assets/android-icon-monochrome.png", "color": "#0E100F", "defaultChannel": "sessions" }],
       "expo-web-browser",
       "expo-font",
       "expo-sqlite",

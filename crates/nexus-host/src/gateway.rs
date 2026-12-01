@@ -780,6 +780,13 @@ impl Host for HeadlessHost {
                     names
                 })
                 .filter(|names| !names.is_empty());
+            // OpenCode lists only the models its config names: on Gateway, every model the organization allows.
+            let opencode_catalog =
+                if client_agent == nexus_client::agent_entries::Agent::Opencode && request.via != Via::Subscription {
+                    nexus_workbench::opencode_catalog::gateway_catalog(&client, &data).await
+                } else {
+                    None
+                };
             let (args, env) = nexus_workbench::agent_launch::launch(
                 client_agent,
                 &program,
@@ -796,7 +803,7 @@ impl Host for HeadlessHost {
                     } else {
                         Route::Gateway
                     },
-                    model_catalog: None,
+                    model_catalog: opencode_catalog.as_deref(),
                     web_search: false,
                     args,
                     env,

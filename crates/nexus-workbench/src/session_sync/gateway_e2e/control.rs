@@ -51,6 +51,12 @@ impl Backend for HoldReceipts {
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<crate::session_sync::control::Command>>> {
         self.backend.control_commands()
     }
+    fn control_thread_commands(
+        &self,
+        thread: &str,
+    ) -> BoxFuture<'_, Result<Vec<crate::session_sync::control::Command>>> {
+        self.backend.control_thread_commands(thread)
+    }
     fn control_claim(&self, thread: &str, id: &str) -> BoxFuture<'_, Result<bool>> {
         self.backend.control_claim(thread, id)
     }
