@@ -11,14 +11,14 @@
 use super::{OrchCode, OrchError, refuse};
 use crate::Workbench;
 use crate::event::{PermissionMode, Project, ThreadSummary};
-use crate::project_lookup::{find_project, in_sight, open_project};
+use crate::project_lookup::{find_project, github_repo, in_sight, open_project};
 
 /// Why a cross-project subsession can't hand off.
 pub(crate) const NO_HANDOFF: &str =
     "This subsession runs in another project than its parent's, so it can't hand off its work.";
 
 /// Why another project is refused while the person turned the feature off.
-const OFF: &str = "The person turned off \"Enable cross-project subsessions\", so this session starts subsessions only \
+pub(super) const OFF: &str = "The person turned off \"Enable cross-project subsessions\", so this session starts subsessions only \
                    in its own project. The person can turn it on in Settings › Code › Subsessions.";
 
 /// Why a project nobody trusted is refused.
@@ -28,6 +28,61 @@ fn untrusted(project: &Project) -> String {
          the project {name} in the Nexus sidebar and choose Trust project.",
         name = project.name
     )
+}
+
+/// A child that stays in the root's project uses the same rules as an ordinary subsession.
+fn stays_in_root(caller_project: &str, project: &Project, root_project: &str) -> bool {
+    caller_project == root_project && caller_project == project.id
+}
+
+/// Applies the project checks for both start and discovery, in refusal order.
+pub(super) fn project_verdict(
+    caller_project: &str,
+    project: &Project,
+    root_project: &str,
+    cross_project: bool,
+    trusted: bool,
+) -> Result<(), OrchError> {
+    if stays_in_root(caller_project, project, root_project) {
+        return Ok(());
+    }
+    if !cross_project {
+        return refuse(OrchCode::CrossProjectOff, OFF);
+    }
+    in_sight(project).map_err(|message| project_not_open(message, &[], ""))?;
+    if !trusted {
+        return refuse(OrchCode::ProjectUntrusted, untrusted(project));
+    }
+    Ok(())
+}
+
+/// Adds a discovery hint only to subsession refusals. The CLI shares the underlying lookup.
+fn project_not_open(mut message: String, projects: &[Project], query: &str) -> OrchError {
+    message.push_str(" Call list_projects to see the projects you can start in.");
+    if !query.is_empty() {
+        let query = query.to_lowercase();
+        let close = |candidate: &str| candidate.contains(&query) || query.contains(candidate);
+        let mut names: Vec<_> = projects
+            .iter()
+            .filter(|project| !project.archived)
+            .filter(|project| {
+                close(&project.name.to_lowercase())
+                    || project
+                        .remotes
+                        .iter()
+                        .filter_map(|remote| github_repo(remote))
+                        .any(|repo| close(&repo))
+            })
+            .map(|project| project.name.as_str())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names.truncate(3);
+        if !names.is_empty() {
+            message.push_str(&format!(" Close matches: {}.", names.join(", ")));
+        }
+    }
+    OrchError::new(OrchCode::ProjectNotOpen, message)
 }
 
 /// Where a child runs: its project, whether that is another than its parent's, and the mode the project's defaults
@@ -62,11 +117,9 @@ impl Workbench {
             cross: false,
             mode: None,
         };
-        let outside_root = parent.project_id != root_project;
+        let check = |project: &Project| self.check_hop(&parent.project_id, project, root_project);
         let stay = |own: ChildProject| {
-            if outside_root {
-                self.check_hop(&own.project)?;
-            }
+            check(&own.project)?;
             Ok(own)
         };
         let Some(asked) = asked.map(str::trim).filter(|asked| !asked.is_empty()) else {
@@ -80,35 +133,28 @@ impl Workbench {
             };
         }
         let projects = self.store().projects()?;
-        let project = match open_project(&projects, asked) {
-            Ok(project) => project.clone(),
-            Err(message) => return refuse(OrchCode::ProjectNotOpen, message),
-        };
+        let project = open_project(&projects, asked).map_err(|message| project_not_open(message, &projects, asked))?;
         if project.id == parent.project_id {
             return stay(own);
         }
-        self.check_hop(&project)?;
+        check(project)?;
         let mode = self.project_defaults(&project.id)?.mode;
         Ok(ChildProject {
-            project,
+            project: project.clone(),
             cross: true,
             mode,
         })
     }
 
-    /// The checks every start outside the root's project passes: the feature on (`cross_project_off`), the project
-    /// in sight (`project_not_open`) and trusted (`project_untrusted`).
-    fn check_hop(&self, project: &Project) -> Result<(), OrchError> {
-        if !self.config().cross_project_on {
-            return refuse(OrchCode::CrossProjectOff, OFF);
+    /// Read trust only after the setting and archive checks pass. Local starts need no trust read.
+    fn check_hop(&self, caller_project: &str, project: &Project, root_project: &str) -> Result<(), OrchError> {
+        let cross_project = self.config().cross_project_on;
+        project_verdict(caller_project, project, root_project, cross_project, true)?;
+        if stays_in_root(caller_project, project, root_project) {
+            return Ok(());
         }
-        if let Err(message) = in_sight(project) {
-            return refuse(OrchCode::ProjectNotOpen, message);
-        }
-        if self.store().claude_trust(&project.id)? != Some(true) {
-            return refuse(OrchCode::ProjectUntrusted, untrusted(project));
-        }
-        Ok(())
+        let trusted = self.store().claude_trust(&project.id)? == Some(true);
+        project_verdict(caller_project, project, root_project, cross_project, trusted)
     }
 
     /// Why child `id` must not start in `project`: the project was removed from Nexus, or the child was archived (a

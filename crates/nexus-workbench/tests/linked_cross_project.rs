@@ -107,9 +107,14 @@ async fn a_project_not_open_trusted_or_allowed_is_refused() {
         (code, message.as_str()),
         (
             OrchCode::ProjectNotOpen,
-            "No open project is named mytest or is its repository. Give its folder, GitHub owner/repo or id."
+            "No open project is named mytest or is its repository. Give its folder, GitHub owner/repo or id. \
+             Call list_projects to see the projects you can start in."
         )
     );
+
+    let (code, message) = refused(&s, &lead.id, into("ELSE", "Build it")).await;
+    assert_eq!(code, OrchCode::ProjectNotOpen);
+    assert!(message.ends_with("Call list_projects to see the projects you can start in. Close matches: elsewhere."));
 
     let (code, message) = refused(&s, &lead.id, into(&other.id, "Build it")).await;
     assert_eq!(code, OrchCode::ProjectUntrusted, "never asked: {message}");
@@ -135,7 +140,8 @@ async fn a_project_not_open_trusted_or_allowed_is_refused() {
         (code, message.as_str()),
         (
             OrchCode::ProjectNotOpen,
-            "The project elsewhere is archived in Nexus. Unarchive it in the app first."
+            "The project elsewhere is archived in Nexus. Unarchive it in the app first. \
+             Call list_projects to see the projects you can start in."
         )
     );
     assert!(
