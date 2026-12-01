@@ -26,9 +26,9 @@ impl LocalAgentT for Grok {
         _program: &'a Path,
         _path: &'a str,
         _version: Option<&'a str>,
-        _env: Option<&'a HashMap<String, String>>,
+        env: Option<&'a HashMap<String, String>>,
     ) -> ModelFuture<'a> {
-        Box::pin(async { None })
+        Box::pin(crate::grok_models::discover(env))
     }
 
     fn settled_login(&self, _home: Option<&str>) -> Option<Login> {

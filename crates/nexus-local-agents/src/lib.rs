@@ -30,6 +30,7 @@ pub mod claude_models;
 pub mod codex_models;
 mod codex_rollouts;
 pub mod grok;
+mod grok_models;
 pub mod launch;
 pub mod models;
 pub mod native_memory;
