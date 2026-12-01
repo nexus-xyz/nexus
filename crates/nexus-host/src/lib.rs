@@ -33,6 +33,7 @@ pub mod server;
 pub mod service;
 pub mod session_runner;
 pub mod session_sync;
+pub mod setup_check;
 
 use std::path::PathBuf;
 use std::sync::Arc;

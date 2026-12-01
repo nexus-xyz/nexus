@@ -58,6 +58,9 @@ pub struct CloudFile {
     /// The machine's own setup at boot, when Gateway asked for one.
     #[serde(default)]
     pub setup: Option<SetupFile>,
+    /// A setup check's project, version and script, when Gateway made the machine for one ([`crate::setup_check`]).
+    #[serde(default)]
+    pub check: Option<crate::setup_check::CheckFile>,
 }
 
 /// `cloud.json`'s `setup`: the primary repository and its grant, and a project's repositories in order.
@@ -262,9 +265,17 @@ pub async fn begin_setup(
         .collect();
     // `.agents/resume` gets the agent's own environment, once the person's credentials are on the machine.
     server.api.set_cloud_resume_env(Arc::new(move || host.resume_env()));
+    // A setup check runs the project's saved script, when it has one, and reports how it went.
+    server
+        .api
+        .set_cloud_setup_script(file.check.as_ref().and_then(|check| check.script.clone()));
+    let repo = primary.repo.clone();
     server
         .api
         .begin_cloud_setup(primary.repo, siblings, state, token(primary.grant));
+    if file.check.is_some() {
+        tokio::spawn(crate::setup_check::watch(server.clone(), sources.clone(), file, repo));
+    }
 }
 
 /// GitHub's `owner/name`: two names of letters, digits, `-`, `_` and `.`.
@@ -525,6 +536,21 @@ mod tests {
                 machine_id: "m1".into(),
                 gateway_url: Some("https://gw".into()),
                 setup: None,
+                check: None,
+            })
+        );
+        // A setup check's machine also names the project, the version and its script.
+        std::fs::write(
+            &path,
+            r#"{"machineId":"m1","check":{"projectId":"prj_1","version":3,"script":"make deps"}}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            CloudFile::load(&path).and_then(|file| file.check),
+            Some(crate::setup_check::CheckFile {
+                project_id: "prj_1".into(),
+                version: Some(3),
+                script: Some("make deps".into()),
             })
         );
         // A machine Gateway sets up itself names its repository and the grant for its token.

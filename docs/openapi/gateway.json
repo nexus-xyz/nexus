@@ -38694,6 +38694,54 @@
         "x-nexus-permission": "projects.use"
       }
     },
+    "/v1/projects/{id}/setup/check": {
+      "post": {
+        "tags": [
+          "Nexus Gateway › Projects"
+        ],
+        "operationId": "checkProjectSetup",
+        "summary": "Check the project's current setup again on a clean cloud machine: the status becomes `verifying`, then `ok`, or `failed` with the step that failed. Any member of the project may ask; the machine is theirs while it runs, and Gateway deletes it when the check ends. A newer check replaces an older one. 409 project_has_no_repos without a repository; 409 project_archived when archived. Behind `NEXUS_PROJECTS`: off, a 404. No agent link and no operator grant holds `projects.use`. 503 not_configured when Gateway has no database.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "description": "The project's id (`prj_…`)"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectSetup"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-nexus-permission": "projects.use",
+        "x-nexus-gateway": "rust"
+      }
+    },
     "/v1/projects/{id}/setup/status": {
       "post": {
         "tags": [
@@ -64563,6 +64611,14 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "failedStep": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500,
+            "description": "The step that failed, in plain words, while the status is `failed`"
           }
         }
       },
@@ -64654,7 +64710,13 @@
           "commit": {
             "type": "string",
             "pattern": "^[0-9a-f]{7,64}$",
-            "description": "The commit it ran on; required for ok and failed"
+            "description": "The commit it ran on; required for ok, and for failed unless no repository was checked out"
+          },
+          "failedStep": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "With `failed`: the step that failed, in plain words"
           }
         }
       },
