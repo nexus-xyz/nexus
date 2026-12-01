@@ -1,0 +1,164 @@
+//! Which notes the Shared memory page lists, and the words around them. No GPUI here, so the tests stay plain.
+
+use std::collections::BTreeMap;
+
+use nexus_agent_memory::{Entry, Scope, checkout_gone, saved_by, saved_on, scope_label};
+
+/// The pill picked above the list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum Filter {
+    #[default]
+    All,
+    /// Notes for all projects.
+    Personal,
+    /// One repository's notes, by its key.
+    Repository(String),
+}
+
+impl Filter {
+    pub(super) fn shows(&self, scope: &Scope) -> bool {
+        match (self, scope) {
+            (Filter::All, _) | (Filter::Personal, Scope::Personal) => true,
+            (Filter::Repository(key), Scope::Repository(other)) => key == other,
+            _ => false,
+        }
+    }
+
+    /// Where Add note saves: the picked repository, else all projects.
+    pub(super) fn new_note_scope(&self) -> Scope {
+        match self {
+            Filter::Repository(key) => Scope::Repository(key.clone()),
+            Filter::All | Filter::Personal => Scope::Personal,
+        }
+    }
+}
+
+/// A repository the page offers as a pill.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RepositoryPill {
+    pub key: String,
+    pub title: String,
+    pub notes: usize,
+    /// Its folder is gone from this computer ([`checkout_gone`]).
+    pub gone: bool,
+}
+
+/// Every repository with notes, and the chosen folder's repository even with none, by title.
+pub(super) fn repositories(entries: &[Entry], chosen: Option<&Scope>) -> Vec<RepositoryPill> {
+    let mut notes: BTreeMap<&str, usize> = BTreeMap::new();
+    for entry in entries {
+        if let Scope::Repository(key) = &entry.scope {
+            *notes.entry(key).or_default() += 1;
+        }
+    }
+    if let Some(Scope::Repository(key)) = chosen {
+        notes.entry(key).or_default();
+    }
+    let mut pills: Vec<_> = notes
+        .into_iter()
+        .map(|(key, notes)| {
+            let scope = Scope::Repository(key.into());
+            RepositoryPill {
+                key: key.into(),
+                title: scope_label(&scope).title,
+                notes,
+                gone: checkout_gone(&scope),
+            }
+        })
+        .collect();
+    pills.sort_by_key(|pill| pill.title.to_lowercase());
+    pills
+}
+
+/// A row's second line: where the note applies, who saved it, and when.
+pub(super) fn detail(entry: &Entry) -> String {
+    let label = scope_label(&entry.scope);
+    let date = saved_on(entry);
+    let mut parts = vec![label.title, saved_by(&entry.source)];
+    if !date.is_empty() {
+        parts.push(date);
+    }
+    parts.join(" · ")
+}
+
+/// What the list says when the picked pill has no notes.
+pub(super) fn empty_text(filter: &Filter) -> String {
+    match filter {
+        Filter::All => "No notes yet. Ask an agent to remember something, or add a note.".into(),
+        Filter::Personal => "No notes for all projects yet. Add a note to start.".into(),
+        Filter::Repository(key) => format!(
+            "No notes for {}. Notes for all projects still apply here.",
+            scope_label(&Scope::Repository(key.clone())).title
+        ),
+    }
+}
+
+/// What the page says after Add note saves.
+pub(super) fn saved_text(scope: &Scope) -> String {
+    match scope {
+        Scope::Personal => "Saved for all your projects.".into(),
+        Scope::Repository(_) => format!("Saved for {}.", scope_label(scope).title),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nexus_agent_memory::Source;
+    use uuid::Uuid;
+
+    fn note(scope: Scope) -> Entry {
+        Entry {
+            id: Uuid::new_v4(),
+            scope,
+            source: Source::Person,
+            created_at: 1_796_083_200,
+            created_at_nanos: None,
+            name: None,
+            description: None,
+            text: "Note".into(),
+        }
+    }
+
+    #[test]
+    fn pills_list_each_repository_with_notes_and_the_chosen_one() {
+        let b = Scope::Repository("remote:github.com/o/b".into());
+        let a = Scope::Repository("remote:github.com/o/a".into());
+        let chosen = Scope::Repository("remote:github.com/o/c".into());
+        let entries = [note(b.clone()), note(a), note(b), note(Scope::Personal)];
+        let pills = repositories(&entries, Some(&chosen));
+        let titles: Vec<_> = pills.iter().map(|pill| (pill.title.as_str(), pill.notes)).collect();
+        assert_eq!(titles, [("o/a", 1), ("o/b", 2), ("o/c", 0)]);
+        assert!(pills.iter().all(|pill| !pill.gone));
+        let gone = repositories(&[note(Scope::Repository("git:/no/such/.git".into()))], None);
+        assert!(gone[0].gone);
+    }
+
+    #[test]
+    fn filters_pick_notes_and_where_new_ones_go() {
+        let repo = Scope::Repository("remote:github.com/o/r".into());
+        let only_repo = Filter::Repository("remote:github.com/o/r".into());
+        assert!(Filter::All.shows(&repo) && Filter::All.shows(&Scope::Personal));
+        assert!(Filter::Personal.shows(&Scope::Personal) && !Filter::Personal.shows(&repo));
+        assert!(only_repo.shows(&repo) && !only_repo.shows(&Scope::Personal));
+        assert_eq!(only_repo.new_note_scope(), repo);
+        assert_eq!(Filter::All.new_note_scope(), Scope::Personal);
+        assert_eq!(saved_text(&repo), "Saved for o/r.");
+        assert_eq!(saved_text(&Scope::Personal), "Saved for all your projects.");
+        assert_eq!(
+            empty_text(&only_repo),
+            "No notes for o/r. Notes for all projects still apply here."
+        );
+    }
+
+    #[test]
+    fn a_rows_detail_names_scope_source_and_date() {
+        assert_eq!(detail(&note(Scope::Personal)), "All projects · You · Dec 1, 2026");
+        let mut agent = note(Scope::Repository("remote:github.com/o/r".into()));
+        agent.source = Source::Session {
+            agent: "claude".into(),
+            session: "s".into(),
+        };
+        assert_eq!(detail(&agent), "o/r · Agent · Dec 1, 2026");
+    }
+}

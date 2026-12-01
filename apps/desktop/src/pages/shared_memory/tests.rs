@@ -1,14 +1,13 @@
-use super::{Repository, SharedMemory, Source, Store, TestAppContext, build_view};
+use super::{Filter, Repository, SharedMemory, Source, Store, TestAppContext, build_view};
 use crate::pages::Theme;
 use crate::palette::{Palette, ThemeChoice};
 use gpui_kit::{Context, Entity, IntoElement, Modifiers, Render, Window, WindowAppearance, point, px};
 use nexus_agent_memory::Scope;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[gpui_kit::test]
-fn shared_memory_restores_repository_across_app_restarts(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().expect("fixture directory");
-    let checkout = temp.path().join("checkout");
+fn git_checkout(parent: &Path, name: &str) -> PathBuf {
+    let checkout = parent.join(name);
     std::fs::create_dir(&checkout).expect("checkout directory");
     assert!(
         Command::new("git")
@@ -18,42 +17,121 @@ fn shared_memory_restores_repository_across_app_restarts(cx: &mut TestAppContext
             .expect("start git")
             .success()
     );
-    let checkout = Repository::checkout(&checkout).expect("checkout root");
+    Repository::checkout(&checkout).expect("checkout root")
+}
+
+fn shown(page: &SharedMemory) -> Vec<String> {
+    page.visible
+        .iter()
+        .map(|index| page.snapshot.entries[*index].entry.text.clone())
+        .collect()
+}
+
+#[gpui_kit::test]
+fn shared_memory_restores_the_chosen_folder_across_app_restarts(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().expect("fixture directory");
+    let checkout = git_checkout(temp.path(), "checkout");
     let repo = Repository::discover(&checkout).expect("fixture repository");
     let store = Store::new(temp.path().join("memory"));
     store.set_enabled(true).expect("enable shared memory");
-    let note = store
-        .remember(repo.scope(), Source::Person, "A repository note.")
-        .expect("save repository note");
+    store
+        .remember(Scope::Personal, Source::Person, "For all projects.")
+        .expect("save personal note");
 
     let selection_file = temp.path().join("config/shared-memory-repository.json");
     let page = cx.update(|cx| build_view(Ok(store.clone()), Some(selection_file.clone()), cx));
     cx.run_until_parked();
     page.update(cx, |page, cx| page.select_repository(Some(checkout.clone()), cx));
     cx.run_until_parked();
-    cx.read(|cx| assert_eq!(page.read(cx).snapshot.entries[0].entry.id, note.id));
+    cx.read(|cx| {
+        let page = page.read(cx);
+        // Choosing a folder picks its repository, which has no notes yet.
+        assert_eq!(page.filter, Filter::Repository(scope_key(&repo.scope())));
+        assert!(shown(page).is_empty());
+        assert_eq!(page.snapshot.repositories.len(), 1);
+    });
     drop(page);
 
-    let mut cx = TestAppContext::single();
-    let reopened = cx.update(|cx| build_view(Ok(store.clone()), Some(selection_file.clone()), cx));
-    cx.run_until_parked();
-    cx.read(|cx| {
-        let snapshot = &reopened.read(cx).snapshot;
-        assert_eq!(snapshot.checkout.as_ref(), Some(&checkout));
-        assert_eq!(snapshot.entries[0].entry.id, note.id);
-    });
-
-    reopened.update(&mut cx, |page, cx| page.select_repository(None, cx));
-    cx.run_until_parked();
-    drop(reopened);
-
     let cx = TestAppContext::single();
-    let personal = cx.update(|cx| build_view(Ok(store), Some(selection_file), cx));
+    let reopened = cx.update(|cx| build_view(Ok(store), Some(selection_file), cx));
     cx.run_until_parked();
     cx.read(|cx| {
-        let snapshot = &personal.read(cx).snapshot;
-        assert!(snapshot.checkout.is_none());
-        assert!(snapshot.entries.is_empty());
+        let page = reopened.read(cx);
+        assert_eq!(page.snapshot.checkout.as_ref(), Some(&checkout));
+        assert_eq!(page.snapshot.chosen, Some(repo.scope()));
+        assert_eq!(shown(page), ["For all projects."]);
+    });
+}
+
+fn scope_key(scope: &Scope) -> String {
+    match scope {
+        Scope::Repository(key) => key.clone(),
+        Scope::Personal => unreachable!("a repository scope"),
+    }
+}
+
+#[gpui_kit::test]
+fn the_list_shows_every_scope_and_filters_by_pill(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().expect("fixture directory");
+    let store = Store::new(temp.path().join("memory"));
+    store.set_enabled(true).expect("enable shared memory");
+    let a = Scope::Repository("remote:github.com/o/a".into());
+    let b = Scope::Repository("remote:example.com/o/b".into());
+    store.remember(Scope::Personal, Source::Person, "Mine").expect("save");
+    let in_a = store.remember(a.clone(), Source::Person, "In A").expect("save");
+    store.remember(b.clone(), Source::Person, "In B").expect("save");
+
+    let page = cx.update(|cx| build_view(Ok(store.clone()), None, cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let page = page.read(cx);
+        assert_eq!(shown(page), ["In B", "In A", "Mine"]);
+        let titles: Vec<_> = page
+            .snapshot
+            .repositories
+            .iter()
+            .map(|pill| pill.title.as_str())
+            .collect();
+        assert_eq!(titles, ["example.com/o/b", "o/a"]);
+        assert!(page.snapshot.entries[1].detail.starts_with("o/a · You · "));
+        assert_eq!(
+            page.snapshot.counts.forget_question(),
+            "Forget 2 notes in 2 repositories and your 1 note for all projects?"
+        );
+    });
+    page.update(cx, |page, cx| page.set_filter(Filter::Personal, cx));
+    cx.read(|cx| assert_eq!(shown(page.read(cx)), ["Mine"]));
+    page.update(cx, |page, cx| page.set_filter(Filter::Repository(scope_key(&a)), cx));
+    cx.read(|cx| assert_eq!(shown(page.read(cx)), ["In A"]));
+
+    // Forget works for a note in a repository no folder was chosen for.
+    page.update(cx, |page, cx| page.forget(in_a.id, cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let page = page.read(cx);
+        // The repository has no notes left, so the list falls back to All.
+        assert_eq!(page.filter, Filter::All);
+        assert_eq!(shown(page), ["In B", "Mine"]);
+    });
+    assert_eq!(store.all_entries().expect("read").entries.len(), 2);
+}
+
+#[gpui_kit::test]
+fn a_repository_whose_folder_is_gone_can_be_forgotten(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().expect("fixture directory");
+    let store = Store::new(temp.path().join("memory"));
+    store.set_enabled(true).expect("enable shared memory");
+    let gone = Scope::Repository(format!("git:{}", temp.path().join("deleted/.git").display()));
+    store.remember(gone.clone(), Source::Person, "Old").expect("save");
+    let page = cx.update(|cx| build_view(Ok(store.clone()), None, cx));
+    cx.run_until_parked();
+    cx.read(|cx| assert!(page.read(cx).snapshot.repositories[0].gone));
+    page.update(cx, |page, cx| page.forget_repository(scope_key(&gone), cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let page = page.read(cx);
+        assert!(page.snapshot.repositories.is_empty());
+        assert_eq!(page.notice.as_deref(), Some("Forgot 1 note."));
     });
 }
 
@@ -96,6 +174,12 @@ fn entries_scroll_and_forget_all_requires_confirmation(cx: &mut TestAppContext) 
         assert!(page.entries_scroll.0.borrow().base_handle.offset().y < px(0.));
     });
 
+    let pill = cx.debug_bounds("memory-filter-personal").expect("All projects pill");
+    cx.simulate_click(pill.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(fixture.read(cx).0.read(cx).filter, Filter::Personal));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
     let button = cx.debug_bounds("memory-forget-all").expect("bulk forget button");
     cx.simulate_click(button.center(), Modifiers::default());
     cx.run_until_parked();
@@ -114,6 +198,7 @@ fn entries_scroll_and_forget_all_requires_confirmation(cx: &mut TestAppContext) 
     cx.simulate_click(switch.center(), Modifiers::default());
     cx.run_until_parked();
     assert!(!store.enabled().expect("read switch after a single click"));
+    assert!(store.off_by_choice().expect("read the choice"));
     cx.update(|_, cx| assert!(!fixture.read(cx).0.read(cx).confirming_off));
 }
 
@@ -132,7 +217,7 @@ fn stored_notes_in_another_repository_still_prompt_for_export(cx: &mut TestAppCo
 
     let page = cx.update(|cx| build_view(Ok(store.clone()), None, cx));
     cx.run_until_parked();
-    cx.read(|cx| assert!(page.read(cx).snapshot.entries.is_empty()));
+    cx.read(|cx| assert_eq!(page.read(cx).snapshot.entries.len(), 1));
     page.update(cx, |page, cx| page.toggle(cx));
     cx.run_until_parked();
     assert!(store.enabled().expect("read switch"));

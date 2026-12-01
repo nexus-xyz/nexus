@@ -103,13 +103,13 @@ fn startup_index_keeps_the_newest_notes_when_it_overflows() {
     };
     store.write_entry(&newest).unwrap();
     let overflow = store.instructions(&cwd, Some(&guidance)).unwrap();
-    assert!(overflow.contains(&format!("{} Deployment: Read before shipping", newest.id)));
+    assert!(overflow.contains(&format!("{} [repo] Deployment: Read before shipping", newest.id)));
     assert!(!overflow.contains("Second line stays out"));
     assert_eq!(
         older_ids.iter().filter(|id| overflow.contains(&id.to_string())).count(),
         INDEX_LIMIT - 1
     );
-    assert!(overflow.contains("Older notes omitted (1)."));
+    assert!(overflow.contains("More notes omitted (1)."));
 }
 
 #[test]
@@ -140,7 +140,7 @@ fn startup_byte_limit_counts_rows_cut_after_escaping() {
         assert!((1..entries.len()).contains(&shown));
         assert!(prompt.contains(&newest.to_string()));
         assert!(prompt.contains("界&quot;&amp;&lt;&#92;"));
-        assert!(prompt.contains(&format!("Older notes omitted ({}).", entries.len() - shown)));
+        assert!(prompt.contains(&format!("More notes omitted ({}).", entries.len() - shown)));
         assert!(prompt.contains(hint));
         assert!(prompt.ends_with("</nexus-shared-memory>\n"));
     }
@@ -166,13 +166,45 @@ fn full_width_repository_rows_fit_the_default_startup_limit() {
         .collect();
     let codex = tools::launch_guidance("nexus", false);
     let claude = tools::launch_guidance("nexus", true);
-    for (guidance, expected_rows) in [(None, 98), (Some(codex.as_str()), 93), (Some(claude.as_str()), 91)] {
+    for (guidance, expected_rows) in [(None, 93), (Some(codex.as_str()), 88), (Some(claude.as_str()), 87)] {
         let prompt = render_instructions(&entries, guidance, STARTUP_LIMIT);
         let rows: Vec<_> = prompt.lines().filter(|line| line.starts_with("- ")).collect();
         assert_eq!(rows.len(), expected_rows);
-        assert!(rows[0].starts_with(&format!("- {} {}", entries.last().unwrap().id, name.trim_end())));
+        assert!(rows[0].starts_with(&format!("- {} [repo] {}", entries.last().unwrap().id, name.trim_end())));
         assert!(prompt.len() <= STARTUP_LIMIT);
-        assert!(prompt.contains(&format!("Older notes omitted ({}).", entries.len() - expected_rows)));
+        assert!(prompt.contains(&format!("More notes omitted ({}).", entries.len() - expected_rows)));
+    }
+}
+
+#[test]
+fn startup_index_lists_the_repository_first_then_personal_notes() {
+    let note = |index: u128, scope: Scope| Entry {
+        id: Uuid::from_u128(index),
+        scope,
+        source: Source::Person,
+        created_at: index as u64,
+        created_at_nanos: None,
+        name: Some(format!("Note {index}")),
+        description: None,
+        text: "Body".into(),
+    };
+    let repo = || Scope::Repository("remote:github.com/o/r".into());
+    // Oldest first, as entries() returns them: personal notes are newer than the repository's.
+    let entries = [
+        note(1, repo()),
+        note(2, Scope::Personal),
+        note(3, repo()),
+        note(4, Scope::Personal),
+    ];
+    let prompt = render_instructions(&entries, None, STARTUP_LIMIT);
+    let rows: Vec<_> = prompt.lines().filter(|line| line.starts_with("- ")).collect();
+    let expected = [(3, "[repo]"), (1, "[repo]"), (4, "[personal]"), (2, "[personal]")];
+    assert_eq!(rows.len(), expected.len());
+    for (row, (index, label)) in rows.iter().zip(expected) {
+        assert!(
+            row.starts_with(&format!("- {} {label} Note {index}:", Uuid::from_u128(index))),
+            "{row}"
+        );
     }
 }
 
