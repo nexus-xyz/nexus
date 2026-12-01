@@ -28,6 +28,7 @@ use super::model_menu::{bottom_fade, maker_mark};
 use super::place_links::{LinkNote, MissingRepo};
 pub(super) use super::project_menu::ProjectPick;
 use super::project_menu::{Badge, pick_row};
+use super::usage_meter::{PlanRead, unreported_plan_note};
 use super::{Auth, Place, View, Workspace, glyph};
 use crate::code_run::{AgentAccess, NewSession, Payer};
 use crate::motion::{self, TweenExt as _};
@@ -1090,6 +1091,9 @@ impl Workspace {
             ),
         };
         let source = allowance::source(agent, via, connection)?;
+        if let Some(read) = PlanRead::not_reported(source) {
+            return Some((source, read, limited));
+        }
         // A provider plan is not read for Nexus-routed calls, including their loading and failure states.
         let read = match &self.plan_usage {
             _ if source == Source::Nexus => PlanRead::Read(None),
@@ -1123,6 +1127,7 @@ impl Workspace {
         let reading = match read {
             PlanRead::Checking => Reading::Checking,
             PlanRead::Failed(_) => Reading::Failed,
+            PlanRead::NotReported(_) => Reading::NotReported,
             PlanRead::Read(plan) => {
                 Reading::Read(allowance::limiting_for(plan, model.as_deref(), crate::code::now_ms()))
             }
@@ -3480,15 +3485,6 @@ pub(super) fn mode_icon(mode: PermissionMode) -> Lucide {
     }
 }
 
-/// What the composer knows of the session's plan: still reading, the read failed (and why), or the plan read
-/// (None: no signed-in plan for this session's account).
-#[derive(Clone, Copy)]
-pub(super) enum PlanRead<'a> {
-    Checking,
-    Failed(&'a str),
-    Read(Option<&'a nexus_workbench::plans::PlanUsage>),
-}
-
 /// The limit the donut shows: the plan's 5-hour limit, else the tightest one the session's `model` works against. None
 /// when the plan cannot be read, as [`nexus_workbench::allowance::limiting_for`] decides.
 fn five_hour<'a>(
@@ -3513,6 +3509,7 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
     let plan = match read {
         PlanRead::Checking => return format!("Checking your {name} plan usage…"),
         PlanRead::Failed(error) => return format!("Could not read your {name} plan usage: {error}"),
+        PlanRead::NotReported(agent) => return unreported_plan_note(agent),
         PlanRead::Read(None) => return format!("No signed-in {name} plan for this session's account."),
         PlanRead::Read(Some(plan)) => plan,
     };
@@ -3998,6 +3995,30 @@ mod tests {
         let hint = usage_hint(Source::Plan(SessionAgent::Antigravity), PlanRead::Read(Some(&plan)), 0);
         assert!(hint.contains("· Gemini"), "{hint}");
         assert!(hint.contains("· Claude and GPT"), "{hint}");
+    }
+
+    #[test]
+    fn the_donut_hover_explains_where_to_check_unreported_plan_usage() {
+        use nexus_workbench::allowance::{self, Source};
+        assert!(PlanRead::not_reported(Source::Nexus).is_none());
+        for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Antigravity] {
+            assert!(PlanRead::not_reported(Source::Plan(agent)).is_none());
+        }
+        for (agent, expected) in [
+            (
+                SessionAgent::Cursor,
+                "Nexus can't read Cursor's plan usage. Check it in Cursor.",
+            ),
+            #[cfg(feature = "grok")]
+            (
+                SessionAgent::Grok,
+                "Nexus can't read Grok's plan usage. Run `grok usage` in a terminal to see it.",
+            ),
+        ] {
+            let source = allowance::source(agent, Via::Subscription, None).expect("the agent's plan pays");
+            let read = PlanRead::not_reported(source).expect("the agent has no plan reader");
+            assert_eq!(usage_hint(source, read, 0), expected);
+        }
     }
 
     #[test]

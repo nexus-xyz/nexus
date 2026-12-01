@@ -11,11 +11,12 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::allowance::{self, Allowance, LOW_ALLOWANCE, Source};
+use nexus_workbench::event::SessionAgent;
+use nexus_workbench::harness::harness;
 use nexus_workbench::plans::{Limit, PlanUsage};
 
 use super::code_dock::menu_box;
 use super::code_title::code_meter::{compact, share, usd};
-use super::new_code::PlanRead;
 use super::sidebar_budget;
 use super::{View, Workspace};
 use crate::palette::Palette;
@@ -25,6 +26,36 @@ const WIDTH: f32 = 300.;
 
 /// How far the popover travels as it opens: up, rising from a gauge under it; down, dropping from one over it.
 const RISE: f32 = 4.;
+
+/// What the composer knows of the session's plan. A read with no plan means no signed-in plan for its account.
+#[derive(Clone, Copy)]
+pub(super) enum PlanRead<'a> {
+    Checking,
+    Failed(&'a str),
+    /// The plan pays for the session, but its harness has no reader for its limits.
+    NotReported(SessionAgent),
+    Read(Option<&'a PlanUsage>),
+}
+
+impl PlanRead<'_> {
+    pub(super) fn not_reported(source: Source) -> Option<Self> {
+        match source {
+            Source::Plan(agent) if !harness(agent).reads_plan_usage() => Some(Self::NotReported(agent)),
+            _ => None,
+        }
+    }
+}
+
+/// The same guidance appears in the donut's hover and the popover.
+pub(super) fn unreported_plan_note(agent: SessionAgent) -> String {
+    let ui = crate::agents::ui(agent);
+    let mut text = format!("Nexus can't read {}'s plan usage.", ui.short_name());
+    if let Some(help) = ui.plan_usage_help() {
+        text.push(' ');
+        text.push_str(help);
+    }
+    text
+}
 
 impl Workspace {
     pub(super) fn toggle_usage_meter(&mut self, cx: &mut Context<Self>) {
@@ -181,6 +212,7 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
                 palette,
             );
         }
+        PlanRead::NotReported(agent) => return note(title, unreported_plan_note(agent), palette),
         PlanRead::Read(None) => {
             return note(
                 title,

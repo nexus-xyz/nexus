@@ -154,7 +154,7 @@ pub(crate) struct Group<'a> {
 
 /// Whether this page reads `agent`'s plan: it has a section here.
 pub(crate) fn reads_plan(agent: SessionAgent) -> bool {
-    crate::agents::ui(agent).reads_plan()
+    nexus_workbench::harness::harness(agent).reads_plan_usage()
 }
 
 /// The sections, as the web page builds them. An installed agent always has an entry for its own login; that login,

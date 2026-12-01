@@ -15,8 +15,8 @@ impl AgentUi for Codex {
         "Stop this turn (Esc). Codex may stop its sub-agents too."
     }
 
-    fn reads_plan(&self) -> bool {
-        true
+    fn plan_usage_help(&self) -> Option<&'static str> {
+        None
     }
 
     fn sign_in_hint(&self) -> &'static str {

@@ -16,8 +16,8 @@ impl AgentUi for Grok {
     }
 
     /// Nexus does not read Grok's plan.
-    fn reads_plan(&self) -> bool {
-        false
+    fn plan_usage_help(&self) -> Option<&'static str> {
+        Some("Run `grok usage` in a terminal to see it.")
     }
 
     fn sign_in_hint(&self) -> &'static str {

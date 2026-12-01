@@ -175,6 +175,10 @@ impl Harness for Cursor {
         PermissionMode::AcceptEdits
     }
 
+    fn reads_plan_usage(&self) -> bool {
+        false
+    }
+
     fn read_plan(&self, _probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {
         None
     }

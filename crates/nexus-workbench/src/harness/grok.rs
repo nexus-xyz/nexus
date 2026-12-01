@@ -149,6 +149,10 @@ impl Harness for Grok {
         PermissionMode::Default
     }
 
+    fn reads_plan_usage(&self) -> bool {
+        false
+    }
+
     fn read_plan(&self, _probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {
         None
     }
