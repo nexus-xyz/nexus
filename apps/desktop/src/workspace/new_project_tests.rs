@@ -105,6 +105,121 @@ fn the_dialog_reads_github_again_unless_it_has_a_list() {
     );
 }
 
+/// One mouse-wheel notch (three lines down) at `at`, played out: the wheel glides over the next frames.
+fn notch(cx: &mut VisualTestContext, at: gpui_kit::Point<gpui_kit::Pixels>) {
+    use gpui_kit::{Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    draw(cx);
+    cx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Lines(point(0., -3.)),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    for _ in 0..30 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(16));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+    }
+    cx.run_until_parked();
+    draw(cx);
+}
+
+/// A wheel turn of `dy` pixels at `at`, with the pointer moved there first: a scroll goes to what the last hit test
+/// found under the pointer.
+fn wheel(cx: &mut VisualTestContext, at: gpui_kit::Point<gpui_kit::Pixels>, dy: f32) {
+    use gpui_kit::{Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point, px};
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    draw(cx);
+    cx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    cx.run_until_parked();
+    draw(cx);
+}
+
+/// A guard, not a reproduction: on the test platform a wheel over the list never reached the dialog even before the
+/// list stopped its scroll (`picker_box`), so this test passes either way. The reported chaining was seen on a real
+/// Linux window; it is checked there.
+#[gpui_kit::test]
+fn a_picker_list_scrolls_alone_and_never_the_dialog(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "scroll", cx);
+    // A short window and a long list: both the dialog and the list have more than they show.
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1100.), gpui_kit::px(560.)));
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_new_project(window, cx));
+    cx.run_until_parked();
+    let many: Vec<serde_json::Value> = (0..30)
+        .map(|n| json!({"id": format!("bench:{n}"), "fullName": format!("acme/repo-{n:02}"), "private": false}))
+        .collect();
+    answer(
+        &backend,
+        "/v1/github/repositories",
+        Ok(json!({"repositories": many})),
+        cx,
+    );
+    answer(&backend, "/v1/orgs/members", Ok(people()), cx);
+    answer(&backend, "/v1/teams", Ok(teams()), cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_new_project_picker(Picker::Repos, window, cx)
+    });
+    cx.executor().advance_clock(crate::motion::UI_LONG * 2);
+    cx.run_until_parked();
+    draw(cx);
+    let add = |cx: &mut VisualTestContext| cx.debug_bounds("new-project-add-repo").expect("the Add chip");
+    let rows = cx
+        .debug_bounds("new-project-repo-picker-rows")
+        .expect("the picker's list");
+    let before = add(cx).top();
+    // A mouse wheel's notches glide over frames; ten of them run past the list's end, and nothing reaches the dialog.
+    for _ in 0..10 {
+        notch(cx, rows.center());
+    }
+    assert_eq!(
+        add(cx).top(),
+        before,
+        "a wheel over the list leaves the dialog where it is"
+    );
+    // The same wheel over the dialog's own fields does move it, so the check above can see a move.
+    let chip = add(cx);
+    wheel(
+        cx,
+        gpui_kit::point(chip.center().x, chip.top() - gpui_kit::px(30.)),
+        -120.,
+    );
+    assert!(add(cx).top() < before, "a wheel over the dialog scrolls the dialog");
+}
+
+#[gpui_kit::test]
+fn a_ticked_box_is_solid_and_its_check_stands_out_on_every_window(cx: &mut TestAppContext) {
+    use crate::frost::Transparency;
+    use crate::palette::Palette;
+    cx.update(gpui_kit::init);
+    for dark in [false, true] {
+        for palette in [
+            Palette::solid_for(dark),
+            Palette::solid_for(dark).frosted(Transparency::Frost),
+            Palette::solid_for(dark).frosted(Transparency::Glass),
+        ] {
+            let (fill, check) = (palette.primary, palette.primary_foreground);
+            assert_eq!(fill.a, 1., "the fill is solid");
+            assert_eq!(check.a, 1., "the check is solid");
+            assert!(
+                (fill.l - check.l).abs() > 0.6,
+                "the check stands out: {fill:?} against {check:?}"
+            );
+        }
+    }
+}
+
 /// The shell alone, on a window that may be see-through.
 struct Shell(crate::palette::Palette);
 

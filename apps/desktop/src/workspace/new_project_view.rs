@@ -227,8 +227,11 @@ fn picker_box(
         .child(
             div()
                 .id(SharedString::from(format!("{id}-rows")))
+                .debug_selector(move || format!("{id}-rows"))
                 .max_h(px(220.))
                 .overflow_y_scroll()
+                // The list scrolls alone: a wheel over it never moves the dialog under it.
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .children(rows),
         )
         .children(foot.map(|foot| {
@@ -245,7 +248,9 @@ fn picker_box(
         }))
 }
 
-/// A checkbox: filled with a check when on, faint when it can't be picked.
+/// A checkbox: filled with a check when on, faint when it can't be picked. On, it is the filled control's pair, as the
+/// primary button: `primary` with a `primary_foreground` check. Both are solid; `background` is see-through on a
+/// frosted window and lost the check against the fill.
 pub(super) fn checkbox(on: bool, enabled: bool, palette: Palette) -> Div {
     div()
         .flex_none()
@@ -255,10 +260,10 @@ pub(super) fn checkbox(on: bool, enabled: bool, palette: Palette) -> Div {
         .items_center()
         .justify_center()
         .border_1()
-        .border_color(if on { palette.foreground } else { palette.icon })
+        .border_color(if on { palette.primary } else { palette.icon })
         .when(on, |box_| {
-            box_.bg(palette.foreground)
-                .child(glyph(Lucide::Check, palette.background).size(px(12.)))
+            box_.bg(palette.primary)
+                .child(glyph(Lucide::Check, palette.primary_foreground).size(px(12.)))
         })
         .when(!enabled, |box_| box_.opacity(0.4))
 }
