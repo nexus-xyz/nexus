@@ -1235,7 +1235,7 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ("devices pair --new", "Forget this computer's key and pair a new one"),
     (
         "devices pair --no-wait",
-        "Show the code and return without waiting for the approval",
+        "Show the code and return without waiting for the approval (under approvals)",
     ),
     (
         "devices pair --approver-code",
@@ -2999,9 +2999,15 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "devices",
-            "nexus devices [list|pair|revoke|org-key] [--json]",
-            "Your devices for end-to-end encrypted session sync: pair this computer so its nexus claude and nexus codex sessions show in Nexus UI, and revoke a device",
-            &["nexus devices pair", "nexus devices", "nexus devices revoke dev_…"],
+            "nexus devices [list|pair|revoke|org-key|control|trust] [--json]",
+            "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here",
+            &[
+                "nexus devices pair",
+                "nexus devices",
+                "nexus devices control",
+                "nexus devices trust gateway",
+                "nexus devices revoke dev_…",
+            ],
         )
     }));
     commands.push(command(lit(

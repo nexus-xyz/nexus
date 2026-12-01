@@ -74,6 +74,7 @@ pub mod spend;
 pub mod style;
 pub mod teams;
 pub mod text_diff;
+pub mod this_computer;
 pub mod tokens;
 mod tui;
 pub mod unanswered;

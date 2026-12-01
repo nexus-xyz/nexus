@@ -37,10 +37,20 @@ pub trait Performer: Send + Sync {
     fn perform<'a>(&'a self, local: &'a str, waited: Option<i64>, action: Action) -> BoxFuture<'a, Result<()>>;
 }
 
-/// The CLI's Phone control switch for `identity` (`nexus devices control`), in the CLI's own store, as the desktop
-/// keeps its own. Off until the person turns it on. A CLI run reads it at each pass.
+/// The CLI's stored Phone control switch for `identity` (`nexus devices control`), in the CLI's own store, as the
+/// desktop keeps its own. Off until the person turns it on. It is what approvals reads: read [`cli_control_in`].
 pub fn cli_control(store: &crate::store::Store, identity: &super::Identity) -> Result<bool> {
     store.control_enabled(identity)
+}
+
+/// The CLI's Phone control switch under `trust`, as a CLI run reads it at each pass. Under approvals, the stored
+/// switch. Under Gateway's trust, on unless the person turned it off on this computer.
+pub fn cli_control_in(
+    store: &crate::store::Store,
+    identity: &super::Identity,
+    trust: super::DeviceTrust,
+) -> Result<bool> {
+    store.control_enabled_in(identity, trust)
 }
 
 pub fn set_cli_control(store: &crate::store::Store, identity: &super::Identity, enabled: bool) -> Result<()> {

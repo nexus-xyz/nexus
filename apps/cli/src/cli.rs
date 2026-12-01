@@ -1347,6 +1347,20 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         granted.get("tenant"),
                     );
                     save_login(ctx, args, &saved)?;
+                    // A person signed in: under Gateway's device trust, this computer registers now, as the desktop
+                    // app does. A failure here never fails the sign-in.
+                    let had_key = crate::device_key::kept_in(ctx, url).is_some();
+                    let registered = crate::this_computer::register(
+                        &cli_client_with_timeout(url, saved.api_key.as_deref(), Duration::from_secs(30)),
+                        ctx,
+                        url,
+                        &crate::devices::device_name(ctx),
+                        crate::session_log::allow_local_cache(),
+                    );
+                    let this_computer = match &registered {
+                        Ok(registered) => registered.registration.name(),
+                        Err(_) => "failed",
+                    };
                     let user = granted.get("user").cloned().unwrap_or(Value::Null);
                     let tenant = granted.get("tenant").cloned().unwrap_or(Value::Null);
                     let who = s(&user, "email")
@@ -1364,6 +1378,7 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                             ("role", granted.get("role").cloned()),
                             ("expiresAt", granted.get("expires_at").cloned()),
                             ("configPath", Some(json!(config_path))),
+                            ("thisComputer", Some(json!(this_computer))),
                         ])));
                         return Ok(0);
                     }
@@ -1399,6 +1414,10 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         ctx.io.out(&line);
                     }
                     ctx.io.out("");
+                    if let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key) {
+                        ctx.io.out(&line);
+                        ctx.io.out("");
+                    }
                     ctx.io.out(&format!(
                         "{} Next: {} lists the products on this Gateway.",
                         style.arrow,

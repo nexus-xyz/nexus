@@ -27,8 +27,9 @@ Returning to Agents refreshes its mounted list from the saved cache. Responses f
 
 ## Phone control of terminal sessions
 
-With session sync on (`NEXUS_SESSION_SYNC=1`) and the computer paired, the phone reads `nexus claude` and `nexus codex` sessions.
-`nexus devices control on` turns Phone control on for this computer's terminal sessions. It is off until the person turns it on. `off` turns it off, and `nexus devices control` says where it stands.
+A trusted computer syncs `nexus claude` and `nexus codex` sessions unless `NEXUS_SESSION_SYNC=0`.
+Under Gateway's device trust, signing in trusts it and Phone control is on. Under approvals, run `nexus devices pair`; Phone control is off.
+`nexus devices control on|off` changes it.
 
 - With it on, the phone can send a message to a `nexus codex` session, stop its turn and answer its approvals.
 - The person keeps using Codex in the terminal. An approval shows in both places, and the first answer wins.

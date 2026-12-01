@@ -91,9 +91,18 @@ Headless hosts can call `run_session_sync_until_shutdown` with the same adapter.
 The `nexus` CLI links this crate and opens its own store in its config folder.
 `cli_log.rs` makes each conversation's thread, bound at creation, and records how far the transcript was read.
 The CLI reads the agent's transcript into it (`nexus-cli/src/session_log.rs`).
-`NEXUS_SESSION_SYNC=1` turns it on, and `nexus devices pair` makes the computer a trusted device.
+It is on by default, as in the desktop, and `NEXUS_SESSION_SYNC=0` turns it off.
+The managed `AllowLocalCache`, the content policy and the trust checks still apply.
+Under Gateway's device trust, `nexus auth login` registers the computer, as the desktop does after a sign-in.
+A run that finds no key registers it too.
+Under approvals, `nexus devices pair` makes the computer a trusted device, as before.
+The CLI follows the same trust pin as the desktop (`KeyStore::settle_trust`).
+A CLI that relied on approvals opts in to Gateway's trust with `nexus devices trust gateway`.
+Session sync and Phone control need a person's sign-in: an API key's sign-in cannot use them.
 
-Phone control of a CLI run is off until the person runs `nexus devices control on`.
+Phone control of a CLI run follows the trust the CLI follows (`cli_control_in`).
+Under Gateway's trust it is on until the person runs `nexus devices control off`.
+Under approvals it is off until the person runs `nexus devices control on`.
 The CLI keeps that switch in its own store, as the desktop keeps its own.
 Each run takes only its own thread's commands from the device inbox, through `control_loop.rs`.
 The desktop's runner uses the same run-once loop for every thread.
