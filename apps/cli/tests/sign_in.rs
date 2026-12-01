@@ -198,9 +198,9 @@ impl Home {
     }
 
     fn json(&self, argv: &[&str]) -> Value {
-        // The messages name the command and its exit, not its output: a command's output can hold account details.
+        // The messages name the command only, not what it returned: a command's output can hold account details.
         let (code, out, _) = self.nexus(argv);
-        assert!(code == 0 || code == 1, "{argv:?} exited {code}");
+        assert!(code == 0 || code == 1, "{argv:?} did not exit 0 or 1");
         serde_json::from_str(&out).unwrap_or_else(|_| panic!("{argv:?} printed no JSON"))
     }
 
