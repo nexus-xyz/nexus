@@ -51,7 +51,13 @@ fn settings_and_check_for_updates_open_the_windows_settings_not_the_panel(cx: &m
 fn register(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, probe: &Probe) -> gpui_kit::AnyWindowHandle {
     let handle = workspace.update_in(cx, |_, window, _| window.window_handle());
     cx.cx.update(|cx| {
-        crate::windows::retention_fixtures::register(std::sync::Arc::new(probe.clone()), handle, workspace.clone(), false, cx)
+        crate::windows::retention_fixtures::register(
+            std::sync::Arc::new(probe.clone()),
+            handle,
+            workspace.clone(),
+            false,
+            cx,
+        )
     });
     handle
 }
@@ -67,7 +73,9 @@ fn check_for_updates_uses_the_open_window_after_the_first_one_closes(cx: &mut Te
     let other_window = register(&other, cx, &probe);
     first.update_in(cx, |_, window, _| window.remove_window());
     cx.run_until_parked();
-    let shown = cx.cx.update(|cx| crate::windows::show(cx).map(|(window, _)| window.window_id()));
+    let shown = cx
+        .cx
+        .update(|cx| crate::windows::show(cx).map(|(window, _)| window.window_id()));
     assert_eq!(shown, Some(other_window.window_id()));
     cx.cx.update(|cx| {
         crate::windows::with_workspace(cx, |workspace, window, cx| {
@@ -76,7 +84,11 @@ fn check_for_updates_uses_the_open_window_after_the_first_one_closes(cx: &mut Te
     });
     cx.run_until_parked();
     assert!(on_computer(&other, cx));
-    assert_eq!(cx.cx.update(|cx| crate::windows::app_workspaces(cx).len()), 1, "no new window");
+    assert_eq!(
+        cx.cx.update(|cx| crate::windows::app_workspaces(cx).len()),
+        1,
+        "no new window"
+    );
 }
 
 #[gpui_kit::test]
