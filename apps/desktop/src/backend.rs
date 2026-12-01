@@ -31,7 +31,7 @@ impl ExecutionAuthority {
 #[derive(Clone)]
 pub enum AccountCredential {
     SignedIn(ExecutionAuthority),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "ui-review"))]
     Fixture,
 }
 

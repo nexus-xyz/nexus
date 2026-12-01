@@ -405,7 +405,7 @@ struct Inner {
     restore_pending: Mutex<bool>,
     cache: Arc<crate::warm_cache::WarmCache>,
     cache_epoch: Arc<AtomicU64>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "ui-review"))]
     fixture_account: AtomicBool,
     cache_revision: Arc<AtomicU64>,
     chat_read_sequence: AtomicU64,
@@ -556,7 +556,7 @@ impl Gateway {
     }
 
     /// A local fake Gateway for view tests; no saved settings or keychain is read.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "ui-review"))]
     pub(crate) fn for_view_test_at(runtime: tokio::runtime::Handle, url: &str) -> Gateway {
         let gateway = Self::at(runtime, url).0;
         gateway.inner.fixture_account.store(true, Ordering::SeqCst);
@@ -603,7 +603,7 @@ impl Gateway {
             restore_pending: Mutex::new(false),
             cache: Arc::new(crate::warm_cache::WarmCache::new()),
             cache_epoch: Arc::new(AtomicU64::new(0)),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "ui-review"))]
             fixture_account: AtomicBool::new(false),
             cache_revision: Arc::new(AtomicU64::new(0)),
             chat_read_sequence: AtomicU64::new(0),
@@ -653,7 +653,7 @@ impl Gateway {
         if client.options().api_key.is_some() {
             return Some(crate::backend::AccountCredential::SignedIn(self.account_epoch()));
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "ui-review"))]
         if self.inner.fixture_account.load(Ordering::SeqCst) {
             return Some(crate::backend::AccountCredential::Fixture);
         }
