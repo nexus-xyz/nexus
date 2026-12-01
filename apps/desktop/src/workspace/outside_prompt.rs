@@ -3,8 +3,9 @@
 //! read only grants reading; Allow read and act shows only when the client asked to act. A prompt nobody answers in
 //! two minutes denies (`nexus_desktop_mcp::outside`).
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::glass::FloatingGround;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_mcp::outside::ConsentRequest;

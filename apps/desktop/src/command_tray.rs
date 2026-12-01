@@ -95,7 +95,7 @@ pub fn frame(
     footer: Option<AnyElement>,
     palette: crate::palette::Palette,
 ) -> AnyElement {
-    gpui_kit::component::v_flex()
+    crate::flex::v_flex()
         .id(id)
         .debug_selector(move || id.into())
         // Children consume their scroll first; the tray never passes it to the transcript.
@@ -120,7 +120,7 @@ pub fn frame(
 
 /// Keep bulk decisions beside the permission summary, before the Commands button.
 pub fn decision_header(summary: AnyElement, actions: AnyElement, commands: AnyElement) -> Div {
-    gpui_kit::component::h_flex()
+    crate::flex::h_flex()
         .w_full()
         .min_w(px(0.))
         .gap(px(8.))
@@ -141,7 +141,7 @@ pub fn decision_header(summary: AnyElement, actions: AnyElement, commands: AnyEl
 
 /// Every request, including expanded cards, belongs to this one scrolling list.
 pub fn request_list(limit: f32, scroll: &ScrollHandle, cards: Vec<AnyElement>) -> Stateful<Div> {
-    gpui_kit::component::v_flex()
+    crate::flex::v_flex()
         .id("inline-command-list")
         .debug_selector(|| "inline-command-list".into())
         .w_full()
@@ -156,7 +156,7 @@ pub fn request_list(limit: f32, scroll: &ScrollHandle, cards: Vec<AnyElement>) -
 
 /// A command's decision header scrolls with its card; its long text has a separate reading region.
 pub fn review_card(limit: f32, header: AnyElement, body: AnyElement, palette: crate::palette::Palette) -> AnyElement {
-    gpui_kit::component::v_flex()
+    crate::flex::v_flex()
         .id("command-review-card")
         .debug_selector(|| "command-review-card".into())
         .w_full()
@@ -175,7 +175,7 @@ pub fn review_card(limit: f32, header: AnyElement, body: AnyElement, palette: cr
                 .child(header),
         )
         .child(
-            gpui_kit::component::v_flex()
+            crate::flex::v_flex()
                 .w_full()
                 .min_w(px(0.))
                 .min_h(px(0.))

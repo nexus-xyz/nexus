@@ -6,10 +6,11 @@
 //! shimmers, so an answer that comes sooner never flickers. A confirm is a strip under the row that says what happens
 //! and names the result on its button. Success has no message of its own: the pill changes.
 
+use crate::flex::{h_flex, v_flex};
 use std::time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::settings::MachineSetting;

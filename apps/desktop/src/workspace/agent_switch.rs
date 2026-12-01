@@ -1,6 +1,6 @@
 //! Confirm an in-place Claude Code/Codex handoff on the session's original runner.
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::agent_switch::AgentSwitch;

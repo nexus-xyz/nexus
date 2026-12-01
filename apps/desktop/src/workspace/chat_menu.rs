@@ -2,12 +2,13 @@
 //! Copy as Markdown and Download .md (both Gateway's export, so they are the same bytes), Rename in place, Archive or
 //! Restore from the archive, and Delete after "Delete it and its messages?".
 
+use crate::flex::h_flex;
 use crate::motion;
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;

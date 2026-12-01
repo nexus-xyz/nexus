@@ -15,16 +15,17 @@
 //! and scrolls to its line. Unlike the Nexus app, which marks the text itself, the diff here marks each matching line,
 //! and the line of the match shown more strongly.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffDecoration, DiffFile, DiffLinePosition, DiffLineRange, DiffParseOptions, DiffSide,
     DiffState,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::changes_source::{self, ChangesSource as Source};

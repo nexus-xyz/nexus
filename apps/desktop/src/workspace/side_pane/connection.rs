@@ -3,10 +3,11 @@
 //! and rules are `nexus_workbench::connection_view`'s, shared with the Nexus app. While open it asks the live process
 //! again every 15 s (`wb_connection`), where the host offers it.
 
+use crate::flex::{h_flex, v_flex};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::connection_view as words;

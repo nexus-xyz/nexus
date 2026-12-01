@@ -7,13 +7,14 @@
 //! The rule is `nexus_workbench::prompt_stash`'s. One stash for every window and session, at most 20. It is kept in
 //! `prompt-stash.json`, beside `settings.json`. Only the text lasts across a restart; attachments stay in memory.
 
+use crate::flex::h_flex;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Icon;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;

@@ -9,7 +9,7 @@
 //! of their own inside it, beside the composer rather than around it: a blink keeps the transcript's layout and paint,
 //! and draws again only the composer and the thin column around it.
 
-use gpui_kit::component::v_flex;
+use crate::flex::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

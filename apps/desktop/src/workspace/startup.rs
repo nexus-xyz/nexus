@@ -6,7 +6,7 @@
 //! deadline leaves the window on the startup shell ([`Auth::Restoring`]) until its answer comes. A sign-in that is
 //! approved opens the sidebar again.
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

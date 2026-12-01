@@ -3,12 +3,13 @@
 //! answer's text (`inline-media.tsx`): an image fitted to the column, a video as a card that opens it in the video
 //! player, since GPUI has no player. A click on an image opens it full size (`image_viewer.rs`).
 
+use crate::flex::{h_flex, v_flex};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::inline_media::{self, MediaKind, MediaLink};

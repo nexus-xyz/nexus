@@ -3,7 +3,7 @@
 //! Tells you) and offers Keep and Not now. Nothing is kept and nothing runs until Keep. The card keeps the proposal's
 //! cadence and channels: Nexus UI's card lets the person change them first, and the Watches view edits them after.
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

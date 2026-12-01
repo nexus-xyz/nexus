@@ -8,6 +8,7 @@ mod commands;
 #[cfg(test)]
 mod commands_tests;
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -15,7 +16,7 @@ pub use commands::render_empty as render_empty_commands;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

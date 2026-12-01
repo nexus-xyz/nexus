@@ -13,11 +13,12 @@
 //! Under the list, while this build owns the store: Outside access, as the Nexus app has it on this page
 //! (`outside_access.rs`).
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::BTreeSet;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputState, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::settings::Settings;

@@ -4,9 +4,10 @@
 //! nexus-workbench's `hooks`, which runs them where the sessions run. An organization can turn them all off
 //! (`HooksEnabled`): the list then stays, read-only.
 
+use crate::flex::{h_flex, v_flex};
 use chrono::TimeZone;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::hooks::{DEFAULT_TIMEOUT_SECS, Hook, HookEvent, HookRun, MAX_TIMEOUT_SECS, OFF_BY_POLICY};

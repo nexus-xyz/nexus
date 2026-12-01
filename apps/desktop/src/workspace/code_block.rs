@@ -7,14 +7,15 @@
 //! filled with its theme's accent, so the corner is a zero-size anchor and its row hangs from it: the kit's box has no
 //! area to paint. Over a see-through window the stacked fills read as a lighter capsule around the language and Copy.
 
+use crate::flex::h_flex;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::text::CodeBlock;
+use gpui_kit::component::Icon;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

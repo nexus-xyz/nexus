@@ -1,8 +1,8 @@
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
 
 use super::super::{Load, ui};
 use crate::palette::Palette;

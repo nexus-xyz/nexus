@@ -10,9 +10,10 @@
 //! The tiles are the site's first letter (`WebSource::tile`), not its icon: an icon would make the app fetch from each
 //! site, and so tell it who reads the answer.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::chat::{WebSource, source_tiles, sources_label};

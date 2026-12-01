@@ -3,9 +3,10 @@
 //! A pick saves the agent's account, as the Settings radio does; running sessions keep theirs. The chip shows for any
 //! agent with two or more signed-in accounts, so an agent that gains accounts gets it with no change here.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::{SessionAgent, Via};

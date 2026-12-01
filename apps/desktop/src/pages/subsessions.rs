@@ -1,7 +1,8 @@
 //! Settings › Subsessions. Device settings and the current account's saved project choices.
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

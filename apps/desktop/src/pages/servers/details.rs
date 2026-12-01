@@ -5,10 +5,11 @@
 //! A check reads the server over SSH ([`Probe`]). Checking again keeps the last answer on screen, dimmed, with when it
 //! was read: the list never turns into placeholders, so it does not jump.
 
+use crate::flex::{h_flex, v_flex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::local_agents::{LocalAgent, Login};

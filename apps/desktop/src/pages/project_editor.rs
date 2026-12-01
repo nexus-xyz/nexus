@@ -5,9 +5,10 @@
 //! Each change goes through the runner's `Projects` commands, or a server project's host ([`ProjectHost`]), so
 //! `nexus_workbench` checks and keeps it as the Nexus app does.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::api::AgentInfo;

@@ -6,9 +6,10 @@
 //! notification or a log. Decline ends the request with no file. The field empties after either answer, and when the
 //! card changes to another request.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_mcp::secret_request::SecretRequest;

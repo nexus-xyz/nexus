@@ -2,8 +2,9 @@
 //! Each head shows its kind's icon at rest. Under the pointer, or while open, the icon cross-fades to the fold's
 //! chevron, so the row says it folds only when that is what the person reaches for.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

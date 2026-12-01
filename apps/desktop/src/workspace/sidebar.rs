@@ -5,6 +5,7 @@
 //! shut and open (Cmd+B, or Ctrl+B). A hairline sets the groups off from the places only while the groups are
 //! scrolled, as Finder and Notes do, so no row is cut against "Artifacts".
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
@@ -12,7 +13,7 @@ use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

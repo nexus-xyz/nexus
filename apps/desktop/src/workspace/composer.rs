@@ -8,6 +8,7 @@
 //! toolbar (a breathing dot, what happens and for how long) and an arc turning on Stop's ring while there is something
 //! to stop (`Activity`). The box itself stays neutral.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -15,9 +16,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, OutdentInline, Textarea};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

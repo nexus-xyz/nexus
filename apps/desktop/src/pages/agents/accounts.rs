@@ -6,10 +6,11 @@
 //! A login being removed dims and says "Removing…" in place of its controls. Once removed, its row folds away and a
 //! note under the card says what changed. A removal that failed leaves the row as it was, with why under it.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::agents::Route;

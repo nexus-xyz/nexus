@@ -5,10 +5,10 @@
 //!
 //! The chip's place and the menu's height are read from the frame before, so the first frame of a menu opens below.
 
+use crate::flex::v_flex;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

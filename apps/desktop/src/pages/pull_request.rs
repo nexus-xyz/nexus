@@ -9,13 +9,14 @@
 //! The reads and writes go through `gh` (`crate::pull_page`), off the UI thread. The page reads again after each write,
 //! on Refresh, and when the pull request watch reads the pull request. GitHub only: a GitLab session's page says so.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_pull_requests::badge::Badge;

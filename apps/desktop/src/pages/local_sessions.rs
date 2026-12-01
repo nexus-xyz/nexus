@@ -11,6 +11,7 @@
 
 mod changes;
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{
@@ -19,7 +20,7 @@ use std::sync::{
 };
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::local_sessions::LocalSession;

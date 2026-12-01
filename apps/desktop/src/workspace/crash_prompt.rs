@@ -3,13 +3,14 @@
 //! "Do not send" drops it. "Always send" turns on "Send crash and error reports" (Settings, Appearance); with it on, the
 //! next crash goes without asking and a short note says so. A send that fails keeps the prompt open to try again.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::glass::FloatingGround;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;

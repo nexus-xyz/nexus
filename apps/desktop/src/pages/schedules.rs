@@ -8,11 +8,12 @@
 //!
 //! [`Draft`] is the form as data, so the edit flow is tested without a window.
 
+use crate::flex::{h_flex, v_flex};
 use std::time::Duration;
 
 use chrono::{Local, TimeZone};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::driver::label as agent_label;

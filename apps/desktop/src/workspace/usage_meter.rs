@@ -6,8 +6,9 @@
 //! It opens and closes with the design system's menu motion (`motion::presence` and `Phase::menu`): it fades in as it
 //! rises from the gauge over `MENU_IN`, and fades back toward it over `MENU_OUT`.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::overlay::{Overlay, OverlaySlot};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::allowance::{self, Allowance, LOW_ALLOWANCE, Source};

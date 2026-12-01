@@ -5,11 +5,12 @@
 //! open in the browser; the card or the payment reaches Gateway through Stripe's webhook, so the page asks again every
 //! few seconds until it shows, as the desktop app's web page does. Plans are dormant on the web too, so none show here.
 
+use crate::flex::{h_flex, v_flex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{Value, json};

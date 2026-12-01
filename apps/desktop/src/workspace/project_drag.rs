@@ -8,10 +8,11 @@
 //! pointer does. A session drag (`session_drag.rs`) and a project drag never go on at once: each one's lift ends the
 //! other's.
 
+use crate::flex::h_flex;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

@@ -3,7 +3,7 @@
 //! them (`GET /v1/spend`). An owner or an admin sees their own month (`GET /v1/people/me/budget`): what is left of
 //! their limit with a meter, or what they spent without one. A click opens Budgets.
 
-use gpui_kit::component::v_flex;
+use crate::flex::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;

@@ -12,10 +12,11 @@ mod plans_off;
 mod sandbox;
 mod sign_in_card;
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::agent_setup::{self, SetupOptions, SetupStep};

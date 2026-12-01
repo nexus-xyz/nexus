@@ -8,11 +8,12 @@
 //! checkpoint (`nexus_workbench::turn_files`), read from git here or through the server's `wb_turn_files`, so they show
 //! once the turn has ended. A server's session shows no media chips: its files are not on this computer.
 
+use crate::flex::h_flex;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::changes_source::ChangesSource;

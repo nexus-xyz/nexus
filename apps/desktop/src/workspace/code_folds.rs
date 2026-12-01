@@ -8,11 +8,11 @@
 //! The transcript is a list with one item per block, so a card's header and a fold's row draw on their first block's
 //! item, and a closed card's other blocks draw nothing.
 
+use crate::flex::h_flex;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::work_folds::{self, Card, Segment, Step};
@@ -304,7 +304,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        gpui_kit::component::v_flex()
+        crate::flex::v_flex()
             .w_full()
             .child(
                 thought_head("thought", ix, ms, open, palette)

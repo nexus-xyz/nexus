@@ -1,9 +1,10 @@
 //! The side chat dock, as the session's: notes, a secret or question card, the command tray, the queued chips, and
 //! the composer.
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::palette::Palette;
 use crate::workspace::code_dock::{self, answer_button, reason_field};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 impl SideChat {
     pub(super) fn render_dock(&self, window: &Window, p: Palette, cx: &mut Context<Self>) -> Div {

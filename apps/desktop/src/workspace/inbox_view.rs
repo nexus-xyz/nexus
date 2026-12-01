@@ -4,8 +4,9 @@
 //! Code session in the main area. The Nexus UI pages this build does not draw (admin pages, approvals, another
 //! organization's artifact) open in the Workbench's Browser tab. The list is `inbox.rs`.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

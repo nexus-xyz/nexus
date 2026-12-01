@@ -7,9 +7,10 @@
 //! title and agent, and one line of its report. The batch rule is `nexus_workbench::session_results`; this file only
 //! draws it.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::{Sender, SessionAgent};

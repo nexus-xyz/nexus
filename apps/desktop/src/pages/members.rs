@@ -10,10 +10,11 @@
 //! (`members_presence.rs`). With shared sessions on, a teammate who runs agents has a Watch button.
 
 use super::members_presence::{Filter, Live, Status, Team};
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::MenuTrigger;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{Value, json};

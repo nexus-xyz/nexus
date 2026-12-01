@@ -16,6 +16,7 @@
 //! Signed out, the panel asks the person to sign in in the app window: the device sign-in opens the browser, which takes
 //! the focus, and the panel closes when it loses the focus.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
@@ -23,7 +24,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

@@ -3,12 +3,13 @@
 //! and the link card's shadow, its icon and secondary buttons, a checkbox, and a blocked audience's lock, reason and
 //! way on.
 
+use crate::flex::h_flex;
 use crate::pages::PageId;
 use crate::palette::Palette;
 use crate::setup::{Fix, FixKey, Fixer, Locked};
 use crate::workspace::glyph;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::sharing::Audience;

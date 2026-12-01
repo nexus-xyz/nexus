@@ -7,13 +7,14 @@
 //! asks for an update only when they changed. The rule ([`out_of_view`]) is a plain function. The cue is a view of its
 //! own, so its entrance redraws only itself.
 
+use crate::flex::h_flex;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;

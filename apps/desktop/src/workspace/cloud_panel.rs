@@ -8,6 +8,7 @@
 //! longer on screen. Watch desktop opens in the system browser: the stream is the provider's address. The calls are
 //! `nexus_cloud::desktop`'s (`Cloud::ports`, `preview`, `share` and `desktop`).
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
@@ -16,7 +17,7 @@ use std::time::Duration;
 use futures::channel::oneshot;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_remote::machine::Status;

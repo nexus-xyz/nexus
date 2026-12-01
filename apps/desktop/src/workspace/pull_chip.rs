@@ -8,10 +8,11 @@
 //! `gh pr create`), so the chip replaces "Open PR" as soon as one exists. "Open PR" shows only once the watch has
 //! looked and found none. The words are `nexus_pull_requests::chip`'s, shared with the Nexus app.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_pull_requests::badge::Badge;

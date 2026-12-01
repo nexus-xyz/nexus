@@ -11,10 +11,11 @@
 //! It also holds what the other "This computer" pages share: a read or write off the UI thread, and the line that
 //! says why they are read-only.
 
+use crate::flex::{h_flex, v_flex};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::prefs::Slot;

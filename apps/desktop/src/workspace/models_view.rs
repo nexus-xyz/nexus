@@ -3,9 +3,10 @@
 //! versions folded under one row, as in the model menu. A second tab lists the providers (`models_providers.rs`), as
 //! the Nexus app's Models › Providers.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

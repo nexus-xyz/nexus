@@ -11,6 +11,7 @@ mod server_shell;
 pub use run_once::TerminalEvent;
 pub use server_shell::{MachineShells, ServerTarget, ShellHost};
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::menu_item_hover;
 use std::cell::Cell;
 use std::io::{Read, Write};
@@ -30,7 +31,7 @@ use alacritty_terminal::term::{Config, Term, TermMode, viewport_to_point};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};

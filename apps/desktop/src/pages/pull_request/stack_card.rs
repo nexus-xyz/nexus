@@ -3,7 +3,7 @@
 //! then asks with what it read: which pull requests move, and which merge. The core refuses the action when the stack
 //! moved after the person confirmed.
 
-use gpui_kit::component::h_flex;
+use crate::flex::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_pull_requests::pull_page::{PullError, PullPage};

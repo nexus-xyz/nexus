@@ -1,7 +1,7 @@
 //! Settings › Repositories lists the organization's linked GitHub repositories.
 //! Owners and admins connect repositories on GitHub. Review setup opens in the browser.
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;

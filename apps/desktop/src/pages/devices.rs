@@ -18,12 +18,13 @@
 //! - When Gateway vouches for the person's devices (`trust: gateway`), a computer registers itself at sign-in
 //!   (`devices/sign_in.rs`), and the page shows no codes or approvals (`devices/gateway_trust.rs`).
 
+use crate::flex::{h_flex, v_flex};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_client::e2e::{self, DEVICE_SECRET_LEN, DeviceKey};

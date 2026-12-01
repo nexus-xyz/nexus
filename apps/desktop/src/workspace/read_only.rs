@@ -2,8 +2,9 @@
 //! runs them and offers Take over, the same call as Settings' ownership banner (`Workspace::take_over`). The composer
 //! stays dimmed under it, keeping its text, and comes alive in place over `UI_LONG` once this window runs them.
 
+use crate::flex::v_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::v_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

@@ -14,12 +14,13 @@ mod rename;
 mod server_row;
 mod state;
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::settings::{MachineSetting, Settings};

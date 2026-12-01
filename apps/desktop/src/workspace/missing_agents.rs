@@ -2,9 +2,10 @@
 //! under the models; open, each agent is one row the height of a model's. The focused agent's setup shows in the
 //! right pane, and Install runs its command in the side pane's Terminal, where the person sees it.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::driver::label;

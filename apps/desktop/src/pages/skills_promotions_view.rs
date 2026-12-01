@@ -3,9 +3,10 @@ use super::{
     Load, Scope, SkillsPage,
     model::{self, Action, Viewer},
 };
+use crate::flex::{h_flex, v_flex};
 use crate::pages::ui;
 use crate::palette::Palette;
-use gpui_kit::component::{h_flex, input::Input, v_flex};
+use gpui_kit::component::input::Input;
 use gpui_kit::{prelude::*, *};
 fn plain(text: &str, palette: Palette) -> Div {
     div()

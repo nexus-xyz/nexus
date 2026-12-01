@@ -2,9 +2,10 @@
 #[path = "crew_map/model.rs"]
 pub(super) mod model;
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::palette::Palette;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::collections::HashSet;

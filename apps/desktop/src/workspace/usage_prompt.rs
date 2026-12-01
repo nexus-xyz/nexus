@@ -3,7 +3,7 @@
 //! and never while `NEXUS_TELEMETRY` or `DO_NOT_TRACK` turns usage data off. Neither button is the highlighted one: the
 //! default is no. The answer is the "Send usage data" setting (Settings, Privacy).
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

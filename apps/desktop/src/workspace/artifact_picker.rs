@@ -9,13 +9,14 @@
 //! on the ease-out curve, and both fade out over 100 ms when it closes. Rows' fills follow the pointer over 150 ms
 //! (`motion::hover_fill`). Less motion shows and hides it at once.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::glass::FloatingGround;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

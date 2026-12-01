@@ -1,6 +1,7 @@
 //! Per-window settings targets. Native controls register their stable registry anchor with the shell's scroll view.
 
-use gpui_kit::{component::v_flex, prelude::*, *};
+use crate::flex::v_flex;
+use gpui_kit::{prelude::*, *};
 use std::{
     cell::RefCell,
     collections::HashMap,

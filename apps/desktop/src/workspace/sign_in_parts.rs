@@ -2,14 +2,15 @@
 //! light well. Brand v5's product UI: DM Sans Regular for the heading, one white pill as the primary, a `selected`
 //! pill as the secondary, and quiet text as the ghost.
 
+use crate::flex::{h_flex, v_flex};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use image::RgbaImage;

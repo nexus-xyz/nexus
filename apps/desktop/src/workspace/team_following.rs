@@ -4,12 +4,9 @@
 //! names whose session it is, as the web does until a title opens. A row opens the native read-only viewer.
 use super::Workspace;
 use super::sidebar::{ROW_TEXT, group_head};
+use crate::flex::{h_flex, v_flex};
 use crate::palette::Palette;
-use gpui_kit::{
-    component::{h_flex, v_flex},
-    prelude::*,
-    *,
-};
+use gpui_kit::{prelude::*, *};
 use nexus_desktop_core::presence::{self, Member};
 use serde::Deserialize;
 use serde_json::Value;

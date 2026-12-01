@@ -9,11 +9,12 @@
 //! how long it stays warm ("Cache warm · 4:12 left", then "Cache cold"), by `nexus_workbench::prompt_cache`'s rules.
 //! Codex and the Nexus agent report no cache lifetime and show no timer.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::MenuTrigger;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
-use gpui_kit::component::h_flex;
+
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::v_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::{PermissionMode, SessionAgent, Via};

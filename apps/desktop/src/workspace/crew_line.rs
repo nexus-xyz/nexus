@@ -3,8 +3,9 @@
 //! runs nothing while sessions below it still work. The words and when they show are `nexus_workbench::crew_chips`,
 //! shared with the Nexus app's `crew-chips.ts`.
 
+use crate::flex::h_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;

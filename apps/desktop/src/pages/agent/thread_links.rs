@@ -18,11 +18,12 @@
 //! The cards are read when the thread changes ([`Links::of`]), never in `render` (render rule 2). A turning arc is a
 //! small view per card ([`TurningArc`]), made then too, so only the arc redraws while it turns.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

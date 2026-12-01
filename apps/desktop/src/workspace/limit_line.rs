@@ -3,7 +3,7 @@
 //! the words). Who may raise it lands on its row in Usage › Limits; everyone else asks, or picks another payer they
 //! have. A send pressed meanwhile is held, and goes once the budget is raised or the payer switched.
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::session_readiness::Budget;

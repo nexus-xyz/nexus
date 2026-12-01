@@ -6,7 +6,7 @@
 //! The transparency picker below it (`frost.rs`) has the same cards: Opaque, Frost and Glass, each a window in
 //! miniature over a desktop, at that level.
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{WindowAppearance, *};
 

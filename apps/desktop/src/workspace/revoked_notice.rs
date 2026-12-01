@@ -7,10 +7,11 @@
 //!
 //! It locks nothing, as the Nexus app's did not: what needs no Gateway keeps working under it.
 
+use crate::flex::{h_flex, v_flex};
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_updates::{DOWNLOAD_PAGE, Phase, Snapshot};

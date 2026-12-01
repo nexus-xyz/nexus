@@ -6,10 +6,11 @@
 //! Unlike the web page, a call goes through the app's Gateway client, so the answer has no HTTP status or timing: a
 //! refusal shows Gateway's message. A DELETE asks for a second press before it is sent.
 
+use crate::flex::{h_flex, v_flex};
 use std::time::Instant;
 
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{Map, Value};

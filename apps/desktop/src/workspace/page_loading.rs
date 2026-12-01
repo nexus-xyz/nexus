@@ -7,9 +7,9 @@
 //!
 //! A page that did not load, twice, shows [`failed`] in its place instead, as Nexus UI's `PageBlocked`.
 
+use crate::flex::v_flex;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

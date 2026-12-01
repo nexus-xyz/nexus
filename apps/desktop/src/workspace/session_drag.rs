@@ -6,12 +6,13 @@
 //! The drag is a state machine (`session_drag_machine.rs`), and what a drop does is a plain rule (`session_drop.rs`).
 //! This file draws them, tells the machine what the pointer does, and applies what lands with what the menus call.
 
+use crate::flex::h_flex;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

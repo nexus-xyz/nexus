@@ -8,10 +8,11 @@
 //! allowed models. Its spend over 30 days (`GET /v1/analytics/usage?team=…&groupBy=person`) shows as a figure and per
 //! member, to whoever may read it.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::HashSet;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{Value, json};

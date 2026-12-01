@@ -4,9 +4,10 @@
 //! first), searchable by name. Nothing picked starts from main, else the repository's default base. The worktree is made
 //! when the first message is sent (`nexus_workbench`'s `make_worktree`), so a session that never starts leaves none.
 
+use crate::flex::v_flex;
 use crate::workspace::overlay::OverlaySlot;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::v_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::json;
@@ -170,7 +171,7 @@ impl Workspace {
                 .text_color(palette.muted)
                 .child(text)
         };
-        let field = gpui_kit::component::h_flex()
+        let field = crate::flex::h_flex()
             .mx(px(4.))
             .my(px(4.))
             .h(px(30.))

@@ -11,11 +11,12 @@
 //! against its cap (`usage_caps.rs`). The figures, money and dates this page reads are shared with Overview
 //! (`overview.rs`) as `pub(super)` helpers.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{Value, json};

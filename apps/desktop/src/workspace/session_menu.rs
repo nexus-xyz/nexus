@@ -3,12 +3,13 @@
 //! list, Copy branch name and Delete. Rename edits the title in place. Snoozed and settled sessions leave their project for
 //! the folded "Snoozed" and "Settled" groups under the projects (`workbench/snooze.ts`).
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;

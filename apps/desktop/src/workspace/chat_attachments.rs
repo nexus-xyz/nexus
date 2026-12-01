@@ -1,7 +1,7 @@
 //! Resolve saved chat references without blocking the transcript or resending an incomplete prompt.
+use crate::flex::{h_flex, v_flex};
 use std::sync::atomic::Ordering;
 
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::chat_rewind::{AttachmentRef, restored_prompt};

@@ -2,9 +2,10 @@
 //! seconds, so until a read brings the message's own event, its bubble draws from what was sent. A send that lands
 //! wakes the read at once (`active`).
 use super::*;
+use crate::flex::v_flex;
 use crate::palette::Palette;
 use crate::workspace::code_view;
-use gpui_kit::component::v_flex;
+
 use gpui_kit::prelude::*;
 
 /// Reads after its send landed before an echo goes even when no event matched its text: the store has it by then.

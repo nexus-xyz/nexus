@@ -252,6 +252,7 @@ mod watched_row;
 mod web_sources;
 mod working_times;
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -264,7 +265,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Theme, ThemeMode, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{Icon, Theme, ThemeMode, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

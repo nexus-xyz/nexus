@@ -2,8 +2,9 @@
 //! row and the message moves there. The session engine owns the order (`Workbench::queue_move`): the dock redraws when
 //! its `QueueMove` event comes back, so every window and a remote host's clients see the same order.
 
+use crate::flex::h_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

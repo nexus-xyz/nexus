@@ -3,13 +3,14 @@
 //! as bars, a timer and a stop button. The words go in where the caret was, live, and stay in the composer to read
 //! over before sending. Gateway's voice token says where to stream ([`crate::dictation`]).
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Position, TextareaState};
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

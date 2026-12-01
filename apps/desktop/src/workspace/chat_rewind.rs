@@ -4,13 +4,14 @@
 //! message and the later ones stay, dimmed. The rule is `nexus_desktop_core::chat_rewind`; the calls are
 //! `Gateway::rewind`'s.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::glass::FloatingGround;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::chat_rewind::{self, RestoredFile, RestoredPrompt};

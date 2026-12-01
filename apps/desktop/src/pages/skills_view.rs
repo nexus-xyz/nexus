@@ -1,9 +1,10 @@
 //! Native Skills controls, separated from asynchronous API state.
 use super::super::{Load, palette, ui};
 use super::{Scope, SkillsPage, model};
+use crate::flex::{h_flex, v_flex};
 use crate::palette::Palette;
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

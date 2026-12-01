@@ -1,7 +1,8 @@
 //! Session facts read from the same summary as the crew.
 use super::*;
+use crate::flex::h_flex;
 use crate::palette::Palette;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::prelude::*;
 
 impl Workspace {

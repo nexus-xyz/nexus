@@ -2,10 +2,11 @@
 //! the same toolbar, empty state and rows. A draft has no stored session, so its shells cannot be shared commands
 //! yet. Each terminal is one row; open, it shows its shells side by side in the row's output well.
 
+use crate::flex::{h_flex, v_flex};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

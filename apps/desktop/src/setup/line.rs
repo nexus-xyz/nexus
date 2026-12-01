@@ -2,8 +2,9 @@
 //! (`product/nexus/DESIGN.md`, "Setup line"). Never red text: the red ✕ marks only a failure, the amber dot only a
 //! limit. Who can't fix it sees Ask, naming who can.
 
+use crate::flex::h_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

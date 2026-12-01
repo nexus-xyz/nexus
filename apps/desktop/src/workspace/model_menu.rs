@@ -3,13 +3,14 @@
 //! its older ones folded under "Older models"; a line on what the policy turns off at the foot. Typing searches every
 //! maker. Up and Down move, Enter picks, Esc closes.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::OverlaySlot;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

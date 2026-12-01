@@ -2,9 +2,9 @@
 //! and Copy under it, in place of the red error. Install and sign-in run in the Workbench terminal; when they end
 //! well, the blocked start runs again with the same message, or the message goes back into the composer.
 
+use crate::flex::{h_flex, v_flex};
 use std::rc::Rc;
 
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::SessionAgent;

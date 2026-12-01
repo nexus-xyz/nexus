@@ -6,9 +6,9 @@
 //! The read is quiet: while the agent API has the brief off, with none today, or on any failure, the thread shows what
 //! it showed before. The page reads it when it opens, and again when the person comes back after an hour away.
 
+use crate::flex::{h_flex, v_flex};
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

@@ -4,9 +4,10 @@
 //! Reset all. The words and the strict read are `nexus_desktop_core::agent_approvals`'s. Under them, Proactivity
 //! is its own view (`proactivity.rs`), as the web draws it on this view.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

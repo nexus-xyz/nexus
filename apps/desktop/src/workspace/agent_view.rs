@@ -11,9 +11,10 @@ mod view_model;
 use super::super::code_view::{CodeView, agent_mark, tool_icon};
 use super::super::{glyph, transcript};
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::palette::Palette;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use view_model::{Dock, Stop, Target};
 

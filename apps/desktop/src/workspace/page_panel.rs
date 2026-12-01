@@ -13,10 +13,11 @@
 //! (`POST /v1/pages/{id}/boards/ask`), and the app goes there and sends its instruction, whose turn writes the next
 //! version.
 
+use crate::flex::{h_flex, v_flex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::json;

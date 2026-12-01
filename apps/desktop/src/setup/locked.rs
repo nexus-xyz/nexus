@@ -3,8 +3,9 @@
 //! ("Turn on ›"), anyone else gets Ask, naming who can (`access::decide`). A page the person can't change shows one
 //! notice line at its top instead ([`role_notice`]). Never red: nothing failed.
 
+use crate::flex::h_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

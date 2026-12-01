@@ -23,10 +23,11 @@ mod pull_chip;
 #[path = "title_fit.rs"]
 pub(super) mod title_fit;
 
+use crate::flex::h_flex;
 use crate::workspace::MenuTrigger;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;

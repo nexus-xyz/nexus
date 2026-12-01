@@ -1,12 +1,13 @@
 //! Add a project's folder field: the path, the folders in it read from the chosen computer, and what the
 //! path is. Its own view, so a keystroke redraws the field and its list, not the workspace.
 
+use crate::flex::{h_flex, v_flex};
 use std::rc::Rc;
 
 use futures::future::LocalBoxFuture;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::dirs::Dirs;

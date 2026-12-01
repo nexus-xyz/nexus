@@ -1,7 +1,8 @@
+use crate::flex::{h_flex, v_flex};
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::computer::{JoinState, JoinStatus};

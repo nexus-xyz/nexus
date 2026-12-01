@@ -6,13 +6,14 @@
 //! The Projects magnifier opens a project-only input in that header, without searching chats or messages.
 //! Down and Up walk the rows, Enter opens one, Esc empties the field and then closes it.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::overlay::OverlaySlot;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

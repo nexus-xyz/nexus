@@ -1,8 +1,9 @@
 //! Notes that name a place become the way there (setup board P10): the composer's "No project yet." opens the project
 //! menu, and a prompt link whose repository no project has offers to clone it or to pick a project.
 
+use crate::flex::h_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

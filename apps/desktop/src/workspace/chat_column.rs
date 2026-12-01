@@ -3,8 +3,9 @@
 //! size and the choice, both cheap to read; the chat, a Code session, the new session form and the composer draw with
 //! it. Settings' row for the choice is here too: the presets, Custom's two sliders and a preview at this window's size.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::chat_width::{CUSTOM_MAX_CH, CUSTOM_SHARE, ChatWidth, GUTTERS, Preset, STANDARD_PX, Widths};

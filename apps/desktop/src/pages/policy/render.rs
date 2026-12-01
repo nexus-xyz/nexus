@@ -1,6 +1,5 @@
-use gpui_kit::component::{h_flex, v_flex};
-
 use super::super::{Load, palette, ui};
+use crate::flex::{h_flex, v_flex};
 
 use super::*;
 

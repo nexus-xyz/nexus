@@ -3,10 +3,11 @@
 //! opens Settings › Connections on Linear's row. The view re-reads the connections until the account lands, then
 //! `setup::done` loads the issues by themselves. A Linear the organization keeps off asks its admins (`policy.manage`).
 
+use crate::flex::{h_flex, v_flex};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

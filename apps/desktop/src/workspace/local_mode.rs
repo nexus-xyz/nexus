@@ -1,8 +1,8 @@
 //! Entry to and exit from the account-free workspace.
 
+use crate::flex::v_flex;
 use std::collections::HashMap;
 
-use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::session_scope::SessionScope;

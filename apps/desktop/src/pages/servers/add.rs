@@ -6,9 +6,9 @@
 //! Editing the host after a check goes back to Not checked, so a result never stays on screen for a host it did not
 //! check. Cancel drops the draft at any step before Adding.
 
+use crate::flex::{h_flex, v_flex};
 use std::time::Instant;
 
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::servers::ServerCheck;

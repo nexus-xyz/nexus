@@ -10,9 +10,10 @@
 //! The chips are the Code session's Queued chips (`code_dock.rs`), inside the composer's box as the Nexus app draws
 //! them for a plain session.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::chat_queue::{self, Item, Outcome, Queues};

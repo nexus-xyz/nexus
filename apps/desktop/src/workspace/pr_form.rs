@@ -4,8 +4,9 @@
 //! person's GitHub CLI sign-in. The base is the worktree's, as in the Nexus app; it has no draft switch, and neither does
 //! the core's call. "Write it" drafts the title and description from the branch (`write_it.rs`).
 
+use crate::flex::v_flex;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::v_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

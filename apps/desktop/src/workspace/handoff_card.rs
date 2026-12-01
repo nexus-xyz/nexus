@@ -2,7 +2,7 @@
 //! off to Codex", the new session's title and who pays, and Open. The session was archived when that turn ended. The
 //! rule that reads the tool's answer is [`crate::code::HandedOff::parse`]; [`Workspace::render_handoff`] only draws it.
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

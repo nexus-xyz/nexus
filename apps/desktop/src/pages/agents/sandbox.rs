@@ -3,7 +3,7 @@
 //! agy starts (`GpuiHost::antigravity_sandbox`), and an open session whose agy started with the other value starts agy
 //! again at its next message sent between turns (`Workbench::antigravity_args_changed`).
 
-use gpui_kit::component::v_flex;
+use crate::flex::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

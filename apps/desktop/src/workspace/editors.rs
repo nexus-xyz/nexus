@@ -1,14 +1,11 @@
 //! The Git panel editor picker and session menu action use the same launch rules.
 use super::git_panel::GitPanel;
 use super::{TopPanel, Workspace, glyph};
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::overlay::OverlaySlot;
 use crate::{code::CodeSession, editor_choice, palette::Palette};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::{
-    component::{h_flex, v_flex},
-    prelude::*,
-    *,
-};
+use gpui_kit::{prelude::*, *};
 use nexus_workbench::editors;
 
 impl Workspace {

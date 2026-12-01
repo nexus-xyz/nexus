@@ -1,7 +1,8 @@
 //! Exact original local Files admission and replaceable attached presentations.
 use super::{Files, Scope, Tool, Workspace};
+use crate::flex::v_flex;
 use crate::{palette::Palette, workspace::files_detach as detach};
-use gpui_kit::component::v_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

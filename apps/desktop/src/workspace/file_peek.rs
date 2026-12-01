@@ -3,11 +3,12 @@
 //! thumbnail, or why the file has no preview. The hover card builds it only when it opens, and it reads the file off
 //! the UI thread, from this computer or the session's server, as the Files tool does (`side/file_view.rs`).
 
+use crate::flex::{h_flex, v_flex};
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::file_refs::{self, Opens};

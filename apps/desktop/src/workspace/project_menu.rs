@@ -3,13 +3,14 @@
 //! query, the best match comes first, the matched letters are marked, and chips narrow the rows to Projects or
 //! GitHub. Up, Down, Enter, Tab and Esc work from the search (`project_menu_key`).
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::overlay::OverlaySlot;
 use std::ops::Range;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

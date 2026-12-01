@@ -8,6 +8,7 @@
 //!
 //! The chip is a text view plugin: the text view parses it with the answer, off the UI thread, and draws it inline.
 
+use crate::flex::h_flex;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -15,7 +16,7 @@ use gpui_kit::base::HoverCard;
 use gpui_kit::base::text::{
     InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin, markdown_ast as mdast,
 };
-use gpui_kit::component::{Icon, h_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::file_refs::{self, Opens};

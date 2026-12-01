@@ -13,8 +13,9 @@ pub mod terminal;
 pub mod terminals;
 pub(crate) mod well;
 
+use crate::flex::v_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, v_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

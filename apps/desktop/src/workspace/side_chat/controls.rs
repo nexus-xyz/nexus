@@ -1,12 +1,13 @@
 //! Side chat context, empty state, and the explicit answer handoff.
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::motion;
 use crate::palette::Palette;
 use crate::workspace::MenuTrigger;
 use crate::workspace::{answer_footer, code_dock, code_view, glyph};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 
 impl SideChat {

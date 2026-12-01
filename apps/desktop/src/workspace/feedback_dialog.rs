@@ -3,11 +3,12 @@
 //! up to 4,000 characters, Cancel and Send; Ctrl+Enter (⌘↩ on macOS) sends from the text box. What the person typed
 //! stays when the dialog closes or the send fails, and clears once it went. The words and the body are `feedback.rs`'s.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::glass::FloatingGround;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

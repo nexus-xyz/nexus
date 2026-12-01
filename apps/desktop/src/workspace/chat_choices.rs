@@ -1,10 +1,11 @@
 //! Chat uses a team for spend and follows the organization's web search setting.
 //! The team chip appears in the panel and on a new chat in the app window.
 
+use crate::flex::h_flex;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::chat::{current_team, web_search_sync};

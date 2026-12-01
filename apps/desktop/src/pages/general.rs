@@ -5,8 +5,9 @@
 //! provider and change only through Nexus UI's own server, so they open in the browser. Everyone sees the page; only
 //! owners and admins change it.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{Map, Value, json};

@@ -2,9 +2,10 @@
 //! on the hairline branch, so the tab does not jump when the crew arrives. The shapes breathe, and a band of light
 //! sweeps across "Reading agents…". Under less motion both rest.
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::motion;
 use crate::palette::Palette;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 
 /// The rows' line widths, as parts of the row: the lead, then each agent's name and its line under it.

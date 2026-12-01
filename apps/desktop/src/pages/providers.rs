@@ -2,8 +2,9 @@
 //! whose key pays for each. Owners and admins add, replace or remove the organization's own key, and turn a provider
 //! on or off, which rewrites the organization's model policy. A saved key is never shown again: only its last four.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{Value, json};

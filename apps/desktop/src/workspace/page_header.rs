@@ -2,9 +2,10 @@
 //! menu, then Share, Full view and Close on the right. The design's Comments button waits for the desktop to draw page
 //! comments (see `render_page_header`).
 
+use crate::flex::h_flex;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::h_flex;
+
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;

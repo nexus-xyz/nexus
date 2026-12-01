@@ -1,12 +1,13 @@
 //! Side-chat settings and queue rewrites stay scoped to the side thread. Their menus and queued chips are the session
 //! composer's (`code_dock.rs`).
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::palette::Palette;
 use crate::workspace::code_dock::{self, MODES, menu_box, menu_label, menu_row};
 use crate::workspace::queue_drag::{QueuedDrag, drop_before, grip};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use nexus_workbench::event::{Effort, SessionAgent};
 

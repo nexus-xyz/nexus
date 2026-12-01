@@ -4,9 +4,10 @@
 //! happened, the command in mono, and its exit code at the right edge. A click opens the command in the Workbench's
 //! Commands list.
 
+use crate::flex::v_flex;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::v_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::terminal::{WatchEnd, WatchNotice};

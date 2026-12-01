@@ -3,10 +3,11 @@
 //! session in the cloud, where nothing downloads. Clone is the dialog's second step, with the repository fixed and
 //! only the folder to pick.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::glass::FloatingGround;
 use crate::workspace::overlay::OverlaySlot;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

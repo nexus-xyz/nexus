@@ -7,9 +7,10 @@
 //! Gateway is saved, keeping this one's organization for a switch back, and a new client signs in with the target's
 //! keychain entry. A Gateway never signed in to shows the sign-in.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::settings::Settings;

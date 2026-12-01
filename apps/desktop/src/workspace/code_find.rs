@@ -8,13 +8,14 @@
 //! Markdown rendered, so where it draws fewer matches than it holds, its last drawn one stands in for the one shown.
 //! The matching is the chat's (`find_bar.rs`'s `find_ranges`: any case, the text as typed).
 
+use crate::flex::h_flex;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::text::{RangeHighlight, TextViewState};
 use gpui_kit::prelude::*;

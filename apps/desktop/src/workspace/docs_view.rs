@@ -2,9 +2,10 @@
 //! the left, the page on the right with the chat's Markdown. A link to another docs page opens it here; any other link
 //! opens in the browser.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::overlay::OverlaySlot;
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

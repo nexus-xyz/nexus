@@ -1,7 +1,8 @@
 //! First signed-out entry and the handoff to the local new-session form.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_providers::{InstanceId, KeyVendor, ProviderKind};

@@ -6,12 +6,13 @@
 //! reply not seen here. Its search box narrows it by title. While the agent API has the list off (404), the title is
 //! plain text and only `+` stays. The rules without a toolkit are `nexus_desktop_core::agent_conversations`'s.
 
+use crate::flex::{h_flex, v_flex};
 use chrono::Utc;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::agent_conversations::{self as list, Outcome, Summary};

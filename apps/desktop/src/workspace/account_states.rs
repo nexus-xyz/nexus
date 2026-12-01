@@ -17,12 +17,13 @@
 //! After a switch with the Assistant open, the window lands on the same view of the new account (A24·g), and ⌘[
 //! switches back to the account it left, until the person goes anywhere else.
 
+use crate::flex::h_flex;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use futures::StreamExt as _;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};

@@ -1,13 +1,13 @@
 //! The Library's dialogs draw in the Share sheet's shell: a 480 wide sheet on the scrim, its title
 //! and a close button on top. Errors stay visible in it.
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::pages::ui;
 use crate::palette::Palette;
 use crate::workspace::glass::FloatingGround;
 use crate::workspace::share_ui::{icon_button, ring};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
 
 const WIDTH: f32 = 480.;
 

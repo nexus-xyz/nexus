@@ -6,8 +6,9 @@
 //! block's top right on the menu surface, never over the block's own words. Over the code it sits in the well's head,
 //! as a code block's does, and stays.
 
+use crate::flex::h_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

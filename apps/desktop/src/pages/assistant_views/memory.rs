@@ -7,8 +7,9 @@
 //! A note is the agent's own text: its Markdown markers are stripped (`note_lines`), and it is drawn as plain text.
 //! The words, the files and the export are `nexus_desktop_core::agent_memory`'s.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

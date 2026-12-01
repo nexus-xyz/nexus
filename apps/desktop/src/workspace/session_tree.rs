@@ -2,10 +2,10 @@
 //! app's `SessionList` draws `session-tree.ts`'s rows. The order rule is `nexus_workbench::session_tree`; this file
 //! only applies it to a project's listed sessions and nests the drawn rows.
 
+use crate::flex::v_flex;
 use std::collections::HashMap;
 use std::iter::Peekable;
 
-use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::session_tree::{Link, session_tree};

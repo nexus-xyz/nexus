@@ -3,8 +3,9 @@
 //! who may add one and Ask for everyone else. A send pressed meanwhile is held, and goes once the key lands: the
 //! Providers page completes `providers::key_added`, the window reads who pays again, and the start line's key is done.
 
+use crate::flex::h_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::{SessionAgent, Via};

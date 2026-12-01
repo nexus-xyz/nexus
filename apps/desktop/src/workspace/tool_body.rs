@@ -4,8 +4,9 @@
 //! waits for has "Move to background" (`tool-view.tsx`'s `MoveToBackground`, `wb_task_background`). The rules
 //! (`preview_output`, `diff_rows`, `clip`) are `nexus_workbench::tool_rows`'s.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::tool_rows::{self, Sign};

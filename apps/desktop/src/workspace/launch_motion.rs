@@ -9,7 +9,8 @@
 //! motion there is no flight: everything is in place at once. Frames are asked for only while something moves.
 use super::backdrop::Art;
 use super::{View, Workspace};
-use gpui_kit::component::v_flex;
+use crate::flex::v_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::{cell::Cell, rc::Rc, time::Instant};

@@ -7,11 +7,12 @@
 //! The static words are the kit's, kept in `nexus_desktop_core::agent_discover`. A part that cannot read says so in
 //! one line, and the rest still works.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;

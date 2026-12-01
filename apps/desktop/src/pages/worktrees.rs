@@ -9,8 +9,9 @@
 //! (`code_run.rs` here). Clean up now runs a sweep at once, and the page shows what the last sweep did. The scheduled
 //! sessions are their own view (`schedules.rs`): they change here while this build owns the store.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

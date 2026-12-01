@@ -14,10 +14,11 @@
 //! app arrives after the last step as the sign-in's does: the sidebar opens and the page rises. Less motion shows each
 //! state at once.
 
+use crate::flex::{h_flex, v_flex};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::chat_width::{CH_PX, ChatWidth, Preset};

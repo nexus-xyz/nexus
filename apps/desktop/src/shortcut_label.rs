@@ -5,8 +5,9 @@
 //! joined by "+" in Ctrl, Alt, Shift, Super order, as Windows, GNOME and VS Code: `Ctrl+Shift+F`. `secondary` is Cmd on
 //! macOS and Ctrl elsewhere, as in GPUI's key bindings.
 
+use crate::flex::h_flex;
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;

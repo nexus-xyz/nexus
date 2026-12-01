@@ -3,11 +3,12 @@
 
 use super::glass::FloatingGround;
 use super::{View, Workspace};
+use crate::flex::h_flex;
 use crate::palette::Palette;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TextSelection;
+use gpui_kit::component::Icon;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::cite;

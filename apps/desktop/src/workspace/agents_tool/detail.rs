@@ -1,10 +1,11 @@
 //! The agent's activity inside the Agents panel. Back restores the overview's scroll and cursor.
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::pages::ui;
 use crate::palette::Palette;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 
 impl Workspace {

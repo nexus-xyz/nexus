@@ -9,7 +9,7 @@
 //! The strict reads and the words are `nexus_desktop_core::agent_watches`'. An agent API without watches (404, or 503
 //! `watches_off`) says they are not on yet.
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

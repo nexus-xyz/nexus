@@ -4,9 +4,10 @@
 //! who cannot read the current language still finds theirs. After a change, "Back to …" stays beside the picker in the
 //! language just left, until Settings closes.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

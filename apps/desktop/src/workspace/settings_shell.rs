@@ -11,14 +11,15 @@
 //! Keys: Ctrl+, (⌘, on macOS) opens Settings, with the keys in the search field. In the nav, ↑ and ↓ move, Enter opens and / goes to search. In search,
 //! ↑ and ↓ pick a result, Enter opens it and Esc clears the search. Another Esc returns to the app.
 
+use crate::flex::{h_flex, v_flex};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

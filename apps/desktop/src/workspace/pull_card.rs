@@ -9,11 +9,12 @@
 //! `pull-watch.ts`. A session on a person's own server shows here too: this computer's watch reads its pull request
 //! (`machines/pull_sessions.rs`). A cloud session shows nothing here.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::{HashMap, HashSet};
 
 use futures::StreamExt;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_pull_requests::card;

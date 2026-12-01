@@ -1,8 +1,9 @@
 //! The project menu's GitHub section when it has no repositories to list: still reading them, GitHub not connected
 //! (a quiet row that opens the GitHub step in Settings › Cloud), or a real failure (the red ✕ and Try again).
 
+use crate::flex::h_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

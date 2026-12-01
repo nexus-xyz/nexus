@@ -2,13 +2,14 @@
 //! its footer (model and time, Copy, Open in Nexus ⌘↩). The answer streams into a Markdown view of its own, so a
 //! streamed word redraws this small window only.
 
+use crate::flex::{h_flex, v_flex};
 use std::sync::Arc;
 use std::time::Instant;
 
 use futures::StreamExt as _;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

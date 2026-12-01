@@ -1,6 +1,7 @@
 use super::*;
+use crate::flex::v_flex;
 use crate::palette::Palette;
-use gpui_kit::component::v_flex;
+
 use gpui_kit::prelude::*;
 
 impl Workspace {

@@ -7,6 +7,7 @@ use super::folder_motion::Transition;
 use super::overlay::{Overlay, OverlaySlot};
 use super::sidebar::{ROW, ROW_TEXT};
 use super::{Auth, SettingsSection, View, Workspace, disclosure, glyph};
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::MenuTrigger as _;
 use crate::{
     gateway::Verb,
@@ -15,11 +16,7 @@ use crate::{
     palette::Palette,
 };
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::{
-    component::{h_flex, tooltip::Tooltip, v_flex},
-    prelude::*,
-    *,
-};
+use gpui_kit::{component::tooltip::Tooltip, prelude::*, *};
 use nexus_desktop_core::presence::{self, Member, Settings, Snapshot};
 use serde_json::json;
 use std::time::Duration;

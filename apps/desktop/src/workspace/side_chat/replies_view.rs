@@ -2,6 +2,7 @@
 //! `stacked_replies.rs`, `stacked_replies/chips.rs`).
 use super::replies::LIFT;
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::motion;
 use crate::palette::Palette;
 use crate::workspace::cite_selection::bounds_probe;
@@ -9,9 +10,9 @@ use crate::workspace::code_dock::text_button;
 use crate::workspace::glass::FloatingGround;
 use crate::workspace::stacked_replies::{Reply, chip_fill, chip_label};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use nexus_workbench::cite;
 

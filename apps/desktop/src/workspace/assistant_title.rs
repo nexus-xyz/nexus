@@ -9,8 +9,9 @@
 //! The words and sizes are the board's: 13 px, the name in the second tone, "›" in the third with 6 px each side, and
 //! the errand in the ink. The web has the same title bar.
 
+use crate::flex::h_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

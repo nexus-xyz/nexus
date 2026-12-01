@@ -1,6 +1,7 @@
 //! How Add a project looks: one title, a Folder | Clone switch, the computer as a chip with its menu,
 //! the mode's body, and a footer that is always there. It fades in and rises 8 px as it opens (`motion::arrive`).
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::machine_view::{Action, Tone, status_view};
 use crate::motion::{self, presence};
 use crate::pages::PageId;
@@ -13,7 +14,6 @@ use crate::workspace::{SettingsSection, glyph};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
 
 impl Workspace {
     pub(in crate::workspace) fn render_project_dialog(

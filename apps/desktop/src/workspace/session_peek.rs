@@ -6,10 +6,11 @@
 //! The first card waits out [`DELAY`], so passing over the list opens nothing. Once one shows, the next row's card
 //! replaces it at once, with no entrance, as a toolbar's tooltips do after the first.
 
+use crate::flex::{h_flex, v_flex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

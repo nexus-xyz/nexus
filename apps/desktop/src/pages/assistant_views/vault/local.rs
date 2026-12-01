@@ -4,13 +4,14 @@
 //!
 //! The page holds metadata only. A password is in the page for one case: Show, after Touch ID, for fifteen seconds.
 
+use crate::flex::{h_flex, v_flex};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

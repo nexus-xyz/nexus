@@ -10,11 +10,12 @@
 //! repository goes in a project named "Cloud". Agent runs never wait among the chats. A machine that needs the person
 //! says so once, in the cloud strip at the foot of the sidebar, with Retry.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::HashMap;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

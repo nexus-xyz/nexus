@@ -5,10 +5,11 @@
 //!
 //! The grouping is `nexus_pull_requests::stack`'s. Nothing here moves: a person scans these lists many times a day.
 
+use crate::flex::{h_flex, v_flex};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_pull_requests::badge::Badge;

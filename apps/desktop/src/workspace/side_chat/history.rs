@@ -1,12 +1,13 @@
 //! The side thread's own events, drawn as the session transcript draws them (`code_view.rs`, `code_folds.rs`): fold
 //! heads and rails, thoughts, tool rows, answers, messages and turn footers. Folds survive polling and tab switches.
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::palette::Palette;
 use crate::workspace::code_folds::{self, Head, INDENT, Key, Place};
 use crate::workspace::{answer_footer, code_view, glyph, tool_body};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use nexus_workbench::tool_rows;
 use std::sync::Arc;

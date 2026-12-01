@@ -1,11 +1,12 @@
 //! Command permissions in the session's tray (`permission_queue.rs`): its header, request row, exact request,
 //! reason field, footer, and actions.
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::pages::ui;
 use crate::palette::Palette;
 use crate::workspace::code_dock;
 use crate::workspace::permission_queue::{self as queue, tool_request};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use nexus_workbench::event::Decision;
 

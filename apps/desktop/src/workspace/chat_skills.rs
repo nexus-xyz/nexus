@@ -1,9 +1,10 @@
 //! Gateway Chat's slash list. Code's reported agent skills stay in slash.rs.
 mod model;
 use super::{View, Workspace};
+use crate::flex::{h_flex, v_flex};
 use crate::palette::Palette;
 use gpui_kit::component::input::Position;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use model::{Skill, Token};

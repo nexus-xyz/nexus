@@ -5,14 +5,15 @@
 //! shared core (`project_files::search`, `wb_file_search` on a server). With no session on screen, Ctrl+Shift+F filters
 //! the sidebar instead (`sidebar_filter.rs`), as in the Nexus app.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::glass::FloatingGround;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::project_files::{self, SearchMatch, SearchResult};

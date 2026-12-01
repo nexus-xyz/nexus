@@ -3,9 +3,9 @@
 //! (`nexus_desktop_core::notice`). It stays over the foot of whichever page is open, so it outlives the menu or the
 //! session that raised it.
 
+use crate::flex::h_flex;
 use std::time::Duration;
 
-use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::notice::Notices;

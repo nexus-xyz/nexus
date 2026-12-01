@@ -4,10 +4,11 @@
 //! the Nexus app does) and loads the app again for it. New and Join open Nexus UI's `/app/select-org` in the browser,
 //! as the web's rows do: it makes an organization and lists the invitations and domains you can join.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;

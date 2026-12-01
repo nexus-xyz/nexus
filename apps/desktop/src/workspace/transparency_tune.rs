@@ -3,9 +3,10 @@
 //! changes the look. A preset is a point on the sliders, so picking one moves them; moving one off a point is Custom.
 //! A slider draws every window as it moves and saves when let go, as Conversation width's do (`chat_column.rs`).
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

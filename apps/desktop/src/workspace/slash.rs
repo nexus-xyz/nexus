@@ -12,13 +12,14 @@
 //! and `/name` alone shows it. `/rename` is the same command: it replaces Claude Code's own `/rename`, which the menu
 //! no longer lists (`REPLACED`).
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::OverlaySlot;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;

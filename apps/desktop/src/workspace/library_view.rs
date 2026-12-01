@@ -6,11 +6,12 @@
 //! or as cards (`library_gallery.rs`); the choice lasts across launches. Not here yet: the preview pane, Show older,
 //! arrow keys.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, Side, h_flex, v_flex};
+use gpui_kit::component::{Icon, Side};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

@@ -2,8 +2,9 @@
 //! friendly name and the cost on hover), and the 24px icon buttons that sit in transcript footers and message
 //! actions. One look in both: chat and Code call these rather than drawing their own.
 
+use crate::flex::h_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;

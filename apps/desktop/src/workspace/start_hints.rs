@@ -1,6 +1,7 @@
 //! New-session starter prompts and the subscription setup hint.
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

@@ -3,11 +3,12 @@
 //! activities count. Below them, what holds the computer now, with Let it sleep. The worker applies each saved change
 //! at once (`crate::keep_awake::configure`, through `DeviceCtx::settings_saved`).
 
+use crate::flex::v_flex;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Side, v_flex};
+use gpui_kit::component::{Disableable, Side};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::keep_awake::{KeepAwake, LIMIT_CHOICES, limit_label};

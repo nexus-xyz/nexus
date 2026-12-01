@@ -1,7 +1,8 @@
 //! Browser-only transfer; the source Workspace retains no detached view.
 use super::{Browser, Scope, Tool, Workspace};
+use crate::flex::{h_flex, v_flex};
 use crate::{palette::Palette, workspace::browser_detach as detach};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

@@ -15,12 +15,13 @@
 //! follow it. The words and the strict reads are `nexus_desktop_core::agent_errands`'s. A goal, a step and a reply are
 //! the person's and the agent's own text: they are drawn as plain text, and only an http(s) link opens.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::HashMap;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

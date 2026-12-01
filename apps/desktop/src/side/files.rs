@@ -4,14 +4,15 @@
 //! the paths that hold its text, in any case (`nexus_workbench::files::matches_filter`), with every folder open. A server's
 //! session or project lists and reads them through the server's workbench (`server.rs`).
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::files;

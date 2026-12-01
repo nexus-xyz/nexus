@@ -2,6 +2,7 @@
 //! menus, then Stop, Queue and Send (`composer.rs`, `code_dock.rs`).
 use super::composer::Section;
 use super::*;
+use crate::flex::h_flex;
 use crate::motion;
 use crate::palette::Palette;
 use crate::workspace::MenuTrigger;
@@ -11,7 +12,7 @@ use crate::workspace::composer::{
     toolbar_slot,
 };
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::component::input::{Enter, IndentInline, MoveDown, MoveUp, Textarea};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;

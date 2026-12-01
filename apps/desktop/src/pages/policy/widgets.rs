@@ -1,5 +1,5 @@
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{h_flex, v_flex};
 
 use super::super::ui;
 use crate::palette::Palette;

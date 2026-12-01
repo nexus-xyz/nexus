@@ -1,9 +1,9 @@
 //! Confirm interrupted work before an update, then offer scoped batch continuation after launch.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::glass::FloatingGround;
 use std::collections::HashSet;
 
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::update_restart::Session;

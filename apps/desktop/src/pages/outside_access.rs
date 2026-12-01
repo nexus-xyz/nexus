@@ -5,10 +5,11 @@
 //! both show it. Only this build's runner serves the socket (`outside.rs`), so the section shows only while this build
 //! owns the Code sessions store.
 
+use crate::flex::{h_flex, v_flex};
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_mcp::outside::grants::Scope;

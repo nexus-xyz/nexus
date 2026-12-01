@@ -4,8 +4,9 @@ use super::{
     Billing, Ctx, Load, PageId, Verb, billing_off, cents, fetch, limit_problem, limit_resets, money, palette,
     parse_billing, plain_number, today, ui, usd_input,
 };
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::json;

@@ -2,8 +2,9 @@
 //! `StillRunningBar`): Continue, the one-click way back into the interrupted turn, and what still runs with Stop all.
 //! When each shows and what it says are `nexus_workbench::interrupt`'s, shared with the Nexus app.
 
+use crate::flex::h_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::interrupt;

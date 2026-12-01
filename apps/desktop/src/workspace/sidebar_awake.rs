@@ -2,7 +2,8 @@
 //! a card above the person row while agents' work keeps this computer awake. The card names each hold in its tooltip
 //! and opens Settings › Keep awake, where Let it sleep is.
 
-use gpui_kit::component::{h_flex, tooltip::Tooltip};
+use crate::flex::h_flex;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::keep_awake::SessionAwake;

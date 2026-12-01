@@ -5,6 +5,7 @@
 //! (`output_files::write`). A video plays in the engine's player, read as an answer's video
 //! is (`wb_file_media`). Files over the preview limits, and formats with no preview, say so as the Nexus app does.
 
+use crate::flex::{h_flex, v_flex};
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Editor, EditorState, Position};
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::inline_media::{self, Loaded, MediaKind};

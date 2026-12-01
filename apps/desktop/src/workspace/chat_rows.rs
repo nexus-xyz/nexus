@@ -2,12 +2,13 @@
 //! Archive and Delete. Archived chats and Code sessions wait in the folded "Archived" group at the sidebar's foot,
 //! where each one can come back ("Restore from the archive") or go for good ("Delete…").
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;

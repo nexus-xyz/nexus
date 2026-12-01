@@ -14,8 +14,9 @@
 //! lifetime limit the page says so. While the program is off (`enabled` false), the page says referrals are
 //! paused and shows no link, as Nexus UI does: a link then records nobody.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;

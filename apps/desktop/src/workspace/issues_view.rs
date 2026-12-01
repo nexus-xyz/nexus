@@ -6,7 +6,7 @@
 //! for the person) is not a load failure: the view says what it needs and connects in place (`issues_connect.rs`).
 //! Only the first page is read.
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde::Deserialize;

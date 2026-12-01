@@ -1,9 +1,10 @@
 //! Pending tool requests above the composer. Every decision targets its original request.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::{Decision, PermissionSuggestion};

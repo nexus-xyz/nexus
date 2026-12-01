@@ -10,9 +10,10 @@
 //! while the Nexus app runs, the page shows the setup as it saved it, read-only. Below, this build lists each cloud
 //! session's machine and its state.
 
+use crate::flex::{h_flex, v_flex};
 use futures::StreamExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::cloud::{self as account, CLAUDE_ACCOUNT, GITHUB_ACCOUNT};

@@ -7,11 +7,12 @@
 //! - The approval card (A9): a write that waits. Approve and Decline reach the agent API with the person's own token
 //!   (`decisions.rs`); a write that always asks is approved on its page in Nexus alone, so it has "Review in Nexus".
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::HashMap;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputState, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

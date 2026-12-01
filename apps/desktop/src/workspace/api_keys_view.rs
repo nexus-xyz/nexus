@@ -2,13 +2,14 @@
 //! (`api`), and the sign-ins that apps made (`cli`, `ui`), one row per app that opens to show each sign-in. A key just
 //! made shows its secret once, in place of the field that made it.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, NaiveDate};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

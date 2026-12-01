@@ -3,12 +3,13 @@
 //! only you can open the page, people once someone else can. It opens the Library's Share sheet for the page. More
 //! lists the Library's other actions for it (`card_menu`).
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::h_flex;
+
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::v_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

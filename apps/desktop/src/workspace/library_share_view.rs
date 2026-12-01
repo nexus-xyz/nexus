@@ -3,13 +3,13 @@
 
 use super::share::{editable, expiry_choices, link};
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::pages::ui;
 use crate::palette::Palette;
 use crate::workspace::glyph;
 use crate::workspace::share_ui::{blocked_row_end, card_shadow, checkbox, secondary};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{h_flex, v_flex};
 
 /// Where a row's picks and notes start: under its label, past the icon.
 const INDENT: f32 = 38.;

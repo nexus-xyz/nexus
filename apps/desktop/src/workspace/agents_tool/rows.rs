@@ -4,10 +4,11 @@ use super::super::code_dock::text_button;
 use super::super::glyph;
 use super::*;
 use crate::crew_route::route_of;
+use crate::flex::{h_flex, v_flex};
 use crate::palette::Palette;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use std::collections::HashSet;
 

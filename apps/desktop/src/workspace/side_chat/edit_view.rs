@@ -2,11 +2,12 @@
 //! `render_rewind_confirm` and `render_editor`).
 use super::edit::{Editing, Rewinding};
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::palette::Palette;
 use crate::workspace::code_dock::answer_button;
 use crate::workspace::glass::FloatingGround;
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 
 impl SideChat {

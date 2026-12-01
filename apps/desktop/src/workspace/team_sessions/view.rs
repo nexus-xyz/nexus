@@ -3,11 +3,8 @@ use super::{
     Connection, Palette, Session, Workspace,
     model::{MAX_EVENTS, Opened},
 };
-use gpui_kit::{
-    component::{h_flex, v_flex},
-    prelude::*,
-    *,
-};
+use crate::flex::{h_flex, v_flex};
+use gpui_kit::{prelude::*, *};
 use nexus_desktop_core::presence;
 use nexus_workbench::event::WbEvent;
 

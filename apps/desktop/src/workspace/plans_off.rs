@@ -1,8 +1,9 @@
 //! New session with personal plans off for the organization (`crate::setup::plans_off`): the setup line over the
 //! composer, and the start that resumes once an owner or admin turns them on.
 
+use crate::flex::h_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::{SessionAgent, Via};

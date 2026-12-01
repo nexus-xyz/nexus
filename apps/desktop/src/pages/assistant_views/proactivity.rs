@@ -10,8 +10,9 @@
 //!
 //! The strict reads, the change bodies and the words are `nexus_desktop_core::agent_proactivity`'s.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

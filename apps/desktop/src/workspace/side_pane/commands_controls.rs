@@ -1,7 +1,8 @@
 //! Commands controls share the original owner across attached and detached presentations.
 use super::Workspace;
+use crate::flex::v_flex;
 use crate::{palette::Palette, side::shared_terminals::SharedTerminals, workspace::commands_detach as detach};
-use gpui_kit::component::v_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

@@ -3,10 +3,11 @@
 //! own open and close) to show the reply in line with the passage, and a pencil fades in. The pencil, or a click on
 //! the reply, rewrites it in place: Enter or Save keeps it, Esc or Cancel drops the change.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

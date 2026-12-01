@@ -1,8 +1,9 @@
 //! The New session blocker strip, with one fix at a time.
+use crate::flex::{h_flex, v_flex};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::session_readiness::{self, Blocker, Facts};

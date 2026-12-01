@@ -35,6 +35,7 @@ mod editor_choice;
 mod external_link;
 mod feedback;
 mod file_icons;
+mod flex;
 mod frame_prefetch;
 mod frost;
 mod gateway;

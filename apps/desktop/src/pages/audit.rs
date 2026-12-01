@@ -5,12 +5,13 @@
 //! Download CSV saves Gateway's file (`GET /v1/audit/export.csv`) for the same filters, every matching event, where the
 //! person picks (`download.rs`).
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::MenuTrigger;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{Map, Value};

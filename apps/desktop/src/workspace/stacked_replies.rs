@@ -3,11 +3,12 @@
 //! composer as a chip, and more can stack. The next send goes once: each passage quoted, its reply under it, then
 //! what the composer holds. The person's bubble draws the quotes with a bar ([`segments`]).
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TextSelection;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::cite;

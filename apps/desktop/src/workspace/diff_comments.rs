@@ -1,8 +1,9 @@
 //! Diff comments waiting in a Code session's composer, as the Nexus app's comment chips.
 
+use crate::flex::h_flex;
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::diff_comment::DiffComment;

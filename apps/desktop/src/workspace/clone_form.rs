@@ -1,12 +1,13 @@
 //! Local clone state and requests for the project dialog and New session’s project menu.
 //! A finished clone opens its project with a new session.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::menu_item_hover;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

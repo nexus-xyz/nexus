@@ -11,9 +11,10 @@
 //! under them. The Projects group lists each project the errands are filed in, with its errands; a project's row opens
 //! its page on the Errands view, where ⇧⌘J asks Nexus about that project.
 
+use crate::flex::{h_flex, v_flex};
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

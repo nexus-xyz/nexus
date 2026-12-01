@@ -9,11 +9,12 @@
 //! Discover's "Try it" hands a line to the chat, and What Nexus knows opens an errand. A part that cannot read says so
 //! in one line, and the rest of the view still works.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::glass::FloatingGround;
 use std::rc::Rc;
 
 use futures::StreamExt as _;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;

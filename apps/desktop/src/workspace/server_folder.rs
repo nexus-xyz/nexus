@@ -1,10 +1,11 @@
 //! Remote folder and clone requests for Add a project and New session’s project menu.
 //! Paths and Git credentials belong to the selected computer.
 
+use crate::flex::{h_flex, v_flex};
 use futures::FutureExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::json;

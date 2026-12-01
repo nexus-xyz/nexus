@@ -14,13 +14,14 @@
 //! With typed text and the Assistant here, the first row hands the text off to Nexus (brand v5 A21·e): "Hand off
 //! “<text>”", with ⌘J (Ctrl+J), which does the same from the field.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::glass::FloatingGround;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

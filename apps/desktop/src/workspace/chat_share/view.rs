@@ -2,6 +2,7 @@
 //! requests waiting for you and the readers of an outside share.
 
 use super::*;
+use crate::flex::{h_flex, v_flex};
 use crate::pages::ui;
 use crate::palette::Palette;
 use crate::workspace::glass::FloatingGround;
@@ -10,7 +11,6 @@ use crate::workspace::share_ui::{blocked_row_end, card_shadow, checkbox, icon_bu
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
 
 const WIDTH: f32 = 480.;
 

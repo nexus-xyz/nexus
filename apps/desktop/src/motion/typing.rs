@@ -3,9 +3,9 @@
 //! its own small view, so its frames redraw only the dots and not the thread around them (AGENTS.md render rule 5),
 //! at 30 frames a second. Under less motion the dots stand still and full, as the board's reduced motion leaves them.
 
+use crate::flex::h_flex;
 use std::time::Duration;
 
-use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::{Animation, AnimationExt as _, Context, Div, Hsla, IntoElement, Render, Window, div, px};
 

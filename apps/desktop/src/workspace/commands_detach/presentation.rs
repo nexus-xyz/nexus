@@ -4,8 +4,9 @@ use super::{
     model::{Presentation, Registry},
     origin, saved,
 };
+use crate::flex::{h_flex, v_flex};
 use crate::side::shared_terminals::SharedTerminals;
-use gpui_kit::component::{TitleBar, h_flex, v_flex};
+use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::{cell::RefCell, rc::Rc};

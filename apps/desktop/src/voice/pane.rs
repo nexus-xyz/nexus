@@ -9,14 +9,15 @@
 //! the call what came of it. It redraws only when what it shows changed; the level goes to the mark, which draws
 //! its own frames (`mark.rs`).
 
+use crate::flex::{h_flex, v_flex};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_core::agent::{self as rules, Message};

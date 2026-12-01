@@ -11,9 +11,10 @@
 //! (`nexus_desktop_core::agent_projects`). With Gateway's projects off, or an agent API without the view, the page is
 //! its errands alone. Names, goals and notes are the person's text: they are drawn as plain text.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

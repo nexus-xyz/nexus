@@ -6,13 +6,14 @@
 //! typed while it starts, and the end of a cloud session, which deletes its machine after asking when it holds
 //! commits that are on no remote. The lifecycle itself is `crate::cloud`'s.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::collections::HashSet;
 
 use futures::channel::oneshot;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

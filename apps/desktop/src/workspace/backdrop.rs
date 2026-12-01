@@ -16,6 +16,7 @@
 //! stopped. Until a frame of it is ready, and while the window changes size, the still image shows. Reduce motion
 //! (Settings or the system) keeps the art still.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::overlay::OverlaySlot;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -24,7 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use image::{GrayImage, ImageFormat, RgbaImage};

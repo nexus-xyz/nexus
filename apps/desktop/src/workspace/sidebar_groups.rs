@@ -3,11 +3,12 @@
 //! (`project_groups.rs` keeps where). This file draws the plain projects, the Projects head's "+" menu, the name field
 //! for a new project and the chat menu's "Move to" list.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

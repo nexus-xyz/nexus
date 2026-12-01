@@ -3,8 +3,9 @@
 //! organization name wraps instead of clipping. A choice that can't run stays in the list, locked, and a line under
 //! the select says why.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::driver::label;

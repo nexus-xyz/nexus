@@ -1,7 +1,8 @@
 //! Recovery actions for Code store and transcript reads.
 
+use crate::flex::v_flex;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::v_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

@@ -10,11 +10,12 @@
 //!
 //! The per-module write grants and chat's per-connector operations stay in the browser: a row links there.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::HashMap;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{Map, Value, json};

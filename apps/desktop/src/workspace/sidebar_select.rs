@@ -4,13 +4,14 @@
 //! Snooze (the same presets as a row's menu) and Clear; Esc clears too. A plain click opens a session and lets go of the
 //! picked ones. Only Code sessions can be picked: Gateway chats' rows never take part, so no bulk action reaches them.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use std::collections::HashSet;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;

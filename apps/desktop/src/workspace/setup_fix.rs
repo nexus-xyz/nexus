@@ -1,10 +1,11 @@
 //! The window's side of setup lines (`crate::setup`): it runs a line's fix here, keeps who may fix what current for the
 //! lines, shows "Back to session" in Settings that a fix opened, and follows a terminal step to its end.
 
+use crate::flex::h_flex;
 use std::collections::HashMap;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::json;

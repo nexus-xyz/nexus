@@ -1,5 +1,6 @@
 //! Message actions fade in and out, then release their space beside the timestamp.
-use gpui_kit::component::h_flex;
+
+use crate::flex::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use std::time::{Duration, Instant};

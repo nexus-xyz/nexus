@@ -7,7 +7,7 @@
 //! The notes are read when the thread changes (`thread_links.rs`); where each Undo stands lives on the page, by note
 //! id, so `render` only reads it.
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

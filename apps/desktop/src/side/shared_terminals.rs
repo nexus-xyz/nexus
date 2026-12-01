@@ -1,5 +1,6 @@
 //! Agent command activity lives in the conversation. Human Workbench shells use `TerminalSet`.
 use super::terminal::Terminal;
+use crate::flex::{h_flex, v_flex};
 mod approval;
 mod batch;
 #[cfg(test)]
@@ -30,7 +31,7 @@ use crate::workspace::glyph;
 use crate::{code_run::CodeRunner, palette::Palette};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde::Deserialize;

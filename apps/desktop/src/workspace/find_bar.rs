@@ -6,6 +6,7 @@
 //! (an answer's rendered Markdown), only when the query or the transcript changes: a per-message cache keeps a
 //! streaming answer from rescanning the rest of the chat.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -15,7 +16,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::text::RangeHighlight;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

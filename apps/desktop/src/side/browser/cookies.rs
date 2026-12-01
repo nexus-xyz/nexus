@@ -3,8 +3,9 @@
 //! profiles and reading their cookies is `nexus_browser::cookies`, shared with the Nexus app. This writes them into
 //! the engine's cookie store through the page's DevTools Protocol (`Network.setCookie`), and holds the form.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_browser::cookies::{Cookie, SameSite};

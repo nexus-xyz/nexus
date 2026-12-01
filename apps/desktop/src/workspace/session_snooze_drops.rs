@@ -3,8 +3,9 @@
 //! snoozes until its time. A drop on "Snoozed" itself still snoozes until tomorrow morning. They close when the drag
 //! ends.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

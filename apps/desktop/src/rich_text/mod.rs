@@ -4,13 +4,14 @@ mod corner;
 mod math;
 #[cfg(test)]
 mod view_tests;
+use crate::flex::v_flex;
 use crate::motion;
 use crate::palette::Palette;
 use crate::web::{WebEvent, WebView};
 use base64::Engine as _;
 use corner::{Action, Place};
 use gpui_kit::component::text::{MarkdownExtensions, MarkdownNode, TextViewState, TextViewStyle, markdown_ast};
-use gpui_kit::component::v_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use motion::TweenExt as _;

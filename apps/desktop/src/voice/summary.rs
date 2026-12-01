@@ -2,7 +2,7 @@
 //! what was asked, the call's length, and the transcript, folded. Raised with a hairline, as every card in the thread.
 //! A write the call asked for lands after it as its own approval card; this one only names it.
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

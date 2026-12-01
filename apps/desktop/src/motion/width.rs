@@ -274,8 +274,8 @@ impl Element for RevealWidth {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flex::h_flex;
     use core::prelude::v1::test;
-    use gpui_kit::component::h_flex;
 
     struct Row {
         collapsed: bool,

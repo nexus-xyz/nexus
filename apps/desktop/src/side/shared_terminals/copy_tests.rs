@@ -2,9 +2,10 @@
 
 use super::Terminal;
 use super::render::command_text;
+use crate::flex::v_flex;
 use crate::palette::Palette;
 use core::prelude::v1::test;
-use gpui_kit::component::v_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;

@@ -1,13 +1,14 @@
 //! Code session sharing uses the full host log and Gateway's existing artifact policy.
 
 use super::Workspace;
+use crate::flex::{h_flex, v_flex};
 use crate::pages::ui;
 use crate::palette::Palette;
 use crate::workspace::glass::FloatingGround;
 use crate::workspace::overlay::OverlaySlot;
 use futures::FutureExt;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::StoredEvent;

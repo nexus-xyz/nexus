@@ -3,10 +3,11 @@
 use super::super::sidebar::{hint, small_button, state_word, thread_row};
 use super::*;
 use crate::code::{self, Status};
+use crate::flex::{h_flex, v_flex};
 use crate::palette::Palette;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 
 /// Side chats shown before "All side chats", as the sidebar's latest sessions.

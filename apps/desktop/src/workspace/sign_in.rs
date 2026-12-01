@@ -11,11 +11,12 @@
 //! The Gateway and the version sit in one quiet line at the foot. Internal builds (`channel.rs`) change the Gateway
 //! from there; an organization's managed Gateway locks it.
 
+use crate::flex::{h_flex, v_flex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

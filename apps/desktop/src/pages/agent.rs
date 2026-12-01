@@ -31,14 +31,15 @@
 //! Voice mode (A18, A25) is `crate::voice`: a voice button before the send circle opens its pane beside the thread.
 //! When the call ends, its card lands here, then the writes it asked for as approval cards. macOS only for now.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::text::TextViewState;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

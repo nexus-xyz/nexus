@@ -1,6 +1,7 @@
 //! The pending linked-session decision, before other dock questions.
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::session_choice::{ChoiceKey, Preference, StartChoice, shortcut};

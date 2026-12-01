@@ -3,10 +3,11 @@
 use super::super::glyph;
 use super::super::side_pane::Tool;
 use super::*;
+use crate::flex::h_flex;
 use crate::palette::Palette;
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::*;
 
 /// What the top bar's pill shows. None while the session has no sub-agents and no background commands.

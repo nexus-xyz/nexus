@@ -4,9 +4,10 @@
 //! pasted number or link works too (`nexus_workbench::pull_link`), and a link for another repository says so. The
 //! session starts with `WorktreeArgs::review`.
 
+use crate::flex::{h_flex, v_flex};
 use crate::workspace::overlay::OverlaySlot;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::git::PullRequestInfo;

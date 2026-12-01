@@ -4,10 +4,11 @@
 //! outline. A click opens the item, as a row of the list does; the web selects first because it has a preview pane.
 //! Not here yet: page posters (`GET /v1/pages/{id}/versions/{version}/poster`), the preview pane and arrow keys.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

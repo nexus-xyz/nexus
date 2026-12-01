@@ -5,9 +5,10 @@
 //! (`key_bindings.rs`). The keys that do not change sit in the same list, quieter. While the Nexus app runs, the page
 //! is read-only and says why, as the other pages of this computer's settings.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

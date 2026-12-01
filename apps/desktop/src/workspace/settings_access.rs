@@ -1,6 +1,6 @@
 //! Which Settings sections require an account, and how to display them in the local workspace.
 
-use gpui_kit::component::v_flex;
+use crate::flex::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

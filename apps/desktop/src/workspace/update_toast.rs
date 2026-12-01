@@ -7,7 +7,7 @@
 //!
 //! Every packaged platform offers Restart once the update's signature has been verified.
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_desktop_updates::{Phase, Snapshot};

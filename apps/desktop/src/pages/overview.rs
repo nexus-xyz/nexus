@@ -6,10 +6,10 @@
 //! The routes are drawn as three columns (callers, Gateway, models) instead of the web's curves. The products open in
 //! the browser, since their pages are not drawn here. Dismissing Finish setup lasts until the app closes.
 
+use crate::flex::{h_flex, v_flex};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;

@@ -2,8 +2,9 @@
 //! and why, in its own words. The state line says when; this section says why. Under a louder state it starts with
 //! "Also scheduled", as the background section starts with "Also in background". Read-only, as the rest of the card.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::Wake;

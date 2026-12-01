@@ -1,7 +1,8 @@
 //! A short-lived draft. Credential inputs are cleared before their entities are released.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_providers::{KeyVendor, Secret, ServerSetting};

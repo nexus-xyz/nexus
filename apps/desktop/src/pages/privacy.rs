@@ -3,8 +3,9 @@
 //! names where its settings are kept, so the page has no page-wide place. Account links keep their existing native
 //! views, browser fallbacks and permission checks.
 
+use crate::flex::v_flex;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::v_flex;
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;

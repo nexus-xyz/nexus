@@ -11,8 +11,9 @@
 //! The strict reads and the words are `nexus_desktop_core::agent_privacy`'s. An agent API without the pause (404)
 //! says Privacy is not here yet.
 
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

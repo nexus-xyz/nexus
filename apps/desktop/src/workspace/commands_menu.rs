@@ -4,11 +4,12 @@
 //! (`nexus_workbench::shell_pty`). With an older host the menu says why none can run. "Edit commands…" opens Settings ›
 //! Worktrees.
 
+use crate::flex::h_flex;
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::h_flex;
+
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;

@@ -3,8 +3,7 @@
 //! padding 14, raised, a hairline edge on light, the title 16/22 in `text-1`, the body 15/20 in `text-2`, one action.
 //! A payment that needs someone carries an 8 px amber dot (P73·H). It never blocks sending.
 
-use gpui_kit::component::h_flex;
-use gpui_kit::component::v_flex;
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 

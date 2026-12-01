@@ -191,8 +191,8 @@ impl Element for Reveal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flex::v_flex;
     use core::prelude::v1::test;
-    use gpui_kit::component::v_flex;
 
     #[test]
     fn at_rest_it_is_open_or_closed_and_moving_it_is_a_share() {

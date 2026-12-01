@@ -2,11 +2,12 @@
 //! each with its mark: "Browser opened", "Waiting for sign-in", "Read your plan". Codex's
 //! device code shows the code itself. A failure says what the login said, with Try again and a terminal instead.
 
+use crate::flex::{h_flex, v_flex};
 use std::time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::event::SessionAgent;

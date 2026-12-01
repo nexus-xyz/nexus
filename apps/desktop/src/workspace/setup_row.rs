@@ -1,9 +1,10 @@
 //! Setup scripts in a Code session's timeline.
 
 use super::{View, Workspace, glyph};
+use crate::flex::{h_flex, v_flex};
 use crate::palette::Palette;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::{event::SetupStatus, setup_timeline::SetupRow};

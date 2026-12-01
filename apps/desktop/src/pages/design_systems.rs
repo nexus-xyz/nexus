@@ -1,7 +1,7 @@
 //! Organization design systems. Anyone with chat.use reads;
 //! org.settings permits choosing the default. Repository sync stays in the CLI.
 
-use gpui_kit::component::{h_flex, v_flex};
+use crate::flex::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde::Deserialize;

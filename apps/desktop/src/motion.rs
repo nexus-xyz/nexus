@@ -195,7 +195,7 @@ pub const LIVE_MARK: f32 = 18.;
 /// "Thinking…", the row's one moving thing. `id` names the row; `turn` names the answer, so its icon holds.
 pub fn thinking(id: impl Into<SharedString>, turn: u64, palette: crate::palette::Palette) -> impl IntoElement {
     let id: SharedString = id.into();
-    gpui_kit::component::h_flex()
+    crate::flex::h_flex()
         .gap(px(8.))
         .child(solid(id, Solid::pick(turn), LIVE_MARK, palette.foreground))
         .child(gpui_kit::div().text_color(palette.muted).child("Thinking…"))

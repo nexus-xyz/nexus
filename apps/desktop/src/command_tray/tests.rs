@@ -21,7 +21,7 @@ impl Render for Tray {
             .h(px(28.))
             .child("100 commands need permission");
         let body = (!self.collapsed).then(|| {
-            gpui_kit::component::v_flex()
+            crate::flex::v_flex()
                 .id("tray-content")
                 .min_h(px(0.))
                 .max_h(px((self.limit - 112.).max(0.)))
@@ -55,13 +55,13 @@ struct ReviewFixture {
 impl Render for ReviewFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let palette = crate::palette::Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
-        let header = gpui_kit::component::h_flex()
+        let header = crate::flex::h_flex()
             .w_full()
             .flex_wrap()
             .gap(px(8.))
             .child(div().flex_1().min_w(px(100.)).child("Read the current branch"))
             .child(
-                gpui_kit::component::h_flex()
+                crate::flex::h_flex()
                     .gap(px(8.))
                     .child(crate::pages::ui::ghost_button("test-decline", "Decline", palette))
                     .child(crate::pages::ui::ghost_button("test-edit", "Edit", palette))
@@ -182,7 +182,7 @@ struct BulkHeaderFixture {
 impl Render for BulkHeaderFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let palette = crate::palette::Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
-        let actions = gpui_kit::component::h_flex()
+        let actions = crate::flex::h_flex()
             .min_h(px(32.))
             .gap(px(8.))
             .child(crate::pages::ui::ghost_button(
@@ -266,7 +266,7 @@ struct ScrollFixture {
 impl Render for ScrollFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let palette = crate::palette::Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
-        let body = gpui_kit::component::v_flex()
+        let body = crate::flex::v_flex()
             .id("scroll-body")
             .debug_selector(|| "scroll-body".into())
             .h(px(120.))

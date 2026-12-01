@@ -6,6 +6,7 @@
 //! terminal, Ctrl+Shift+` a new terminal, Cmd/Ctrl+Shift+Enter gives it the whole window. The tools themselves are in
 //! `src/side/`.
 
+use crate::flex::{h_flex, v_flex};
 use crate::motion::TweenExt as _;
 use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
@@ -15,8 +16,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
