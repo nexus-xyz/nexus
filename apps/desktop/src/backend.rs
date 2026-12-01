@@ -327,6 +327,10 @@ pub trait Backend: Send + Sync {
     fn load_notification_settings(&self);
     /// `NotificationSettings`: every setting, after the change.
     fn set_notification_setting(&self, group: String, channel: String, on: bool);
+    /// `MonthReport`.
+    fn load_month_report(&self);
+    /// `MonthReportSaved`: the switch, after the change.
+    fn set_month_report(&self, on: bool);
     /// `Tokens`.
     fn list_tokens(&self);
     /// `TokenCreated`, then `Tokens`.
@@ -553,6 +557,12 @@ impl Backend for Gateway {
     }
     fn set_notification_setting(&self, group: String, channel: String, on: bool) {
         Gateway::set_notification_setting(self, group, channel, on)
+    }
+    fn load_month_report(&self) {
+        Gateway::load_month_report(self)
+    }
+    fn set_month_report(&self, on: bool) {
+        Gateway::set_month_report(self, on)
     }
     fn list_tokens(&self) {
         Gateway::list_tokens(self)

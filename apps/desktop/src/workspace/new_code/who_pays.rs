@@ -150,7 +150,13 @@ impl Workspace {
                     .flex_1()
                     .min_w(px(0.))
                     .gap(px(1.))
-                    .child(div().text_size(px(12.5)).text_color(palette.foreground).child(name))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(palette.foreground)
+                            .child(name),
+                    )
                     .children(note.map(|note| div().text_size(px(12.)).text_color(palette.faint).child(note))),
             )
             .child(
@@ -270,7 +276,7 @@ impl Workspace {
             .when(option.locked, |choice| {
                 choice.child(Icon::new(Lucide::Lock).size(px(11.)).text_color(palette.icon))
             })
-            .child(div().flex_1().min_w(px(0.)).child(option.name.clone()))
+            .child(div().flex_1().min_w(px(0.)).truncate().child(option.name.clone()))
             .when(!option.locked, |choice| {
                 choice
                     .cursor_pointer()

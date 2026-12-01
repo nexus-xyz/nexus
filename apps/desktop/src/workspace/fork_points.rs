@@ -172,7 +172,7 @@ impl Workspace {
                     view.forking = None;
                 }
                 if let Some(forking) = this.forking.take() {
-                    this.notices.dismiss(Some(forking.notice));
+                    this.notices.list.dismiss(Some(forking.notice));
                 }
                 match answer {
                     Ok(fork) => {

@@ -20,9 +20,9 @@ import {
   type Receipt,
 } from "@nexus/kit";
 
-// The phone's Billing page (pricing v2.0, brand v5's P40·C), read first: what it shows, as text. In every storefront an
-// owner makes the changes that buy nothing here: auto top-up off, a lower usage limit. Where the store
-// allows it (`storefront.ts`), the rest opens Nexus UI's Billing in the browser.
+// The phone's Billing page (pricing v2.0, brand v5's P40·C), read first: what it shows, as text. An owner makes only
+// the changes that buy nothing here: auto top-up off, a lower usage limit. No screen points to a purchase outside the
+// app, the same in every storefront (App Review 3.1.1 and 5.6).
 
 /** Micro-dollars as the boards write money: "$1", "$406", "$50,000", "$184.20", and part of a cent in full ("$0.004000"). */
 export const usdOf = (value: Micros) => usdText(value).replace(/\.00$/, "");

@@ -84,6 +84,22 @@ export function usePush() {
 }
 
 /**
+ * Asks the system for notifications, when the person turns Push on in Notification settings, and registers this phone
+ * once they are allowed. Resolves whether this phone shows pushes: `false` after a "Don't Allow", which only the
+ * system's Settings can change. Never rejects.
+ */
+export async function askForPush(artifacts: Artifacts): Promise<boolean> {
+  try {
+    let permission = await Notifications.getPermissionsAsync();
+    if (!permission.granted && permission.canAskAgain) permission = await Notifications.requestPermissionsAsync();
+    if (permission.granted) await registerThisPhone(artifacts).catch(() => undefined);
+    return permission.granted;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Asks once for notifications, where they make sense: on a cloud session, which keeps going while the phone is
  * locked. Allowed, this phone registers at once.
  */
@@ -93,12 +109,6 @@ export function usePushAsk() {
   useEffect(() => {
     if (!artifacts || asked.load()) return;
     asked.save(true);
-    void Notifications.getPermissionsAsync()
-      .then(async (permission) => {
-        if (permission.granted || !permission.canAskAgain) return;
-        const answer = await Notifications.requestPermissionsAsync();
-        if (answer.granted) await registerThisPhone(artifacts);
-      })
-      .catch(() => undefined);
+    void askForPush(artifacts);
   }, [artifacts, asked]);
 }

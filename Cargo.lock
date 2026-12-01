@@ -5581,6 +5581,7 @@ dependencies = [
  "nexus-workbench",
  "nix 0.31.3",
  "opener",
+ "portable-pty",
  "rand 0.10.3",
  "reqwest",
  "rusqlite",

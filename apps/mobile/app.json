@@ -8,9 +8,6 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
-      "config": {
-        "usesNonExemptEncryption": false
-      },
       "associatedDomains": ["webcredentials:nexus.inc", "applinks:nexus.inc"],
       "entitlements": {
         "com.apple.security.application-groups": ["group.xyz.nexus.ios"]
@@ -120,7 +117,7 @@
         }
       ],
       "@bacons/apple-targets",
-      "expo-router",
+      ["expo-router", { "sitemap": false }],
       [
         "expo-sharing",
         {

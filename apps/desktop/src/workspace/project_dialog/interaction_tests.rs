@@ -262,7 +262,7 @@ fn signed_out_project_add_lists_folders_from_the_picker_and_dialog(cx: &mut Test
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
         assert_eq!(
-            workspace.notices.current().unwrap().text,
+            workspace.notices.list.current().unwrap().text,
             "Add a project: The picker returned no local folder."
         );
     });

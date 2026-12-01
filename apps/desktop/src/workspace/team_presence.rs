@@ -906,7 +906,7 @@ fn avatar(member: &Member, stack: bool, palette: Palette) -> Stateful<Div> {
                     .bottom(px(-4.))
                     .size(px(11.))
                     .rounded_full()
-                    .bg(rgb(0x30d158))
+                    .bg(crate::palette::Palette::online())
                     .border_2()
                     .border_color(palette.sidebar),
             )

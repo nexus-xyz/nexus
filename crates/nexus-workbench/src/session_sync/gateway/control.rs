@@ -158,31 +158,129 @@ fn open_listed(answer: &Value, trusted: &Trusted, device: &DeviceKey) -> Result<
         .collect())
 }
 
+/// How long a lease lasts. Gateway keeps one for at most a minute.
+const LEASE_MS: i64 = 45_000;
+/// How long an ended run's last lease lasts past Gateway's clock, beyond the trip there.
+const END_LEASE_MS: i64 = 1_000;
+/// The same, when Gateway's clock is not known, or Gateway found the first end already past.
+const END_LEASE_UNSURE_MS: i64 = 5_000;
+
+/// Gateway's clock against this computer's, from a lease's answer (`serverTime`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Clock {
+    /// Gateway's clock minus this computer's.
+    offset: i64,
+    /// How long the answer took to come back.
+    trip: i64,
+}
+
+impl Clock {
+    /// The clock an answer told: `sent` and `received` by this computer's clock, `server` by Gateway's. None when the
+    /// answer has no `serverTime` (an older Gateway).
+    pub(crate) fn read(answer: &Value, sent: i64, received: i64) -> Option<Clock> {
+        let server = answer.get("serverTime").and_then(Value::as_i64)?;
+        let trip = received.saturating_sub(sent).max(0);
+        Some(Clock {
+            offset: server.saturating_sub(sent.saturating_add(trip / 2)),
+            trip,
+        })
+    }
+
+    /// When an ended run's last lease lapses, by Gateway's clock, for a lease sent `now` by this computer's: a second
+    /// after it reaches Gateway. Without a clock, a little later by this computer's clock.
+    pub(crate) fn end(clock: Option<Clock>, now: i64) -> i64 {
+        match clock {
+            Some(clock) => now
+                .saturating_add(clock.offset)
+                .saturating_add(clock.trip)
+                .saturating_add(END_LEASE_MS),
+            None => now.saturating_add(END_LEASE_UNSURE_MS),
+        }
+    }
+}
+
 impl GatewayBackend {
     pub(super) async fn publish_control(&self, thread: &str, enabled: bool) -> Result<()> {
+        self.put_lease(thread, enabled, crate::now_ms() + LEASE_MS)
+            .await?
+            .map_err(|error| refusal(&error))
+    }
+
+    /// An ended run's last lease: disabled, and it lapses a second after it reaches Gateway, so the phone reads the
+    /// session offline at once instead of "Remote control off". Gateway refuses an expiry it finds already past: a
+    /// slow trip gets one more try, a few seconds later.
+    pub(super) async fn end_control(&self, thread: &str) -> Result<()> {
+        let clock = *self.clock.lock().unwrap_or_else(|p| p.into_inner());
+        match self
+            .put_lease(thread, false, Clock::end(clock, crate::now_ms()))
+            .await?
+        {
+            Err(ClientError::Core(core)) if core.status == 400 => self
+                .put_lease(thread, false, Clock::end(clock, crate::now_ms()) + END_LEASE_UNSURE_MS)
+                .await?
+                .map_err(|error| refusal(&error)),
+            done => done.map_err(|error| refusal(&error)),
+        }
+    }
+
+    /// Signs and sends one lease, and notes Gateway's clock from its answer. The outer error is this computer's; the
+    /// inner one is Gateway's answer.
+    async fn put_lease(
+        &self,
+        thread: &str,
+        enabled: bool,
+        expires_at: i64,
+    ) -> Result<std::result::Result<(), ClientError>> {
         thread_path(thread)?;
-        let trusted = self.directory().await?;
-        let expires_at = crate::now_ms() + 45_000;
-        let message = format!(
-            "nexus-code-control-v1\n{thread}\n{}\n{enabled}\n{expires_at}",
-            trusted.me.id
-        );
-        self.client
+        let me = self.me().await?;
+        let message = format!("nexus-code-control-v1\n{thread}\n{me}\n{enabled}\n{expires_at}");
+        let sent = crate::now_ms();
+        let answer = self
+            .client
             .put(
                 &format!("/v1/threads/{thread}/control"),
                 json!({
-                    "runnerDeviceId":trusted.me.id,"enabled":enabled,"expiresAt":expires_at,
+                    "runnerDeviceId":me,"enabled":enabled,"expiresAt":expires_at,
                     "signature":e2e::b64u(&self.device.sign(&message)),
                 }),
             )
-            .await
-            .map_err(|error| refusal(&error))?;
-        Ok(())
+            .await;
+        if let Some(clock) = answer
+            .as_ref()
+            .ok()
+            .and_then(|answer| Clock::read(answer, sent, crate::now_ms()))
+        {
+            *self.clock.lock().unwrap_or_else(|p| p.into_inner()) = Some(clock);
+        }
+        Ok(answer.map(|_| ()))
     }
 
     pub(super) async fn read_control(&self) -> Result<Vec<Command>> {
-        let trusted = self.directory().await?;
-        self.read_inbox(&trusted).await
+        let (trusted, answer) = self
+            .directory_and(|me| format!("/v1/devices/{me}/code-commands"))
+            .await?;
+        open_listed(&answer.map_err(|error| refusal(&error))?, &trusted, &self.device)
+    }
+
+    /// The directory, verified again, and the answer to `GET path(me)`. With this device's id known, both are read at
+    /// once. The commands are still checked against the new directory, and read again if this device's id changed.
+    async fn directory_and(
+        &self,
+        path: impl Fn(&str) -> String,
+    ) -> Result<(Trusted, std::result::Result<Value, ClientError>)> {
+        let Some(known) = self.known_me() else {
+            let trusted = self.directory().await?;
+            let answer = self.client.get(&path(&trusted.me.id)).await;
+            return Ok((trusted, answer));
+        };
+        let early = path(&known);
+        let (trusted, answer) = tokio::join!(self.directory(), self.client.get(&early));
+        let trusted = trusted?;
+        if trusted.me.id == known {
+            return Ok((trusted, answer));
+        }
+        let answer = self.client.get(&path(&trusted.me.id)).await;
+        Ok((trusted, answer))
     }
 
     /// The device inbox: every thread's commands for this computer.
@@ -199,12 +297,10 @@ impl GatewayBackend {
     /// fill this read. An older Gateway that answers 404 gets the device inbox, kept to `thread`.
     pub(super) async fn read_thread_control(&self, thread: &str) -> Result<Vec<Command>> {
         thread_path(thread)?;
-        let trusted = self.directory().await?;
-        let path = format!(
-            "/v1/threads/{thread}/commands?runnerDeviceId={}",
-            query_value(&trusted.me.id)
-        );
-        match self.client.get(&path).await {
+        let (trusted, answer) = self
+            .directory_and(|me| format!("/v1/threads/{thread}/commands?runnerDeviceId={}", query_value(me)))
+            .await?;
+        match answer {
             Ok(answer) => open_listed(&answer, &trusted, &self.device),
             Err(error) if not_found(&error) => {
                 let mut commands = self.read_inbox(&trusted).await?;
@@ -218,37 +314,35 @@ impl GatewayBackend {
     pub(super) async fn claim_control(&self, thread: &str, id: &str) -> Result<bool> {
         thread_path(thread)?;
         thread_path(id)?;
-        let trusted = self.directory().await?;
-        let message = format!("nexus-code-command-claim-v1\n{thread}\n{id}\n{}", trusted.me.id);
+        // The read that listed this command verified the directory a moment ago.
+        let me = self.me().await?;
+        let message = format!("nexus-code-command-claim-v1\n{thread}\n{id}\n{me}");
         let answer = self
             .client
             .post(
                 &format!("/v1/threads/{thread}/commands/{id}/claim"),
                 json!({
-                    "runnerDeviceId":trusted.me.id,"signature":e2e::b64u(&self.device.sign(&message)),
+                    "runnerDeviceId":me,"signature":e2e::b64u(&self.device.sign(&message)),
                 }),
             )
             .await
             .map_err(|error| refusal(&error))?;
         let claimed = answer.get("claimed").and_then(Value::as_bool).ok_or(INVALID_ANSWER)?;
-        Ok(claimed || held_by(&answer, &trusted.me.id))
+        Ok(claimed || held_by(&answer, &me))
     }
 
     pub(super) async fn finish_control(&self, thread: &str, id: &str, completed: bool) -> Result<()> {
         thread_path(thread)?;
         thread_path(id)?;
-        let trusted = self.directory().await?;
+        let me = self.me().await?;
         let state = if completed { "completed" } else { "rejected" };
-        let message = format!(
-            "nexus-code-command-result-v1\n{thread}\n{id}\n{}\n{state}",
-            trusted.me.id
-        );
+        let message = format!("nexus-code-command-result-v1\n{thread}\n{id}\n{me}\n{state}");
         match self
             .client
             .post(
                 &format!("/v1/threads/{thread}/commands/{id}/result"),
                 json!({
-                    "runnerDeviceId":trusted.me.id,"state":state,"signature":e2e::b64u(&self.device.sign(&message)),
+                    "runnerDeviceId":me,"state":state,"signature":e2e::b64u(&self.device.sign(&message)),
                 }),
             )
             .await
@@ -660,5 +754,39 @@ mod tests {
             open_command(&thread, expiring(now - 1), &trusted, &runner, now).is_err(),
             "expired before now"
         );
+    }
+
+    /// Gateway takes a lease that expires after its own now, and at most 90 seconds ahead.
+    fn gateway_takes(expires_at: i64, gateway_now: i64) -> bool {
+        expires_at > gateway_now && expires_at <= gateway_now + 90_000
+    }
+
+    #[test]
+    fn an_ended_run_s_last_lease_lapses_a_second_after_it_reaches_gateway_by_gateway_s_clock() {
+        // This computer's clock runs 40 seconds behind Gateway's, and a trip takes 300 ms.
+        let (behind, trip) = (40_000, 300);
+        let sent = 1_000_000;
+        let clock = Clock::read(&json!({"serverTime": sent + behind + trip / 2}), sent, sent + trip).expect("clock");
+        assert_eq!(clock, Clock { offset: behind, trip });
+        let now = sent + 10_000;
+        let end = Clock::end(Some(clock), now);
+        let arrives = now + behind + trip / 2;
+        assert!(gateway_takes(end, arrives), "Gateway takes it");
+        assert!(end - arrives <= END_LEASE_MS + trip, "and it lapses within a moment");
+        // By this computer's clock alone, the lease would already be past for Gateway.
+        assert!(!gateway_takes(Clock::end(None, now), arrives));
+
+        // A clock that runs ahead: the lease is still in Gateway's future, and short.
+        let ahead = Clock::read(&json!({"serverTime": sent - 25_000}), sent, sent).expect("clock");
+        let end = Clock::end(Some(ahead), now);
+        assert!(gateway_takes(end, now - 25_000));
+        assert!(end - (now - 25_000) <= END_LEASE_MS);
+    }
+
+    #[test]
+    fn an_answer_without_gateway_s_clock_tells_none() {
+        assert_eq!(Clock::read(&json!({"enabled": false}), 1, 2), None);
+        assert_eq!(Clock::read(&json!({"serverTime": "soon"}), 1, 2), None);
+        assert_eq!(Clock::end(None, 1_000), 1_000 + END_LEASE_UNSURE_MS);
     }
 }

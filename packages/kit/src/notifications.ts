@@ -240,6 +240,22 @@ export function parseNotificationSettings(value: unknown): NotificationSetting[]
   });
 }
 
+/** The monthly usage report's email and push, for the caller in the current organization. The inbox keeps the report either way. */
+export interface MonthReportSetting {
+  /** On by default. Off stops the report's email and push. */
+  on: boolean;
+  /** The caller manages budgets (an owner or admin), so the report reaches them. When false, show no switch. */
+  applies: boolean;
+}
+
+/** `GET` and `PUT /v1/notifications/settings/month-report`; throws `MalformedNotification` on any other shape. */
+export function parseMonthReportSetting(value: unknown): MonthReportSetting {
+  if (!isObject(value) || typeof value.on !== "boolean" || typeof value.applies !== "boolean") {
+    throw new MalformedNotification("the month report setting lacks its on or applies flag");
+  }
+  return { on: value.on, applies: value.applies };
+}
+
 /** `GET /v1/notifications/push-key`: the VAPID public key a browser passes to `pushManager.subscribe`. */
 export function parseNotificationPushKey(value: unknown): string {
   if (!isObject(value) || !isString(value.publicKey) || value.publicKey.length === 0) throw new MalformedNotification("the answer has no public key");

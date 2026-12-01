@@ -222,7 +222,7 @@ fn server_line((name, tools): &Server) -> String {
         APP_SERVER => {
             let mut sets = Vec::new();
             if has("start_session") {
-                sets.push("subsessions (start_session, message_session, wait_sessions, list_sessions, stop_session)");
+                sets.push("subsessions (start_session, message_session, wait_sessions, list_sessions, list_projects, stop_session)");
             }
             if has("schedule_session") {
                 sets.push("schedules (schedule_session, list_schedules, cancel_schedule)");
@@ -427,6 +427,7 @@ mod tests {
         assert!(!none.contains("for the project"));
         for tool in [
             "start_session",
+            "list_projects",
             "terminal_run",
             "browser tools, named",
             "createPage",
@@ -451,7 +452,13 @@ mod tests {
         let all = [
             server(
                 APP_SERVER,
-                &["start_session", "wait_sessions", "schedule_session", "terminal_run"],
+                &[
+                    "start_session",
+                    "wait_sessions",
+                    "list_projects",
+                    "schedule_session",
+                    "terminal_run",
+                ],
             ),
             server(BROWSER_SERVER, &["browser_open"]),
             server(NEXUS_SERVER, &["createPage", "writePageVersion"]),
@@ -459,6 +466,7 @@ mod tests {
         ];
         let full = prompt(Host::Desktop, &all);
         assert!(full.contains("subsessions (start_session, ") && full.contains("schedules (schedule_session, "));
+        assert!(full.contains("list_sessions, list_projects, stop_session"));
         assert!(full.contains("its browser tools, named mcp__nexus_browser__<tool>"));
         assert!(full.contains("Publish a page with createPage and change it with writePageVersion."));
         assert!(full.contains("- You have the MCP server linear: 1 tool, named mcp__linear__<tool>."));

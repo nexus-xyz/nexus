@@ -13,7 +13,9 @@ use super::{ThemeChoice, View, Workspace, glyph};
 use crate::i18n::tr;
 use crate::pages::{PageId, ui};
 use crate::palette::Palette;
-use crate::settings::{ApiToken, ChannelPreferences, ChannelSetting, GROUPS, NewToken};
+use crate::settings::{
+    ApiToken, ChannelPreferences, ChannelSetting, GROUPS, MonthReport, MonthReportPreference, NewToken,
+};
 
 // The theme cards live beside this file, so the Appearance section stays one call here.
 #[path = "theme_cards.rs"]
@@ -58,6 +60,8 @@ impl SettingsSection {
 /// What Settings shows.
 pub(super) struct SettingsState {
     pub notifications: ChannelPreferences,
+    /// "Monthly usage report", under Usage and billing in "Email and phone".
+    pub month_report: MonthReportPreference,
     /// "Your sessions" (`notify.rs`), as `settings.json` last said, and why a change did not save.
     pub session_notifications: bool,
     pub session_note: Option<SharedString>,
@@ -94,14 +98,18 @@ impl SettingsState {
         let token_label =
             cx.new(|cx| InputState::new(window, cx).placeholder("Name, such as \u{201c}CI deploy bot\u{201d}"));
         let subscription = cx.subscribe_in(&token_label, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.create_token(window, cx);
+            match event {
+                InputEvent::PressEnter { .. } => this.create_token(window, cx),
+                // Create key waits for a name: each keystroke may turn it on or off.
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }
         });
         let scroll = ScrollHandle::new();
         let shell = Shell::new(window, scroll.clone(), cx);
         SettingsState {
             notifications: ChannelPreferences::default(),
+            month_report: MonthReportPreference::default(),
             session_notifications: true,
             session_note: None,
             path_notifications: true,
@@ -133,6 +141,7 @@ impl SettingsState {
         self.shell.status.clear();
         self.shell.fields.clear();
         self.notifications = ChannelPreferences::default();
+        self.month_report = MonthReportPreference::default();
         self.tokens = None;
         self.new_token = None;
         self.token_note = None;
@@ -183,13 +192,37 @@ impl Workspace {
         self.settings.notifications.finish(channels);
     }
 
+    /// Read the channels, and the monthly usage report's switch with them.
     pub(super) fn refresh_channels(&mut self, cx: &mut Context<Self>) {
         if let Some(account) = self.account_gateway()
             && self.settings.notifications.begin_read()
         {
             account.load_notification_settings();
+            if !self.settings.month_report.pending() {
+                account.load_month_report();
+            }
             cx.notify();
         }
+    }
+
+    /// A change's answer. The switch already shows the change; a refusal puts it back and says why.
+    pub(super) fn month_report_saved(&mut self, report: Result<MonthReport, String>, cx: &mut Context<Self>) {
+        let status = match self.settings.month_report.finish(report) {
+            None => RowStatus::Saved(std::time::Instant::now()),
+            Some(error) => RowStatus::Failed(format!("Not saved: {error}").into()),
+        };
+        self.set_row_status("month-report", status, cx);
+    }
+
+    fn toggle_month_report(&mut self, cx: &mut Context<Self>) {
+        let Some(account_gateway) = self.account_gateway() else {
+            return;
+        };
+        let Some(on) = self.settings.month_report.begin_change() else {
+            return;
+        };
+        account_gateway.set_month_report(on);
+        self.set_row_status("month-report", RowStatus::Saving, cx);
     }
 
     pub(super) fn tokens_loaded(&mut self, tokens: Result<Vec<ApiToken>, String>) {
@@ -232,6 +265,10 @@ impl Workspace {
             return;
         }
         let label = self.settings.token_label.read(cx).value().trim().to_string();
+        // Gateway refuses a key with no name (`label is required`): Enter on an empty field does nothing.
+        if label.is_empty() {
+            return;
+        }
         self.settings.creating = true;
         self.settings.token_note = None;
         self.settings.new_token = None;
@@ -723,7 +760,11 @@ impl Workspace {
             .child(head)
             .when_some(self.settings.notifications.note.clone(), |column, error| {
                 column.child(error_line(error.into(), palette).mb(px(8.)))
-            });
+            })
+            .children(
+                self.row_failure("month-report")
+                    .map(|why| error_line(why, palette).mb(px(8.))),
+            );
         let channels = match &self.settings.notifications.channels {
             // Read when the page opens: rows of grey bars hold the card's shape until Gateway answers.
             None => {
@@ -824,8 +865,41 @@ impl Workspace {
                 card = card.child(ui::card_rule(palette));
             }
             card = card.child(row);
+            if group == "usage_and_billing"
+                && let Some(report) = self.settings.month_report.visible()
+            {
+                card =
+                    card.child(ui::card_rule(palette))
+                        .child(self.month_report_row(report, shown.len(), palette, cx));
+            }
         }
         column.when(!groups.is_empty(), |column| column.child(card))
+    }
+
+    /// "Monthly usage report", under Usage and billing: one switch, across the channel columns, for the report's email
+    /// and push. Shown only to the people the report reaches (`MonthReport::applies`).
+    fn month_report_row(&self, report: MonthReport, columns: usize, palette: Palette, cx: &mut Context<Self>) -> Div {
+        ui::card_row()
+            .child(
+                ui::setting_lines(
+                    "Monthly usage report",
+                    "An email after each month closes, with that month's spend in this organization. Your inbox keeps it \
+                     either way.",
+                    palette,
+                )
+                .flex_1(),
+            )
+            .children(self.row_status_tag("month-report", palette))
+            .child(
+                h_flex()
+                    .w(px(CELL * columns as f32))
+                    .flex_none()
+                    .justify_center()
+                    .child(
+                        ui::switch("notify-month-report", report.on, self.settings.month_report.pending(), palette)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_month_report(cx))),
+                    ),
+            )
     }
 
     pub(super) fn render_notifications(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -985,8 +1059,8 @@ fn card_head(title: &'static str, icon: Lucide, place: &'static str, palette: Pa
         .child(
             div()
                 .flex_1()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.muted)
                 .child(title),
         )

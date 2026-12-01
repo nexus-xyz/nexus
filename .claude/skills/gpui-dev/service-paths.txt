@@ -20,7 +20,7 @@ src/desktop_settings.rs
 src/mcp.rs
 src/channel.rs
 src/gateway.rs
-src/keychain.rs
+src/services/keychain.rs
 ../../Cargo.lock
 ../../VERSION
 ../../build/version.rs

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { useArtifacts, useCore } from "@/auth";
 import { Icon } from "@/icon";
+import { shownError } from "@/shown-error";
 import { font, text, type Theme } from "@/theme";
 
 type Asked = { status: "sent" | "already_asked" } | { error: string };
@@ -34,7 +35,7 @@ export function AskOwner({ block, theme, layout = "compact" }: { block: BillingB
     setAsking(true);
     artifacts
       .askOwners(block)
-      .then(setAsked, (e: Error) => setAsked({ error: e.message }))
+      .then(setAsked, (e: unknown) => setAsked({ error: shownError(e) }))
       .finally(() => setAsking(false));
   };
   const done = asked && "status" in asked ? asked.status : undefined;

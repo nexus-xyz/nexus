@@ -1,6 +1,6 @@
 import { CoreError, type ReferralList, type ReferredPerson, referralRewardText } from "@nexus/kit";
 import { useCallback, useEffect, useState } from "react";
-import { Pressable, Share, StyleSheet, Text, View } from "react-native";
+import { Platform, Pressable, Share, StyleSheet, Text, View } from "react-native";
 import { referralOffer, joinedLine, referredEmail } from "@/account";
 import { useAuth, useCore } from "@/auth";
 import { invite } from "@/invite";
@@ -8,6 +8,12 @@ import { Blank, Empty, Footnote, Loading, Page, Row, Section } from "@/list";
 import { Meter } from "@/meter";
 import { canText, composeText } from "@/text-message";
 import { font, mono, text, useTheme } from "@/theme";
+
+/**
+ * Whether the page shows referral rewards. Not on iOS: a reward pays for a purchase on the web, which App Review forbids
+ * pointing to (3.1.1) and can read as manipulating referrals (5.6.3). iOS keeps the link and who joined.
+ */
+const REWARDS = Platform.OS !== "ios";
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 
@@ -62,7 +68,7 @@ export default function Referrals() {
     if (error?.missing) return <Blank title="Referrals are not available yet" body="This Gateway does not have referrals. Check back after it updates." />;
     return error ? <Blank title="Couldn't load your referrals" body={error.text} tone="danger" /> : <Loading alone />;
   }
-  const offer = referralOffer(first, ui);
+  const offer = referralOffer(first, ui, REWARDS);
   const link = offer.link;
   const invitation = invite(link, texts);
   // The message alone: iOS would add `url` to it, and the link would go twice.
@@ -106,7 +112,7 @@ export default function Referrals() {
       <Section title={people.length ? joinedLine(people.length, !!cursor) : "People who joined"}>
         {people.length === 0 ? <Empty>Nobody has joined through your link yet.</Empty> : null}
         {people.map((person, n) => (
-          <Row key={`${person.joinedAt}-${n}`} label={referredEmail(person)} tone={person.email ? undefined : "muted"} value={day(person.joinedAt)} detail={referralRewardText(person, first)} />
+          <Row key={`${person.joinedAt}-${n}`} label={referredEmail(person)} tone={person.email ? undefined : "muted"} value={day(person.joinedAt)} detail={REWARDS ? referralRewardText(person, first) : undefined} />
         ))}
         {cursor ? <Row label={paging ? "Loading…" : "Show more"} tone="primary" onPress={more} disabled={paging} /> : null}
       </Section>

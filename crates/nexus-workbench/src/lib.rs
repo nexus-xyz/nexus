@@ -66,6 +66,7 @@ pub mod file_origin;
 pub mod file_refs;
 pub mod files;
 pub mod find;
+pub mod first_action;
 pub mod git;
 pub mod gitlab;
 pub mod harness;
@@ -183,6 +184,7 @@ use crate::plans::PlanUsage;
 use crate::process::Spawn;
 use crate::rotate::Accounts;
 use crate::store::{Reader, Store, ThreadRecord};
+pub use crate::terminal::WatchNoticeLimit;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -463,6 +465,8 @@ pub struct Config {
     pub wake_timing: wake::Timing,
     /// This host offers command PTYs through the session's authenticated app tools.
     pub terminal: bool,
+    /// How many watched commands can wake one session between messages from the person.
+    pub watch_notice_limit: WatchNoticeLimit,
     /// Enables signed pairing invitations and native desktop-to-desktop control.
     pub remote_pairing_preview: bool,
     /// The loopback port schedules' webhooks listen on ([`schedules::trigger`]), or a free one when it is taken; None:
@@ -502,6 +506,7 @@ impl Default for Config {
             orchestra_timing: orchestra::Timing::default(),
             wake_timing: wake::Timing::default(),
             terminal: false,
+            watch_notice_limit: WatchNoticeLimit::default(),
             remote_pairing_preview: computer::remote_pairing_preview(),
             trigger_port: None,
             instructions: None,
@@ -1047,6 +1052,8 @@ struct Inner {
     session_sync: tokio::sync::Mutex<session_sync::Coordinator>,
     session_sync_threads: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     session_sync_stop: watch::Sender<bool>,
+    /// Events a CLI run just logged: the upload loop runs at once instead of at its next tick.
+    session_sync_wake: tokio::sync::Notify,
     /// The last content policy Phone control read, for whom, and when: a brief read failure keeps it.
     control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
     store: Arc<Mutex<Store>>,
@@ -1084,6 +1091,8 @@ struct Inner {
     session_choices: Mutex<session_choice::Choices>,
     /// Where hooks come from ([`hooks`]): set only by the app that owns the store.
     hooks: Mutex<Option<Arc<dyn hooks::Source>>>,
+    /// Who hears of each thread's first agent action ([`first_action`]).
+    first_action: Mutex<first_action::FirstAction>,
     /// Whether agy offers its `auto` mode on this computer's sign-in, as its last run said ([`Out::AutoOffered`]);
     /// None until a run says. agy's arguments depend on it ([`harness::antigravity::args`]).
     agy_auto: Mutex<Option<bool>>,
@@ -1776,6 +1785,7 @@ impl Workbench {
                 session_sync: tokio::sync::Mutex::new(session_sync::Coordinator::default()),
                 session_sync_threads: Mutex::new(HashMap::new()),
                 session_sync_stop: watch::channel(false).0,
+                session_sync_wake: tokio::sync::Notify::new(),
                 control_policy: Mutex::new(None),
                 reader,
                 store,
@@ -1802,6 +1812,7 @@ impl Workbench {
                 terminals,
                 session_choices: Mutex::new(session_choice::Choices::default()),
                 hooks: Mutex::new(None),
+                first_action: Mutex::default(),
                 agy_auto: Mutex::new(None),
             }),
         };
@@ -2029,6 +2040,7 @@ impl Workbench {
             created = live.created.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
         }
         drop(lives);
+        self.note_action(thread_id, producer.is_some(), &event);
         if self.shown(thread_id) {
             self.inner.host.emit(Emit::Event(stored.clone()));
         }

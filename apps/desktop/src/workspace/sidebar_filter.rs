@@ -519,7 +519,11 @@ impl Workspace {
     /// Marks the row Down/Up reached with the hover tone.
     pub(super) fn filter_cursor_mark(&self, row: AnyElement, target: &Open, palette: Palette) -> AnyElement {
         if self.filter_cursor() == Some(&(target.clone(), false)) {
-            div().rounded(px(8.)).bg(palette.hover).child(row).into_any_element()
+            div()
+                .rounded(px(crate::tokens::radius::CONTROL))
+                .bg(palette.hover)
+                .child(row)
+                .into_any_element()
         } else {
             row
         }
@@ -539,7 +543,7 @@ impl Workspace {
                 .mb(px(4.))
                 .px(px(8.))
                 .gap(px(6.))
-                .rounded(px(8.))
+                .rounded(px(crate::tokens::radius::CONTROL))
                 .bg(palette.hover)
                 .text_xs()
                 .child(glyph(Lucide::Search, palette.muted).size(px(13.)))
@@ -616,7 +620,7 @@ impl Workspace {
                     .h(px(ROW + 12.))
                     .px(px(8.))
                     .justify_center()
-                    .rounded(px(8.))
+                    .rounded(px(crate::tokens::radius::CONTROL))
                     .cursor_pointer()
                     .text_color(palette.muted)
                     .when(under, |row| row.bg(palette.hover).text_color(palette.foreground))

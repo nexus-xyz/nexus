@@ -16,6 +16,14 @@
 //! `POST /v1/cloud/machines/{machineId}/setup-token` with `{ "grant" }` and the machine's own Nexus token, answered
 //! `{ "repo", "token" }`: a GitHub App token that may only read that repository, for an hour at most.
 //!
+//! A machine made for a project names all its repositories, primary first, each with its own grant:
+//! `"setup": { "repo", "grant", "repos": [{ "repo", "grant" }, ...] }`. `repo` and `grant` are the primary's, as an
+//! older host reads them. The host clones the others beside the primary, each with its own token.
+//!
+//! Start timing. The host also tells Gateway when the clone is done (`POST /v1/cloud/machines/{machineId}/clone-done`,
+//! not for a saved copy) and when an agent first acts on a thread (`POST .../first-action`), each with no body and
+//! the machine's own Nexus token. Gateway only measures with them. An older Gateway answers 404, which is ignored.
+//!
 //! The grant is no credential by itself: Gateway sealed it for this machine, and it works only with the machine's
 //! own Nexus token. The token is kept in memory only, and never written or printed.
 
@@ -25,7 +33,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use nexus_client::Client;
-use nexus_workbench::cloud_setup::{TokenError, TokenSource};
+use nexus_workbench::cloud_setup::{Sibling, TokenError, TokenSource};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -52,9 +60,18 @@ pub struct CloudFile {
     pub setup: Option<SetupFile>,
 }
 
-/// `cloud.json`'s `setup`: GitHub's `owner/name`, and Gateway's grant for the repository's token.
+/// `cloud.json`'s `setup`: the primary repository and its grant, and a project's repositories in order.
 #[derive(Clone, PartialEq, Deserialize)]
 pub struct SetupFile {
+    pub repo: String,
+    pub grant: String,
+    #[serde(default)]
+    pub repos: Vec<SetupRepo>,
+}
+
+/// GitHub's `owner/name`, and Gateway's grant for the repository's token.
+#[derive(Clone, PartialEq, Deserialize)]
+pub struct SetupRepo {
     pub repo: String,
     pub grant: String,
 }
@@ -63,7 +80,42 @@ impl std::fmt::Debug for SetupFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SetupFile")
             .field("repo", &self.repo)
+            .field("repos", &self.repos)
             .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for SetupRepo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetupRepo")
+            .field("repo", &self.repo)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SetupFile {
+    /// The repositories to check out, primary first: `repos` when given, else `repo` alone. A repository that is not
+    /// GitHub's `owner/name`, or is named twice, is left out. None when the primary is not one.
+    pub fn repositories(&self) -> Option<Vec<SetupRepo>> {
+        let primary = SetupRepo {
+            repo: self.repo.clone(),
+            grant: self.grant.clone(),
+        };
+        let listed = if self.repos.is_empty() {
+            vec![primary]
+        } else {
+            self.repos.clone()
+        };
+        if !listed.first().is_some_and(|first| valid_repo(&first.repo)) {
+            return None;
+        }
+        let mut seen = std::collections::HashSet::new();
+        Some(
+            listed
+                .into_iter()
+                .filter(|entry| valid_repo(&entry.repo) && seen.insert(entry.repo.to_ascii_lowercase()))
+                .collect(),
+        )
     }
 }
 
@@ -191,16 +243,28 @@ pub async fn begin_setup(
         }
         tokio::time::sleep(SETUP_LOOK).await;
     };
-    let Some(setup) = file.setup.clone().filter(|setup| valid_repo(&setup.repo)) else {
+    let Some(mut repos) = file.setup.as_ref().and_then(SetupFile::repositories) else {
         return;
     };
-    let token = GatewayToken {
-        sources,
-        grant: setup.grant,
+    let primary = repos.remove(0);
+    let token = |grant: String| {
+        Arc::new(GatewayToken {
+            sources: sources.clone(),
+            grant,
+        })
     };
+    let siblings = repos
+        .into_iter()
+        .map(|entry| Sibling {
+            repo: entry.repo,
+            token: token(entry.grant),
+        })
+        .collect();
     // `.agents/resume` gets the agent's own environment, once the person's credentials are on the machine.
     server.api.set_cloud_resume_env(Arc::new(move || host.resume_env()));
-    server.api.begin_cloud_setup(setup.repo, state, Arc::new(token));
+    server
+        .api
+        .begin_cloud_setup(primary.repo, siblings, state, token(primary.grant));
 }
 
 /// GitHub's `owner/name`: two names of letters, digits, `-`, `_` and `.`.
@@ -254,6 +318,11 @@ impl TokenSource for GatewayToken {
         })
     }
 
+    fn clone_done(&self) -> BoxFuture<'static, ()> {
+        let sources = self.sources.clone();
+        Box::pin(async move { report_step(&sources, Step::Clone).await })
+    }
+
     fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
         let (sources, grant) = (self.sources.clone(), self.grant.clone());
         Box::pin(async move {
@@ -286,6 +355,69 @@ impl TokenSource for GatewayToken {
                 .ok_or_else(|| TokenError::Withdrawn("Gateway gave no token for the repository".into()))
         })
     }
+}
+
+/// Tells Gateway a step of this machine's start (`clone-done`, `first-action`), to time it. Best effort: a machine
+/// with no `cloud.json` or Nexus key says nothing, an older Gateway answers 404 and that is no error, and any other
+/// failure is only logged. The calls hold no grant and no credential beyond the machine's own Nexus token.
+async fn report_step(sources: &Sources, step: Step) {
+    let Some(file) = CloudFile::load(&sources.cloud) else {
+        return;
+    };
+    let Some(credentials) = Credentials::load(&sources.credentials) else {
+        return;
+    };
+    let gateway = file
+        .gateway_url
+        .clone()
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or_else(|| credentials.gateway.clone());
+    let client = Client::new(crate::gateway::client_options(
+        &gateway,
+        Some(credentials.token.clone()),
+    ));
+    // Inline, so scripts/api-requirement.mjs reads the operations
+    // (`POST /v1/cloud/machines/{}/clone-done`, `POST /v1/cloud/machines/{}/first-action`).
+    let sent = match step {
+        Step::Clone => {
+            client
+                .post(&format!("/v1/cloud/machines/{}/clone-done", file.machine_id), json!({}))
+                .await
+        }
+        Step::FirstAction => {
+            client
+                .post(
+                    &format!("/v1/cloud/machines/{}/first-action", file.machine_id),
+                    json!({}),
+                )
+                .await
+        }
+    };
+    match sent {
+        Ok(_) => {}
+        Err(nexus_client::Error::Core(core)) if core.status == 404 => {}
+        Err(error) => eprintln!("nexus-host: could not report the start's {}: {error}", step.name()),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    Clone,
+    FirstAction,
+}
+
+impl Step {
+    fn name(self) -> &'static str {
+        match self {
+            Step::Clone => "clone",
+            Step::FirstAction => "first action",
+        }
+    }
+}
+
+/// Tells Gateway an agent did its first action on a thread of this machine ([`report_step`]).
+pub async fn first_action(sources: Sources) {
+    report_step(&sources, Step::FirstAction).await;
 }
 
 /// Gateway's refusal: a 403 or 404 means the grant is not good any more, so the app clones instead; anything else is
@@ -407,5 +539,45 @@ mod tests {
         std::fs::write(&path, r#"{"machineId":""}"#).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(CloudFile::load(&path), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn names(setup: &SetupFile) -> Option<Vec<(String, String)>> {
+        setup
+            .repositories()
+            .map(|repos| repos.into_iter().map(|entry| (entry.repo, entry.grant)).collect())
+    }
+
+    #[test]
+    fn a_single_repository_setup_still_reads() {
+        let file: CloudFile = serde_json::from_str(r#"{"machineId":"m1","setup":{"repo":"acme/web","grant":"g-web"}}"#)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let setup = file.setup.unwrap_or_else(|| panic!("no setup"));
+        assert_eq!(names(&setup), Some(vec![("acme/web".into(), "g-web".into())]));
+    }
+
+    #[test]
+    fn a_project_setup_lists_its_repositories_primary_first() {
+        let file: CloudFile = serde_json::from_str(
+            r#"{"machineId":"m1","setup":{"repo":"acme/web","grant":"g-web","repos":[
+                {"repo":"acme/web","grant":"g-web"},
+                {"repo":"acme/api","grant":"g-api"},
+                {"repo":"acme/../x","grant":"g-bad"},
+                {"repo":"ACME/api","grant":"g-again"}
+            ]}}"#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let setup = file.setup.unwrap_or_else(|| panic!("no setup"));
+        assert_eq!(
+            names(&setup),
+            Some(vec![
+                ("acme/web".into(), "g-web".into()),
+                ("acme/api".into(), "g-api".into()),
+            ])
+        );
+        assert!(!format!("{setup:?}").contains("g-"));
+        let bad_primary: SetupFile =
+            serde_json::from_str(r#"{"repo":"acme/web","grant":"g","repos":[{"repo":"..","grant":"g"}]}"#)
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(bad_primary.repositories(), None);
     }
 }

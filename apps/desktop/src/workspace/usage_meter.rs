@@ -11,11 +11,12 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::allowance::{self, Allowance, LOW_ALLOWANCE, Source};
+use nexus_workbench::event::{SessionAgent, SessionConnection, Via};
+use nexus_workbench::harness::harness;
 use nexus_workbench::plans::{Limit, PlanUsage};
 
 use super::code_dock::menu_box;
 use super::code_title::code_meter::{compact, share, usd};
-use super::new_code::PlanRead;
 use super::sidebar_budget;
 use super::{View, Workspace};
 use crate::palette::Palette;
@@ -25,6 +26,46 @@ const WIDTH: f32 = 300.;
 
 /// How far the popover travels as it opens: up, rising from a gauge under it; down, dropping from one over it.
 const RISE: f32 = 4.;
+
+/// What the composer knows of the session's plan. A read with no plan means no signed-in plan for its account.
+#[derive(Clone, Copy)]
+pub(super) enum PlanRead<'a> {
+    Checking,
+    Failed(&'a str),
+    /// The plan pays for the session, but its harness has no reader for its limits.
+    NotReported(SessionAgent),
+    Read(Option<&'a PlanUsage>),
+}
+
+impl PlanRead<'_> {
+    pub(super) fn not_reported(source: Source) -> Option<Self> {
+        match source {
+            Source::Plan(agent) if !harness(agent).reads_plan_usage() => Some(Self::NotReported(agent)),
+            _ => None,
+        }
+    }
+}
+
+/// Resolve who pays before checking whether a provider plan has a reader.
+pub(super) fn composer_plan_source(
+    agent: SessionAgent,
+    via: Via,
+    connection: Option<&SessionConnection>,
+) -> Option<(Source, Option<PlanRead<'static>>)> {
+    let source = allowance::source(agent, via, connection)?;
+    Some((source, PlanRead::not_reported(source)))
+}
+
+/// Says Nexus cannot read the agent's plan usage, and where to check it.
+pub(super) fn unreported_plan_note(agent: SessionAgent) -> String {
+    let ui = crate::agents::ui(agent);
+    let mut text = format!("Nexus can't read {}'s plan usage.", ui.short_name());
+    if let Some(help) = ui.plan_usage_help() {
+        text.push(' ');
+        text.push_str(help);
+    }
+    text
+}
 
 impl Workspace {
     pub(super) fn toggle_usage_meter(&mut self, cx: &mut Context<Self>) {
@@ -181,6 +222,7 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
                 palette,
             );
         }
+        PlanRead::NotReported(agent) => return note(title, unreported_plan_note(agent), palette),
         PlanRead::Read(None) => {
             return note(
                 title,
@@ -325,4 +367,39 @@ fn bar(left: f32, low: bool, palette: Palette) -> Div {
             .bg(if low { palette.warning } else { palette.muted })
             .w(relative(left.clamp(0.02, 1.))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use nexus_workbench::allowance::Source;
+    use nexus_workbench::event::{RuntimeAccount, SessionAgent, SessionConnection, Via};
+
+    use super::{PlanRead, composer_plan_source};
+
+    #[test]
+    fn checks_the_plan_reader_only_when_a_provider_plan_pays() {
+        let api_key = SessionConnection {
+            account: Some(RuntimeAccount {
+                kind: "apiKey".into(),
+                ..RuntimeAccount::default()
+            }),
+            ..SessionConnection::default()
+        };
+        for agent in [
+            SessionAgent::Cursor,
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok,
+        ] {
+            assert!(matches!(
+                composer_plan_source(agent, Via::Subscription, None),
+                Some((Source::Plan(payer), Some(PlanRead::NotReported(reader))))
+                    if payer == agent && reader == agent
+            ));
+            assert!(matches!(
+                composer_plan_source(agent, Via::Nexus, None),
+                Some((Source::Nexus, None))
+            ));
+            assert!(composer_plan_source(agent, Via::Subscription, Some(&api_key)).is_none());
+        }
+    }
 }

@@ -395,8 +395,8 @@ pub(super) fn thought_head(
 /// An open thought's text, on the rail under its row.
 pub(super) fn thought_body(text: &str, palette: Palette) -> Div {
     div()
-        .ml(px(6.5))
-        .pl(px(15.))
+        .ml(px(7.))
+        .pl(px(14.))
         .py(px(4.))
         .border_l_1()
         .border_color(palette.border)

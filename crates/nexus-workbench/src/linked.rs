@@ -8,6 +8,7 @@
 pub mod cross_project;
 pub mod halts;
 pub mod handoff;
+mod list_projects;
 pub mod messages;
 mod reports;
 pub mod results;
@@ -99,8 +100,8 @@ pub(crate) fn reached(limit: Option<u32>, count: usize) -> bool {
     limit.is_some_and(|limit| count >= limit as usize)
 }
 
-/// This computer's subsession settings, as the desktop app's Settings keep them: whether new sessions get subsessions,
-/// and the limits on them. A host that reads no such settings keeps [`Subsessions::default`].
+/// This computer's settings for subsessions and watched command wake-ups.
+/// A host without these settings uses [`Subsessions::default`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Subsessions {
     /// Whether a new session gets the subsession tools when its start does not say: the person's new sessions,
@@ -109,6 +110,8 @@ pub struct Subsessions {
     pub on: bool,
     pub first_start: crate::session_choice::Preference,
     pub limits: Limits,
+    /// The wake-up limit for watched commands in any session on this computer.
+    pub watch_notice_limit: crate::WatchNoticeLimit,
     /// "Enable cross-agent subsessions" turned off: a subsession runs only its parent's agent, on every route
     /// ([`Config::cross_agent_off`](crate::Config::cross_agent_off)). False by default.
     pub cross_agent_off: bool,
@@ -123,6 +126,7 @@ impl Default for Subsessions {
             on: true,
             first_start: crate::session_choice::Preference::Ask,
             limits: Limits::default(),
+            watch_notice_limit: crate::WatchNoticeLimit::default(),
             cross_agent_off: false,
             cross_project_on: true,
         }
@@ -339,8 +343,8 @@ pub(crate) fn plan_only_labels() -> Vec<&'static str> {
 }
 
 impl Workbench {
-    /// Applies this computer's subsession settings: the switch to sessions made from now on, the limits as
-    /// [`Workbench::set_orchestration_limits`] does. Sessions already made keep their own switch.
+    /// Applies this computer's subsession settings and watched command wake-up limit.
+    /// Existing sessions keep their own subsession switch.
     pub fn set_subsessions(&self, subsessions: Subsessions) {
         {
             let mut config = self.inner.config.lock().unwrap_or_else(|p| p.into_inner());
@@ -348,6 +352,7 @@ impl Workbench {
             config.cross_project_on = subsessions.cross_project_on;
             config.subsessions = subsessions.on;
             config.subsessions_first_start = subsessions.first_start;
+            config.watch_notice_limit = subsessions.watch_notice_limit;
         }
         self.set_orchestration_limits(subsessions.limits);
     }

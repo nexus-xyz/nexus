@@ -159,6 +159,7 @@ pub(super) struct CodeView {
     /// The row under the pointer and the turn it belongs to: a turn's footer actions show while any row of its answer
     /// is hovered, not only the footer.
     hovered_turn: Option<(usize, i64)>,
+    /// Each hover footer's fade: a message's by its seq, a turn's by `-seq - 1`, as `copied` keys them.
     message_actions: RefCell<HashMap<i64, super::message_actions::Motion>>,
     copied_reset: Option<Task<()>>,
     /// The message the person asked to rewind to; its confirmation shows under it.
@@ -1426,12 +1427,11 @@ impl Workspace {
         });
         let indent = super::code_folds::INDENT;
         let column = if rail {
-            // The rail: a 1px line 6.5 in from the head's chevron, the rows 15 past it.
+            // The rail: a 1px line 7 in from the head's chevron, the rows 14 past it (22 with the line, `INDENT`).
             let depth = agent_depth + usize::from(fold_depth) - 1;
             v_flex()
-                .w_full()
-                .ml(px(indent * depth as f32 + 6.5))
-                .pl(px(15.))
+                .ml(px(indent * depth as f32 + 7.))
+                .pl(px(14.))
                 .border_l_1()
                 .border_color(palette.border)
         } else {
@@ -1447,8 +1447,17 @@ impl Workspace {
             // Plumbing (the agent loading a tool) takes no row, and no gap.
             Some(Block::Tool { name, .. }) if hidden_tool(name) => return div().into_any_element(),
             Some(Block::Agent(row)) => {
+                // The group card sits above the first sub-agent's row.
+                let first_agent = !view.blocks[..ix].iter().any(|block| matches!(block, Block::Agent(_)));
+                let show_group = first_agent && agent_depth == 0 && crate::canon_preview::transcript_actions();
                 column
                     .pt(top)
+                    .when(show_group, |column| {
+                        column.children(
+                            self.render_agent_group(&view.blocks, self.column_width(), palette, cx)
+                                .map(|card| div().w_full().pb(px(8.)).child(card)),
+                        )
+                    })
                     .child(self.render_agent(ix, row, view.agent_open(&row.call_id), palette, cx))
             }
             Some(Block::AgentEnd(end)) => {
@@ -1582,11 +1591,11 @@ impl Workspace {
                 self.file_chips(palette, cx),
             )),
             // In a sub-agent's view the tail (the lead's working line) stays out: only the room above the dock.
-            None if view.focus.is_some() => column.pb(px(36.)),
+            None if view.focus.is_some() => column.pb(px(32.)),
             None => match self.render_code_tail(view, palette, cx) {
                 // The dock reserves its own space below the list.
-                Some(tail) => column.pt(top).pb(px(36.)).child(tail),
-                None => column.pb(px(36.)),
+                Some(tail) => column.pt(top).pb(px(32.)).child(tail),
+                None => column.pb(px(32.)),
             },
         };
         // Under a message, the row of links to what its answer made (`answer_links.rs`).
@@ -1707,20 +1716,26 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| this.start_edit(seq, text.clone(), window, cx)))
             }
         });
-        // The time and the actions show on hover, and stay while "Copied" or the confirmation shows. The time keeps its
-        // place while hidden, so the actions do not move when it shows.
+        // The time, the receipt's words and the actions show on hover as one fade, and stay while "Copied" or the
+        // confirmation shows. The time keeps its place while hidden, so the actions do not move when it shows.
         let keep = copied || asking.is_some();
         let shown = view.hovered_message == Some(seq) || keep;
+        let frame =
+            view.message_actions
+                .borrow_mut()
+                .entry(seq)
+                .or_default()
+                .update(shown, Instant::now(), cx.reduce_motion());
         let time = (at > 0).then(|| {
             let exact: SharedString = code::message_time_exact(at).into();
-            div()
+            let time = div()
                 .id(("user-time", seq as u64))
                 .text_size(px(12.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
-                .when(!shown, |time| time.invisible())
                 .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
-                .child(code::message_time(at, code::now_ms()))
+                .child(code::message_time(at, code::now_ms()));
+            super::message_actions::fade("user-time-fade", time, frame)
         });
         let agent = self
             .code_session()
@@ -1729,13 +1744,7 @@ impl Workspace {
         let dropped = matches!(view.queue.delivery.get(&seq), Some(Delivery::Dropped));
         let receipt = (!rewound && !linked && !dropped && editing.is_none())
             .then(|| receipt_of(seq, &view.reads, &view.blocks))
-            .map(|receipt| render_receipt(seq, receipt, agent, shown, palette));
-        let frame =
-            view.message_actions
-                .borrow_mut()
-                .entry(seq)
-                .or_default()
-                .update(shown, Instant::now(), cx.reduce_motion());
+            .map(|receipt| render_receipt(seq, receipt, agent, frame, palette));
         let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some());
         let actions = h_flex().gap(px(2.)).children(rewind).children(edit).child(copy);
         v_flex()
@@ -2234,17 +2243,17 @@ impl Workspace {
             .child(if row.policy.is_some() {
                 glyph(Lucide::ShieldOff, palette.faint).into_any_element()
             } else {
-                agent_mark(ix, row.status, palette)
+                super::crew_line::mark_view(row.mark(), palette)
             })
             .when(row.policy.is_some(), |line| {
                 line.child(div().text_color(palette.faint).child("Blocked"))
             })
             .child(div().flex_none().text_color(palette.foreground).child(title))
             .when(row.status == AgentStatus::Needs, |line| {
-                line.child(div().flex_none().text_color(palette.foreground).child("Needs you"))
+                line.child(div().flex_none().text_color(palette.foreground).child(row.state_word()))
             })
             .when(row.status == AgentStatus::Stopped, |line| {
-                line.child(div().flex_none().text_color(palette.faint).child("Stopped"))
+                line.child(div().flex_none().text_color(palette.faint).child(row.state_word()))
             })
             .child(
                 div()
@@ -2258,7 +2267,12 @@ impl Workspace {
                 line.child(div().flex_none().text_color(palette.faint).child(meta))
             })
             .when(row.status == AgentStatus::Failed && row.policy.is_none(), |line| {
-                line.child(div().flex_none().text_color(palette.destructive).child("Failed"))
+                line.child(
+                    div()
+                        .flex_none()
+                        .text_color(palette.status_failed)
+                        .child(row.state_word()),
+                )
             })
             .child(
                 div()
@@ -2387,6 +2401,8 @@ impl Workspace {
     /// The answer's time shows with them, after the mark, as the person's time does under a message: when the turn ended,
     /// with the exact time in its tooltip.
     fn render_turn(&self, turn: TurnFooter, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        /// The gap between a turn footer's parts.
+        const TURN_GAP: f32 = 8.;
         let View::Code(view) = &self.view else {
             return div().into_any_element();
         };
@@ -2408,6 +2424,12 @@ impl Workspace {
         let forking = view.forking == Some(seq);
         let keep = asking.is_some() || copied || forking;
         let hovered = view.hovered_turn.is_some_and(|(_, turn)| turn == seq);
+        // The time, the model and cost line and the actions fade as one, on the same motion as a message's footer.
+        let frame = view.message_actions.borrow_mut().entry(copy_key).or_default().update(
+            keep || hovered,
+            Instant::now(),
+            cx.reduce_motion(),
+        );
         let restore = (!reverted && self.can_restore()).then(|| {
             super::answer_footer::hover_button(
                 ("turn-restore", seq as u64),
@@ -2461,19 +2483,25 @@ impl Workspace {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        // Hidden, it keeps its place, as the person's time does, so nothing moves when it shows.
+        // Hidden, the time takes no room, so "Stopped" or "Failed" starts at the answer's edge. On hover it widens
+        // in and the words slide right to make room. The slot carries its own gap and gives back the row's.
         let time = (at > 0).then(|| {
             let exact: SharedString = code::message_time_exact(at).into();
-            div()
+            let time = div()
                 .id(("turn-time", seq as u64))
                 .flex_none()
+                .pr(px(TURN_GAP))
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
-                .when(!keep && !hovered, |time| time.invisible())
                 .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
-                .child(code::message_time(at, code::now_ms()))
+                .child(code::message_time(at, code::now_ms()));
+            div().flex_none().ml(px(-TURN_GAP)).child(crate::motion::reveal_width(
+                ("turn-time-slot", seq as u64),
+                keep || hovered,
+                Some(super::message_actions::fade("turn-time-fade", time, frame)),
+            ))
         });
         v_flex()
             .w_full()
@@ -2482,7 +2510,7 @@ impl Workspace {
                 h_flex()
                     .w_full()
                     .h(px(28.))
-                    .gap(px(8.))
+                    .gap(px(TURN_GAP))
                     .when(reverted, |row| row.opacity(0.5))
                     .children(time)
                     .child(super::answer_footer::line(
@@ -2490,19 +2518,20 @@ impl Workspace {
                         ended.map(str::to_string).unwrap_or_default(),
                         (!about.is_empty()).then(|| about.into()),
                         status == TurnStatus::Error,
-                        keep || hovered,
+                        frame,
                         palette,
                     ))
                     .child(div().flex_1())
-                    .child(
+                    .child(super::message_actions::fade(
+                        "turn-actions-fade",
                         h_flex()
                             .flex_none()
                             .gap(px(2.))
-                            .when(!keep && !hovered, |row| row.opacity(0.))
                             .children(restore)
                             .children(fork)
                             .children(copy),
-                    ),
+                        frame,
+                    )),
             )
             .when_some(asking, |column, restoring| {
                 column.child(h_flex().w_full().justify_end().child(render_restore_confirm(
@@ -3561,10 +3590,10 @@ fn output_box(palette: Palette) -> Div {
         .w_full()
         .px(px(12.))
         .py(px(8.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .bg(palette.raised)
         .font_family("Geist Mono")
-        .text_size(px(11.5))
+        .text_size(px(12.))
         .line_height(px(18.))
         .text_color(palette.muted)
 }
@@ -3682,7 +3711,7 @@ fn render_agent_end(end: &AgentEnd, draft: Option<&str>, palette: Palette) -> An
                     .w_full()
                     .gap(px(4.))
                     .pt(px(4.))
-                    .child(div().text_size(px(11.5)).text_color(palette.faint).child("Result"))
+                    .child(div().text_size(px(11.)).text_color(palette.faint).child("Result"))
                     .child(div().text_color(palette.muted).child(outcome.to_string())),
             )
         })
@@ -4166,8 +4195,15 @@ pub(super) fn receipt_of(seq: i64, reads: &std::collections::BTreeMap<i64, i64>,
 }
 
 /// The receipt under a message, at its right: one check once sent, two once read, quiet. While the message is
-/// `hovered` the words show beside them ("Read 14:02", "Sent"); hidden, they keep their place, so nothing moves.
-fn render_receipt(seq: i64, receipt: Receipt, agent: &'static str, hovered: bool, palette: Palette) -> AnyElement {
+/// hovered the words fade in beside them ("Read 14:02", "Sent") with the rest of the footer (`frame`); hidden, they
+/// keep their place, so nothing moves.
+fn render_receipt(
+    seq: i64,
+    receipt: Receipt,
+    agent: &'static str,
+    frame: Option<super::message_actions::Frame>,
+    palette: Palette,
+) -> AnyElement {
     let clock = |at: i64| {
         chrono::DateTime::from_timestamp_millis(at)
             .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
@@ -4192,12 +4228,11 @@ fn render_receipt(seq: i64, receipt: Receipt, agent: &'static str, hovered: bool
         .text_size(px(12.))
         .text_color(palette.faint)
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(
-            div()
-                .whitespace_nowrap()
-                .when(!hovered, |words| words.invisible())
-                .child(words),
-        )
+        .child(super::message_actions::fade(
+            "user-read-words",
+            div().whitespace_nowrap().child(words),
+            frame,
+        ))
         .child(
             h_flex()
                 .debug_selector(|| "user-read-checks".into())

@@ -10,6 +10,7 @@ import { TextInput } from "@/controls";
 import { sessionDetail, sessionHref, sessionKey, sessionTitle, useSessionHistory, type UnifiedSession } from "@/session-history";
 import type { TitleState } from "@/code-sessions";
 import { rowState, stateWord } from "@/drawer-groups";
+import { assistantPlace } from "@/drawer-places";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
 import { open } from "@/markdown";
@@ -51,7 +52,7 @@ const ENTITY_ICON: Partial<Record<SearchResult["entity"], ComponentProps<typeof 
 };
 
 /**
- * Search in the drawer or at its deep link: the field at the top with Cancel, then what matched in
+ * Search in the drawer: the field at the top with Cancel, then what matched in
  * groups, each row drawn as the drawer's. Sessions and artifacts, people, teams and models come from the Gateway
  * (`/v1/search`, as Nexus UI's palette), after a short pause, the previous request cancelled; the settings pages and the
  * drawer's other places are matched here as you type, each with where it lives ("Acme › Controls"). A session or an
@@ -133,7 +134,8 @@ export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, r
     };
     const places: Group = {
       title: "Go to",
-      data: PLACES.filter((p) => words.split(/\s+/).every((w) => [p.label.toLowerCase(), ...p.words].join(" ").includes(w))).map((p) => ({ kind: "page", ...p })),
+      // The Assistant only where the drawer shows it.
+      data: PLACES.filter((p) => (p.href !== "/agent" || assistantPlace(agent)) && words.split(/\s+/).every((w) => [p.label.toLowerCase(), ...p.words].join(" ").includes(w))).map((p) => ({ kind: "page", ...p })),
     };
     const label = agent ? askNexusLabel(query) : undefined;
     const ask: Group = { title: "Assistant", data: label ? [{ kind: "ask", label, query }] : [] };

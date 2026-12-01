@@ -41,6 +41,11 @@
 //! mcp_servers.<name>=…` override before `app-server`; a server with its own `env` or `headers` is left out for Codex,
 //! because Codex's overrides would put those values on the command line.
 //!
+//! # The Nexus CLI's sign-in
+//!
+//! On a cloud machine every agent gets a signed-in `nexus` ([`AgentFiles::nexus_cli`]): the machine's own key, in a
+//! config file under `run/` that `NEXUS_CONFIG` names. The image holds no sign-in, and `run/` is never saved.
+//!
 //! # A native session's fence
 //!
 //! Inside a native session the agent starts with the session and its fencing token in its environment
@@ -61,7 +66,7 @@
 //!   It still starts with the fence in its environment. A test pins this, so whoever gives OpenCode a server decides
 //!   then how the fence reaches it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
@@ -93,6 +98,10 @@ pub fn plan_credential(agent: SessionAgent) -> Option<&'static str> {
 
 /// Gateway's file on a cloud machine (crate::cloud): with it, this folder is a cloud machine's.
 const CLOUD_FILE: &str = "cloud.json";
+
+/// The variable that moves the Nexus CLI's config, and the file the host writes for it on a cloud machine.
+const NEXUS_CONFIG: &str = "NEXUS_CONFIG";
+const NEXUS_CLI_FILE: &str = "nexus-cli.json";
 
 /// More than any real file; a bigger one is something else, and is not read.
 const MAX_BYTES: u64 = 256 * 1024;
@@ -251,6 +260,43 @@ impl AgentFiles {
             "{} can't use a personal plan on a cloud machine. Start the session on Team API: it runs through Nexus.",
             nexus_workbench::driver::label(agent)
         ))
+    }
+
+    /// Signs the Nexus CLI in for an agent on a cloud machine: it writes the machine's own Gateway and key to
+    /// `<root>/run/nexus-cli.json` (0600) and points `NEXUS_CONFIG` there. Then `nexus` in the agent's shell works,
+    /// for any agent. `nexus __agent` reads `NEXUS_API_KEY` itself, but the CLI's other commands read only their
+    /// config. The image holds no sign-in, and `run/` is never in a snapshot, so the key stays out of the image.
+    ///
+    /// It does nothing on a person's own server, when `NEXUS_CONFIG` is set, or when the person signed the CLI in
+    /// on the machine themselves (`~/.nexus/factory/config.json` has a key). The file is written at each start, so a
+    /// replaced key applies to the next session. The CLI's own fields in it (its chat session) stay.
+    pub fn nexus_cli(&self, gateway: &str, token: &str, env: &mut HashMap<String, String>) {
+        use nexus_client::config;
+        if crate::cloud::CloudFile::load(&self.root.join(CLOUD_FILE)).is_none()
+            || env.get(NEXUS_CONFIG).is_some_and(|path| !path.is_empty())
+        {
+            return;
+        }
+        let home = |name: &str| (name == "HOME").then(|| env.get(name).cloned()).flatten();
+        let own = config::default_config_path(&home);
+        if config::load_config(&own, &|_| None).api_key.is_some() {
+            return;
+        }
+        let path = self.root.join("run").join(NEXUS_CLI_FILE);
+        let mut cli = config::load_config(&path, &|_| None);
+        cli.url = gateway.trim_end_matches('/').to_string();
+        cli.api_key = Some(token.to_string());
+        cli.kind = Some("api".into());
+        match config::save_default_config(&path, &cli) {
+            Ok(()) => {
+                env.insert(NEXUS_CONFIG.into(), path.to_string_lossy().into_owned());
+            }
+            Err(error) => eprintln!(
+                "nexus-host: the agent's `nexus` stays signed out: {} could not be written ({})",
+                path.display(),
+                error.kind()
+            ),
+        }
     }
 
     /// The names of the servers `mcp.json` adds, for the session's record.
@@ -751,6 +797,69 @@ mod tests {
         assert_eq!(files.launch_refusal(SessionAgent::Nexus, Via::Subscription), None);
         assert_eq!(plan_credential(SessionAgent::Claude), Some(CLAUDE_TOKEN));
         assert_eq!(plan_credential(SessionAgent::Codex), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// On a cloud machine an agent's `nexus` is signed in with the machine's key, through a private file under `run/`.
+    /// A server, a set `NEXUS_CONFIG` and the person's own sign-in on the machine are left as they are.
+    #[test]
+    fn a_cloud_machine_signs_the_agents_nexus_cli_in() {
+        let dir = folder("cli");
+        let home = dir.join("home");
+        let files = AgentFiles::new(dir.join("host"));
+        let launch = |files: &AgentFiles, token: &str| {
+            let mut env = HashMap::from([("HOME".to_string(), home.to_string_lossy().into_owned())]);
+            files.nexus_cli("https://gw.test/", token, &mut env);
+            env
+        };
+        assert!(
+            !launch(&files, "nk_1").contains_key("NEXUS_CONFIG"),
+            "a server is the person's"
+        );
+
+        let _ = std::fs::create_dir_all(dir.join("host"));
+        write(&dir.join("host"), "cloud.json", r#"{"machineId":"bx_1"}"#, 0o600);
+        let env = launch(&files, "nk_1");
+        let path = dir.join("host/run/nexus-cli.json");
+        assert_eq!(env.get("NEXUS_CONFIG"), Some(&path.to_string_lossy().into_owned()));
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default();
+        assert_eq!(
+            (saved["url"].as_str(), saved["apiKey"].as_str()),
+            (Some("https://gw.test"), Some("nk_1"))
+        );
+        let mode = std::fs::metadata(&path)
+            .map(|m| m.permissions().mode() & 0o777)
+            .unwrap_or_default();
+        assert_eq!(mode, 0o600);
+
+        // The CLI's own fields stay, and a replaced key applies to the next start.
+        let mut kept = saved.clone();
+        kept["chatSession"] = json!("chat_1");
+        std::fs::write(&path, kept.to_string()).unwrap_or_else(|e| panic!("{e}"));
+        launch(&files, "nk_2");
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default();
+        assert_eq!(
+            (saved["apiKey"].as_str(), saved["chatSession"].as_str()),
+            (Some("nk_2"), Some("chat_1"))
+        );
+
+        let mut set = HashMap::from([("NEXUS_CONFIG".to_string(), "/elsewhere.json".to_string())]);
+        files.nexus_cli("https://gw.test", "nk_3", &mut set);
+        assert_eq!(set["NEXUS_CONFIG"], "/elsewhere.json");
+
+        let _ = std::fs::create_dir_all(home.join(".nexus/factory"));
+        write(
+            &home.join(".nexus/factory"),
+            "config.json",
+            r#"{"url":"https://gw.test","apiKey":"nk_own"}"#,
+            0o600,
+        );
+        assert!(
+            !launch(&files, "nk_4").contains_key("NEXUS_CONFIG"),
+            "the person's own sign-in wins"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

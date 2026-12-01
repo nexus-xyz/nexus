@@ -1,5 +1,5 @@
 import { requireOptionalNativeModule } from "expo";
-import { router, useLocalSearchParams } from "expo-router";
+import { Redirect, router, useLocalSearchParams } from "expo-router";
 import { useEffect } from "react";
 import { Alert, View } from "react-native";
 import { errorReportsOn } from "@/reporting";
@@ -24,14 +24,17 @@ function crash(kind: TestCrashKind) {
 }
 
 /**
- * `nexus://diagnostics/test-crash?kind=js|native` (`src/test-crash.ts`). No screen links here. It asks first, so a link
- * from someone else cannot close the app. Outside the sign-in guard: the report waits on the device for a sign-in.
+ * `nexus://diagnostics/test-crash?kind=js|native` (`src/test-crash.ts`), in development builds only. A release build
+ * opens the app's start instead: a store build has no feature that no screen reaches (App Review 5.6). It asks first,
+ * so a link from someone else cannot close the app. Outside the sign-in guard: the report waits on the device for a
+ * sign-in.
  */
 export default function TestCrash() {
   const { kind } = useLocalSearchParams<{ kind?: string }>();
   const theme = useTheme();
 
   useEffect(() => {
+    if (!__DEV__) return;
     const chosen = testCrashKind(kind);
     if (!chosen || (chosen === "native" && !native)) {
       Alert.alert("Can't test that here", "This build has no native crash test. Try kind=js.", [{ text: "OK", onPress: leave }], {
@@ -57,5 +60,6 @@ export default function TestCrash() {
     );
   }, [kind]);
 
+  if (!__DEV__) return <Redirect href="/" />;
   return <View style={{ flex: 1, backgroundColor: theme.screen }} />;
 }

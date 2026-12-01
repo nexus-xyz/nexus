@@ -33,14 +33,29 @@ const CLAIM_RETRY_WAIT: Duration = Duration::from_secs(1);
 pub trait Performer: Send + Sync {
     /// Whether this runner can apply commands now. While it cannot, its lease is disabled and no command is read.
     fn ready(&self) -> bool;
+    /// Whether this runner's agent ended for good. A CLI run's lease then ends at once
+    /// ([`Workbench::control_thread_end`]), and the phone reads the session offline, not "Remote control off".
+    fn ended(&self) -> bool {
+        false
+    }
     /// Runs `action` on `local`, the workbench thread. An error rejects the command. Its words stay out of the log.
     fn perform<'a>(&'a self, local: &'a str, waited: Option<i64>, action: Action) -> BoxFuture<'a, Result<()>>;
 }
 
-/// The CLI's Phone control switch for `identity` (`nexus devices control`), in the CLI's own store, as the desktop
-/// keeps its own. Off until the person turns it on. A CLI run reads it at each pass.
+/// The CLI's stored Phone control switch for `identity` (`nexus devices control`), in the CLI's own store, as the
+/// desktop keeps its own. Off until the person turns it on. It is what approvals reads: read [`cli_control_in`].
 pub fn cli_control(store: &crate::store::Store, identity: &super::Identity) -> Result<bool> {
     store.control_enabled(identity)
+}
+
+/// The CLI's Phone control switch under `trust`, as a CLI run reads it at each pass. Under approvals, the stored
+/// switch. Under Gateway's trust, on unless the person turned it off on this computer.
+pub fn cli_control_in(
+    store: &crate::store::Store,
+    identity: &super::Identity,
+    trust: super::DeviceTrust,
+) -> Result<bool> {
+    store.control_enabled_in(identity, trust)
 }
 
 pub fn set_cli_control(store: &crate::store::Store, identity: &super::Identity, enabled: bool) -> Result<()> {
@@ -54,6 +69,8 @@ pub struct ThreadControl {
     leased: Mutex<Option<(Instant, bool)>>,
     /// The last lease pass found Phone control on, and Gateway holds an enabled lease. The inbox is read only then.
     open: AtomicBool,
+    /// Gateway took the run's last lease ([`Workbench::control_thread_end`]). No lease follows it.
+    ended: AtomicBool,
 }
 
 impl ThreadControl {
@@ -63,7 +80,13 @@ impl ThreadControl {
             local: local.into(),
             leased: Mutex::new(None),
             open: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
         }
+    }
+
+    /// Whether Gateway took the run's last lease.
+    pub fn ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
     }
 
     /// Whether the last lease this process published was enabled.
@@ -92,15 +115,38 @@ impl Workbench {
                 self.control_thread_lease_once(control, performer).await;
             }
         };
+        let wake = std::sync::Arc::new(tokio::sync::Notify::new());
         let commands = async {
             let mut ticks = tokio::time::interval(super::CONTROL_INTERVAL);
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                ticks.tick().await;
+                // A command queued for this computer wakes the pass at once. The tick stays the backstop.
+                tokio::select! {
+                    _ = ticks.tick() => {},
+                    () = wake.notified() => {},
+                }
                 self.control_thread_commands_once(control, performer).await;
             }
         };
-        tokio::join!(leases, commands);
+        tokio::join!(leases, commands, self.control_thread_watch(control, wake.clone()));
+    }
+
+    /// Follows the live command stream (`watch_control`) while the run's inbox is open, so a run that reads no commands
+    /// opens no stream. The stream wakes on any command for this computer; the pass still reads only this thread's.
+    async fn control_thread_watch(&self, control: &ThreadControl, wake: std::sync::Arc<tokio::sync::Notify>) {
+        // A flag read: checked often, so the stream opens soon after the lease pass opens the inbox.
+        let open = |wanted: bool| async move {
+            while control.open.load(Ordering::SeqCst) != wanted {
+                tokio::time::sleep(super::INTERVAL).await;
+            }
+        };
+        loop {
+            open(true).await;
+            tokio::select! {
+                () = self.watch_control(wake.clone()) => {},
+                () = open(false) => {},
+            }
+        }
     }
 
     /// One pass for one CLI run: publish its thread's lease, deliver its results, then run its own commands.
@@ -112,6 +158,11 @@ impl Workbench {
     /// Publishes the run's lease when it is due. It is enabled only while Phone control is on here, the content policy
     /// allows it and `performer` is ready.
     pub async fn control_thread_lease_once(&self, control: &ThreadControl, performer: &dyn Performer) {
+        // An agent that exited does not wait for the run to finish: a disabled lease meanwhile would read as
+        // "Remote control off" on the phone.
+        if performer.ended() || control.ended() {
+            return self.control_thread_end(control).await;
+        }
         let Some((backend, target)) = self.control_thread_target(control) else {
             return control.open.store(false, Ordering::SeqCst);
         };
@@ -145,18 +196,21 @@ impl Workbench {
             .await;
     }
 
-    /// Ends the run's lease, so its closed terminal reads offline at once. Without this call the lease lapses in 45
-    /// seconds.
+    /// Ends the run's lease, so its closed terminal reads offline within a moment. The last lease is disabled, so no
+    /// command is taken, and it lapses about a second later ([`Backend::control_lease_end`]): a disabled lease that
+    /// lasted would read as "Remote control off" on the phone, though the session ended. Once Gateway took it, the run
+    /// publishes no other lease. Without this call the last lease lapses in 45 seconds.
     pub async fn control_thread_end(&self, control: &ThreadControl) {
         control.open.store(false, Ordering::SeqCst);
-        if control.leased().is_none() {
+        if control.leased().is_none() || control.ended() {
             return;
         }
         let Some((backend, target)) = self.control_thread_target(control) else {
             return;
         };
-        if self.sync_current(backend.as_ref()) && remote(backend.control_lease(&target.sync_id, false)).await.is_ok() {
+        if self.sync_current(backend.as_ref()) && remote(backend.control_lease_end(&target.sync_id)).await.is_ok() {
             control.lease(false);
+            control.ended.store(true, Ordering::SeqCst);
         }
     }
 

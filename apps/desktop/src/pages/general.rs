@@ -1456,7 +1456,7 @@ fn field(input: &Entity<InputState>, width: Option<f32>, disabled: bool, palette
     h_flex()
         .h(px(32.))
         .px(px(10.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .bg(palette.hover)
         .text_size(px(13.))
         .text_color(palette.foreground)

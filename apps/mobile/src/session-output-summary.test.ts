@@ -23,6 +23,7 @@ vi.mock("react-native", () => {
   };
 });
 vi.mock("expo-web-browser", () => ({ openBrowserAsync: fixture.browse }));
+vi.mock("@/build-hosts", () => ({ BUILD_HOSTS: {} }));
 vi.mock("@/images", () => ({
   ImageViewer: ({ images, index }: { images: { name: string }[]; index: number | null }) => {
     fixture.viewer(index === null ? null : { index, names: images.map(({ name }) => name) });
@@ -109,6 +110,14 @@ describe("the Summary", () => {
     await press("Open preview");
     expect(openPreview).toHaveBeenCalledWith(FULL.preview);
     expect(fixture.browse).toHaveBeenCalledWith("https://p-5173.cm1.nexus.run/settings");
+  });
+
+  it("never opens a preview link to a page that buys something (App Review 5.6)", async () => {
+    await render({ openPreview: async () => "https://nexus.inc/pricing" });
+    await press("Open preview");
+    expect(fixture.browse).not.toHaveBeenCalled();
+    expect(fixture.openURL).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("The preview didn't open. Try again.");
   });
 
   it("says why the preview did not open", async () => {

@@ -1513,12 +1513,20 @@ impl Api {
     }
 
     /// Starts the cloud machine's own setup of GitHub's `repo` (`owner/name`), once for the host's life, with its state
-    /// saved in `file` and its GitHub token from `token` ([`cloud_setup`]). nexus-host calls it at boot when
-    /// Gateway's `cloud.json` names a setup. Nothing runs again when the file says it is ready or failed.
-    pub fn begin_cloud_setup(&self, repo: String, file: PathBuf, token: Arc<dyn cloud_setup::TokenSource>) {
+    /// saved in `file` and its GitHub token from `token` ([`cloud_setup`]), and the project's other repositories
+    /// beside it (`siblings`). nexus-host calls it at boot when Gateway's `cloud.json` names a setup. Nothing runs
+    /// again when the file says it is ready or failed.
+    pub fn begin_cloud_setup(
+        &self,
+        repo: String,
+        siblings: Vec<cloud_setup::Sibling>,
+        file: PathBuf,
+        token: Arc<dyn cloud_setup::TokenSource>,
+    ) {
         let Ok(home) = self.machine.home() else {
             return;
         };
+        self.setup.set_siblings(siblings);
         let Some(start) = self.setup.claim(&repo, file, token, &home) else {
             // Ready already (a wake, a restart): the repository is there, so its `.agents/resume` runs.
             self.resume_cloud();
@@ -1571,6 +1579,11 @@ impl Api {
         let (Some(repo), Some(source)) = (self.setup.repo(), self.setup.token_source()) else {
             return;
         };
+        let siblings = self.setup.siblings();
+        let sibling_auths = match start {
+            cloud_setup::Start::SetupAt(_) => Vec::new(),
+            cloud_setup::Start::Clone => cloud_setup::sibling_auths(&siblings).await,
+        };
         let auth = match start {
             cloud_setup::Start::SetupAt(_) => None,
             cloud_setup::Start::Clone => {
@@ -1598,7 +1611,16 @@ impl Api {
                 wb.projects()
                     .is_ok_and(|projects| projects.iter().any(|p| Path::new(&p.path) == theirs))
             };
-            let dest = cloud_setup::run(&setup, &repo, start, &home, &path, auth.as_ref(), &known)?;
+            let dest = cloud_setup::run(
+                &setup,
+                &repo,
+                &sibling_auths,
+                start,
+                &home,
+                &path,
+                auth.as_ref(),
+                &known,
+            )?;
             wb.add_project(&dest)
         })
         .await;
@@ -1606,6 +1628,9 @@ impl Api {
             Ok(project) => {
                 self.setup.ready(project.id);
                 source.done().await;
+                for sibling in &siblings {
+                    sibling.token.done().await;
+                }
                 // The person's credentials may be on the machine already (the app connected during the setup).
                 self.resume_cloud();
             }

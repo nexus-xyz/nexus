@@ -767,6 +767,7 @@ impl CodeRunner {
             terminal: true,
             memory: nexus_agent_memory::Store::local().ok(),
             orchestration: settings.linked_limits(),
+            watch_notice_limit: settings.watch_notice_limit,
             subsessions: settings.subsessions_on(),
             subsessions_first_start: settings.subsessions().first_start,
             cross_agent_off: settings.subsessions().cross_agent_off,
@@ -949,6 +950,7 @@ impl CodeRunner {
             let _entered = runtime.enter();
             let config = Config {
                 scope: scope.to_string(),
+                watch_notice_limit: (loops.settings)().watch_notice_limit,
                 shell: shell(),
                 ..Config::default()
             };
@@ -3740,6 +3742,25 @@ mod tests {
     /// The loops every `tick` on the default settings: no sweep rule on.
     fn quick(tick: Duration) -> Loops {
         loops(tick, Settings::default())
+    }
+
+    #[test]
+    fn apply_settings_updates_the_workbench_watch_notice_limit() {
+        let scope = format!("{GATEWAY}|org-watch-limit");
+        let data = store_with_a_missed_schedule("watch-limit", &scope);
+        let (runner, _events) = CodeRunner::start_in(data.clone(), GATEWAY, &scope, quick(Duration::from_secs(60)))
+            .expect("the store opens")
+            .expect("free, so taken");
+        let workbench = runner.api.workbench();
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(10));
+        let settings = Settings {
+            watch_notice_limit: nexus_workbench::WatchNoticeLimit::try_from(Some(25)).expect("valid cap"),
+            ..Settings::default()
+        };
+        runner.apply_settings(&settings);
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(25));
+        drop(runner);
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

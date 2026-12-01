@@ -61,6 +61,8 @@ import { swapIn, Thinking } from "@/thinking";
 import { NexusMark } from "@/nexus-mark";
 import { explainRefusal, freeStartPays, payLineParts, payLineText, payNotice, storedDetails, usageLine, type FreeStartModels, type Plan } from "@/plan";
 import { PlanLine, PlanNotice } from "@/plan-notice";
+import { phoneTitle } from "@/phone-billing-words";
+import { shownError } from "@/shown-error";
 import type { MessageAction } from "@/message-menu";
 import { RestoreSheet, type Restorable } from "@/restore-sheet";
 import { useToast } from "@/toast";
@@ -94,6 +96,13 @@ type Shown = Pick<ChatSessionMessage, "id" | "role" | "content" | "status"> &
  */
 const explained = (m: Shown, plan: Plan, free?: FreeStartModels) =>
   failed(m) ? explainRefusal({ code: m.error?.code, message: m.error?.message ?? m.content, details: m.details ?? storedDetails(m.error) }, plan, free) : undefined;
+
+/**
+ * A failed answer as the phone draws it: its words are Gateway's, live or stored, and Gateway's can send the person
+ * to pay ("an owner can add credit in billing"), so they go through `shownError` (App Review 5.6). The state keeps
+ * Gateway's words, so `explained` still reads them.
+ */
+const shownAnswer = (m: Shown): Shown => (failed(m) ? { ...m, content: shownError({ code: m.error?.code, message: m.content || m.error?.message || "" }, "The answer failed.") } : m);
 
 
 /**
@@ -298,8 +307,8 @@ export default function Session() {
         if (!current) return;
         const saved = lastSession.load();
         if (e instanceof CoreError && (e.status === 404 || e.status === 403) && saved?.source === "chat" && saved.id === id) lastSession.remove();
-        setStale(e.message);
-        setMessages((m) => (m.length ? m : [{ id: "error", role: "assistant", content: e.message, status: "failed" }]));
+        setStale(shownError(e));
+        setMessages((m) => (m.length ? m : [{ id: "error", role: "assistant", content: shownError(e), status: "failed" }]));
       });
     return () => { current = false; };
     // Once, for the chat opened from the list: a new one already shows what was sent.
@@ -422,7 +431,7 @@ export default function Session() {
         } else {
           updateQueue((items) => items.map((item) => item.id === queued.id ? { ...item, delivery } : item));
           if (delivery === "unconfirmed") toast({ text: "Check the transcript to see if your message was sent.", haptic: "warning" });
-          else if (error?.message) toast({ text: error.message, haptic: false });
+          else if (error?.message) toast({ text: shownError(e), haptic: false });
         }
         return;
       }
@@ -478,7 +487,7 @@ export default function Session() {
       haptic("success");
     } catch (e) {
       haptic("error");
-      Alert.alert("Couldn't restore the chat", (e as Error).message);
+      Alert.alert("Couldn't restore the chat", shownError(e));
     }
   }
   // A sent question with Gateway's id; never the one still being sent.
@@ -863,6 +872,8 @@ export default function Session() {
     : undefined;
   // Not twice: an explained used-up refusal at the end already says what the notice would.
   const refused = notice?.kind === "refused" && !(last && explained(last, plan)?.usedUp) ? notice : undefined;
+  // The kit's title, unless it asks for a payment ("Pay as you go isn't set up"): the phone says the fact (App Review 5.6).
+  const refusedNotice = refused ? payNotice(refused, plan) : undefined;
   // The models the free start pays for, newest of each line in the picker's order, for a refusal to name.
   const covered = useMemo(
     () => (freeStartMaxUsd === undefined ? [] : picker.current.filter((m) => m.id !== AUTO && freeStartPays(m, freeStartMaxUsd)).map((m) => m.name)),
@@ -1054,9 +1065,9 @@ export default function Session() {
             return (
               <View style={messageStyles.answer}>
                 {refusal ? (
-                  <PlanNotice title={refusal.title} body={refusal.body} open={refusal.open} ask={refusal.ask} theme={theme} />
+                  <PlanNotice title={phoneTitle(refusal.title)} body={refusal.body} open={refusal.open} ask={refusal.ask} theme={theme} />
                 ) : item.content ? (
-                  <AnswerProse message={item} theme={theme} />
+                  <AnswerProse message={shownAnswer(item)} theme={theme} />
                 ) : item.stopped || searching ? null : (
                   <Thinking theme={theme} label="Thinking" />
                 )}
@@ -1131,9 +1142,9 @@ export default function Session() {
           <LayoutAnimationConfig skipEntering>
             {suggestionsVisible ? <HistorySuggestions /> : null}
           </LayoutAnimationConfig>
-          {refused ? (
+          {refusedNotice ? (
             <View style={styles.notice}>
-              <PlanNotice {...payNotice(refused, plan)} theme={theme} />
+              <PlanNotice {...refusedNotice} title={phoneTitle(refusedNotice.title)} theme={theme} />
             </View>
           ) : notice?.kind === "line" && (id || messages.length) ? (
             <PlanLine label={payLineText(notice)} parts={payLineParts(notice)} act theme={theme} />
