@@ -670,6 +670,14 @@ pub fn app_workspaces(cx: &App) -> Vec<Entity<Workspace>> {
         .collect()
 }
 
+/// A notification's "Allow once": the first app window that runs `thread_id` allows `request_id`, and no window comes
+/// forward. False when none runs it.
+pub fn allow_notified(cx: &App, thread_id: &str, request_id: &str) -> bool {
+    app_workspaces(cx)
+        .iter()
+        .any(|workspace| workspace.read(cx).allow_notified(thread_id, request_id))
+}
+
 /// Whether the windows are up: the panel needs them.
 pub fn running(cx: &App) -> bool {
     cx.has_global::<Shell>()

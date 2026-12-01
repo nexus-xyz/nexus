@@ -124,6 +124,8 @@ mod navigation;
 mod new_code;
 pub(crate) mod nexus_sign_in;
 mod no_key;
+#[cfg(test)]
+mod notify_allow_tests;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
 mod notice_host;
 mod opencode_rows;
