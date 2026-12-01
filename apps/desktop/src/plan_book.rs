@@ -175,7 +175,8 @@ mod tests {
             snapshot: Some(Box::new(live.clone())),
         });
         assert!(super::changes() > before);
-        assert_eq!(super::shown(std::slice::from_ref(&old)), [live]);
+        assert_eq!(super::shown(std::slice::from_ref(&old)), [live.clone()]);
+        assert_eq!(super::shown(&[PlanUsage::signed_out(agent, None)]), [live]);
         let fallback = PlanUsage {
             log_checked_at: Some(3),
             ..old

@@ -259,8 +259,11 @@ pub(crate) async fn read_live(probe: PlanProbe) -> PlanUsage {
         let mut cache = cache();
         let unsupported = cache.known_unsupported(&binary);
         let last = cache.last.get(&key).cloned();
+        if !unsupported && cache.open != 0 {
+            return prefer(last, None);
+        }
         if !unsupported
-            && cache.open != 0
+            && cache.next.is_some_and(|next| Instant::now() < next)
             && let Some(plan) = last
         {
             return plan;
