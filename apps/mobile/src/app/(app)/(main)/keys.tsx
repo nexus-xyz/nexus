@@ -2,35 +2,32 @@ import type { CurrentTenantResponse, MemberSummary, TokenSummary } from "@nexus/
 import { useCallback, useEffect, useState } from "react";
 import * as Clipboard from "expo-clipboard";
 import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from "react-native";
-import { keyLine } from "@/account";
+import { keyLine, keysByPerson } from "@/account";
 import { useCore } from "@/auth";
-import { Switch } from "@/controls";
-import { Empty, Field, Loading, Page, Row, Section } from "@/list";
+import { Empty, Field, Footnote, Loading, Page, Row, Section, Segmented } from "@/list";
 import { RowMenu, type RowAction } from "@/row-menu";
 import { Sheet } from "@/sheet";
 import { SwipeActions } from "@/swipe-actions";
 import { font, mono, text, useTheme } from "@/theme";
 import { useToast } from "@/toast";
 
-const KIND: Record<TokenSummary["kind"], string> = { api: "API key", cli: "CLI sign-in", ui: "Nexus UI" };
+// `cli` covers every app and CLI that signed in (Nexus for desktop, Nexus for iPhone, `nexus login`).
+const KIND: Record<TokenSummary["kind"], string> = { api: "API key", cli: "Sign-in", ui: "Nexus UI" };
+
+type Scope = "mine" | "everyone";
 
 /**
- * API keys (brand v5's P68·K): your keys, each with its start and when it stops working (owners and admins can show
- * everyone's), Create key in a sheet that shows the new key once with Copy key, and Revoke by a swipe on iPhone or a
- * long press on either phone, after asking. The organization's provider keys moved to Providers (P26·D), linked under
- * them.
+ * API keys (brand v5's P68·K): your keys, each saying what it is, its start and when it expires, Create key in a sheet
+ * that shows the new key once with Copy key, and Revoke by a swipe on iPhone or a long press on either phone, after
+ * asking. Owners and admins switch to Everyone's, grouped by person, to revoke a key that leaked or outlived its
+ * person; the page says that they see only each key's start. The organization's provider keys are Providers' (P26·D),
+ * linked under them.
  */
 export default function Keys() {
-  const core = useCore();
-  const [me, setMe] = useState<CurrentTenantResponse | null>(null);
-  useEffect(() => {
-    core.me().then(setMe, () => undefined);
-  }, [core]);
   const [attempt, setAttempt] = useState(0);
   return (
     <Page onRefresh={() => setAttempt((n) => n + 1)}>
-      <ApiKeys admin={!!me?.permissions?.includes("keys.manage_all")} attempt={attempt} />
-      {/* The organization's provider keys are Providers' (P26·D), in Controls. */}
+      <ApiKeys attempt={attempt} />
       <Section footer="Your organization's own keys with the model makers, which serve its model calls.">
         <Row label="Provider keys" href="/providers" />
       </Section>
@@ -38,13 +35,20 @@ export default function Keys() {
   );
 }
 
-function ApiKeys({ admin, attempt }: { admin: boolean; attempt: number }) {
+function ApiKeys({ attempt }: { attempt: number }) {
   const core = useCore();
   const theme = useTheme();
   const toast = useToast();
-  const [everyone, setEveryone] = useState(false);
-  const [tokens, setTokens] = useState<TokenSummary[] | null>(null);
-  const [members, setMembers] = useState<MemberSummary[]>([]);
+  const [me, setMe] = useState<CurrentTenantResponse | null>(null);
+  useEffect(() => {
+    core.me().then(setMe, () => undefined);
+  }, [core]);
+  const admin = !!me?.permissions?.includes("keys.manage_all");
+  const [scope, setScope] = useState<Scope>("mine");
+  const everyone = admin && scope === "everyone";
+  // The answer keeps the scope it was asked for, so a switch never shows one list's keys under the other's headings.
+  const [list, setList] = useState<{ everyone: boolean; tokens: TokenSummary[] } | null>(null);
+  const [members, setMembers] = useState<MemberSummary[] | null>(null);
   const [creating, setCreating] = useState(false);
   const [label, setLabel] = useState("");
   const [created, setCreated] = useState<{ label: string; token: string } | null>(null);
@@ -52,8 +56,15 @@ function ApiKeys({ admin, attempt }: { admin: boolean; attempt: number }) {
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
 
   const load = useCallback(() => {
-    core.tokens(everyone).then((r) => setTokens(r.tokens), (e: Error) => setMessage({ text: e.message, error: true }));
-    if (everyone) core.members().then((r) => setMembers(r.members), () => undefined);
+    core.tokens(everyone).then(
+      (r) => {
+        setList({ everyone, tokens: r.tokens });
+        setMessage(null);
+      },
+      (e: Error) => setMessage({ text: e.message, error: true }),
+    );
+    // Names for the headings; without them each person is "Another member".
+    if (everyone) core.members().then((r) => setMembers(r.members), () => setMembers([]));
   }, [core, everyone]);
   useEffect(load, [load, attempt]);
 
@@ -82,8 +93,14 @@ function ApiKeys({ admin, attempt }: { admin: boolean; attempt: number }) {
     await Clipboard.setStringAsync(created.token);
     toast({ text: "Key copied", icon: "copy" });
   };
-  const revoke = (token: TokenSummary) =>
-    Alert.alert(`Revoke ${token.label ?? KIND[token.kind]}?`, token.current ? "It's this session: it signs you out here." : "Anything using it stops working now.", [
+  const revoke = (token: TokenSummary, owner?: string) => {
+    const name = token.label ?? KIND[token.kind];
+    const why = token.current
+      ? "It's how this device is signed in. Revoking it signs you out here."
+      : owner
+        ? `It's ${owner}'s. Anything using it stops working now.`
+        : "Anything using it stops working now.";
+    Alert.alert(`Revoke ${name}?`, why, [
       { text: "Keep", style: "cancel" },
       {
         text: "Revoke",
@@ -91,54 +108,97 @@ function ApiKeys({ admin, attempt }: { admin: boolean; attempt: number }) {
         onPress: () =>
           core.revokeToken(token.id).then(
             () => {
-              toast({ text: `Revoked ${token.label ?? KIND[token.kind]}` });
+              toast({ text: `Revoked ${name}` });
               load();
             },
             (e: Error) => setMessage({ text: e.message, error: true }),
           ),
       },
     ]);
+  };
+
+  const tokens = list && list.everyone === everyone && (!everyone || members) ? list.tokens : null;
   // Short-lived Nexus UI session tokens are not worth listing.
   const rows = (tokens ?? []).filter((t) => t.kind !== "ui");
-  const who = (userId: string) => members.find((m) => m.userId === userId)?.email ?? userId;
+  const hint = ANDROID ? "Hold a key to revoke it." : "Swipe a key to revoke it.";
+  const failed = message?.error && !creating ? message.text : null;
+
+  const keyRow = (token: TokenSummary, owner?: string) => {
+    const name = token.label ?? KIND[token.kind];
+    const revokeAction: RowAction = { key: "revoke", label: "Revoke", icon: { ios: "trash", android: "delete" }, onPress: () => revoke(token, owner), destructive: true };
+    return (
+      <RowMenu key={token.id} title={name} actions={[revokeAction]}>
+        {(onLongPress) => (
+          <SwipeActions actions={[{ key: "revoke", label: "Revoke", icon: "close", color: theme.danger, ink: "#ffffff", onPress: () => revoke(token, owner) }]}>
+            {/* The card's colour on the row itself, so Revoke stays hidden under it until the swipe. */}
+            <View style={{ backgroundColor: theme.card }}>
+              <Row
+                label={name}
+                detail={`${KIND[token.kind]} · ${keyLine(token.prefix, token.expiresAt)}`}
+                value={token.current ? "This device" : undefined}
+                onLongPress={onLongPress}
+                accessibilityActions={[{ name: "revoke", label: "Revoke" }]}
+                onAccessibilityAction={() => revoke(token, owner)}
+              />
+            </View>
+          </SwipeActions>
+        )}
+      </RowMenu>
+    );
+  };
+
+  const groups = everyone && tokens ? keysByPerson(rows, members ?? [], me?.user?.id) : [];
 
   return (
     <>
-      <Section title="API keys" footer={message && !creating ? message.text : ANDROID ? "Hold a key to revoke it." : "Swipe a key to revoke it."} footerTone={message?.error && !creating ? "danger" : undefined}>
-        {admin ? <Row label="Show everyone's keys" accessory={<Switch value={everyone} onValueChange={setEveryone} accessibilityLabel="Show everyone's keys" />} /> : null}
-        {tokens === null && !message ? <Loading bare rows={2} /> : null}
-        {tokens && rows.length === 0 ? <Empty>No API keys yet. Create one for a CI job or a script.</Empty> : null}
-        {rows.map((token) => {
-          const name = token.label ?? KIND[token.kind];
-          const revokeAction: RowAction = { key: "revoke", label: "Revoke", icon: { ios: "trash", android: "delete" }, onPress: () => revoke(token), destructive: true };
-          return (
-            <RowMenu key={token.id} title={name} actions={[revokeAction]}>
-              {(onLongPress) => (
-                <SwipeActions actions={[{ key: "revoke", label: "Revoke", icon: "close", color: theme.danger, ink: "#ffffff", onPress: () => revoke(token) }]}>
-                  {/* The card's colour on the row itself, so Revoke stays hidden under it until the swipe. */}
-                  <View style={{ backgroundColor: theme.card }}>
-                    <Row
-                      label={name}
-                      detail={[
-                        keyLine(token.prefix, token.expiresAt),
-                        token.kind !== "api" ? KIND[token.kind] : undefined,
-                        token.current ? "this session" : undefined,
-                        everyone ? who(token.userId) : undefined,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                      onLongPress={onLongPress}
-                      accessibilityActions={[{ name: "revoke", label: "Revoke" }]}
-                      onAccessibilityAction={() => revoke(token)}
-                    />
-                  </View>
-                </SwipeActions>
-              )}
-            </RowMenu>
-          );
-        })}
-        <Row label="Create key" tone="primary" onPress={open} />
-      </Section>
+      {admin ? (
+        <View style={styles.scope}>
+          <Segmented
+            label="Show keys"
+            options={[
+              { id: "mine", label: "Yours" },
+              { id: "everyone", label: "Everyone's" },
+            ]}
+            value={scope}
+            onChange={setScope}
+          />
+          <Footnote>
+            {everyone
+              ? "As an owner or admin, you can see and revoke anyone's keys in this organization. You see only the start of each key, never the key itself."
+              : "Your keys and sign-ins. Each one acts as you."}
+          </Footnote>
+        </View>
+      ) : null}
+
+      {everyone ? (
+        tokens === null ? (
+          <Section title="Everyone's keys" footer={failed} footerTone="danger">
+            {failed ? null : <Loading bare rows={3} />}
+          </Section>
+        ) : groups.length === 0 ? (
+          <Section footer={failed} footerTone="danger">
+            <Empty>No one in this organization has a key yet.</Empty>
+          </Section>
+        ) : (
+          groups.map((group, n) => (
+            <Section key={group.userId} title={group.title} footer={n === groups.length - 1 ? (failed ?? hint) : undefined} footerTone={failed ? "danger" : undefined}>
+              {group.keys.map((token) => keyRow(token, group.mine ? undefined : group.title))}
+            </Section>
+          ))
+        )
+      ) : (
+        <Section
+          title={admin ? undefined : "Your keys"}
+          footer={failed ?? (admin ? hint : `Each one acts as you. ${hint}`)}
+          footerTone={failed ? "danger" : undefined}
+        >
+          {tokens === null && !failed ? <Loading bare rows={2} /> : null}
+          {tokens && rows.length === 0 ? <Empty>No keys yet. Create one for a CI job or a script.</Empty> : null}
+          {rows.map((token) => keyRow(token))}
+          <Row label="Create key" tone="primary" onPress={open} />
+        </Section>
+      )}
+
       {/* Create (P68·K): name it, then the key once, with Copy key. Nexus keeps only its start after this. */}
       <Sheet visible={creating} onClose={() => setCreating(false)}>
         {created ? (
@@ -187,6 +247,8 @@ function ApiKeys({ admin, attempt }: { admin: boolean; attempt: number }) {
 const ANDROID = Platform.OS === "android";
 // The board's sheet (P68·K): the key's name 20 pt, the key in mono on the fill, one full-width button 50 pt.
 const styles = StyleSheet.create({
+  // The switch and the line under it stay together, as a section's card and its footnote do.
+  scope: { gap: 7 },
   created: { paddingHorizontal: 20, paddingTop: 8, paddingBottom: 8, gap: 12 },
   sheetTitle: { fontFamily: font.medium, fontSize: 20, lineHeight: 25 },
   sheetLabel: { ...text.sm, fontFamily: font.medium },

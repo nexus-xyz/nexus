@@ -9,23 +9,46 @@ const DAY = 86_400_000;
 const date = (at: number, year: boolean) => new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(year ? { year: "numeric" } : {}) });
 
 /**
- * When a key stops working, as P68·K says it: "Never", "in 6 days" inside a month, the date past that ("1 Feb 2027"),
- * and "Expired 1 Oct" once it has.
+ * When a key stops working, said whole so a bare date is never read as when it was made: "Never expires", "Expires in 6
+ * days" inside a month, "Expires 1 Feb 2027" past that, and "Expired 1 Oct" once it has.
  */
 export function keyExpiry(expiresAt: string | undefined, now = Date.now()): string {
-  if (!expiresAt) return "Never";
+  if (!expiresAt) return "Never expires";
   const at = new Date(expiresAt).getTime();
-  if (!Number.isFinite(at)) return "Never";
+  if (!Number.isFinite(at)) return "Never expires";
   const sameYear = new Date(at).getFullYear() === new Date(now).getFullYear();
   if (at <= now) return `Expired ${date(at, !sameYear)}`;
   const days = Math.ceil((at - now) / DAY);
-  if (days <= 1) return "tomorrow";
-  if (days <= 30) return `in ${days} days`;
-  return date(at, true);
+  if (days <= 1) return "Expires tomorrow";
+  if (days <= 30) return `Expires in ${days} days`;
+  return `Expires ${date(at, true)}`;
 }
 
-/** A key's second line: its start, so you know it in a list, then when it stops working: "nx_8f2k… · in 6 days". */
+/** A key's second line: its start, so you know it in a list, then when it stops working: "nx_8f2k… · Expires in 6 days". */
 export const keyLine = (prefix: string, expiresAt: string | undefined, now = Date.now()) => `${prefix}… · ${keyExpiry(expiresAt, now)}`;
+
+/** A person as the keys list names them. */
+export interface KeyOwner {
+  userId: string;
+  name?: string;
+  email?: string;
+}
+
+/**
+ * Everyone's keys (owners and admins), one group per person: yours first as "You", then the others by name. A key whose
+ * person is not among `people` (they left, or the members list failed) is "Another member", never their raw id.
+ */
+export function keysByPerson<T extends { userId: string }>(keys: T[], people: KeyOwner[], me: string | undefined): { userId: string; title: string; mine: boolean; keys: T[] }[] {
+  const groups = new Map<string, T[]>();
+  for (const key of keys) groups.set(key.userId, [...(groups.get(key.userId) ?? []), key]);
+  const title = (userId: string) => {
+    const person = people.find((p) => p.userId === userId);
+    return person?.name || person?.email || "Another member";
+  };
+  return [...groups]
+    .map(([userId, keys]) => ({ userId, keys, mine: userId === me, title: userId === me ? "You" : title(userId) }))
+    .sort((a, b) => (a.mine !== b.mine ? (a.mine ? -1 : 1) : a.title.localeCompare(b.title)));
+}
 
 /** The link to share: `/r/<code>` on Nexus UI, as Nexus UI builds it (`referrals.ts`). */
 export const referralLink = (ui: string, code: string) => `${ui.replace(/\/+$/, "")}/r/${encodeURIComponent(code)}`;

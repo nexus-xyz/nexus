@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { referralOffer, joinedLine, keyExpiry, keyLine, referralLink, referredEmail } from "./account";
+import { referralOffer, joinedLine, keyExpiry, keyLine, keysByPerson, referralLink, referredEmail } from "./account";
 
 const NOW = Date.parse("2026-11-05T12:00:00Z");
 
 describe("a key's expiry", () => {
-  it("says never, a count of days inside a month, then the date", () => {
-    expect(keyExpiry(undefined, NOW)).toBe("Never");
-    expect(keyExpiry("2026-11-11T12:00:00Z", NOW)).toBe("in 6 days");
-    expect(keyExpiry("2026-11-06T06:00:00Z", NOW)).toBe("tomorrow");
-    expect(keyExpiry("2027-02-01T12:00:00", NOW)).toBe("1 Feb 2027");
+  it("says never, a count of days inside a month, then the date, each as an expiry", () => {
+    expect(keyExpiry(undefined, NOW)).toBe("Never expires");
+    expect(keyExpiry("2026-11-11T12:00:00Z", NOW)).toBe("Expires in 6 days");
+    expect(keyExpiry("2026-11-06T06:00:00Z", NOW)).toBe("Expires tomorrow");
+    expect(keyExpiry("2027-02-01T12:00:00", NOW)).toBe("Expires 1 Feb 2027");
   });
 
   it("says when it expired, with the year only when it is another", () => {
@@ -17,7 +17,28 @@ describe("a key's expiry", () => {
   });
 
   it("leads with the key's start", () => {
-    expect(keyLine("nx_8f2k", undefined, NOW)).toBe("nx_8f2k… · Never");
+    expect(keyLine("nx_8f2k", undefined, NOW)).toBe("nx_8f2k… · Never expires");
+  });
+});
+
+describe("everyone's keys", () => {
+  const people = [
+    { userId: "u_zoe", name: "Zoe" },
+    { userId: "u_ana", email: "ana@acme.test" },
+    { userId: "u_me", name: "Me" },
+  ];
+
+  it("groups by person, yours first as You, then the others by name", () => {
+    const keys = [{ id: "1", userId: "u_zoe" }, { id: "2", userId: "u_me" }, { id: "3", userId: "u_ana" }, { id: "4", userId: "u_zoe" }];
+    expect(keysByPerson(keys, people, "u_me").map((g) => [g.title, g.mine, g.keys.map((k) => k.id)])).toEqual([
+      ["You", true, ["2"]],
+      ["ana@acme.test", false, ["3"]],
+      ["Zoe", false, ["1", "4"]],
+    ]);
+  });
+
+  it("names someone it does not know Another member, never their id", () => {
+    expect(keysByPerson([{ userId: "u_gone" }], people, "u_me")[0]?.title).toBe("Another member");
   });
 });
 
