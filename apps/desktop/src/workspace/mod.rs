@@ -647,12 +647,8 @@ pub struct Workspace {
     window_handle: AnyWindowHandle,
     /// A passive callback waits for an already requested draw while the selected chat awaits its first token.
     first_token_armed: bool,
-    /// Rewind's confirmation or the editor, open on one of the person's messages (`chat_rewind.rs`), the last rewind
-    /// sent, whether it is an edit, and an edit's question until Gateway stores it.
-    chat_rewind: Option<chat_rewind::ChatRewind>,
-    rewind_ask: u64,
-    rewind_edit: bool,
-    edit_sent: Option<chat_rewind::EditSent>,
+    /// Rewind and editing a sent message (`chat_rewind.rs`).
+    chat_edits: chat_rewind::ChatEdits,
     /// Follow-ups queued while a chat answers (`chat_queue.rs`).
     chat_queue: chat_queue::ChatQueue,
     composer: Entity<TextareaState>,
@@ -1280,10 +1276,7 @@ impl Workspace {
             _chat_execution: None,
             window_handle: window.window_handle(),
             first_token_armed: false,
-            chat_rewind: None,
-            rewind_ask: 0,
-            rewind_edit: false,
-            edit_sent: None,
+            chat_edits: chat_rewind::ChatEdits::default(),
             chat_queue: chat_queue::ChatQueue::new(window, cx),
             composer,
             composer_empty: true,
@@ -1954,7 +1947,7 @@ impl Workspace {
                 );
             }
             Event::Asked { turn, .. } if self.asking == Some(turn) => {
-                self.edit_sent.take_if(|sent| sent.turn == turn);
+                self.chat_edits.edit_sent.take_if(|sent| sent.turn == turn);
                 self.chat_question_stored(turn);
             }
             Event::Rewound { ask, outcome } => self.chat_rewound(ask, outcome, window, cx),
@@ -3222,9 +3215,9 @@ impl Workspace {
         self.chat_list.minimap = Default::default();
         self.title = SharedString::default();
         self.entries.clear();
-        self.chat_rewind = None;
-        self.rewind_edit = false;
-        self.edit_sent = None;
+        self.chat_edits.rewind = None;
+        self.chat_edits.rewind_edit = false;
+        self.chat_edits.edit_sent = None;
         self.opening = false;
         self.notice = None;
         self.suggestion = None;
@@ -4051,7 +4044,13 @@ impl Workspace {
                 cx.notify();
             }
             // Esc closes Rewind's confirmation, as the Nexus app's popover (the editor takes its own Esc).
-            "escape" if self.chat_rewind.as_ref().is_some_and(|open| open.editor.is_none()) => {
+            "escape"
+                if self
+                    .chat_edits
+                    .rewind
+                    .as_ref()
+                    .is_some_and(|open| open.editor.is_none()) =>
+            {
                 self.cancel_chat_rewind(window, cx);
                 cx.stop_propagation();
             }

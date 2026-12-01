@@ -9,7 +9,7 @@ impl Workspace {
             self.chat_queue.queues = Queues::default();
             self.chat_queue.sent = None;
             self.chat_queue.editing = None;
-            self.edit_sent = None;
+            self.chat_edits.edit_sent = None;
             if let Some(entry) = self.entries.last_mut().filter(|entry| entry.streaming) {
                 entry.streaming = false;
                 entry.writing_page = false;

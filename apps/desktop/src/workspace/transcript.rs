@@ -317,7 +317,7 @@ impl Workspace {
             self.find.open = false;
         }
         self.refresh_find(cx);
-        let open = self.chat_rewind.as_ref().map(|open| {
+        let open = self.chat_edits.rewind.as_ref().map(|open| {
             let mut hasher = DefaultHasher::new();
             let lines = open
                 .editor
@@ -704,7 +704,8 @@ impl Workspace {
             Role::User => {
                 // Rewind's confirmation keeps the actions showing, as the Nexus app's open popover does.
                 let confirming = self
-                    .chat_rewind
+                    .chat_edits
+                    .rewind
                     .as_ref()
                     .is_some_and(|open| open.entry == entry.id && open.editor.is_none());
                 let prompt_actions = self.render_prompt_actions(entry, palette, cx);

@@ -161,7 +161,7 @@ impl Workspace {
             accepted: false,
             queue_key: self.current.clone().unwrap_or_else(|| format!("pending-chat:{key}")),
             sent: self.chat_queue.sent.clone(),
-            edit: self.edit_sent.clone(),
+            edit: self.chat_edits.edit_sent.clone(),
             restore_edit: None,
             finished: None,
             draft,
@@ -201,7 +201,7 @@ impl Workspace {
         let binding = self.chat_execution.as_ref().expect("current chat execution").clone();
         let queues = self.chat_queue.queues.clone();
         let sent = self.chat_queue.sent.clone();
-        let edit = self.edit_sent.clone();
+        let edit = self.chat_edits.edit_sent.clone();
         let at = self.chat_execution_at;
         binding.owner.update(cx, |owner, cx| {
             let mut state = owner.state.borrow_mut();
@@ -286,7 +286,7 @@ impl Workspace {
             return false;
         };
         let draft = self.detach_draft();
-        let edit = self.edit_sent.take();
+        let edit = self.chat_edits.edit_sent.take();
         if let Some(run) = binding.state.borrow_mut().runs.get_mut(&key) {
             run.draft = draft;
             if !run.accepted {
@@ -399,7 +399,7 @@ impl Workspace {
             self.choices.session_web_search = Some(run.session_web_search);
             self.chat_archived = run.archived;
             self.chat_queue.sent = run.sent;
-            self.edit_sent = run.edit;
+            self.chat_edits.edit_sent = run.edit;
             self.opening = false;
             let follow = super::super::transcript::near_bottom(&self.scroll);
             let shown = self.project_gateway_entries(&binding.state, run.key, cx);

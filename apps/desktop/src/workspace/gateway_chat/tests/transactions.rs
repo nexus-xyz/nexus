@@ -184,7 +184,7 @@ fn actual_edit_dispatch_refusal_restores_old_scope_beneath_newer_text_and_files(
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, cx| {
         assert!(workspace.asking.is_none());
-        assert!(workspace.edit_sent.is_none());
+        assert!(workspace.chat_edits.edit_sent.is_none());
         let (draft, _) = fixture_submission_state(&receipt, cx);
         assert_eq!(draft.text, "newer text\n\nedit payload");
         assert_eq!(
