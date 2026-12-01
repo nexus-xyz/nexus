@@ -66,7 +66,7 @@ const CREW_INSTRUCTIONS: &str = "Nexus's tools for starting subsessions, each in
     commit your work on its branch, then start a session with `nexus sessions start` and name the branch in its \
     prompt. Leave this session as it is. For coordinated work in another open, trusted project, use start_session with \
     project. Call list_projects to see which projects start_session can use. \
-    If it answers project_not_open, project_untrusted or cross_project_off, tell the person why. \
+    If start_session answers project_not_open, project_untrusted or cross_project_off, tell the person why. \
     For project_not_open, ask the person to open or unarchive the project. \
     For project_untrusted, ask the person to right-click the project in the Nexus sidebar and choose Trust project. \
     For cross_project_off, ask the person to turn on cross-project subsessions in Settings. \
@@ -645,7 +645,7 @@ mod tests {
             "Then run `nexus sessions start \"<prompt>\" --project",
             "For coordinated work in another open, trusted project, use start_session with project.",
             "Call list_projects to see which projects start_session can use.",
-            "If it answers project_not_open, project_untrusted or cross_project_off, tell the person why.",
+            "If start_session answers project_not_open, project_untrusted or cross_project_off, tell the person why.",
             "For project_not_open, ask the person to open or unarchive the project.",
             "For project_untrusted, ask the person to right-click the project in the Nexus sidebar and choose Trust project.",
             "For cross_project_off, ask the person to turn on cross-project subsessions in Settings.",

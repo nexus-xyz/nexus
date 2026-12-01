@@ -6,14 +6,14 @@ use super::OrchError;
 use super::cross_project::{OFF, project_verdict};
 use crate::Workbench;
 use crate::event::Project;
-use crate::project_lookup::{github_repo, open_project};
+use crate::project_lookup::{github_repo, start_with};
 
 impl Workbench {
     /// Lists the caller's visible projects and their start verdicts so the caller can name a target.
     pub async fn list_projects(&self, caller: &str, query: Option<&str>, limit: usize) -> Result<Value, OrchError> {
         let workbench = self.clone();
         let caller = caller.to_owned();
-        let query = query.map(str::to_lowercase);
+        let query = query.map(|query| query.trim().to_lowercase());
         // Reading the project list also reads git metadata for each folder.
         tokio::task::spawn_blocking(move || {
             let caller = workbench.orchestrating_parent(&caller)?;
@@ -77,20 +77,10 @@ fn matching_projects<'a>(all: &'a [Project], own: &str, cross_project: bool, que
             project.id != own,
             !project.pinned,
             project.name.to_lowercase(),
-            &project.path,
+            project.path.to_lowercase(),
         )
     });
     matches
-}
-
-/// Uses the first preferred spelling that resolves back to the project in the full list.
-fn start_with<'a>(all: &[Project], project: &'a Project, github: Option<&'a str>) -> &'a str {
-    [Some(project.name.as_str()), github, Some(project.path.as_str())]
-        .into_iter()
-        .flatten()
-        .filter(|candidate| !candidate.trim().is_empty())
-        .find(|candidate| open_project(all, candidate).is_ok_and(|found| found.id == project.id))
-        .unwrap_or(&project.id) // The lookup checks unique IDs first.
 }
 
 #[cfg(test)]

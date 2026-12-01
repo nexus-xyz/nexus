@@ -815,7 +815,9 @@ async fn speaks_mcp_over_json_rpc() {
     assert_eq!(text["total"], 1);
     assert_eq!(text["projects"][0]["this_session"], true);
     assert_eq!(text["projects"][0]["can_start"], true);
-    let invalid = rpc(&post(at, &call(51, "list_projects", json!([]))).await);
+    let defaults = rpc(&post(at, &call(51, "list_projects", Value::Null)).await);
+    assert_eq!(defaults["result"], projects["result"]);
+    let invalid = rpc(&post(at, &call(52, "list_projects", json!([]))).await);
     assert_eq!(invalid["result"]["isError"], true);
     let text: Value =
         serde_json::from_str(invalid["result"]["content"][0]["text"].as_str().expect("tool text")).expect("error JSON");

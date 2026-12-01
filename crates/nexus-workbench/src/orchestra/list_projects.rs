@@ -18,7 +18,8 @@ pub(super) fn definition() -> Value {
                         start_session's project. When can_start is false, refusal gives the project error a start would \
                         return. Other limits such as depth, spend and worktrees can still refuse a start. The person \
                         can unarchive a project in the app to make it visible here. With cross-project subsessions off, \
-                        only this session's project is listed.",
+                        only this session's project is listed. This session's own project is not listed when it is \
+                        archived, but start_session without project still runs there.",
         "inputSchema": {
             "type": "object",
             "properties": {

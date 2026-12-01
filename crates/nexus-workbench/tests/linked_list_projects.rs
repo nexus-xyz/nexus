@@ -74,7 +74,7 @@ async fn lists_open_projects_and_matches_their_start_refusals() {
     assert_eq!(limited["projects"], json!([projects[0]]));
     let filtered = s
         .workbench
-        .list_projects(&lead.id, Some("ACME/ELSE"), 1)
+        .list_projects(&lead.id, Some("  ACME/ELSE  "), 1)
         .await
         .expect("filtered list");
     assert_eq!(filtered["total"], 1);
@@ -111,6 +111,18 @@ async fn turning_cross_project_off_only_lists_the_callers_project() {
         .expect("filtered list");
     assert_eq!(hidden["projects"], json!([]));
     assert_eq!(hidden["total"], 0);
+
+    s.workbench
+        .update_project(&s.project, None, Some(true))
+        .expect("archive the caller's project");
+    let listed = s
+        .workbench
+        .list_projects(&lead.id, None, 50)
+        .await
+        .expect("list projects");
+    assert_eq!(listed["projects"], json!([]));
+    let own = finished_child(&s, &lead.id, child(lead.agent, "Build it")).await;
+    assert_eq!(own.project_id, s.project);
     done(s).await;
 }
 

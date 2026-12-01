@@ -11,7 +11,7 @@
 use super::{OrchCode, OrchError, refuse};
 use crate::Workbench;
 use crate::event::{PermissionMode, Project, ThreadSummary};
-use crate::project_lookup::{find_project, github_repo, in_sight, open_project};
+use crate::project_lookup::{find_project, github_repo, in_sight, open_project, start_with};
 
 /// Why a cross-project subsession can't hand off.
 pub(crate) const NO_HANDOFF: &str =
@@ -61,25 +61,29 @@ fn project_not_open(mut message: String, projects: &[Project], query: &str) -> O
     message.push_str(" Call list_projects to see the projects you can start in.");
     if !query.is_empty() {
         let query = query.to_lowercase();
-        let close = |candidate: &str| candidate.contains(&query) || query.contains(candidate);
-        let mut names: Vec<_> = projects
+        let mut matches: Vec<_> = projects
             .iter()
             .filter(|project| !project.archived)
             .filter(|project| {
-                close(&project.name.to_lowercase())
+                project.name.to_lowercase().contains(&query)
                     || project
                         .remotes
                         .iter()
                         .filter_map(|remote| github_repo(remote))
-                        .any(|repo| close(&repo))
+                        .any(|repo| repo.contains(&query))
             })
-            .map(|project| project.name.as_str())
             .collect();
-        names.sort_unstable();
-        names.dedup();
-        names.truncate(3);
-        if !names.is_empty() {
-            message.push_str(&format!(" Close matches: {}.", names.join(", ")));
+        matches.sort_by_key(|project| (&project.name, &project.path));
+        let selectors: Vec<_> = matches
+            .into_iter()
+            .take(3)
+            .map(|project| {
+                let github = project.remotes.iter().find_map(|remote| github_repo(remote));
+                start_with(projects, project, github.as_deref()).to_owned()
+            })
+            .collect();
+        if !selectors.is_empty() {
+            message.push_str(&format!(" Close matches: {}.", selectors.join(", ")));
         }
     }
     OrchError::new(OrchCode::ProjectNotOpen, message)
@@ -146,7 +150,9 @@ impl Workbench {
         })
     }
 
-    /// Read trust only after the setting and archive checks pass. Local starts need no trust read.
+    /// Uses [`project_verdict`] to check starts outside the root's project.
+    /// It refuses when the setting is off (`cross_project_off`) or the project is archived (`project_not_open`).
+    /// Only after those checks pass does it read trust and refuse an untrusted project (`project_untrusted`).
     fn check_hop(&self, caller_project: &str, project: &Project, root_project: &str) -> Result<(), OrchError> {
         let cross_project = self.config().cross_project_on;
         project_verdict(caller_project, project, root_project, cross_project, true)?;

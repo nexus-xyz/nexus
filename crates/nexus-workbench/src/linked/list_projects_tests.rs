@@ -32,6 +32,24 @@ fn selectors_resolve_collisions_and_keep_the_original_name() {
 }
 
 #[test]
+fn the_id_names_a_project_whose_name_repo_and_folder_are_shared() {
+    let remote = "https://github.com/acme/shared";
+    let all = [
+        project("1", "Shared", "/shared", &[remote]),
+        project("2", "Shared", "/shared", &[remote]),
+    ];
+    let selector = start_with(&all, &all[0], Some("acme/shared"));
+    assert_eq!(selector, "1");
+    assert_eq!(
+        crate::project_lookup::open_project(&all, selector)
+            .expect("open project")
+            .id,
+        all[0].id
+    );
+    assert_eq!(start_with(&all, &all[1], Some("acme/shared")), "/shared");
+}
+
+#[test]
 fn matching_projects_filter_and_sort_by_caller_pin_name_and_folder() {
     let mut all = [
         project("one", "zebra", "/workspace/one", &[]),
@@ -51,8 +69,8 @@ fn matching_projects_filter_and_sort_by_caller_pin_name_and_folder() {
             .map(|project| project.id.as_str())
             .collect::<Vec<_>>()
     };
-    assert_eq!(ids(None), ["four", "two", "one", "three", "five"]);
-    assert_eq!(ids(Some("zebra")), ["two", "one"]);
+    assert_eq!(ids(None), ["four", "one", "two", "three", "five"]);
+    assert_eq!(ids(Some("zebra")), ["one", "two"]);
     assert_eq!(ids(Some("acme/tools")), ["three"]);
-    assert_eq!(ids(Some("workspace")), ["four", "two", "one"]);
+    assert_eq!(ids(Some("workspace")), ["four", "one", "two"]);
 }

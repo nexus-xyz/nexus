@@ -316,7 +316,7 @@ pub(crate) enum Call {
 
 /// Calls `name` for the session `caller` with `args`. None: no such tool.
 pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, arguments: Option<&Value>) -> Option<Call> {
-    if name == LIST_PROJECTS && arguments.is_some_and(|value| !value.is_object()) {
+    if name == LIST_PROJECTS && arguments.is_some_and(|value| !value.is_null() && !value.is_object()) {
         return Some(Call::Now(result(Err(bad(
             "list_projects arguments must be an object.",
         )))));

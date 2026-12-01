@@ -186,6 +186,40 @@ async fn a_project_not_open_trusted_or_allowed_is_refused() {
     done(s).await;
 }
 
+#[tokio::test]
+async fn close_matches_use_open_project_selectors_and_stop_at_three() {
+    let s = setup("cross-close-matches", bounded());
+    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
+    let left = trusted_repo(&s, "left/nexus-ui-kit-a");
+    let right = trusted_repo(&s, "right/nexus-ui-kit-a");
+    let _extra = repo(&s, "nexus-ui-kit-z");
+    let remote_match = repo(&s, "nexus-components");
+    git(
+        Path::new(&remote_match.path),
+        &["remote", "add", "origin", "https://github.com/acme/nexus-ui-kit-core"],
+    );
+    let _short = repo(&s, "ui");
+    let archived = repo(&s, "nexus-ui-kit-0");
+    s.workbench
+        .update_project(&archived.id, None, Some(true))
+        .expect("archive the close match");
+
+    let (code, message) = refused(&s, &lead.id, into("NEXUS-UI-KIT", "Build it")).await;
+    assert_eq!(code, OrchCode::ProjectNotOpen);
+    assert_eq!(
+        message.split_once(" Close matches: ").map(|(_, matches)| matches),
+        Some(format!("{}, {}, {}.", remote_match.name, left.path, right.path).as_str())
+    );
+    for project in [left, right] {
+        let child = finished_child(&s, &lead.id, into(&project.path, "Build it")).await;
+        assert_eq!(child.project_id, project.id);
+    }
+    let (code, message) = refused(&s, &lead.id, into("nexus-ui-kit-missing", "Build it")).await;
+    assert_eq!(code, OrchCode::ProjectNotOpen);
+    assert!(!message.contains(" Close matches: "), "{message}");
+    done(s).await;
+}
+
 /// The child can't hand off yet; its orchestration stays on, and the switch can be turned on as for any child.
 #[tokio::test]
 async fn a_cross_project_subsession_cannot_hand_off() {
