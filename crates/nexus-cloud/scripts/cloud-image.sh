@@ -6,8 +6,8 @@
 #
 # It costs money (a builder machine and saved snapshots), so it builds only when an input changed: <hash> is the first 8
 # characters of a SHA-256 over the host's release version (the app's, without its pre-release: the host updates itself
-# on connect, so a new internal build of the same release does not need a new image), the pinned Claude Code, Codex, Playwright MCP and
-# uv versions, and cloud-image-install.sh itself. When the newest versioned snapshot already has this hash, and the
+# on connect, so a new internal build of the same release does not need a new image), the pinned Claude Code, Codex, Playwright MCP,
+# uv and Nexus CLI versions, and cloud-image-install.sh itself. When the newest versioned snapshot already has this hash, and the
 # alias came from the same builder, it prints "unchanged" and calls boat for nothing but the two reads. FORCE=1 builds
 # anyway.
 #
@@ -28,6 +28,8 @@
 #                     one that does not start with "nexus-cloud-": this script deletes old snapshots by that prefix.
 #   CLAUDE_CODE_VERSION, CODEX_VERSION, OPENCODE_VERSION, UV_VERSION   the pinned tools (defaults below; raise them here in a PR). The
 #                     desktop app pins none of them; the defaults were the latest on npm and PyPI on 2026-11-04.
+#   NEXUS_CLI_VERSION, NEXUS_CLI_SHA256   the pinned native Nexus CLI (linux-x64) and its download's checksum, as
+#                     `GET https://api.nexus.inc/cli/version?target=linux-x64` answers them. Raise both together.
 #   KEEP              versioned snapshots to keep (default 3)
 #   CLOUD_IMAGE_TIMEOUT_S   how long to wait for each boat state (default 600); CLOUD_IMAGE_POLL_S the pause between asks (3)
 #   CLOUD_IMAGE_DEADLINE_S  the whole build's limit (default 1200); past it the build stops and the builder is deleted
@@ -49,6 +51,8 @@ claude_version="${CLAUDE_CODE_VERSION:-2.1.318}"
 codex_version="${CODEX_VERSION:-0.166.0}"
 opencode_version="${OPENCODE_VERSION:-2.3.0}"
 uv_version="${UV_VERSION:-0.13.7}"
+nexus_cli_version="${NEXUS_CLI_VERSION:-0.45.0}"
+nexus_cli_sha256="${NEXUS_CLI_SHA256:-e993aa2de5b9f664aa257bdf9090526d26f659c01624dac1d25c0878179f7762}"
 keep="${KEEP:-3}"
 wait_s="${CLOUD_IMAGE_TIMEOUT_S:-600}"
 deadline_s="${CLOUD_IMAGE_DEADLINE_S:-1200}"
@@ -70,8 +74,9 @@ command -v jq >/dev/null && command -v curl >/dev/null || { echo "cloud-image: c
 # boat's saved-snapshot names: lowercase letters, digits and dashes.
 slug="$(printf '%s' "$version" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9]/-/g')"
 host_release="${IMAGE_HOST_VERSION:-${version%%-*}}"
-hash="$(printf 'host=%s\nclaude=%s\ncodex=%s\nopencode=%s\nplaywright=%s\nuv=%s\ninstall=%s\n' "$host_release" "$claude_version" \
-  "$codex_version" "$opencode_version" "$playwright" "$uv_version" "$(sha256sum < "$here/cloud-image-install.sh" | cut -d ' ' -f 1)" \
+hash="$(printf 'host=%s\nclaude=%s\ncodex=%s\nopencode=%s\nplaywright=%s\nuv=%s\nnexus=%s\ninstall=%s\n' "$host_release" "$claude_version" \
+  "$codex_version" "$opencode_version" "$playwright" "$uv_version" "$nexus_cli_version" \
+  "$(sha256sum < "$here/cloud-image-install.sh" | cut -d ' ' -f 1)" \
   | sha256sum | cut -c1-8)"
 image_name="${IMAGE_NAME:-nexus-cloud}"
 name="$image_name-$slug-$hash"
@@ -186,13 +191,15 @@ else
 fi
 [ -z "${NEXUS_HOST_SHA256:-}" ] || host_env="$host_env HOST_SHA256=$(sq "$NEXUS_HOST_SHA256")"
 
-say "installing over /commands (version $version, claude $claude_version, codex $codex_version, opencode $opencode_version, $playwright, uv $uv_version)"
+say "installing over /commands (version $version, claude $claude_version, codex $codex_version, opencode $opencode_version, $playwright, uv $uv_version, nexus $nexus_cli_version)"
 script="$(base64 < "$here/cloud-image-install.sh" | tr -d '\n')"
 # One command per stage: boat ends a command after 10 minutes.
-for stage in host agents browser media finish; do
+cli_env="NEXUS_CLI_VERSION=$(sq "$nexus_cli_version") NEXUS_CLI_SHA256=$(sq "$nexus_cli_sha256")"
+[ -z "${NEXUS_CLI_URL:-}" ] || cli_env="$cli_env NEXUS_CLI_URL=$(sq "$NEXUS_CLI_URL")"
+for stage in host agents browser finish; do
   past_deadline
   say "stage $stage"
-  run_on_builder "printf %s '$script' | base64 -d | STAGE=$stage $host_env CLAUDE_CODE_VERSION=$(sq "$claude_version") CODEX_VERSION=$(sq "$codex_version") OPENCODE_VERSION=$(sq "$opencode_version") PLAYWRIGHT_MCP=$(sq "$playwright") UV_VERSION=$(sq "$uv_version") sh -s" 600 \
+  run_on_builder "printf %s '$script' | base64 -d | STAGE=$stage $host_env $cli_env CLAUDE_CODE_VERSION=$(sq "$claude_version") CODEX_VERSION=$(sq "$codex_version") OPENCODE_VERSION=$(sq "$opencode_version") PLAYWRIGHT_MCP=$(sq "$playwright") UV_VERSION=$(sq "$uv_version") sh -s" 600 \
     || fail "the install failed in stage $stage"
 done
 
@@ -203,15 +210,16 @@ run_on_builder '
 bad=""
 for f in .nexus/host/agent.env .nexus/host/mcp.json .nexus/host/token .nexus/cloud/stop-key.header \
   .config/gh/hosts.yml .config/ascii/boat/config.json .claude/.credentials.json .codex/auth.json \
-  .local/share/opencode/auth.json .git-credentials .netrc; do
+  .local/share/opencode/auth.json .nexus/factory/config.json .git-credentials .netrc; do
   if [ -e "$HOME/$f" ]; then bad="$bad $f"; fi
 done
-if [ -n "$(grep -rls "sk-ant-" "$HOME/.claude" "$HOME/.claude.json" "$HOME/.codex" "$HOME/.nexus" 2>/dev/null)" ]; then bad="$bad sk-ant-token"; fi
+# Text files only (-I): nexus-host and the Nexus CLI name the token prefix in their own strings.
+if [ -n "$(grep -rlsI "sk-ant-" "$HOME/.claude" "$HOME/.claude.json" "$HOME/.codex" "$HOME/.nexus" 2>/dev/null)" ]; then bad="$bad sk-ant-token"; fi
 if [ -n "$bad" ]; then echo "secret or state found:$bad" >&2; exit 1; fi
 # And the tools the image is for are there.
 missing=""
 for t in "$HOME/.local/bin/claude" "$HOME/.local/bin/codex" "$HOME/.local/bin/opencode" "$HOME/.local/bin/uv" \
-  "$HOME/.nexus/host/*/nexus-host" "$HOME/.boat/pre-stop" "$HOME/.boatignore"; do
+  "$HOME/.local/bin/nexus" "$HOME/.nexus/lib/nexus" "$HOME/.nexus/host/*/nexus-host" "$HOME/.boat/pre-stop" "$HOME/.boatignore"; do
   ls $t >/dev/null 2>&1 || missing="$missing $t"
 done
 command -v ffmpeg >/dev/null 2>&1 || missing="$missing ffmpeg"

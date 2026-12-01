@@ -13,6 +13,7 @@ use common::{Scratch, script, stubs};
 use nexus_cloud::fake::{Config, FakeBoat};
 use nexus_cloud::link::PLAYWRIGHT_MCP;
 use serde_json::{Value, json};
+use sha2::Digest as _;
 
 fn script_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/cloud-image.sh")
@@ -53,14 +54,9 @@ esac"#
             "echo \"$*\" >> '{h}/.npx'\ncase \"$*\" in *' install chromium') mkdir -p \"$PLAYWRIGHT_BROWSERS_PATH/chromium-1234\" ;; esac"
         ),
     );
-    script(
-        &bin.join("apt-get"),
-        &format!(
-            "case \"$*\" in *install*ffmpeg*) cp '{b}/ffmpeg-real' '{b}/ffmpeg' ;; esac",
-            b = bin.display()
-        ),
-    );
-    script(&bin.join("ffmpeg-real"), "echo ffmpeg");
+    // boat's base image has ffmpeg: the image installs nothing through apt.
+    script(&bin.join("apt-get"), &format!("echo \"$*\" >> '{h}/.apt-get'"));
+    script(&bin.join("ffmpeg"), "echo ffmpeg");
     script(&bin.join("sudo"), "[ \"$1\" = -n ] && shift; exec \"$@\"");
     script(
         &bin.join("loginctl"),
@@ -104,11 +100,24 @@ fn host_file(dir: &Path) -> PathBuf {
     gz
 }
 
+/// The Nexus CLI the build installs: a script that says the pinned version, and its checksum.
+fn cli_file(dir: &Path) -> (PathBuf, String) {
+    let cli = dir.join("nexus-cli");
+    script(&cli, "[ \"$1\" = --version ] && echo 'nexus 0.45.0+test'");
+    let bytes = std::fs::read(&cli).unwrap_or_else(|e| panic!("{e}"));
+    let sha = sha2::Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    (cli, sha)
+}
+
 async fn build(fake: &FakeBoat, host: &Path, version: &str) -> std::process::Output {
     build_with(fake, host, version, &[]).await
 }
 
 async fn build_with(fake: &FakeBoat, host: &Path, version: &str, more: &[(&str, &str)]) -> std::process::Output {
+    let (cli, sha) = cli_file(host.parent().unwrap_or(host));
     nexus_workbench::process::async_command("sh")
         .arg(script_path())
         .env("BOAT_API_KEY", "boat_fake")
@@ -118,6 +127,8 @@ async fn build_with(fake: &FakeBoat, host: &Path, version: &str, more: &[(&str, 
         .env("IMAGE_HOST_VERSION", version)
         .env("CLOUD_IMAGE_POLL_S", "0.2")
         .env("CLOUD_IMAGE_TIMEOUT_S", "60")
+        .env("NEXUS_CLI_URL", format!("file://{}", cli.display()))
+        .env("NEXUS_CLI_SHA256", sha)
         .envs(more.iter().copied())
         .output()
         .await
@@ -252,7 +263,19 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
             .contains("PLAYWRIGHT_BROWSERS_PATH")
     );
     assert!(home.join(".nexus/cloud-image.json").is_file());
-    assert!(dir.path().join("bin/ffmpeg").exists(), "ffmpeg installed through apt");
+    assert!(!home.join(".apt-get").exists(), "nothing installed through apt");
+    // The Nexus CLI, in the installer's layout and on the agents' PATH, not signed in.
+    let nexus = nexus_workbench::process::command(home.join(".local/bin/nexus"))
+        .arg("--version")
+        .output();
+    assert!(nexus.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).starts_with("nexus 0.45.0")));
+    assert!(home.join(".nexus/lib/nexus").is_file());
+    let wrapper = std::fs::read_to_string(home.join(".nexus/bin/nexus")).unwrap_or_default();
+    assert!(
+        wrapper.contains(&format!("exec \"{}\"", home.join(".nexus/lib/nexus").display())),
+        "{wrapper}"
+    );
+    assert!(!home.join(".nexus/factory/config.json").exists(), "no Nexus sign-in");
     assert!(home.join(".boat/pre-stop").is_file());
     assert!(
         std::fs::read_to_string(home.join(".boatignore"))
@@ -305,6 +328,8 @@ async fn a_secret_on_the_builder_stops_the_build_saves_nothing_and_still_deletes
         (".nexus/host/token", "t\n"),
         (".claude/notes.txt", "key sk-ant-test\n"),
         (".codex/config.toml", "token = \"sk-ant-test\"\n"),
+        (".nexus/notes.txt", "key sk-ant-test\n"),
+        (".nexus/factory/config.json", "{}\n"),
     ];
     for (file, content) in cases {
         let dir = Scratch::new("image-secret");
@@ -326,6 +351,22 @@ async fn a_secret_on_the_builder_stops_the_build_saves_nothing_and_still_deletes
         assert_eq!(ids.len(), 1, "{file}");
         assert!(fake.state(&ids[0]).is_none(), "{file}: the builder is gone");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_binary_that_names_the_token_prefix_is_not_a_secret() {
+    // nexus-host and the Nexus CLI hold the text `sk-ant-oat` in their own strings (a hint and a schema pattern). The
+    // check reads text files only, so the image still saves (the 2026-11-30 nightly failed here).
+    let dir = Scratch::new("image-binary");
+    let (fake, home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let binary = home.join(".nexus/lib/strings.bin");
+    std::fs::create_dir_all(binary.parent().unwrap_or(&home)).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&binary, b"\x7fELF\0\0prints (it starts with sk-ant-oat).\0").unwrap_or_else(|e| panic!("{e}"));
+
+    let output = build(&fake, &host, "0.1.0-internal.1").await;
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(names(&fake).await.len(), 2, "the alias and one version");
 }
 
 #[tokio::test(flavor = "multi_thread")]
