@@ -92,15 +92,38 @@ impl Workbench {
                 self.control_thread_lease_once(control, performer).await;
             }
         };
+        let wake = std::sync::Arc::new(tokio::sync::Notify::new());
         let commands = async {
             let mut ticks = tokio::time::interval(super::CONTROL_INTERVAL);
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                ticks.tick().await;
+                // A command queued for this computer wakes the pass at once. The tick stays the backstop.
+                tokio::select! {
+                    _ = ticks.tick() => {},
+                    () = wake.notified() => {},
+                }
                 self.control_thread_commands_once(control, performer).await;
             }
         };
-        tokio::join!(leases, commands);
+        tokio::join!(leases, commands, self.control_thread_watch(control, wake.clone()));
+    }
+
+    /// Follows the live command stream (`watch_control`) while the run's inbox is open, so a run that reads no commands
+    /// opens no stream. The stream wakes on any command for this computer; the pass still reads only this thread's.
+    async fn control_thread_watch(&self, control: &ThreadControl, wake: std::sync::Arc<tokio::sync::Notify>) {
+        // A flag read: checked often, so the stream opens soon after the lease pass opens the inbox.
+        let open = |wanted: bool| async move {
+            while control.open.load(Ordering::SeqCst) != wanted {
+                tokio::time::sleep(super::INTERVAL).await;
+            }
+        };
+        loop {
+            open(true).await;
+            tokio::select! {
+                () = self.watch_control(wake.clone()) => {},
+                () = open(false) => {},
+            }
+        }
     }
 
     /// One pass for one CLI run: publish its thread's lease, deliver its results, then run its own commands.

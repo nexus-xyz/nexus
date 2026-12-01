@@ -1047,6 +1047,8 @@ struct Inner {
     session_sync: tokio::sync::Mutex<session_sync::Coordinator>,
     session_sync_threads: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     session_sync_stop: watch::Sender<bool>,
+    /// Events a CLI run just logged: the upload loop runs at once instead of at its next tick.
+    session_sync_wake: tokio::sync::Notify,
     /// The last content policy Phone control read, for whom, and when: a brief read failure keeps it.
     control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
     store: Arc<Mutex<Store>>,
@@ -1776,6 +1778,7 @@ impl Workbench {
                 session_sync: tokio::sync::Mutex::new(session_sync::Coordinator::default()),
                 session_sync_threads: Mutex::new(HashMap::new()),
                 session_sync_stop: watch::channel(false).0,
+                session_sync_wake: tokio::sync::Notify::new(),
                 control_policy: Mutex::new(None),
                 reader,
                 store,

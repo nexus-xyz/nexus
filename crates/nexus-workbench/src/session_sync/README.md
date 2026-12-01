@@ -51,6 +51,9 @@ It follows Gateway's trust only after the person opts in on the Devices page (`K
 A return to approvals needs no opt-in, and a later Gateway trust needs a new one.
 A computer that never relied on approvals follows Gateway's trust, even when it read approvals before.
 Remember revocations durably and refresh the directory before preparing each batch's key.
+Each read of phone commands verifies the directory again, and checks each command's sender against it.
+A claim, a result or a lease names only this device, so it reuses this device's id from a verification in the last 30 seconds.
+A verification that refuses this device forgets that id.
 Persist keys and locked copies before returning a `ContentKey`.
 The key store holds each key only as this device's own HPKE copy.
 Every trusted device and recovery key gets a copy of every epoch, so a device paired later reads the whole thread.
@@ -98,6 +101,11 @@ The CLI keeps that switch in its own store, as the desktop keeps its own.
 Each run takes only its own thread's commands from the device inbox, through `control_loop.rs`.
 The desktop's runner uses the same run-once loop for every thread.
 A run leases its thread only while its agent can apply a command, and ends the lease when it exits.
+While its lease is on, a run follows Gateway's live command stream (`GET /v1/computers/stream`), as the desktop does.
+A command queued for this computer wakes the run at once.
+The stream wakes every run on the computer, and each run still reads only its own thread's commands.
+The run's 2 s pass stays as the fallback when the stream is down or Gateway has none.
+Events a run logs wake the upload loop at once.
 `nexus codex` runs Codex's TUI as a client of a CLI-owned `codex app-server` on a private Unix socket.
 The CLI's own client of that server starts, steers and interrupts turns, and answers approvals.
 Codex sends each approval to both clients, and the first answer wins.
@@ -130,7 +138,7 @@ Integrating hosts must show progress while deletion awaits its lock.
 
 ## Limits and validation
 
-The worker wakes every 250 milliseconds, stages at most 32 events, and caps a batch at 512 KiB.
+The worker wakes every 250 milliseconds, and at once when a CLI run logs events. It stages at most 32 events, and caps a batch at 512 KiB.
 Each plaintext payload is limited to 256 KiB.
 The engine checks serialized payload size and usage metadata before publishing locked keys.
 Oversized events remain pending and block only their thread.

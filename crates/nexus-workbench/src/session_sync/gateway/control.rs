@@ -161,17 +161,14 @@ fn open_listed(answer: &Value, trusted: &Trusted, device: &DeviceKey) -> Result<
 impl GatewayBackend {
     pub(super) async fn publish_control(&self, thread: &str, enabled: bool) -> Result<()> {
         thread_path(thread)?;
-        let trusted = self.directory().await?;
+        let me = self.me().await?;
         let expires_at = crate::now_ms() + 45_000;
-        let message = format!(
-            "nexus-code-control-v1\n{thread}\n{}\n{enabled}\n{expires_at}",
-            trusted.me.id
-        );
+        let message = format!("nexus-code-control-v1\n{thread}\n{me}\n{enabled}\n{expires_at}");
         self.client
             .put(
                 &format!("/v1/threads/{thread}/control"),
                 json!({
-                    "runnerDeviceId":trusted.me.id,"enabled":enabled,"expiresAt":expires_at,
+                    "runnerDeviceId":me,"enabled":enabled,"expiresAt":expires_at,
                     "signature":e2e::b64u(&self.device.sign(&message)),
                 }),
             )
@@ -181,8 +178,31 @@ impl GatewayBackend {
     }
 
     pub(super) async fn read_control(&self) -> Result<Vec<Command>> {
-        let trusted = self.directory().await?;
-        self.read_inbox(&trusted).await
+        let (trusted, answer) = self
+            .directory_and(|me| format!("/v1/devices/{me}/code-commands"))
+            .await?;
+        open_listed(&answer.map_err(|error| refusal(&error))?, &trusted, &self.device)
+    }
+
+    /// The directory, verified again, and the answer to `GET path(me)`. With this device's id known, both are read at
+    /// once. The commands are still checked against the new directory, and read again if this device's id changed.
+    async fn directory_and(
+        &self,
+        path: impl Fn(&str) -> String,
+    ) -> Result<(Trusted, std::result::Result<Value, ClientError>)> {
+        let Some(known) = self.known_me() else {
+            let trusted = self.directory().await?;
+            let answer = self.client.get(&path(&trusted.me.id)).await;
+            return Ok((trusted, answer));
+        };
+        let early = path(&known);
+        let (trusted, answer) = tokio::join!(self.directory(), self.client.get(&early));
+        let trusted = trusted?;
+        if trusted.me.id == known {
+            return Ok((trusted, answer));
+        }
+        let answer = self.client.get(&path(&trusted.me.id)).await;
+        Ok((trusted, answer))
     }
 
     /// The device inbox: every thread's commands for this computer.
@@ -199,12 +219,10 @@ impl GatewayBackend {
     /// fill this read. An older Gateway that answers 404 gets the device inbox, kept to `thread`.
     pub(super) async fn read_thread_control(&self, thread: &str) -> Result<Vec<Command>> {
         thread_path(thread)?;
-        let trusted = self.directory().await?;
-        let path = format!(
-            "/v1/threads/{thread}/commands?runnerDeviceId={}",
-            query_value(&trusted.me.id)
-        );
-        match self.client.get(&path).await {
+        let (trusted, answer) = self
+            .directory_and(|me| format!("/v1/threads/{thread}/commands?runnerDeviceId={}", query_value(me)))
+            .await?;
+        match answer {
             Ok(answer) => open_listed(&answer, &trusted, &self.device),
             Err(error) if not_found(&error) => {
                 let mut commands = self.read_inbox(&trusted).await?;
@@ -218,37 +236,35 @@ impl GatewayBackend {
     pub(super) async fn claim_control(&self, thread: &str, id: &str) -> Result<bool> {
         thread_path(thread)?;
         thread_path(id)?;
-        let trusted = self.directory().await?;
-        let message = format!("nexus-code-command-claim-v1\n{thread}\n{id}\n{}", trusted.me.id);
+        // The read that listed this command verified the directory a moment ago.
+        let me = self.me().await?;
+        let message = format!("nexus-code-command-claim-v1\n{thread}\n{id}\n{me}");
         let answer = self
             .client
             .post(
                 &format!("/v1/threads/{thread}/commands/{id}/claim"),
                 json!({
-                    "runnerDeviceId":trusted.me.id,"signature":e2e::b64u(&self.device.sign(&message)),
+                    "runnerDeviceId":me,"signature":e2e::b64u(&self.device.sign(&message)),
                 }),
             )
             .await
             .map_err(|error| refusal(&error))?;
         let claimed = answer.get("claimed").and_then(Value::as_bool).ok_or(INVALID_ANSWER)?;
-        Ok(claimed || held_by(&answer, &trusted.me.id))
+        Ok(claimed || held_by(&answer, &me))
     }
 
     pub(super) async fn finish_control(&self, thread: &str, id: &str, completed: bool) -> Result<()> {
         thread_path(thread)?;
         thread_path(id)?;
-        let trusted = self.directory().await?;
+        let me = self.me().await?;
         let state = if completed { "completed" } else { "rejected" };
-        let message = format!(
-            "nexus-code-command-result-v1\n{thread}\n{id}\n{}\n{state}",
-            trusted.me.id
-        );
+        let message = format!("nexus-code-command-result-v1\n{thread}\n{id}\n{me}\n{state}");
         match self
             .client
             .post(
                 &format!("/v1/threads/{thread}/commands/{id}/result"),
                 json!({
-                    "runnerDeviceId":trusted.me.id,"state":state,"signature":e2e::b64u(&self.device.sign(&message)),
+                    "runnerDeviceId":me,"state":state,"signature":e2e::b64u(&self.device.sign(&message)),
                 }),
             )
             .await

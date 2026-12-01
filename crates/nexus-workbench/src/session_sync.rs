@@ -335,7 +335,11 @@ impl Workbench {
             let mut ticks = tokio::time::interval(INTERVAL);
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                ticks.tick().await;
+                // Events a CLI run just logged wake the loop at once (`cli_append`). The tick stays the backstop.
+                tokio::select! {
+                    _ = ticks.tick() => {},
+                    () = self.inner.session_sync_wake.notified() => {},
+                }
                 self.sync_sessions_once().await;
             }
         };
