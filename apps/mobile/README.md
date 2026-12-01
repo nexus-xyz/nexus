@@ -672,6 +672,12 @@ The phone can also open the scanner from **Run on**.
 Opening the newly connected computer from there brings the unsent text draft.
 The phone controls the session. Files and tools stay on the computer, which runs the agent.
 
+A computer with only the `nexus` CLI answers the phone the same way while `nexus devices serve` runs.
+It needs no scan: the CLI's sign-in or `nexus devices pair` makes it a trusted device, and its Phone control switch is
+`nexus devices control`. The phone starts sessions only in the folders added there with `nexus devices folders add`.
+`nexus devices serve --install` starts it at login on macOS and Linux. It waits while the desktop app answers the
+phone on that computer.
+
 Use **Copy connection link** if the phone cannot scan the QR code.
 For desktop-to-desktop linking, start both desktop apps with `NEXUS_REMOTE_PAIRING_PREVIEW=1` first.
 On a second desktop, paste that link in **Settings → Devices → Other computers**.

@@ -164,6 +164,21 @@ The socket and the hooks' settings live in the CLI's runtime folder (`run/`) and
 A signal before Claude Code starts removes them too.
 A run that was killed leaves them, and the next run removes them once their socket takes no connection.
 
+## The CLI's computer
+
+`nexus devices serve` answers the phone on a computer with the CLI and no desktop app (`nexus-cli/src/devices_serve.rs`).
+It runs this engine and `computer::worker` with the desktop's protocol, unchanged: the same signed presence, request
+inbox, admission and replies. It starts a phone's session headless, through the workbench and the host's
+`agent_launch` steps, and syncs it and takes its commands as the desktop does.
+It opens its own store in the CLI's config folder (`computer/`), with its own computer id, beside the runs' log.
+It shares the runs' device key and inbox, so its host says `Host::shares_device_inbox`: the control loop then claims only
+the commands of the store's own threads, and leaves the runs' commands to them.
+The phone starts only in the folders the person added with `nexus devices folders`, as the desktop's are the projects
+the person opened. Remote control is the CLI's Phone control switch, copied into the service's store at each pass.
+When the desktop app's own computer is awake with Remote control on, the service's host says `Host::serves_computer`
+false: it publishes one presence that says phone control is off, then none, and takes no request.
+`nexus devices serve --install` writes a per-user launchd agent on macOS or a systemd `--user` unit on Linux.
+
 ## Durable state
 
 `storage.rs` keeps sync ownership, UUIDv7 identifiers, confirmed cursors, ciphertext outboxes, and deletion tombstones in SQLite.

@@ -3887,13 +3887,15 @@
     },
     {
       "name": "devices",
-      "usage": "nexus devices [list|pair|revoke|org-key|control|trust] [--json]",
-      "description": "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here",
+      "usage": "nexus devices [list|pair|revoke|org-key|control|trust|serve|folders] [--json]",
+      "description": "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here. With serve, your phone starts sessions on this computer without the desktop app",
       "examples": [
         "nexus devices pair",
         "nexus devices",
         "nexus devices control",
         "nexus devices trust gateway",
+        "nexus devices folders add ~/code/app",
+        "nexus devices serve --install",
         "nexus devices revoke dev_…"
       ],
       "subcommands": [
@@ -3989,6 +3991,38 @@
           "name": "devices trust",
           "usage": "nexus devices trust [gateway] [--json]",
           "description": "Whether this computer follows Gateway's device trust. A computer that approved devices before keeps asking for approvals until you run `nexus devices trust gateway`",
+          "flags": [
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "devices serve",
+          "usage": "nexus devices serve [--install] [--uninstall] [--json]",
+          "description": "Let your phone start sessions on this computer without the desktop app, in the folders you add. Runs until you stop it, while Phone control is on. `--install` starts it at login on macOS and Linux, and `--uninstall` stops that. It waits while the desktop app answers your phone here",
+          "flags": [
+            {
+              "name": "--install",
+              "description": "Start it at login from now on, and now: a launchd agent on macOS, a systemd user unit on Linux. Not on Windows"
+            },
+            {
+              "name": "--uninstall",
+              "description": "Stop it, and no longer start it at login"
+            },
+            {
+              "name": "--json",
+              "description": "Print only JSON on stdout"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "devices folders",
+          "usage": "nexus devices folders [add|remove] [folder] [--json]",
+          "description": "The folders your phone may start sessions in while `nexus devices serve` runs. `add` takes the current folder when you name none",
           "flags": [
             {
               "name": "--json",

@@ -269,6 +269,16 @@ pub trait Host: Send + Sync + 'static {
     }
     /// A local setup action changed device availability; retry a failed backend without discarding a ready one.
     fn refresh_session_sync(&self) {}
+    /// Whether this host answers the phone for its computer now. False while another runner answers here (the desktop
+    /// app beside a CLI's service): the presence then says phone control is off, and no request is taken.
+    fn serves_computer(&self) -> bool {
+        true
+    }
+    /// Whether another runner reads this device's command inbox too (a CLI's own `nexus claude` runs). Then only
+    /// commands for this store's own threads are claimed, and the others are left to their runner.
+    fn shares_device_inbox(&self) -> bool {
+        false
+    }
 
     /// An opaque sign-in identity for session-choice preferences. None always asks and cannot remember choices.
     fn session_choice_identity(&self) -> Option<String> {

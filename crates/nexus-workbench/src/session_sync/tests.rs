@@ -52,6 +52,9 @@ struct FakeBackend {
     watch_wake: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// The device list names Gateway's trust.
     gateway_trust: AtomicBool,
+    /// The commands in this device's inbox, and the threads of the commands claimed (each claim is refused).
+    inbox: Mutex<Vec<super::control::Command>>,
+    claims: Mutex<Vec<String>>,
 }
 impl FakeBackend {
     fn new(user: &str) -> Arc<Self> {
@@ -78,6 +81,8 @@ impl FakeBackend {
             inbox_reads: AtomicUsize::new(0),
             watch_wake: Mutex::new(None),
             gateway_trust: AtomicBool::new(false),
+            inbox: Mutex::new(Vec::new()),
+            claims: Mutex::new(Vec::new()),
         })
     }
     async fn delay(&self) {
@@ -106,7 +111,12 @@ impl Backend for FakeBackend {
     }
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
         self.inbox_reads.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok(Vec::new()) })
+        let inbox = self.inbox.lock().expect("inbox").clone();
+        Box::pin(async { Ok(inbox) })
+    }
+    fn control_claim(&self, thread: &str, _: &str) -> BoxFuture<'_, Result<bool>> {
+        self.claims.lock().expect("claims").push(thread.to_string());
+        Box::pin(async { Ok(false) })
     }
     fn control_watch(&self, wake: Arc<tokio::sync::Notify>) -> BoxFuture<'_, Result<()>> {
         *self.watch_wake.lock().expect("wake") = Some(wake);
@@ -272,6 +282,8 @@ fn open(thread: &str, event: &Event) -> Result<Plaintext> {
 mod gateway_trust;
 #[path = "tests/policy_grace.rs"]
 mod policy_grace;
+#[path = "tests/shared_inbox.rs"]
+mod shared_inbox;
 
 struct TestHost(Mutex<Option<Arc<FakeBackend>>>);
 impl Host for TestHost {
