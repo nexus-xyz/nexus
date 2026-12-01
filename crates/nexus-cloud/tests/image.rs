@@ -565,8 +565,8 @@ fn hash_before_boot_sources(host_release: &str, pins: &[(&str, &str)]) -> String
     let output = nexus_workbench::process::command("sh")
         .arg("-c")
         .arg(
-            r#"printf 'host=%s\nclaude=%s\ncodex=%s\nopencode=%s\nplaywright=%s\nuv=%s\ninstall=%s\n' "$1" "$2" "$3" "$4" "$5" "$6" \
-  "$(sha256sum < "$7" | cut -d ' ' -f 1)" | sha256sum | cut -c1-8"#,
+            r#"printf 'host=%s\nclaude=%s\ncodex=%s\nopencode=%s\nplaywright=%s\nuv=%s\nnexus=%s\ninstall=%s\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7" \
+  "$(sha256sum < "$8" | cut -d ' ' -f 1)" | sha256sum | cut -c1-8"#,
         )
         .arg("sh")
         .arg(host_release)
@@ -575,6 +575,8 @@ fn hash_before_boot_sources(host_release: &str, pins: &[(&str, &str)]) -> String
         .arg(pin("OPENCODE_VERSION"))
         .arg(PLAYWRIGHT_MCP)
         .arg(pin("UV_VERSION"))
+        // The script's own default; these tests do not pin the Nexus CLI.
+        .arg("0.45.0")
         .arg(&install)
         .output()
         .unwrap_or_else(|e| panic!("{e}"));
