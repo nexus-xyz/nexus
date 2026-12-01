@@ -401,7 +401,7 @@ async fn the_lease_is_on_only_while_the_run_can_act_and_phone_control_is_on() {
     // off". Nothing follows it.
     let leases = backend.leases.lock().expect("leases").len();
     s.workbench.control_thread_end(&run).await;
-    assert_eq!(backend.ends(), [sync.clone()]);
+    assert_eq!(backend.ends(), std::slice::from_ref(&sync));
     assert!(!run.enabled() && run.ended());
     s.workbench.control_thread_end(&run).await;
     s.workbench.control_thread_once(&run, &agent).await;
@@ -431,7 +431,7 @@ async fn an_agent_that_exited_ends_its_lease_at_the_next_pass() {
     let command = backend.push(&sync, Action::Send { text: "late".into() });
     let reads = backend.reads.load(Ordering::SeqCst);
     s.workbench.control_thread_once(&run, &agent).await;
-    assert_eq!(backend.ends(), [sync.clone()]);
+    assert_eq!(backend.ends(), std::slice::from_ref(&sync));
     assert_eq!(
         backend.leases.lock().expect("leases").len(),
         leases,
