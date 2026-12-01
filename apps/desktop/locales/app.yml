@@ -1,4 +1,4 @@
-# The interface's translations (src/i18n.rs). Each key is the English text exactly as the code passes it to `tr`;
+# The interface's translations (src/ui/i18n.rs). Each key is the English text exactly as the code passes it to `tr`;
 # an entry gives every language in i18n::LANGUAGES but English. `every_text_in_tr_is_translated` fails on a missing one.
 # Spanish is Latin American (computadora, tú). Machine-drafted: a native speaker has not reviewed them yet.
 _version: 2
