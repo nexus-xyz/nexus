@@ -6,6 +6,7 @@ use crate::workspace::runs::{Runs, Source};
 use crate::workspace::{Auth, View};
 use core::prelude::v1::test;
 use futures::channel::oneshot;
+use nexus_workbench::claude_trust::Found;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
@@ -178,17 +179,11 @@ fn trust_and_untrust_follow_archive_and_save_the_returned_state(cx: &mut TestApp
     assert!(drawn(cx, "Trust project").is_some());
     assert_eq!(drawn(cx, "project-archive"), Some(archive));
     assert!(trust.top() >= archive.bottom());
-    cx.simulate_mouse_move(trust.center(), None, Modifiers::none());
-    let tip = drawn(cx, "project-trust-tip").expect("the hover popup");
-    assert!(tip.top() >= trust.bottom());
-    cx.simulate_mouse_move(project.center(), None, Modifiers::none());
-    assert_eq!(drawn(cx, "project-trust-tip"), None);
     let focused = (0..32).any(|_| {
         cx.update(|window, cx| window.focus_next(cx));
         drawn(cx, "project-trust-focused").is_some()
     });
     assert!(focused, "the trust row takes focus");
-    assert!(drawn(cx, "project-trust-tip").is_some());
     let keystroke = Keystroke::parse("enter").unwrap();
     cx.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
@@ -361,37 +356,4 @@ fn the_label_reflects_the_answers() {
         );
     }
     assert_eq!(trust_action(std::iter::empty()), None);
-}
-
-#[test]
-fn the_popup_explains_settings_and_running_sessions() {
-    let configured = ClaudeTrust {
-        found: Found {
-            hooks: 3,
-            mcp_servers: 1,
-            ..Default::default()
-        },
-        opencode: Found {
-            mcp_servers: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    assert_eq!(
-        trust_tip(true, true, [&configured, &configured].into_iter()),
-        "Turns on 3 hooks, 1 MCP server. Running sessions use this after they restart. \
-         Subsessions from other projects are no longer refused here.",
-    );
-    assert_eq!(
-        trust_tip(true, false, [&ClaudeTrust::default()].into_iter()),
-        "Subsessions from other projects are no longer refused here.",
-    );
-    assert_eq!(
-        trust_tip(false, true, [&configured].into_iter()),
-        "Running sessions keep the project's settings until they restart. New cross-project subsessions here are refused.",
-    );
-    assert_eq!(
-        trust_tip(false, false, [&configured].into_iter()),
-        "New cross-project subsessions here are refused.",
-    );
 }

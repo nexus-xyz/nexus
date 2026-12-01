@@ -1,21 +1,18 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::claude_trust::{ClaudeTrust, Found};
-use nexus_workbench::event::SessionAgent;
+use nexus_workbench::claude_trust::ClaudeTrust;
 use serde_json::json;
 
 use super::claude_trust::trust_reply;
 use super::overlay::OverlaySlot;
 use super::sidebar::menu_row_with_icon_color;
 use super::{Workspace, menu_item_hover};
-use crate::code::Status;
 use crate::i18n::tr;
 use crate::palette::Palette;
 
 struct RowFocus {
     handle: FocusHandle,
-    hovered: bool,
     _listeners: [Subscription; 2],
 }
 
@@ -98,18 +95,8 @@ impl Workspace {
             .filter(|id| self.claude_trust.menu_answers.contains(*id))
             .cloned()
             .collect();
-        let answers = || answered.iter().filter_map(|id| self.claude_trust.read.get(id));
-        let (trusted, label) = trust_action(answers())?;
-        let running = self
-            .projects
-            .iter()
-            .filter(|copy| ids.contains(&copy.id))
-            .flat_map(|copy| &copy.sessions)
-            .any(|session| {
-                matches!(session.agent, SessionAgent::Claude | SessionAgent::Opencode)
-                    && (session.live || session.status == Status::Running)
-            });
-        let tip = trust_tip(trusted, running, answers());
+        let answers = answered.iter().filter_map(|id| self.claude_trust.read.get(id));
+        let (trusted, label) = trust_action(answers)?;
         let ids = ids.to_vec();
         let (icon, color) = if trusted {
             (Lucide::ShieldAlert, palette.warning)
@@ -126,14 +113,12 @@ impl Workspace {
                 let on_blur = cx.on_blur(&handle, window, |_, _, cx| cx.notify());
                 RowFocus {
                     handle,
-                    hovered: false,
                     _listeners: [on_focus, on_blur],
                 }
             },
         );
         let row = state.read(cx);
         let focused = row.handle.is_focused(window);
-        let show_tip = row.hovered || focused;
         Some(
             trust_row(icon, tr(label), color)
                 .cursor_pointer()
@@ -146,21 +131,13 @@ impl Workspace {
                     }
                     .into()
                 })
-                .relative()
                 .track_focus(&row.handle)
                 .tab_index(0)
                 .focus_visible(|style| menu_item_hover(style, palette))
-                .on_hover(move |hovered, _, cx| {
-                    state.update(cx, |row, cx| {
-                        row.hovered = *hovered;
-                        cx.notify();
-                    });
-                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.set_menu_project_trust(&ids, &answered, trusted, cx);
-                }))
-                .when(show_tip, |row| row.child(trust_popup(tip, palette))),
+                })),
         )
     }
 }
@@ -178,64 +155,6 @@ fn trust_action<'a>(answers: impl Iterator<Item = &'a ClaudeTrust>) -> Option<(b
     } else {
         Some((false, "Untrust project"))
     }
-}
-
-fn trust_tip<'a>(trusted: bool, running: bool, answers: impl Iterator<Item = &'a ClaudeTrust>) -> String {
-    let mut sentences = Vec::new();
-    if trusted {
-        let mut found = Found::default();
-        for settings in answers
-            .filter(|answer| answer.trusted != Some(true))
-            .flat_map(|answer| [&answer.found, &answer.opencode])
-        {
-            found.hooks = found.hooks.max(settings.hooks);
-            found.allowed = found.allowed.max(settings.allowed);
-            found.mcp_servers = found.mcp_servers.max(settings.mcp_servers);
-            found.other |= settings.other;
-            found.extras = found.extras.max(settings.extras);
-            found.plugins = found.plugins.max(settings.plugins);
-        }
-        if found.asks() {
-            sentences.push(tr("Turns on {summary}.").replace("{summary}", &found.summary()));
-        }
-        if running {
-            sentences.push(tr("Running sessions use this after they restart.").to_string());
-        }
-        sentences.push(tr("Subsessions from other projects are no longer refused here.").to_string());
-    } else {
-        if running {
-            sentences.push(tr("Running sessions keep the project's settings until they restart.").to_string());
-        }
-        sentences.push(tr("New cross-project subsessions here are refused.").to_string());
-    }
-    sentences.join(" ")
-}
-
-fn trust_popup(tip: String, palette: Palette) -> impl IntoElement {
-    div().absolute().left_0().top_full().child(
-        deferred(
-            anchored()
-                .anchor(Anchor::TopLeft)
-                .offset(point(px(0.), px(4.)))
-                .snap_to_window_with_margin(px(8.))
-                .child(
-                    div()
-                        .id("project-trust-tip")
-                        .debug_selector(|| "project-trust-tip".to_string())
-                        .w(px(272.))
-                        .p(px(8.))
-                        .text_sm()
-                        .text_color(palette.foreground)
-                        .rounded(px(crate::tokens::radius::CARD))
-                        .bg(palette.menu)
-                        .border_1()
-                        .border_color(palette.menu_ring())
-                        .shadow(palette.pop_drop())
-                        .child(tip),
-                ),
-        )
-        .with_priority(2),
-    )
 }
 
 #[cfg(test)]
