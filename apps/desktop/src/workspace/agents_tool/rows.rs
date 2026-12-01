@@ -1,7 +1,8 @@
-//! The Agents tab's list: the header, the lead and the tree under it on
-//! hairline branches, the commands left running, and the session's total with its split by route.
+//! The Overview's agents: the header, the lead and the tree under it on hairline branches, and the background
+//! commands (`commands.rs`). The lead's row shows even when it works alone, so the tab is never empty.
 use super::super::code_dock::text_button;
 use super::super::glyph;
+use super::super::sidebar::small_button;
 use super::*;
 use crate::crew_route::route_of;
 use crate::palette::Palette;
@@ -15,16 +16,39 @@ use std::collections::HashSet;
 const INFERRED: &str = "Read from the session's tool calls: the agent did not report it.";
 /// Below this pane width a row's meta (cost or time) drops; the status word stays (board L3).
 pub(super) const NARROW: f32 = 300.;
+/// Below this pane width a background command keeps its command line readable: "Open in Browser" becomes its globe,
+/// and a command that serves a port drops its uptime. 420 fits the label, the port, the uptime and Stop beside a
+/// 120 px command line.
+const COMPACT: f32 = 420.;
+
+/// How the rows fit the pane's width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Fit {
+    /// Agent rows drop their meta ([`NARROW`]).
+    pub narrow: bool,
+    /// Command rows shorten their controls ([`COMPACT`]).
+    pub compact: bool,
+}
+
+impl Fit {
+    pub(super) fn of(width: f32) -> Self {
+        Self {
+            narrow: width < NARROW,
+            compact: width < COMPACT,
+        }
+    }
+}
+
 /// The tree's hairline: from a row's left edge to its mark, and the tick's height (`.wb-crew-children`).
 const BRANCH_INDENT: f32 = 14.;
 const TICK_TOP: f32 = 16.;
 
 /// Numbers that line up (`font-variant-numeric: tabular-nums`).
-fn tabular() -> FontFeatures {
+pub(super) fn tabular() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
-fn usd(value: f64) -> String {
+pub(super) fn usd(value: f64) -> String {
     format!("${value:.2}")
 }
 
@@ -61,9 +85,13 @@ impl Workspace {
         state: &AgentsTool,
         p: Palette,
         width: f32,
+        focused: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let summary = model::summary(crew);
+        if let Some(cards) = self.render_needs_cards(crew, p, cx) {
+            body = body.child(cards);
+        }
         body = body.child(
             h_flex()
                 .w_full()
@@ -95,15 +123,29 @@ impl Workspace {
         if let Some(strip) = self.render_mini_map(crew, state, p, width, cx) {
             body = body.child(strip);
         }
-        body = body.child(
-            div()
+        let rows = model::folded_rows(crew, state.show_finished, state.cursor.as_deref(), &state.collapsed);
+        // The keys, when there is more than the lead to walk. The line keeps its room and fades in while the list has
+        // the focus: a click that focuses the list must not move the row under the pointer.
+        if rows.agents.len() + rows.commands.len() > 1 {
+            let hints = div()
+                .id("agents-key-hints")
+                .when(focused, |hints| hints.debug_selector(|| "agents-key-hints".into()))
+                .truncate()
                 .text_size(px(12.))
                 .text_color(p.faint)
-                .child("↑ ↓ choose · ← → fold · Enter open · Space peek · S stop command"),
-        );
-        let rows = model::folded_rows(crew, state.show_finished, state.cursor.as_deref(), &state.collapsed);
+                .child(if rows.commands.is_empty() {
+                    "↑ ↓ choose · ← → fold · Enter open · Space peek"
+                } else {
+                    "↑ ↓ choose · ← → fold · Enter open · Space peek · S stop command"
+                });
+            body = body.child(crate::motion::fade_to(
+                hints,
+                "agents-key-hints-fade",
+                if focused { 1. } else { 0. },
+            ));
+        }
         let visible: HashSet<&str> = rows.agents.iter().map(|node| node.id.as_str()).collect();
-        let narrow = width < NARROW;
+        let fit = Fit::of(width);
         let top: Vec<&AgentNode> = rows
             .agents
             .iter()
@@ -112,9 +154,9 @@ impl Workspace {
             .collect();
         let mut tree = v_flex()
             .w_full()
-            .child(self.crew_row(crew, crew.lead(), state, p, narrow, cx));
+            .child(self.crew_row(crew, crew.lead(), state, p, fit.narrow, cx));
         if !top.is_empty() {
-            tree = tree.child(self.crew_branch(crew, &top, &visible, state, p, narrow, cx));
+            tree = tree.child(self.crew_branch(crew, &top, &visible, state, p, fit, cx));
         }
         body = body.child(tree);
         if rows.hidden > 0 || state.show_finished {
@@ -144,26 +186,19 @@ impl Workspace {
             );
         }
         if crew.counts.total == 0 {
+            // Aligned with the lead's second line.
             body = body.child(
                 div()
-                    .text_color(p.muted)
-                    .child("No sub-agents yet. When the lead hands work to one, it shows here."),
-            );
-        }
-        if !rows.commands.is_empty() {
-            body = body.child(
-                div()
-                    .mt_2()
+                    .id("agents-alone")
+                    .debug_selector(|| "agents-alone".into())
+                    .pl(px(32.))
+                    .pr(px(8.))
                     .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
                     .text_color(p.faint)
-                    .child("Background commands"),
+                    .child("Sub-agents, subsessions and background commands show here when the lead starts them."),
             );
-            for node in rows.commands {
-                body = body.child(self.command_row(node, state, p, cx));
-            }
         }
-        body.child(self.session_total(crew, state, p))
+        body.children(self.render_background_commands(&rows.commands, state, p, fit, cx))
     }
 
     /// Children on a hairline branch: a 1px line down their left, a short tick to each row.
@@ -175,7 +210,7 @@ impl Workspace {
         visible: &HashSet<&str>,
         state: &AgentsTool,
         p: Palette,
-        narrow: bool,
+        fit: Fit,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut branch = v_flex().relative().w_full().ml(px(4.)).pl(px(BRANCH_INDENT)).child(
@@ -205,12 +240,12 @@ impl Workspace {
                         .bg(p.border),
                 )
                 .child(if node.kind == AgentKind::Shell {
-                    self.command_row(node, state, p, cx)
+                    self.command_row(node, state, p, fit, cx)
                 } else {
-                    self.crew_row(crew, node, state, p, narrow, cx)
+                    self.crew_row(crew, node, state, p, fit.narrow, cx)
                 });
             if !grandchildren.is_empty() {
-                item = item.child(self.crew_branch(crew, &grandchildren, visible, state, p, narrow, cx));
+                item = item.child(self.crew_branch(crew, &grandchildren, visible, state, p, fit, cx));
             }
             let item = if !cx.reduce_motion() && state.arriving.contains_key(&node.id) {
                 item.overflow_hidden()
@@ -228,8 +263,8 @@ impl Workspace {
         branch.into_any_element()
     }
 
-    /// An agent's row: mark, name and status word; what it does and its meta under them. Needs you: the strong fill
-    /// and a way to the request. Space: its last three steps under it.
+    /// An agent's row: mark, name and status word; what it does and its meta under them. Needs you: its ring, while
+    /// the card on top holds the request (`needs_card.rs`). Space: its last three steps under it.
     fn crew_row(
         &self,
         crew: &Crew,
@@ -251,8 +286,9 @@ impl Workspace {
             } else {
                 format!("Blocked by policy: {policy}")
             })
-        } else if needs && !lead {
-            Some("Waiting on you, in the conversation".into())
+        } else if needs {
+            // The card on top says what it asks (`needs_card.rs`).
+            None
         } else if live {
             node.last.as_ref().map(|s| s.text.clone())
         } else if lead {
@@ -334,8 +370,6 @@ impl Workspace {
             .cursor_pointer()
             .hover(|s| s.bg(p.hover))
             .when(cursor, |s| s.bg(p.selected))
-            .when(needs, |s| s.rounded(px(12.)).bg(p.selected))
-            .when(needs && cursor, |s| s.border_1().border_color(p.border))
             .child(
                 h_flex()
                     .w_full()
@@ -366,28 +400,6 @@ impl Workspace {
                     .children(meta.map(|meta| div().flex_none().font_features(tabular()).child(meta))),
             );
         }
-        if needs {
-            let linked = (node.kind == AgentKind::Linked).then(|| node.id.clone());
-            row = row.child(
-                h_flex().pl(px(20.)).pt(px(4.)).child(
-                    text_button(
-                        SharedString::from(format!("crew-answer-{id}")),
-                        "Answer in conversation",
-                        true,
-                        p,
-                    )
-                    .bg(p.background)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        if let Some(id) = &linked {
-                            this.select_agent(id.clone(), cx);
-                        } else {
-                            this.answer_in_conversation(window, cx);
-                        }
-                    })),
-                ),
-            );
-        }
         if peek {
             let steps = model::peek(&state.events, node);
             row = row.child(
@@ -415,21 +427,32 @@ impl Workspace {
     }
 
     /// A command left running: its command line, the port it serves and how long it ran, Stop, and Open in Browser
-    /// when it printed a port.
-    fn command_row(&self, node: &AgentNode, state: &AgentsTool, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    /// when it printed a port. In a compact pane the command line keeps the room: Open in Browser shows as its globe,
+    /// and a command with a port drops its uptime.
+    pub(super) fn command_row(
+        &self,
+        node: &AgentNode,
+        state: &AgentsTool,
+        p: Palette,
+        fit: Fit,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = node.id.clone();
         let live = node.status.is_live();
         let port = model::port_of(node);
+        let uptime = !(fit.compact && port.is_some());
         let facts = [
             port.as_ref().map(|port| format!(":{port}")),
-            Some(if live {
-                format!(
+            if !live {
+                Some(status(node).to_string())
+            } else if uptime {
+                Some(format!(
                     "up {}",
                     crew_fold::elapsed((crate::code::now_ms() - node.started_at).max(0))
-                )
+                ))
             } else {
-                status(node).to_string()
-            }),
+                None
+            },
         ]
         .into_iter()
         .flatten()
@@ -444,6 +467,10 @@ impl Workspace {
         let cursor = state.cursor.as_deref() == Some(node.id.as_str());
         h_flex()
             .id(SharedString::from(format!("crew-{id}")))
+            .debug_selector({
+                let id = id.clone();
+                move || format!("crew-command-{id}")
+            })
             .w_full()
             .min_w(px(0.))
             .px(px(8.))
@@ -482,21 +509,21 @@ impl Workspace {
             )
             .when_some(port.filter(|_| live), |row, port| {
                 let url = format!("http://localhost:{port}");
+                let tip = format!("Open {url} in the Browser");
+                let id = SharedString::from(format!("crew-browse-{id}"));
+                let button = if fit.compact {
+                    small_button(id, Lucide::Globe, p)
+                } else {
+                    text_button(id, "Open in Browser", false, p)
+                };
                 row.child(
-                    text_button(
-                        SharedString::from(format!("crew-browse-{id}")),
-                        "Open in Browser",
-                        false,
-                        p,
-                    )
-                    .tooltip({
-                        let url = url.clone();
-                        move |window, cx| Tooltip::new(format!("Open {url} in the Browser")).build(window, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.show_in_side_browser(&url, window, cx);
-                    })),
+                    button
+                        .flex_none()
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.show_in_side_browser(&url, window, cx);
+                        })),
                 )
             })
             .when_some(stop, |row, task| {
@@ -529,56 +556,37 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The session's total, and a 4px bar under it split by who spent it, in route hues.
-    fn session_total(&self, crew: &Crew, state: &AgentsTool, p: Palette) -> AnyElement {
-        let total = state.summary.as_ref().map_or(0., |s| s.cost_usd);
+    /// The session's cost split by who spent it: a 4px bar in route hues, named in its tooltip. The Session fact above
+    /// it says the total (`facts.rs`). None until something is priced.
+    pub(super) fn cost_bar(&self, total: f64, p: Palette) -> Option<AnyElement> {
+        let crew = self.crew()?;
         let shares = model::cost_shares(crew, total);
-        let mut block = v_flex()
-            .w_full()
-            .mt_2()
-            .pt_3()
-            .gap(px(6.))
-            .border_t_1()
-            .border_color(p.border)
-            .text_size(px(12.))
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .child(div().text_color(p.muted).child("Session total"))
-                    // Nothing priced yet reads $0.00, as the top bar does.
-                    .child(
-                        div()
-                            .font_features(tabular())
-                            .text_color(p.foreground)
-                            .child(usd(total)),
-                    ),
-            );
-        if total > 0. && !shares.is_empty() {
-            let named = shares
-                .iter()
-                .map(|share| format!("{} {}", share.label, usd(share.usd)))
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let mut bar = h_flex()
-                .id("crew-cost-bar")
-                .w_full()
-                .h(px(4.))
-                .gap(px(1.))
-                .rounded_full()
-                .overflow_hidden()
-                .tooltip(move |window, cx| Tooltip::new(named.clone()).build(window, cx));
-            for share in &shares {
-                bar = bar.child(
-                    div()
-                        .h_full()
-                        .w(relative((share.usd / total) as f32))
-                        .bg(share.route.map_or(p.faint, Palette::route)),
-                );
-            }
-            block = block.child(bar);
+        if total <= 0. || shares.is_empty() {
+            return None;
         }
-        block.into_any_element()
+        let named = shares
+            .iter()
+            .map(|share| format!("{} {}", share.label, usd(share.usd)))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let mut bar = h_flex()
+            .id("crew-cost-bar")
+            .debug_selector(|| "crew-cost-bar".into())
+            .w_full()
+            .h(px(4.))
+            .gap(px(1.))
+            .rounded_full()
+            .overflow_hidden()
+            .tooltip(move |window, cx| Tooltip::new(named.clone()).build(window, cx));
+        for share in &shares {
+            bar = bar.child(
+                div()
+                    .h_full()
+                    .w(relative((share.usd / total) as f32))
+                    .bg(share.route.map_or(p.faint, Palette::route)),
+            );
+        }
+        Some(bar.into_any_element())
     }
 
     /// How many sub-agents are live, when any are: the count the Agents tab shows.

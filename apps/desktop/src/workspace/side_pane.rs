@@ -41,7 +41,6 @@ mod entries;
 mod files_detach;
 mod fix_terminal;
 pub(super) mod navigation;
-pub(super) mod nothing_open;
 mod overview;
 mod server_terminal;
 mod tab_motion;
@@ -2540,7 +2539,7 @@ impl Workspace {
                 Tool::Artifacts => {
                     self.render_page(palette, 44., pane_width < super::page_header::SHARE_LABEL_MIN_WIDTH, cx)
                 }
-                Tool::Agents => Some(self.render_agents_tool(palette, pane_width, cx)),
+                Tool::Agents => Some(self.render_agents_tool(palette, pane_width, window, cx)),
             }
             .unwrap_or_else(|| div().into_any_element())
         };
