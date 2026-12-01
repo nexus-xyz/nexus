@@ -2401,6 +2401,8 @@ impl Workspace {
     /// The answer's time shows with them, after the mark, as the person's time does under a message: when the turn ended,
     /// with the exact time in its tooltip.
     fn render_turn(&self, turn: TurnFooter, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        /// The gap between a turn footer's parts.
+        const TURN_GAP: f32 = 8.;
         let View::Code(view) = &self.view else {
             return div().into_any_element();
         };
@@ -2481,19 +2483,25 @@ impl Workspace {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        // Hidden, it keeps its place, as the person's time does, so nothing moves when it shows.
+        // Hidden, the time takes no room, so "Stopped" or "Failed" starts at the answer's edge. On hover it widens
+        // in and the words slide right to make room. The slot carries its own gap and gives back the row's.
         let time = (at > 0).then(|| {
             let exact: SharedString = code::message_time_exact(at).into();
             let time = div()
                 .id(("turn-time", seq as u64))
                 .flex_none()
+                .pr(px(TURN_GAP))
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
                 .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
                 .child(code::message_time(at, code::now_ms()));
-            super::message_actions::fade("turn-time-fade", time, frame)
+            div().flex_none().ml(px(-TURN_GAP)).child(crate::motion::reveal_width(
+                ("turn-time-slot", seq as u64),
+                keep || hovered,
+                Some(super::message_actions::fade("turn-time-fade", time, frame)),
+            ))
         });
         v_flex()
             .w_full()
@@ -2502,7 +2510,7 @@ impl Workspace {
                 h_flex()
                     .w_full()
                     .h(px(28.))
-                    .gap(px(8.))
+                    .gap(px(TURN_GAP))
                     .when(reverted, |row| row.opacity(0.5))
                     .children(time)
                     .child(super::answer_footer::line(
