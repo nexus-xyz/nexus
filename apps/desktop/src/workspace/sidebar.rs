@@ -628,9 +628,9 @@ impl Workspace {
         } else {
             super::project_list::arrange(merged, self.groups.groups.project_order())
         };
-        // Dragging stays on internal builds until the production switch (`channel.rs`); stable keeps the merged order.
+        // Every build drags projects. A search turns dragging off: its partial list can't give a whole order.
         let keys: Option<std::rc::Rc<[String]>> =
-            (!filtering && crate::channel::internal()).then(|| merged.iter().map(|entry| entry.key()).collect());
+            (!filtering).then(|| merged.iter().map(|entry| entry.key()).collect());
         let projects = merged.into_iter().map(|entry| {
             let slot = keys.clone().map(|listed| super::project_drag::ProjectSlot {
                 key: entry.key(),
