@@ -1,6 +1,6 @@
 mod support;
 
-use nexus_agent_memory::{Scope, Source, Store};
+use nexus_agent_memory::{Scope, Sharing, Source, Store};
 use nexus_workbench::{Limits, driver, event::SessionAgent};
 use support::{new_root, root, setup_with};
 
@@ -12,6 +12,83 @@ async fn claude_reads_shared_memory_only_when_enabled() {
 #[tokio::test]
 async fn codex_reads_shared_memory_only_when_enabled() {
     launch_with_and_without_memory(SessionAgent::Codex).await;
+}
+
+#[tokio::test]
+async fn claude_follows_the_projects_memory_choice() {
+    launch_in_each_mode(SessionAgent::Claude).await;
+}
+
+#[tokio::test]
+async fn codex_follows_the_projects_memory_choice() {
+    launch_in_each_mode(SessionAgent::Codex).await;
+}
+
+/// A project shares by default: its launch reads notes other projects' agents saved for all projects, and asks the
+/// memory tools to share. Set to this repository only, it reads none of them and asks the tools to keep notes here.
+async fn launch_in_each_mode(agent: SessionAgent) {
+    // Its own fixture folder: the other launch test of the same agent runs alongside.
+    let name = format!("{}-sharing", agent.as_str());
+    let s = setup_with(&name, Limits::default(), true, |config| {
+        let fixture = config
+            .worktrees
+            .as_deref()
+            .and_then(|worktrees| worktrees.parent())
+            .expect("fixture folder");
+        nexus_workbench::Config {
+            memory: Some(Store::new(fixture.join("shared-memory"))),
+            instructions: Some(fixture.join("instructions")),
+            ..config
+        }
+    });
+    let memory = Store::new(s.root.join("shared-memory"));
+    let capture = s.root.join("prompt");
+    s.host
+        .extra
+        .lock()
+        .expect("host environment")
+        .insert("FAKE_PROMPT_CAPTURE".into(), capture.to_string_lossy().into_owned());
+    memory.set_enabled(true).expect("enable");
+    let another_project = Source::Session {
+        agent: "codex".into(),
+        session: "elsewhere".into(),
+    };
+    memory
+        .remember(Scope::Shared, another_project, "note shared from another project")
+        .expect("remember");
+    let launch = || {
+        let mut request = new_root(&s.project, "hello");
+        request.agent = agent;
+        root(&s, request)
+    };
+    let last_mode = || {
+        s.host
+            .launches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .last()
+            .map(|launched| launched.memory_sharing)
+    };
+
+    assert_eq!(s.workbench.memory_sharing(&s.project), Ok(Sharing::Shared));
+    launch().await;
+    assert!(
+        std::fs::read_to_string(&capture)
+            .expect("captured prompt")
+            .contains("note shared from another project")
+    );
+    assert_eq!(last_mode(), Some(Sharing::Shared));
+
+    s.workbench
+        .set_memory_sharing(&s.project, Sharing::Repository)
+        .expect("keep notes to this repository");
+    launch().await;
+    let prompt = std::fs::read_to_string(&capture).expect("captured prompt");
+    assert!(prompt.contains("<nexus-shared-memory>"), "{prompt}");
+    assert!(!prompt.contains("note shared from another project"), "{prompt}");
+    assert_eq!(last_mode(), Some(Sharing::Repository));
+    // The setting changes what sessions read and where they save; the note stays where it is.
+    assert_eq!(memory.all_entries().expect("notes").entries.len(), 1);
 }
 
 async fn launch_with_and_without_memory(agent: SessionAgent) {

@@ -41,15 +41,19 @@ pub(crate) fn write(home: &Path, cwd: &Path, entries: &[Entry]) -> io::Result<()
     if entries.is_empty() && old.is_empty() {
         return Ok(());
     }
-    let (personal, repository): (Vec<_>, Vec<_>) = entries
+    // Notes for all projects (the person's own and agents' shared ones) go in one block, this repository's in another.
+    let (everywhere, repository): (Vec<_>, Vec<_>) = entries
         .iter()
         .cloned()
-        .partition(|entry| entry.scope == Scope::Personal);
-    // The earlier single block is replaced on the next export. The local store retains its entries.
-    let old = marked::without(&old, |key| key.is_empty());
-    let mut output = marked::replace(&old, "personal", &markdown(&personal));
-    if let Some(repo) = Repository::discover(cwd) {
-        let key = format!("repository-{}", repo.fingerprint());
+        .partition(|entry| matches!(entry.scope, Scope::Personal | Scope::Shared));
+    let current = Repository::discover(cwd).map(|repo| format!("repository-{}", repo.fingerprint()));
+    // Codex reads this file in every session, so a block an earlier export wrote for another repository would show
+    // that repository's notes everywhere: drop it. The earlier single block goes too. The local store keeps the notes.
+    let old = marked::without(&old, |key| {
+        key.is_empty() || (key.starts_with("repository-") && Some(key) != current.as_deref())
+    });
+    let mut output = marked::replace(&old, "personal", &markdown(&everywhere));
+    if let Some(key) = current {
         output = marked::replace(&output, &key, &markdown(&repository));
     }
     write_file(&path, &output)

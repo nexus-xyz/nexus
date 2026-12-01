@@ -151,6 +151,7 @@ mod plans_off;
 mod project_files;
 mod project_list;
 mod project_match;
+mod project_memory_menu;
 mod project_menu;
 mod project_menu_github;
 mod project_trust_menu;
@@ -545,6 +546,8 @@ pub struct Workspace {
     readiness: start_readiness::Readiness,
     /// The New session question about a project's own Claude settings (`claude_trust.rs`).
     claude_trust: claude_trust::Asks,
+    /// The project menu's Memory row (`project_memory_menu.rs`).
+    memory_menu: project_memory_menu::MemoryMenu,
     composer_layout: composer::ComposerLayout,
     /// The floating composer's height, for the room under the transcript's end (`floating_dock.rs`).
     dock_height: floating_dock::DockHeight,
@@ -1185,6 +1188,7 @@ impl Workspace {
             launch_motion: Default::default(),
             readiness: Default::default(),
             claude_trust: Default::default(),
+            memory_menu: Default::default(),
             composer_layout: Default::default(),
             dock_height: Default::default(),
             notices,

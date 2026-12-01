@@ -23,7 +23,7 @@ fn entries_follow_scope_and_fit_the_prompt_budget() {
     store.remember(a.scope(), Source::Person, "only A").unwrap();
     assert_eq!(store.entries(Some(&a)).unwrap().len(), 2);
     assert_eq!(store.entries(Some(&b)).unwrap().len(), 1);
-    assert!(store.forget(Some(&b), personal.id).unwrap());
+    assert!(store.forget(Some(&b), Sharing::Shared, personal.id).unwrap());
     let large = "界".repeat(INJECTION_LIMIT);
     let entry = store.remember(a.scope(), Source::Person, &large).unwrap();
     let guidance = tools::launch_guidance("nexus", true);
@@ -35,6 +35,7 @@ fn entries_follow_scope_and_fit_the_prompt_budget() {
         store: store.clone(),
         repository: Some(a.clone()),
         source: Source::Person,
+        sharing: Sharing::Shared,
     };
     let listed = session.call("recall", &serde_json::json!({})).unwrap();
     let rows = listed.as_array().unwrap();
@@ -42,7 +43,7 @@ fn entries_follow_scope_and_fit_the_prompt_budget() {
     assert!(row["name"].as_str().unwrap().len() <= INDEX_NAME_BYTES);
     assert!(row["description"].as_str().unwrap().len() <= INDEX_DESCRIPTION_BYTES);
     store.set_enabled(false).unwrap();
-    assert!(store.forget(Some(&a), entry.id).is_err());
+    assert!(store.forget(Some(&a), Sharing::Shared, entry.id).is_err());
     store.set_enabled(true).unwrap();
     assert_eq!(store.entries(Some(&a)).unwrap().len(), 2);
 }
@@ -166,7 +167,7 @@ fn full_width_repository_rows_fit_the_default_startup_limit() {
         .collect();
     let codex = tools::launch_guidance("nexus", false);
     let claude = tools::launch_guidance("nexus", true);
-    for (guidance, expected_rows) in [(None, 94), (Some(codex.as_str()), 88), (Some(claude.as_str()), 87)] {
+        for (guidance, expected_rows) in [(None, 94), (Some(codex.as_str()), 87), (Some(claude.as_str()), 86)] {
         let prompt = render_instructions(&entries, guidance, STARTUP_LIMIT);
         let rows: Vec<_> = prompt.lines().filter(|line| line.starts_with("- ")).collect();
         assert_eq!(rows.len(), expected_rows);
@@ -202,11 +203,15 @@ fn disable_if_empty_checks_all_scopes_and_clears_cached_prompts() {
         .expect("repository note");
 
     assert!(!store.disable_if_empty().expect("notes are stored"));
-    assert!(store.forget(None, personal.id).expect("forget personal note"));
+    assert!(
+        store
+            .forget(None, Sharing::Shared, personal.id)
+            .expect("forget personal note")
+    );
     assert!(!store.disable_if_empty().expect("another repository has a note"));
     assert!(
         store
-            .forget(Some(&repository), project.id)
+            .forget(Some(&repository), Sharing::Shared, project.id)
             .expect("forget repository note")
     );
 
@@ -326,6 +331,7 @@ fn tools_remember_recall_and_forget_a_session_fact() {
             agent: "claude".into(),
             session: "example-session".into(),
         },
+        sharing: Sharing::Shared,
     };
     let empty = serde_json::json!({});
     let refusal = session
@@ -409,6 +415,7 @@ fn recall_query_returns_full_notes_then_summaries_in_newest_order() {
         store,
         repository: Some(repository),
         source: Source::Person,
+        sharing: Sharing::Shared,
     };
     let result = session
         .call("recall", &serde_json::json!({"query": "deployment"}))
@@ -475,7 +482,7 @@ fn crlf_and_malformed_files_do_not_hide_valid_notes() {
     assert_eq!(snapshot.skipped, 1);
     assert_eq!(snapshot.entries[0].text, "First\nSecond");
     assert!(store.instructions(tmp.path(), None).expect("prompt").contains("Second"));
-    assert!(store.forget(None, entry.id).expect("forget"));
+    assert!(store.forget(None, Sharing::Shared, entry.id).expect("forget"));
 }
 
 #[test]

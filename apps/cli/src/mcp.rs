@@ -76,6 +76,8 @@ pub fn serve(cmd: &Cmd) -> Result<i32> {
                 &cwd,
                 cmd.ctx.var(nexus_agent_memory::tools::AGENT_ENV),
                 cmd.ctx.var(nexus_agent_memory::tools::SESSION_ENV),
+                // Unset in a hand-configured `nexus mcp`: the repository's CLI choice, which shares by default.
+                cmd.ctx.var(nexus_agent_memory::tools::SHARING_ENV).as_deref(),
             )
         });
     let mut local = vec![review_local(cwd, &send)];
@@ -250,6 +252,8 @@ pub(crate) fn serve_memory(args: &[String], ctx: &crate::Context) -> i32 {
         Path::new(cwd),
         Some(agent.clone()),
         Some(id.clone()),
+        // A CLI launch follows the repository's choice (`nexus memory sharing`).
+        ctx.var(nexus_agent_memory::tools::SHARING_ENV).as_deref(),
     );
     nexus_workbench::mcp_bridge::serve_lines(
         std::io::stdin().lock(),

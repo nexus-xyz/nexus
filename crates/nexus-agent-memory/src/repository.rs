@@ -44,6 +44,11 @@ impl Repository {
         crate::hash(&self.0)
     }
 
+    /// The repository's key, as in [`Scope::Repository`].
+    pub fn key(&self) -> &str {
+        &self.0
+    }
+
     pub fn scope(&self) -> Scope {
         Scope::Repository(self.0.clone())
     }

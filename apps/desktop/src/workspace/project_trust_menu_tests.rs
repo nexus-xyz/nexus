@@ -32,6 +32,11 @@ impl Rpc {
             },
             Arc::new(move |name, args| {
                 let (reply, receive) = oneshot::channel();
+                // The menu's Memory row reads too (`project_memory_menu.rs`); these tests are about trust.
+                if name.starts_with("wb_project_memory_sharing") {
+                    reply.send(Ok(json!("shared"))).ok();
+                    return receive;
+                }
                 calls.lock().unwrap().push(Request { name, args, reply });
                 receive
             }),

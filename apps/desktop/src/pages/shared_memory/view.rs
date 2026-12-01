@@ -46,6 +46,7 @@ impl Render for SharedMemory {
                 page.child(self.exchange_controls(palette, cx))
                     .child(self.entry_controls(palette, cx))
                     .when_some(self.gone_repositories(palette, cx), |page, gone| page.child(gone))
+                    .when_some(self.project_list(palette, cx), |page, list| page.child(list))
             })
             .when(self.snapshot.skipped > 0, |page| {
                 page.child(ui::footnote(
@@ -146,7 +147,7 @@ impl SharedMemory {
             .child(choice(
                 "memory-filter-personal".into(),
                 "Shared".into(),
-                Filter::Personal,
+                Filter::AllProjects,
                 cx,
             ));
         for (index, repository) in self.snapshot.repositories.iter().enumerate() {
@@ -166,7 +167,7 @@ impl SharedMemory {
                 let label = scope_label(&Scope::Repository(key.clone()));
                 label.detail.map(|detail| format!("{}: {detail}.", label.title))
             }
-            Filter::All | Filter::Personal => None,
+            Filter::All | Filter::AllProjects => None,
         };
         v_flex()
             .child(row)
@@ -268,6 +269,9 @@ impl SharedMemory {
                         ),
                 );
         }
+        if let Some(panel) = self.moving_panel(palette, cx) {
+            list = list.child(panel);
+        }
         list
     }
 
@@ -349,6 +353,10 @@ impl SharedMemory {
                 row.child(
                     ui::ghost_button(SharedString::from(format!("edit-{id}")), "Edit", palette)
                         .on_click(cx.listener(move |this, _, window, cx| this.edit(id, window, cx))),
+                )
+                .child(
+                    ui::ghost_button(SharedString::from(format!("move-{id}")), "Move…", palette)
+                        .on_click(cx.listener(move |this, _, _, cx| this.start_moving(id, cx))),
                 )
                 .child(
                     ui::ghost_button(SharedString::from(format!("forget-{id}")), "Forget", palette).on_click(

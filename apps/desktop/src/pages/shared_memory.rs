@@ -1,5 +1,7 @@
 mod exchange_view;
 mod filter;
+mod moving;
+mod projects;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -7,6 +9,8 @@ mod view;
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use filter::{Filter, RepositoryPill};
 use gpui_kit::component::input::TextareaState;
@@ -14,26 +18,47 @@ use gpui_kit::*;
 use nexus_agent_memory::{Counts, Entry, Repository, Scope, Source, Store, preview};
 use nexus_client::local_agents::native_memory::{self, ExchangeScope};
 use nexus_workbench::{accounts, event::SessionAgent};
+use projects::{ProjectSharing, ReadProjects};
 use selection::{Checkouts, Selection};
 use uuid::Uuid;
 
-use super::{desktop_app::off_thread, download::downloads_folder};
+use super::{DeviceCtx, desktop_app::off_thread, download::downloads_folder};
 
-pub fn build(cx: &mut App) -> Option<AnyView> {
+/// The runner's project commands, while this build owns the Code sessions' store.
+type ProjectsNow = Rc<dyn Fn(&App) -> Option<crate::code_run::Projects>>;
+
+pub fn build(ctx: DeviceCtx, cx: &mut App) -> Option<AnyView> {
     #[cfg(not(test))]
     let store = Store::local().map_err(|error| error.to_string());
     #[cfg(test)]
     let store = Ok(Store::new(crate::paths::test_root().join("shared-memory")));
     let selection_file =
         crate::paths::app_settings_file().map(|file| file.with_file_name("shared-memory-repository.json"));
-    Some(build_view(store, selection_file, cx).into())
+    let code = ctx.code.clone();
+    let projects: ProjectsNow = Rc::new(move |cx| code(cx).projects);
+    let read: ReadProjects = Arc::new(projects::read_local);
+    Some(build_view_with(store, selection_file, read, Some(projects), cx).into())
 }
 
+#[cfg(test)]
 fn build_view(store: Result<Store, String>, selection_file: Option<PathBuf>, cx: &mut App) -> Entity<SharedMemory> {
+    build_view_with(store, selection_file, Arc::new(Vec::new), None, cx)
+}
+
+fn build_view_with(
+    store: Result<Store, String>,
+    selection_file: Option<PathBuf>,
+    read_projects: ReadProjects,
+    projects: Option<ProjectsNow>,
+    cx: &mut App,
+) -> Entity<SharedMemory> {
     cx.new(|cx| {
         let mut page = SharedMemory {
             store,
             selection_file,
+            read_projects,
+            projects,
+            moving: None,
             snapshot: Snapshot::default(),
             filter: Filter::All,
             visible: Vec::new(),
@@ -77,6 +102,8 @@ struct Snapshot {
     repositories: Vec<RepositoryPill>,
     counts: Counts,
     skipped: usize,
+    /// The Code projects on this computer and their Memory choice.
+    projects: Vec<ProjectSharing>,
 }
 
 struct MemoryRow {
@@ -86,7 +113,7 @@ struct MemoryRow {
 }
 
 impl Snapshot {
-    fn load(store: &Store, selection: Selection, checkouts: Checkouts) -> io::Result<Self> {
+    fn load(store: &Store, selection: Selection, checkouts: Checkouts, read_projects: &ReadProjects) -> io::Result<Self> {
         let enabled = store.enabled()?;
         let notes = if enabled {
             store.all_entries()?
@@ -113,6 +140,7 @@ impl Snapshot {
             repositories,
             counts,
             skipped: notes.skipped,
+            projects: if enabled { read_projects() } else { Vec::new() },
         })
     }
 }
@@ -128,6 +156,10 @@ enum ForgetConfirmation {
 struct SharedMemory {
     store: Result<Store, String>,
     selection_file: Option<PathBuf>,
+    read_projects: ReadProjects,
+    projects: Option<ProjectsNow>,
+    /// The note whose Move to… is open.
+    moving: Option<moving::Moving>,
     snapshot: Snapshot,
     /// The picked pill, and the indexes of the notes it shows.
     filter: Filter,
@@ -148,7 +180,7 @@ impl SharedMemory {
     fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         let known = match &filter {
             Filter::Repository(key) => self.snapshot.repositories.iter().any(|pill| &pill.key == key),
-            Filter::All | Filter::Personal => true,
+            Filter::All | Filter::AllProjects => true,
         };
         self.filter = if known { filter } else { Filter::All };
         self.snapshot.selection.filter = self.filter.clone();
@@ -214,6 +246,7 @@ impl SharedMemory {
         self.notice = None;
         self.error = None;
         let selection_file = self.selection_file.clone();
+        let read_projects = self.read_projects.clone();
         let mut selection = self.snapshot.selection.clone();
         off_thread(
             cx,
@@ -236,7 +269,7 @@ impl SharedMemory {
                 if persist && let Some(file) = selection_file {
                     selection.write(&file)?;
                 }
-                let snapshot = Snapshot::load(&store, selection, checkouts)?;
+                let snapshot = Snapshot::load(&store, selection, checkouts, &read_projects)?;
                 Ok::<_, io::Error>((snapshot, update))
             },
             move |this, result, cx| {

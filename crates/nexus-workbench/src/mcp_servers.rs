@@ -589,9 +589,16 @@ pub fn with_app_tools(server: &mut McpServer, values: &mut Values, address: &str
     own.insert(APP_TOKEN_VAR.into(), token.into());
 }
 
-pub fn with_shared_memory(server: &mut McpServer, values: &mut Values, agent: SessionAgent, session: &str) {
+/// The shared memory tools for a session in mode `sharing` (the project's Memory choice, `crate::memory_sharing`).
+pub fn with_shared_memory(
+    server: &mut McpServer,
+    values: &mut Values,
+    agent: SessionAgent,
+    session: &str,
+    sharing: nexus_agent_memory::Sharing,
+) {
     if let Ok(store) = nexus_agent_memory::Store::local() {
-        add_memory_env(server, values, agent, session, &store);
+        add_memory_env(server, values, agent, session, sharing, &store);
     }
 }
 
@@ -600,20 +607,25 @@ fn add_memory_env(
     values: &mut Values,
     agent: SessionAgent,
     session: &str,
+    sharing: nexus_agent_memory::Sharing,
     store: &nexus_agent_memory::Store,
 ) {
-    use nexus_agent_memory::tools::{AGENT_ENV, ROOT_ENV, SESSION_ENV};
+    use nexus_agent_memory::tools::{AGENT_ENV, ROOT_ENV, SESSION_ENV, SHARING_ENV};
     let Some(root) = store.root().to_str().filter(|_| store.enabled().unwrap_or(false)) else {
         return;
     };
     // Codex forwards only the configured names to stdio servers. Pass the selected store by name too.
-    server
-        .secrets
-        .extend([AGENT_ENV.into(), SESSION_ENV.into(), ROOT_ENV.into()]);
+    server.secrets.extend([
+        AGENT_ENV.into(),
+        SESSION_ENV.into(),
+        ROOT_ENV.into(),
+        SHARING_ENV.into(),
+    ]);
     let own = values.entry(server.name.clone()).or_default();
     own.insert(AGENT_ENV.into(), agent.as_str().into());
     own.insert(SESSION_ENV.into(), session.into());
     own.insert(ROOT_ENV.into(), root.into());
+    own.insert(SHARING_ENV.into(), sharing.as_str().into());
 }
 
 /// `nexus-desktop --browser-mcp`: the agent's browser server, `nexus_browser` (nexus-desktop-mcp's `browser`). It
@@ -800,23 +812,46 @@ mod tests {
 
     #[test]
     fn codex_forwards_the_shared_memory_store_to_the_builtin_server() {
-        use nexus_agent_memory::tools::ROOT_ENV;
+        use nexus_agent_memory::Sharing;
+        use nexus_agent_memory::tools::{ROOT_ENV, SHARING_ENV};
 
         let root = std::env::temp_dir().join(format!("nexus-memory-launch-{}", uuid::Uuid::new_v4()));
         let store = nexus_agent_memory::Store::new(root.clone());
         let (mut server, mut values) =
             builtin(&[], "/opt/nexus", "https://example.test", "fixture").expect("built-in server");
-        add_memory_env(&mut server, &mut values, SessionAgent::Codex, "test-session", &store);
+        let shared = Sharing::Shared;
+        add_memory_env(
+            &mut server,
+            &mut values,
+            SessionAgent::Codex,
+            "test-session",
+            shared,
+            &store,
+        );
         assert!(!server.secrets.iter().any(|name| name == ROOT_ENV));
 
         store.set_enabled(true).expect("enable shared memory");
-        add_memory_env(&mut server, &mut values, SessionAgent::Codex, "test-session", &store);
-        let (args, env) = launch(SessionAgent::Codex, &[server], &values);
-        assert!(
-            args.iter()
-                .any(|arg| { arg.contains("env_vars=[") && arg.contains(&format!("{ROOT_ENV:?}")) })
-        );
-        assert!(env.contains(&(ROOT_ENV.into(), root.display().to_string())));
+        for sharing in [Sharing::Shared, Sharing::Repository] {
+            let (mut server, mut values) =
+                builtin(&[], "/opt/nexus", "https://example.test", "fixture").expect("built-in server");
+            add_memory_env(
+                &mut server,
+                &mut values,
+                SessionAgent::Codex,
+                "test-session",
+                sharing,
+                &store,
+            );
+            let (args, env) = launch(SessionAgent::Codex, &[server], &values);
+            for name in [ROOT_ENV, SHARING_ENV] {
+                assert!(
+                    args.iter()
+                        .any(|arg| { arg.contains("env_vars=[") && arg.contains(&format!("{name:?}")) })
+                );
+            }
+            assert!(env.contains(&(ROOT_ENV.into(), root.display().to_string())));
+            assert!(env.contains(&(SHARING_ENV.into(), sharing.as_str().into())));
+        }
         std::fs::remove_dir_all(root).expect("remove fixture");
     }
 

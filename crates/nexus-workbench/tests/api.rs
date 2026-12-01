@@ -1246,6 +1246,11 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_project_claude_trust_set",
             json!({ "projectId": p, "trusted": true }),
         ),
+        ("wb_project_memory_sharing", json!({ "projectId": p })),
+        (
+            "wb_project_memory_sharing_set",
+            json!({ "projectId": p, "sharing": "repository" }),
+        ),
         (
             "wb_project_defaults_set",
             json!({ "projectId": p, "defaults": { "agent": "codex", "model": "gpt-5", "mode": "plan", "workspace": "worktree" } }),

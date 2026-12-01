@@ -636,6 +636,10 @@ impl Host for HeadlessHost {
                         nexus_agent_memory::tools::AGENT_ENV.into(),
                         request.agent.as_str().into(),
                     );
+                    env.insert(
+                        nexus_agent_memory::tools::SHARING_ENV.into(),
+                        request.memory_sharing.as_str().into(),
+                    );
                 }
                 if eligible {
                     commit_trailer::mark(&mut env, Surface::Desktop);
@@ -762,6 +766,7 @@ impl Host for HeadlessHost {
                     &session_id,
                     &gateway,
                     &token,
+                    request.memory_sharing,
                 );
                 args.splice(0..0, launched.args);
                 env.extend(launched.env);
@@ -988,6 +993,7 @@ mod tests {
             args: Vec::new(),
             scope: SessionScope::Local,
             prompt_counts: None,
+            memory_sharing: Default::default(),
         };
         let mode = LocalProvidersOptIn::Enabled(nexus_workbench::provider::LocalProviders {
             keys: Arc::new(nexus_desktop_core::provider_keys::OsProviderKeys),
@@ -1137,6 +1143,7 @@ mod tests {
                     args: Vec::new(),
                     scope: "|".into(),
                     prompt_counts: None,
+                    memory_sharing: Default::default(),
                 };
                 let runtime = tokio::runtime::Builder::new_current_thread().build();
                 let error = runtime
@@ -1184,6 +1191,7 @@ mod tests {
             args: Vec::new(),
             scope: SessionScope::Local,
             prompt_counts: None,
+            memory_sharing: Default::default(),
         };
         let saved = LaunchRequest {
             provider: Some(nexus_workbench::provider::InstanceId::new("key:test".into())),
@@ -1244,6 +1252,7 @@ mod tests {
             args: Vec::new(),
             scope: "https://gateway.invalid|other".into(),
             prompt_counts: None,
+            memory_sharing: Default::default(),
         };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
         let error = runtime.map(|rt| rt.block_on(host.launch(request)).err()).ok().flatten();
@@ -1285,6 +1294,7 @@ mod tests {
             args: Vec::new(),
             scope: "https://gateway.invalid|acme".into(),
             prompt_counts: None,
+            memory_sharing: Default::default(),
         };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
         let launch = |via| {
@@ -1450,6 +1460,7 @@ mod tests {
                 args: vec!["--model".into(), "auto".into()],
                 scope: format!("{gateway}|acme").into(),
                 prompt_counts: Some(nexus_client::auto_route::Counts::of("hello", false)),
+                memory_sharing: Default::default(),
             };
             let launched = host.launch(request).await.expect("headless auto launch");
             server.abort();

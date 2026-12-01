@@ -9,8 +9,8 @@ use nexus_agent_memory::{Counts, Entry, Scope, checkout_gone, saved_by, scope_la
 pub(super) enum Filter {
     #[default]
     All,
-    /// Notes for all projects.
-    Personal,
+    /// Notes for all projects: the person's own and agents' shared ones.
+    AllProjects,
     /// One repository's notes, by its key.
     Repository(String),
 }
@@ -18,7 +18,7 @@ pub(super) enum Filter {
 impl Filter {
     pub(super) fn shows(&self, scope: &Scope) -> bool {
         match (self, scope) {
-            (Filter::All, _) | (Filter::Personal, Scope::Personal) => true,
+            (Filter::All, _) | (Filter::AllProjects, Scope::Personal | Scope::Shared) => true,
             (Filter::Repository(key), Scope::Repository(other)) => key == other,
             _ => false,
         }
@@ -28,7 +28,7 @@ impl Filter {
     pub(super) fn new_note_scope(&self) -> Scope {
         match self {
             Filter::Repository(key) => Scope::Repository(key.clone()),
-            Filter::All | Filter::Personal => Scope::Personal,
+            Filter::All | Filter::AllProjects => Scope::Personal,
         }
     }
 }
@@ -104,7 +104,7 @@ pub(super) fn forget_all_question(counts: &Counts, skipped: usize) -> String {
 pub(super) fn empty_text(filter: &Filter) -> String {
     match filter {
         Filter::All => "No notes yet. Ask an agent to remember something, or add a note.".into(),
-        Filter::Personal => "No shared notes yet. Add a note to start.".into(),
+        Filter::AllProjects => "No shared notes yet. Add a note to start.".into(),
         Filter::Repository(key) => format!(
             "No notes for {}. Shared notes still apply here.",
             scope_label(&Scope::Repository(key.clone())).title
@@ -114,9 +114,14 @@ pub(super) fn empty_text(filter: &Filter) -> String {
 
 /// What the page says after Add note saves.
 pub(super) fn saved_text(scope: &Scope) -> String {
+    format!("Saved for {}.", place(scope))
+}
+
+/// Where a note applies, in a sentence: "all your projects" or the repository's name.
+pub(super) fn place(scope: &Scope) -> String {
     match scope {
-        Scope::Personal => "Saved for all your projects.".into(),
-        Scope::Repository(_) => format!("Saved for {}.", scope_label(scope).title),
+        Scope::Personal | Scope::Shared => "all your projects".into(),
+        Scope::Repository(_) => scope_label(scope).title,
     }
 }
 
@@ -155,7 +160,8 @@ mod tests {
         let repo = Scope::Repository("remote:github.com/o/r".into());
         let only_repo = Filter::Repository("remote:github.com/o/r".into());
         assert!(Filter::All.shows(&repo) && Filter::All.shows(&Scope::Personal));
-        assert!(Filter::Personal.shows(&Scope::Personal) && !Filter::Personal.shows(&repo));
+        assert!(Filter::AllProjects.shows(&Scope::Personal) && !Filter::AllProjects.shows(&repo));
+        assert!(Filter::AllProjects.shows(&Scope::Shared) && !only_repo.shows(&Scope::Shared));
         assert!(only_repo.shows(&repo) && !only_repo.shows(&Scope::Personal));
         assert_eq!(only_repo.new_note_scope(), repo);
         assert_eq!(Filter::All.new_note_scope(), Scope::Personal);
@@ -174,17 +180,20 @@ mod tests {
         // Midnight UTC is still Nov 30 in California.
         let california = chrono::FixedOffset::west_opt(8 * 3600).expect("an offset");
         assert_eq!(detail_in(&agent, &california), "o/r · Agent · Nov 30, 2026");
+        let mut imported = agent.clone();
         for (name, expected) in [("claude", "Claude Code"), ("codex", "Codex")] {
-            agent.source = Source::Native {
+            imported.source = Source::Native {
                 agent: name.into(),
                 profile: String::new(),
                 file: "MEMORY.md".into(),
             };
             assert_eq!(
-                detail_in(&agent, &utc),
+                detail_in(&imported, &utc),
                 format!("o/r · Imported from {expected} · Dec 1, 2026")
             );
         }
+        agent.scope = Scope::Shared;
+        assert_eq!(detail_in(&agent, &utc), "All projects · Agent · Dec 1, 2026");
     }
 
     #[test]

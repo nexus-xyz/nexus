@@ -2547,6 +2547,10 @@ impl Host for GpuiHost {
                         nexus_agent_memory::tools::AGENT_ENV.into(),
                         request.agent.as_str().into(),
                     );
+                    env.insert(
+                        nexus_agent_memory::tools::SHARING_ENV.into(),
+                        request.memory_sharing.as_str().into(),
+                    );
                 }
                 let runtime = tokio::task::spawn_blocking({
                     let env = env.clone();
@@ -2648,6 +2652,7 @@ impl Host for GpuiHost {
                     &mut own,
                     request.agent,
                     &request.thread_id,
+                    request.memory_sharing,
                 );
                 servers.insert(0, server);
                 values.extend(own);

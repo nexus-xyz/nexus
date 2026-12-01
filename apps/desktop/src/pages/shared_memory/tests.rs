@@ -79,7 +79,7 @@ fn shared_memory_restores_the_chosen_folder_across_app_restarts(cx: &mut TestApp
 pub(super) fn scope_key(scope: &Scope) -> String {
     match scope {
         Scope::Repository(key) => key.clone(),
-        Scope::Personal => unreachable!("a repository scope"),
+        _ => unreachable!("a repository scope"),
     }
 }
 
@@ -112,7 +112,7 @@ fn the_list_shows_every_scope_and_filters_by_pill(cx: &mut TestAppContext) {
             "Forget 2 notes in 2 repositories and 1 shared note?"
         );
     });
-    page.update(cx, |page, cx| page.set_filter(Filter::Personal, cx));
+    page.update(cx, |page, cx| page.set_filter(Filter::AllProjects, cx));
     cx.read(|cx| assert_eq!(shown(page.read(cx)), ["Mine"]));
     page.update(cx, |page, cx| page.set_filter(Filter::Repository(scope_key(&a)), cx));
     cx.read(|cx| assert_eq!(shown(page.read(cx)), ["In A"]));
@@ -178,6 +178,86 @@ fn forget_all_asks_with_counts_read_when_it_opens(cx: &mut TestAppContext) {
             page.snapshot.counts.forget_question(),
             "Forget 1 note in 1 repository and 1 shared note?"
         );
+    });
+}
+
+#[gpui_kit::test]
+fn a_note_moves_or_copies_from_the_list(cx: &mut TestAppContext) {
+    use nexus_agent_memory::Destination;
+    let temp = tempfile::tempdir().expect("fixture directory");
+    let store = Store::new(temp.path().join("memory"));
+    store.set_enabled(true).expect("enable shared memory");
+    let repo = Scope::Repository("remote:github.com/o/r".into());
+    let agent = Source::Session {
+        agent: "claude".into(),
+        session: "s".into(),
+    };
+    let saved = store
+        .remember(repo.clone(), agent, "Saved in the wrong place")
+        .expect("save");
+    store.remember(Scope::Personal, Source::Person, "Mine").expect("save");
+    let page = cx.update(|cx| build_view(Ok(store.clone()), None, cx));
+    cx.run_until_parked();
+
+    page.update(cx, |page, cx| {
+        page.start_moving(saved.id, cx);
+        page.moving.as_mut().expect("Move to… is open").to = Some(Destination::AllProjects);
+        page.finish_moving(false, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let page = page.read(cx);
+        assert_eq!(page.notice.as_deref(), Some("Moved the note to all your projects."));
+        assert!(page.moving.is_none());
+    });
+    // An agent's note for all projects is a shared one, under All projects with the person's.
+    assert_eq!(store.locate(saved.id).expect("read"), Some(Scope::Shared));
+    page.update(cx, |page, cx| page.set_filter(Filter::AllProjects, cx));
+    cx.read(|cx| {
+        let mut texts = shown(page.read(cx));
+        texts.sort();
+        assert_eq!(texts, ["Mine", "Saved in the wrong place"]);
+    });
+
+    page.update(cx, |page, cx| {
+        page.start_moving(saved.id, cx);
+        page.moving.as_mut().expect("Move to… is open").to = Some(Destination::Repository(scope_key(&repo)));
+        page.finish_moving(true, cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(page.read(cx).notice.as_deref(), Some("Copied the note to o/r.")));
+    assert_eq!(store.all_entries().expect("read").entries.len(), 3);
+}
+
+#[gpui_kit::test]
+fn the_page_lists_each_projects_memory_choice(cx: &mut TestAppContext) {
+    use nexus_agent_memory::Sharing;
+    let temp = tempfile::tempdir().expect("fixture directory");
+    let store = Store::new(temp.path().join("memory"));
+    store.set_enabled(true).expect("enable shared memory");
+    let read: super::ReadProjects = std::sync::Arc::new(|| {
+        vec![super::ProjectSharing {
+            id: "p1".into(),
+            name: "api".into(),
+            sharing: Sharing::Repository,
+        }]
+    });
+    let page = cx.update(|cx| super::build_view_with(Ok(store), None, read, None, cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let projects = &page.read(cx).snapshot.projects;
+        assert_eq!(projects.len(), 1);
+        assert_eq!(super::projects::label(projects[0].sharing), "This repository only");
+    });
+    // With no runner to keep the choice, the page says what to do.
+    page.update(cx, |page, cx| {
+        page.set_project_sharing("p1".into(), Sharing::Shared, cx)
+    });
+    cx.read(|cx| {
+        assert_eq!(
+            page.read(cx).error.as_deref(),
+            Some("Open Code once to change a project's memory.")
+        )
     });
 }
 

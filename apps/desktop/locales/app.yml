@@ -188,6 +188,15 @@ _version: 2
 "Untrusted {saved} of {total} copies.":
   es: "Se revocó la confianza en {saved} de {total} copias."
   pt-BR: "A confiança foi revogada em {saved} de {total} cópias."
+"Memory: keep to this repository":
+  es: "Memoria: solo este repositorio"
+  pt-BR: "Memória: só este repositório"
+"Memory: share across projects":
+  es: "Memoria: compartir entre proyectos"
+  pt-BR: "Memória: compartilhar entre projetos"
+"Memory did not change: {error}":
+  es: "La memoria no cambió: {error}"
+  pt-BR: "A memória não mudou: {error}"
 "This computer":
   es: "Esta computadora"
   pt-BR: "Este computador"

@@ -766,6 +766,7 @@ pub(crate) mod tests {
             args: vec![],
             scope: SessionScope::Local,
             prompt_counts: None,
+            memory_sharing: Default::default(),
         }
     }
 
@@ -1036,6 +1037,7 @@ pub(crate) mod tests {
             args: vec!["--model".into(), "auto".into()],
             scope: "gw|org".into(),
             prompt_counts: Some(auto_route::Counts::of("```rust\nfn main() {}\n```", false)),
+            memory_sharing: Default::default(),
         }
     }
 

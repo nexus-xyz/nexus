@@ -555,6 +555,7 @@ async fn prove_credential_preparation(cwd: &Path) {
         args: Vec::new(),
         scope: session_scope::SessionScope::local_text().into(),
         prompt_counts: None,
+        memory_sharing: Default::default(),
     };
     async fn prepare(
         request: &LaunchRequest,
