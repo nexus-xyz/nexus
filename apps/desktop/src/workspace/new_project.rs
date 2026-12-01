@@ -24,6 +24,13 @@ pub(super) enum Load<T> {
     Failed(SharedString),
 }
 
+/// Whether the dialog reads the person's GitHub repositories again when it opens: unless a list is already in hand. A
+/// cached "not connected" or failure is from before; GitHub may be connected since, and a stale answer would say
+/// "Connect GitHub" to someone who is connected.
+pub(super) fn read_github_again<T, E>(cached: &Option<Result<T, E>>) -> bool {
+    !matches!(cached, Some(Ok(_)))
+}
+
 /// Which picker is open under its field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Picker {
@@ -112,7 +119,7 @@ impl Workspace {
             }
         }
         // What the person's GitHub sign-in can read marks the repositories it can't (`project_create::access`).
-        if self.cloud_ui.repos.is_none() {
+        if read_github_again(&self.cloud_ui.repos) {
             self.load_cloud_repos(window, cx);
         }
         self.new_project = Some(NewProject {
