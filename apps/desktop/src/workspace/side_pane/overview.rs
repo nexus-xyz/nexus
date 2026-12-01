@@ -18,7 +18,7 @@ use super::*;
 use crate::motion::Tween;
 use std::time::Instant;
 
-/// The named column fits the Background tasks label, icon, gap and padding.
+/// The named column fits its widest label, icon, gap and padding.
 const WIDTH: f32 = 158.;
 /// The column's width with icons only: a row's padding and its icon.
 const ICONS_WIDTH: f32 = 35.;
@@ -177,7 +177,7 @@ impl Workspace {
                 .absolute()
                 .top(px(TOP))
                 .right(px(RIGHT))
-                // At least the layout's width, and wider when a row needs it: the Background tasks row's count
+                // At least the layout's width, and wider when a row needs it: the Overview row's count
                 // keeps the row's padding to its right instead of running into its hover fill.
                 .min_w(px(layout.width()))
                 .with_tween(

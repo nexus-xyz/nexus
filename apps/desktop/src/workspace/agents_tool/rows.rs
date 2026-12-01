@@ -77,10 +77,8 @@ impl Workspace {
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.faint)
-                        .child(format!(
-                            "Background tasks  {}",
-                            crew.nodes.iter().filter(|node| node.kind != AgentKind::Shell).count()
-                        )),
+                        // The summary beside it counts the agents.
+                        .child("Agents"),
                 )
                 .when(!summary.is_empty(), |head| {
                     head.child(
@@ -159,7 +157,7 @@ impl Workspace {
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.faint)
-                    .child("Left running"),
+                    .child("Background commands"),
             );
             for node in rows.commands {
                 body = body.child(self.command_row(node, state, p, cx));

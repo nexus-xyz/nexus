@@ -104,7 +104,7 @@ impl Tool {
             Tool::Terminal => "Terminal",
             Tool::Browser => "Browser",
             Tool::Artifacts => "Artifacts",
-            Tool::Agents => "Background tasks",
+            Tool::Agents => "Overview",
         }
     }
 
@@ -128,7 +128,7 @@ impl Tool {
             Tool::Terminal => Lucide::SquareTerminal,
             Tool::Browser => Lucide::Globe,
             Tool::Artifacts => Lucide::FileText,
-            Tool::Agents => Lucide::Bot,
+            Tool::Agents => Lucide::LayoutDashboard,
         }
     }
 }
