@@ -38700,7 +38700,7 @@
           "Nexus Gateway › Projects"
         ],
         "operationId": "checkProjectSetup",
-        "summary": "Check the project's current setup again on a clean cloud machine: the status becomes `verifying`, then `ok`, or `failed` with the step that failed. Any member of the project may ask; the machine is theirs while it runs, and Gateway deletes it when the check ends. A newer check replaces an older one. 409 project_has_no_repos without a repository; 409 project_archived when archived. Behind `NEXUS_PROJECTS`: off, a 404. No agent link and no operator grant holds `projects.use`. 503 not_configured when Gateway has no database.",
+        "summary": "Check the project's current setup again on a clean cloud machine: the status becomes `verifying`, then `ok`, or `failed` with the step that failed. Any member of the project may ask; the machine is theirs while it runs, and Gateway deletes it when the check ends. A newer check replaces an older one. 409 project_has_no_repos without a repository; 409 project_archived when archived. Behind a server setting: off, a 404. No agent link and no operator grant holds `projects.use`. 503 not_configured when Gateway has no database.",
         "parameters": [
           {
             "name": "id",
