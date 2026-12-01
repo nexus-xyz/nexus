@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use futures::channel::oneshot;
+use futures::{channel::oneshot, future::join_all};
 
 use gpui_kit::*;
 use nexus_workbench::claude_trust::ClaudeTrust;
@@ -18,18 +18,21 @@ use nexus_workbench::event::SessionAgent;
 use serde_json::{Value, json};
 
 use super::overlay::OverlaySlot;
+use super::runs::Runs;
 use super::{View, Workspace};
+use crate::i18n::tr;
 
 /// Each project's last read answer, by project id.
 #[derive(Default)]
 pub(super) struct Asks {
     pub(super) read: HashMap<String, ClaudeTrust>,
+    pub(super) menu_ids: Vec<String>,
     pub(super) menu_reading: HashMap<String, Task<()>>,
     /// Copies that answered since the menu opened.
     pub(super) menu_answers: HashSet<String>,
     /// The project being read now.
     reading: Option<(String, Task<()>)>,
-    pub(super) saving: HashMap<String, Task<()>>,
+    pub(super) saving: HashSet<String>,
 }
 
 pub(super) async fn trust_reply(answer: oneshot::Receiver<Result<Value, String>>) -> Result<ClaudeTrust, String> {
@@ -66,7 +69,7 @@ impl Workspace {
         let Some(project) = self.code_form.project.clone().filter(|_| !self.cloud_ui.on) else {
             return;
         };
-        if self.claude_trust.saving.contains_key(&project)
+        if self.claude_trust.saving.contains(&project)
             || self
                 .claude_trust
                 .reading
@@ -115,44 +118,112 @@ impl Workspace {
         let Some(project) = self.claude_trust_project().map(String::from) else {
             return;
         };
-        self.save_project_trust(&project, trusted, cx);
-    }
-
-    pub(super) fn save_project_trust(&mut self, project: &str, trusted: bool, cx: &mut Context<Self>) {
-        let Some(runs) = self.runs(project) else {
+        let Some(runs) = self.runs(&project) else {
             self.refuse_read_only();
             return;
         };
-        if self.claude_trust.saving.contains_key(project) {
-            return;
+        if !self.claude_trust.saving.contains(&project) {
+            self.save_project_trust(vec![(project, runs)], trusted, false, cx);
         }
-        self.claude_trust.menu_reading.remove(project);
-        if self.claude_trust.reading.as_ref().is_some_and(|(id, _)| id == project) {
-            self.claude_trust.reading = None;
-        }
-        let answer = runs.call(
-            "wb_project_claude_trust_set",
-            json!({ "projectId": project, "trusted": trusted }),
-        );
-        let id = project.to_string();
-        let task = cx.spawn(async move |this, cx| {
-            let saved = trust_reply(answer).await;
+    }
+
+    pub(super) fn save_project_trust(
+        &mut self,
+        copies: Vec<(String, Runs)>,
+        trusted: bool,
+        from_menu: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let replies = copies
+            .into_iter()
+            .map(|(id, runs)| {
+                self.claude_trust.saving.insert(id.clone());
+                self.claude_trust.menu_reading.remove(&id);
+                self.claude_trust.menu_answers.remove(&id);
+                if self
+                    .claude_trust
+                    .reading
+                    .as_ref()
+                    .is_some_and(|(reading, _)| *reading == id)
+                {
+                    self.claude_trust.reading = None;
+                }
+                let reply = runs.call(
+                    "wb_project_claude_trust_set",
+                    json!({ "projectId": id, "trusted": trusted }),
+                );
+                async move { (id, trust_reply(reply).await) }
+            })
+            .collect::<Vec<_>>();
+        cx.spawn(async move |this, cx| {
+            let results = join_all(replies).await;
             this.update(cx, |this, cx| {
-                this.claude_trust.saving.remove(&id);
-                match saved {
-                    Ok(trust) => {
-                        if this.overlay.project_menu().is_some() {
-                            this.claude_trust.menu_answers.insert(id.clone());
+                let total = results.len();
+                let mut errors = Vec::new();
+                for (id, result) in results {
+                    this.claude_trust.saving.remove(&id);
+                    match result {
+                        Ok(answer) => {
+                            this.claude_trust.read.insert(id.clone(), answer);
                         }
-                        this.claude_trust.read.insert(id, trust);
+                        Err(error) if from_menu => {
+                            let place = this.project_trust_place(&id);
+                            errors.push(
+                                tr("{place} did not answer: {error}.")
+                                    .replace("{place}", &place)
+                                    .replace("{error}", error.trim_end_matches('.')),
+                            );
+                        }
+                        Err(error) => errors.push(error),
                     }
-                    Err(error) => this.composer_note = Some(error.into()),
+                    if this.overlay.project_menu().is_some() && this.claude_trust.menu_ids.contains(&id) {
+                        this.read_project_trust(id, cx);
+                    }
+                }
+                if !errors.is_empty() {
+                    if from_menu {
+                        let summary = if trusted {
+                            tr("Trusted {saved} of {total} copies.")
+                        } else {
+                            tr("Untrusted {saved} of {total} copies.")
+                        };
+                        errors.insert(
+                            0,
+                            summary
+                                .replace("{saved}", &(total - errors.len()).to_string())
+                                .replace("{total}", &total.to_string()),
+                        );
+                    }
+                    this.composer_note = Some(errors.join(" ").into());
                 }
                 cx.notify();
             })
             .ok();
-        });
-        self.claude_trust.saving.insert(project.to_string(), task);
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn project_trust_place(&self, id: &str) -> String {
+        let Some(machine) = self
+            .projects
+            .iter()
+            .find(|project| project.id == id)
+            .and_then(|project| project.machine.as_deref())
+        else {
+            return tr("This computer").to_string();
+        };
+        self.servers
+            .iter()
+            .find(|server| server.id == machine)
+            .map(|server| server.name.clone())
+            .or_else(|| {
+                self.cloud_machines
+                    .iter()
+                    .find(|cloud| cloud.id == machine)
+                    .map(|cloud| cloud.name.clone())
+            })
+            .unwrap_or_else(|| machine.to_string())
     }
 }
 

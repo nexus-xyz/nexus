@@ -1,47 +1,87 @@
+#![cfg(debug_assertions)]
 use super::*;
+use crate::code::CodeProject;
 use crate::workspace::machine_source::MachineSource;
 use crate::workspace::runs::{Runs, Source};
 use crate::workspace::{Auth, View};
 use core::prelude::v1::test;
 use futures::channel::oneshot;
+use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone, Default)]
-struct Rpc {
-    calls: Arc<Mutex<Vec<(&'static str, serde_json::Value)>>>,
+const READ: &str = "wb_project_claude_trust";
+const SET: &str = "wb_project_claude_trust_set";
+
+struct Request {
+    name: &'static str,
+    args: Value,
+    reply: oneshot::Sender<Result<Value, String>>,
 }
 
+#[derive(Clone, Default)]
+struct Rpc(Arc<Mutex<Vec<Request>>>);
+
 impl Rpc {
-    fn runner(&self, trusted: Option<bool>, refuses_read: bool) -> Runs {
-        let calls = self.calls.clone();
+    fn runner(&self) -> Runs {
+        let calls = self.0.clone();
         Runs::deferred_source(
             Source::Local {
                 data: "fixture-store".into(),
                 scope: "fixture-org".into(),
             },
             Arc::new(move |name, args| {
-                let response = match name {
-                    "wb_project_claude_trust" if refuses_read => Err("Unknown command".into()),
-                    "wb_project_claude_trust" => Ok(json!(ClaudeTrust {
-                        trusted,
-                        ..Default::default()
-                    })),
-                    "wb_project_claude_trust_set" => Ok(json!(ClaudeTrust {
-                        trusted: args["trusted"].as_bool(),
-                        ..Default::default()
-                    })),
-                    _ => panic!("Unexpected command {name}"),
-                };
-                calls.lock().unwrap().push((name, args));
-                let (send, receive) = oneshot::channel();
-                send.send(response).unwrap();
+                let (reply, receive) = oneshot::channel();
+                calls.lock().unwrap().push(Request { name, args, reply });
                 receive
             }),
         )
     }
 
-    fn take_calls(&self) -> Vec<(&'static str, serde_json::Value)> {
-        std::mem::take(&mut *self.calls.lock().unwrap())
+    fn assert_calls(&self, name: &str, ids: &[&str], trusted: Option<bool>) {
+        let expected: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let args = match trusted {
+                    Some(trusted) => json!({ "projectId": id, "trusted": trusted }),
+                    None => json!({ "projectId": id }),
+                };
+                (name, args)
+            })
+            .collect();
+        let pending = self.0.lock().unwrap();
+        assert_eq!(
+            pending
+                .iter()
+                .map(|request| (request.name, request.args.clone()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    fn answer(&self, id: &str, answer: Result<ClaudeTrust, &str>) {
+        let mut pending = self.0.lock().unwrap();
+        let index = pending
+            .iter()
+            .position(|request| request.args["projectId"] == id)
+            .expect("request");
+        pending
+            .remove(index)
+            .reply
+            .send(answer.map(|trust| json!(trust)).map_err(str::to_string))
+            .unwrap();
+    }
+
+    fn reads(&self, local: Result<Option<bool>, &str>, remote: Result<Option<bool>, &str>) {
+        self.assert_calls(READ, &["local", "remote"], None);
+        self.answer("local", local.map(answer));
+        self.answer("remote", remote.map(answer));
+    }
+}
+
+fn answer(trusted: Option<bool>) -> ClaudeTrust {
+    ClaudeTrust {
+        trusted,
+        ..Default::default()
     }
 }
 
@@ -81,10 +121,17 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
                 pinned: false,
                 remotes: vec!["https://github.com/example/repository".into()],
                 sessions: Vec::new(),
-                machine: None,
+                machine: (id == "remote").then(|| "build-server".into()),
                 added_at: 0,
             })
             .collect();
+        workspace.servers = vec![crate::machines::ServerView {
+            id: "build-server".into(),
+            name: "Build server".into(),
+            ssh: "build-server".into(),
+            status: nexus_remote::machine::Status::Closed,
+            busy: 0,
+        }];
         cx.notify();
     });
     (workspace, cx)
@@ -96,26 +143,41 @@ fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> Option<Bounds<Pi
     cx.debug_bounds(selector)
 }
 
-#[cfg(debug_assertions)]
+fn install(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, rpc: &Rpc) {
+    workspace.update_in(cx, |workspace, _, _| {
+        for id in ["local", "remote"] {
+            workspace.run_fixtures.insert(id.into(), rpc.runner());
+        }
+    });
+}
+
+fn open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.toggle_project_menu("local", &["local".into(), "remote".into()], cx);
+    });
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let row = drawn(cx, selector).expect("a drawn row");
+    cx.simulate_click(row.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
-fn opening_and_clicking_applies_to_every_copy(cx: &mut TestAppContext) {
+fn trust_and_untrust_follow_archive_and_save_the_returned_state(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
     let rpc = Rpc::default();
-    workspace.update_in(cx, |workspace, _, _| {
-        workspace
-            .run_fixtures
-            .insert("local".into(), rpc.runner(Some(true), false));
-        workspace.run_fixtures.insert("remote".into(), rpc.runner(None, false));
-    });
+    install(&workspace, cx, &rpc);
     let project = drawn(cx, "project-local").expect("project head");
-    cx.simulate_event(MouseDownEvent {
-        button: MouseButton::Right,
-        position: project.center(),
-        modifiers: Modifiers::none(),
-        click_count: 1,
-        first_mouse: false,
-    });
+    cx.simulate_mouse_down(project.center(), MouseButton::Right, Modifiers::none());
+    let archive = drawn(cx, "project-archive").expect("Archive while reads are pending");
+    assert_eq!(drawn(cx, "project-trust"), None);
+    rpc.reads(Ok(Some(true)), Ok(None));
+
     let trust = drawn(cx, "project-trust").expect("trust action");
+    assert!(drawn(cx, "Trust project").is_some());
+    assert_eq!(drawn(cx, "project-archive"), Some(archive));
+    assert!(trust.top() >= archive.bottom());
     cx.simulate_mouse_move(trust.center(), None, Modifiers::none());
     let tip = drawn(cx, "project-trust-tip").expect("the hover popup");
     assert!(tip.top() >= trust.bottom());
@@ -123,94 +185,161 @@ fn opening_and_clicking_applies_to_every_copy(cx: &mut TestAppContext) {
     assert_eq!(drawn(cx, "project-trust-tip"), None);
     let focused = (0..32).any(|_| {
         cx.update(|window, cx| window.focus_next(cx));
-        drawn(cx, "project-trust-tip").is_some()
+        drawn(cx, "project-trust-focused").is_some()
     });
-    assert!(focused, "the popup appears when Tab reaches the trust action");
-    assert_eq!(
-        rpc.take_calls(),
-        ["local", "remote"].map(|id| ("wb_project_claude_trust", json!({ "projectId": id }))),
-    );
-    cx.simulate_click(trust.center(), Modifiers::none());
-    assert_eq!(drawn(cx, "project-trust"), None);
-    assert_eq!(
-        rpc.take_calls(),
-        ["local", "remote"].map(|id| (
-            "wb_project_claude_trust_set",
-            json!({ "projectId": id, "trusted": true })
-        )),
-    );
-    workspace.update_in(cx, |workspace, _, cx| {
-        for id in ["local", "remote"] {
-            assert_eq!(workspace.claude_trust.read[id].trusted, Some(true));
-            workspace.run_fixtures.insert(id.into(), rpc.runner(Some(true), false));
-        }
-        workspace.toggle_project_menu("local", cx);
+    assert!(focused, "the trust row takes focus");
+    assert!(drawn(cx, "project-trust-tip").is_some());
+    let keystroke = Keystroke::parse("enter").unwrap();
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
     });
-    let untrust = drawn(cx, "project-trust").expect("untrust action");
-    assert_eq!(
-        rpc.take_calls(),
-        ["local", "remote"].map(|id| ("wb_project_claude_trust", json!({ "projectId": id }))),
-    );
-    cx.simulate_click(untrust.center(), Modifiers::none());
+    cx.simulate_event(KeyUpEvent { keystroke });
+    assert_eq!(drawn(cx, "Trust project"), None);
+    rpc.assert_calls(SET, &["local", "remote"], Some(true));
+
+    let saved = ClaudeTrust {
+        found: Found {
+            hooks: 4,
+            ..Default::default()
+        },
+        ..answer(Some(true))
+    };
+    rpc.answer("local", Ok(saved.clone()));
+    rpc.answer("remote", Ok(saved.clone()));
     cx.run_until_parked();
-    assert_eq!(
-        rpc.take_calls(),
-        ["local", "remote"].map(|id| (
-            "wb_project_claude_trust_set",
-            json!({ "projectId": id, "trusted": false })
-        )),
-    );
+    workspace.read_with(cx, |workspace, _| {
+        for id in ["local", "remote"] {
+            assert_eq!(workspace.claude_trust.read[id], saved);
+        }
+    });
+
+    open(&workspace, cx);
+    rpc.reads(Ok(Some(true)), Ok(Some(true)));
+    let untrust = drawn(cx, "project-trust").expect("untrust action");
+    assert!(drawn(cx, "Untrust project").is_some());
+    assert!(untrust.top() >= drawn(cx, "project-archive").unwrap().bottom());
+    click(cx, "project-trust");
+    rpc.assert_calls(SET, &["local", "remote"], Some(false));
+    rpc.answer("local", Ok(answer(Some(false))));
+    rpc.answer("remote", Ok(answer(Some(false))));
+    cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
         for id in ["local", "remote"] {
             assert_eq!(workspace.claude_trust.read[id].trusted, Some(false));
         }
-        assert!(workspace.overlay.project_menu().is_none());
     });
+}
+
+#[gpui_kit::test]
+fn sidebar_search_limits_reads_and_writes_to_the_listed_copies(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let rpc = Rpc::default();
+    install(&workspace, cx, &rpc);
+    workspace.update_in(cx, |workspace, window, cx| workspace.toggle_project_filter(window, cx));
+    cx.simulate_input("local");
+    let project = drawn(cx, "project-local").expect("matching project");
+    cx.simulate_mouse_down(project.center(), MouseButton::Right, Modifiers::none());
+    rpc.assert_calls(READ, &["local"], None);
+    rpc.answer("local", Ok(answer(None)));
+    click(cx, "project-trust");
+    rpc.assert_calls(SET, &["local"], Some(true));
+    rpc.answer("local", Ok(answer(Some(true))));
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
 fn refused_reads_hide_the_row_even_with_cached_answers(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
     let rpc = Rpc::default();
-    workspace.update_in(cx, |workspace, _, cx| {
-        workspace.run_fixtures.insert("local".into(), rpc.runner(None, true));
-        workspace
-            .claude_trust
-            .read
-            .insert("local".into(), ClaudeTrust::default());
-        workspace.toggle_project_menu("local", cx);
+    install(&workspace, cx, &rpc);
+    workspace.update_in(cx, |workspace, _, _| {
+        workspace.claude_trust.read.insert("local".into(), answer(None));
     });
-    cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| {
-        assert!(trust_action(workspace.menu_trust_answers(&["local".into()])).is_none());
-    });
-    assert_eq!(
-        rpc.take_calls(),
-        [("wb_project_claude_trust", json!({ "projectId": "local" }))]
-    );
+    open(&workspace, cx);
+    rpc.reads(Err("Unknown command"), Err("Unknown command"));
+    assert!(drawn(cx, "project-archive").is_some());
+    assert_eq!(drawn(cx, "project-trust"), None);
 }
 
-#[cfg(debug_assertions)]
 #[gpui_kit::test]
-fn clicking_with_no_runner_sends_nothing(cx: &mut TestAppContext) {
+fn reopening_during_a_write_disables_the_row_until_the_batch_finishes(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
     let rpc = Rpc::default();
-    workspace.update_in(cx, |workspace, _, cx| {
-        workspace.run_fixtures.insert("local".into(), rpc.runner(None, false));
-        workspace.toggle_project_menu("local", cx);
-    });
-    let trust = drawn(cx, "project-trust").expect("trust action");
-    assert_eq!(
-        rpc.take_calls(),
-        [("wb_project_claude_trust", json!({ "projectId": "local" }))]
-    );
-    workspace.update_in(cx, |workspace, _, _| workspace.run_fixtures.clear());
-    cx.simulate_click(trust.center(), Modifiers::none());
+    install(&workspace, cx, &rpc);
+    open(&workspace, cx);
+    rpc.reads(Ok(None), Ok(None));
+    click(cx, "project-trust");
+    rpc.assert_calls(SET, &["local", "remote"], Some(true));
+    rpc.answer("local", Ok(answer(Some(true))));
     cx.run_until_parked();
-    assert!(rpc.take_calls().is_empty());
+
+    open(&workspace, cx);
+    assert!(drawn(cx, "Saving…").is_some());
+    click(cx, "project-trust");
+    assert!(drawn(cx, "Saving…").is_some());
+    rpc.assert_calls(SET, &["remote"], Some(true));
+
+    rpc.answer("remote", Ok(answer(Some(true))));
+    cx.run_until_parked();
+    rpc.reads(Ok(Some(true)), Ok(Some(true)));
+    assert!(drawn(cx, "Untrust project").is_some());
+}
+
+#[gpui_kit::test]
+fn a_copy_that_refused_the_read_does_not_get_a_write(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let rpc = Rpc::default();
+    install(&workspace, cx, &rpc);
+    open(&workspace, cx);
+    rpc.reads(Err("Unknown command"), Ok(None));
+    click(cx, "project-trust");
+    rpc.assert_calls(SET, &["remote"], Some(true));
+    rpc.answer("remote", Ok(answer(Some(true))));
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| assert!(workspace.composer_note.is_none()));
+}
+
+#[gpui_kit::test]
+fn a_missing_runner_for_an_answered_copy_prevents_every_write(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let rpc = Rpc::default();
+    install(&workspace, cx, &rpc);
+    open(&workspace, cx);
+    rpc.reads(Ok(None), Ok(None));
+    workspace.update_in(cx, |workspace, _, _| {
+        workspace.run_fixtures.remove("local");
+    });
+    click(cx, "project-trust");
+    rpc.assert_calls(SET, &[], None);
     workspace.read_with(cx, |workspace, _| {
         assert!(workspace.overlay.project_menu().is_none());
-        assert!(workspace.composer_note.is_some());
+        assert_eq!(workspace.composer_note.as_ref(), Some(&workspace.read_only_note()));
+    });
+}
+
+#[gpui_kit::test]
+fn a_partial_write_reports_the_total_and_place_after_all_replies(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let rpc = Rpc::default();
+    install(&workspace, cx, &rpc);
+    open(&workspace, cx);
+    rpc.reads(Ok(None), Ok(None));
+    click(cx, "project-trust");
+    rpc.assert_calls(SET, &["local", "remote"], Some(true));
+    rpc.answer("remote", Err("Timed out."));
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| assert!(workspace.composer_note.is_none()));
+    rpc.answer("local", Ok(answer(Some(true))));
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(
+            workspace.composer_note.as_deref(),
+            Some("Trusted 1 of 2 copies. Build server did not answer: Timed out.")
+        );
+        assert_eq!(workspace.claude_trust.read["local"].trusted, Some(true));
+        assert_eq!(workspace.claude_trust.read["remote"].trusted, None);
     });
 }
 
@@ -239,6 +368,7 @@ fn the_popup_explains_settings_and_running_sessions() {
     let configured = ClaudeTrust {
         found: Found {
             hooks: 3,
+            mcp_servers: 1,
             ..Default::default()
         },
         opencode: Found {
@@ -248,13 +378,13 @@ fn the_popup_explains_settings_and_running_sessions() {
         ..Default::default()
     };
     assert_eq!(
-        trust_tip(true, true, [&configured].into_iter()),
+        trust_tip(true, true, [&configured, &configured].into_iter()),
         "Turns on 3 hooks, 1 MCP server. Running sessions use this after they restart. \
-         Cross-project subsessions can start here right away.",
+         Subsessions from other projects are no longer refused here.",
     );
     assert_eq!(
         trust_tip(true, false, [&ClaudeTrust::default()].into_iter()),
-        "Cross-project subsessions can start here right away.",
+        "Subsessions from other projects are no longer refused here.",
     );
     assert_eq!(
         trust_tip(false, true, [&configured].into_iter()),

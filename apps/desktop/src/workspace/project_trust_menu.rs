@@ -2,14 +2,14 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::claude_trust::{ClaudeTrust, Found};
+use nexus_workbench::event::SessionAgent;
 use serde_json::json;
 
 use super::claude_trust::trust_reply;
-use super::overlay::{Overlay, OverlaySlot};
-use super::repo_groups::repo_key;
+use super::overlay::OverlaySlot;
 use super::sidebar::menu_row_with_icon_color;
 use super::{Workspace, menu_item_hover};
-use crate::code::{CodeProject, Status};
+use crate::code::Status;
 use crate::i18n::tr;
 use crate::palette::Palette;
 
@@ -20,41 +20,19 @@ struct RowFocus {
 }
 
 impl Workspace {
-    pub(super) fn toggle_project_menu(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.overlay.project_menu().is_some_and(|open| open == id) {
-            self.overlay.close_project_menu();
-            cx.notify();
-        } else {
-            self.open_sidebar_project_menu(id, cx);
-        }
-    }
-
-    pub(super) fn open_sidebar_project_menu(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.open_overlay(Overlay::ProjectMenu(id.to_string()));
+    pub(super) fn read_project_menu_trust(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        self.claude_trust.menu_ids = ids.to_vec();
         self.claude_trust.menu_reading.clear();
         self.claude_trust.menu_answers.clear();
-        if let Some(project) = self.projects.iter().find(|project| project.id == id) {
-            let ids: Vec<_> = self.project_trust_copies(project).map(|copy| copy.id.clone()).collect();
-            for id in ids {
-                self.read_project_trust(id, cx);
-            }
+        for id in ids {
+            self.read_project_trust(id.clone(), cx);
         }
         cx.notify();
     }
 
-    fn project_trust_copies<'a>(&'a self, project: &'a CodeProject) -> impl Iterator<Item = &'a CodeProject> {
-        let key = repo_key(&project.remotes);
-        self.projects.iter().filter(move |copy| {
-            copy.id == project.id
-                || key
-                    .as_ref()
-                    .is_some_and(|key| repo_key(&copy.remotes).as_ref() == Some(key))
-        })
-    }
-
-    fn read_project_trust(&mut self, id: String, cx: &mut Context<Self>) {
-        // A pending write returns the current answer.
-        if self.claude_trust.saving.contains_key(&id) {
+    pub(super) fn read_project_trust(&mut self, id: String, cx: &mut Context<Self>) {
+        // The write starts a fresh read when it finishes.
+        if self.claude_trust.saving.contains(&id) {
             return;
         }
         let Some(runs) = self.runs(&id) else {
@@ -77,35 +55,62 @@ impl Workspace {
         self.claude_trust.menu_reading.insert(id, task);
     }
 
-    fn set_menu_project_trust(&mut self, ids: &[String], trusted: bool, cx: &mut Context<Self>) {
-        self.overlay.close_project_menu();
-        for id in ids {
-            self.save_project_trust(id, trusted, cx);
-        }
-        cx.notify();
+    fn project_trust_saving(&self, ids: &[String]) -> bool {
+        ids.iter().any(|id| self.claude_trust.saving.contains(id))
     }
 
-    fn menu_trust_answers<'a>(&'a self, ids: &'a [String]) -> impl Iterator<Item = &'a ClaudeTrust> {
-        ids.iter()
-            .filter(|id| self.claude_trust.menu_answers.contains(*id))
-            .filter_map(|id| self.claude_trust.read.get(id))
+    fn set_menu_project_trust(&mut self, ids: &[String], answered: &[String], trusted: bool, cx: &mut Context<Self>) {
+        if self.project_trust_saving(ids) {
+            return;
+        }
+        self.overlay.close_project_menu();
+        let targets: Vec<_> = answered
+            .iter()
+            .filter_map(|id| self.runs(id).map(|runs| (id.clone(), runs)))
+            .collect();
+        if targets.len() == answered.len() {
+            self.save_project_trust(targets, trusted, true, cx);
+        } else {
+            self.refuse_read_only();
+            cx.notify();
+        }
     }
 
     pub(super) fn render_project_trust(
         &self,
-        project: &CodeProject,
+        lead: &str,
+        ids: &[String],
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        let copies: Vec<_> = self.project_trust_copies(project).collect();
-        let ids: Vec<_> = copies.iter().map(|copy| copy.id.clone()).collect();
-        let (trusted, label) = trust_action(self.menu_trust_answers(&ids))?;
-        let running = copies
+        if self.project_trust_saving(ids) {
+            return Some(
+                trust_row(Lucide::Shield, tr("Saving…"), palette.icon)
+                    .debug_selector(|| "project-trust".into())
+                    .cursor_default()
+                    .opacity(0.6)
+                    .on_click(|_, _, cx| cx.stop_propagation()),
+            );
+        }
+        let answered: Vec<_> = ids
             .iter()
+            .filter(|id| self.claude_trust.menu_answers.contains(*id))
+            .cloned()
+            .collect();
+        let answers = || answered.iter().filter_map(|id| self.claude_trust.read.get(id));
+        let (trusted, label) = trust_action(answers())?;
+        let running = self
+            .projects
+            .iter()
+            .filter(|copy| ids.contains(&copy.id))
             .flat_map(|copy| &copy.sessions)
-            .any(|session| session.live || session.status == Status::Running);
-        let tip = trust_tip(trusted, running, self.menu_trust_answers(&ids));
+            .any(|session| {
+                matches!(session.agent, SessionAgent::Claude | SessionAgent::Opencode)
+                    && (session.live || session.status == Status::Running)
+            });
+        let tip = trust_tip(trusted, running, answers());
+        let ids = ids.to_vec();
         let (icon, color) = if trusted {
             (Lucide::ShieldAlert, palette.warning)
         } else {
@@ -113,7 +118,7 @@ impl Workspace {
         };
 
         let state = window.use_keyed_state(
-            SharedString::from(format!("project-trust-focus-{}", project.id)),
+            SharedString::from(format!("project-trust-focus-{lead}")),
             cx,
             |window, cx| {
                 let handle = cx.focus_handle().tab_stop(true);
@@ -127,10 +132,20 @@ impl Workspace {
             },
         );
         let row = state.read(cx);
-        let show_tip = row.hovered || row.handle.is_focused(window);
+        let focused = row.handle.is_focused(window);
+        let show_tip = row.hovered || focused;
         Some(
-            menu_row_with_icon_color("project-trust", icon, tr(label), palette, color)
-                .debug_selector(|| "project-trust".to_string())
+            trust_row(icon, tr(label), color)
+                .cursor_pointer()
+                .hover(|style| menu_item_hover(style, palette))
+                .debug_selector(move || {
+                    if focused {
+                        "project-trust-focused"
+                    } else {
+                        "project-trust"
+                    }
+                    .into()
+                })
                 .relative()
                 .track_focus(&row.handle)
                 .tab_index(0)
@@ -143,11 +158,16 @@ impl Workspace {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.set_menu_project_trust(&ids, trusted, cx);
+                    this.set_menu_project_trust(&ids, &answered, trusted, cx);
                 }))
                 .when(show_tip, |row| row.child(trust_popup(tip, palette))),
         )
     }
+}
+
+fn trust_row(icon: Lucide, label: SharedString, color: Hsla) -> Stateful<Div> {
+    let text = div().debug_selector(|| label.to_string()).child(label);
+    menu_row_with_icon_color("project-trust", icon, text, color)
 }
 
 fn trust_action<'a>(answers: impl Iterator<Item = &'a ClaudeTrust>) -> Option<(bool, &'static str)> {
@@ -168,25 +188,25 @@ fn trust_tip<'a>(trusted: bool, running: bool, answers: impl Iterator<Item = &'a
             .filter(|answer| answer.trusted != Some(true))
             .flat_map(|answer| [&answer.found, &answer.opencode])
         {
-            found.hooks += settings.hooks;
-            found.allowed += settings.allowed;
-            found.mcp_servers += settings.mcp_servers;
+            found.hooks = found.hooks.max(settings.hooks);
+            found.allowed = found.allowed.max(settings.allowed);
+            found.mcp_servers = found.mcp_servers.max(settings.mcp_servers);
             found.other |= settings.other;
-            found.extras += settings.extras;
-            found.plugins += settings.plugins;
+            found.extras = found.extras.max(settings.extras);
+            found.plugins = found.plugins.max(settings.plugins);
         }
         if found.asks() {
-            sentences.push(format!("Turns on {}.", found.summary()));
+            sentences.push(tr("Turns on {summary}.").replace("{summary}", &found.summary()));
         }
         if running {
-            sentences.push("Running sessions use this after they restart.".into());
+            sentences.push(tr("Running sessions use this after they restart.").to_string());
         }
-        sentences.push("Cross-project subsessions can start here right away.".into());
+        sentences.push(tr("Subsessions from other projects are no longer refused here.").to_string());
     } else {
         if running {
-            sentences.push("Running sessions keep the project's settings until they restart.".into());
+            sentences.push(tr("Running sessions keep the project's settings until they restart.").to_string());
         }
-        sentences.push("New cross-project subsessions here are refused.".into());
+        sentences.push(tr("New cross-project subsessions here are refused.").to_string());
     }
     sentences.join(" ")
 }

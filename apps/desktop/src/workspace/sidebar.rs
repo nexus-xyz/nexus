@@ -756,7 +756,10 @@ impl Workspace {
                             let id = id.clone();
                             move |this| this.overlay.project_menu().map(String::as_str) == Some(id.as_str())
                         },
-                        move |this, _, cx| this.toggle_project_menu(&id, cx),
+                        {
+                            let members = members.clone();
+                            move |this, _, cx| this.toggle_project_menu(&id, &members, cx)
+                        },
                     )
                 });
             let head = h_flex()
@@ -787,9 +790,11 @@ impl Workspace {
                 }))
                 .on_mouse_down(MouseButton::Right, {
                     let id = project.id.clone();
+                    let members = members.clone();
                     cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        this.open_sidebar_project_menu(&id, cx);
+                        this.open_overlay(Overlay::ProjectMenu(id.clone()));
+                        this.read_project_menu_trust(&members, cx);
                     })
                 })
                 // The actions slide in on hover, so a press can land where "+" is going before its hitbox is there.
@@ -972,6 +977,16 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn toggle_project_menu(&mut self, id: &str, ids: &[String], cx: &mut Context<Self>) {
+        if self.overlay.project_menu().is_some_and(|open| open == id) {
+            self.overlay.close_project_menu();
+            cx.notify();
+        } else {
+            self.open_overlay(Overlay::ProjectMenu(id.to_string()));
+            self.read_project_menu_trust(ids, cx);
+        }
+    }
+
     /// The actions for a Code project.
     fn render_project_actions(
         &self,
@@ -997,14 +1012,14 @@ impl Workspace {
         };
         let archive = {
             let ids = ids.to_vec();
-            menu_row("project-archive", Lucide::Archive, tr("Archive project"), palette).on_click(cx.listener(
-                move |this, _, _, cx| {
+            menu_row("project-archive", Lucide::Archive, tr("Archive project"), palette)
+                .debug_selector(|| "project-archive".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     for id in &ids {
                         this.update_project(id.clone(), None, Some(true), cx);
                     }
-                },
-            ))
+                }))
         };
         div().absolute().right_0().top(px(ROW)).child(
             deferred(
@@ -1013,19 +1028,28 @@ impl Workspace {
                     .offset(point(px(0.), px(2.)))
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        menu_box(
-                            SharedString::from(format!("project-menu-{}", project.id)),
-                            200.,
-                            palette,
-                        )
-                        .text_size(px(ROW_TEXT))
-                        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                            this.overlay.close_project_menu();
-                            cx.notify();
-                        }))
-                        .child(pin)
-                        .children(self.render_project_trust(project, palette, window, cx))
-                        .child(archive),
+                        // Reserve the full height for window snapping. Late reads must leave Archive in place.
+                        div().h(px(3. * MENU_ROW_HEIGHT + 12.)).child(
+                            menu_box(
+                                SharedString::from(format!("project-menu-{}", project.id)),
+                                200.,
+                                palette,
+                            )
+                            .text_size(px(ROW_TEXT))
+                            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                this.overlay.close_project_menu();
+                                cx.notify();
+                            }))
+                            .child(pin)
+                            .child(archive)
+                            .children(self.render_project_trust(
+                                &project.id,
+                                ids,
+                                palette,
+                                window,
+                                cx,
+                            )),
+                        ),
                     ),
             )
             .with_priority(1),
@@ -1757,26 +1781,27 @@ fn icon_button(id: &'static str, icon: Lucide, palette: Palette) -> Stateful<Div
         .child(glyph(icon, palette.icon).size(px(16.)))
 }
 
+const MENU_ROW_HEIGHT: f32 = 30.;
+
 fn menu_row(id: &'static str, icon: Lucide, label: impl Into<SharedString>, palette: Palette) -> Stateful<Div> {
-    menu_row_with_icon_color(id, icon, label, palette, palette.icon)
+    let label: SharedString = label.into();
+    menu_row_with_icon_color(id, icon, label, palette.icon)
+        .cursor_pointer()
+        .hover(|style| menu_item_hover(style, palette))
 }
 
 pub(super) fn menu_row_with_icon_color(
     id: &'static str,
     icon: Lucide,
-    label: impl Into<SharedString>,
-    palette: Palette,
+    label: impl IntoElement,
     icon_color: Hsla,
 ) -> Stateful<Div> {
-    let label: SharedString = label.into();
     h_flex()
         .id(id)
-        .h(px(30.))
+        .h(px(MENU_ROW_HEIGHT))
         .px(px(8.))
         .gap(px(8.))
         .rounded(px(8.))
-        .cursor_pointer()
-        .hover(|style| menu_item_hover(style, palette))
         .child(glyph(icon, icon_color).size(px(16.)))
         .child(label)
 }
