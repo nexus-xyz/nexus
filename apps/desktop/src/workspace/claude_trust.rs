@@ -211,7 +211,7 @@ impl Workspace {
             .find(|project| project.id == id)
             .and_then(|project| project.machine.as_deref())
         else {
-            return tr("This computer").to_string();
+            return tr(crate::code::THIS_COMPUTER).to_string();
         };
         self.servers
             .iter()

@@ -155,6 +155,30 @@ _version: 2
 "Archive project":
   es: "Archivar proyecto"
   pt-BR: "Arquivar projeto"
+"Trust project":
+  es: "Confiar en el proyecto"
+  pt-BR: "Confiar no projeto"
+"Untrust project":
+  es: "Revocar confianza"
+  pt-BR: "Revogar confiança"
+"Saving…":
+  es: "Guardando…"
+  pt-BR: "Salvando…"
+"{place} did not answer: {error}.":
+  es: "{place} no respondió: {error}."
+  pt-BR: "{place} não respondeu: {error}."
+"Trusted {saved} of {total} copies.":
+  es: "Se marcaron como confiables {saved} de {total} copias."
+  pt-BR: "Foram marcadas como confiáveis {saved} de {total} cópias."
+"Untrusted {saved} of {total} copies.":
+  es: "Se revocó la confianza en {saved} de {total} copias."
+  pt-BR: "A confiança foi revogada em {saved} de {total} cópias."
+"This computer":
+  es: "Esta computadora"
+  pt-BR: "Este computador"
+"This Mac":
+  es: "Esta Mac"
+  pt-BR: "Este Mac"
 "Settings":
   es: "Configuración"
   pt-BR: "Configurações"
