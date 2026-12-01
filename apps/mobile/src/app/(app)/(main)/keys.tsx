@@ -1,5 +1,5 @@
 import type { CurrentTenantResponse, MemberSummary, TokenSummary } from "@nexus/kit";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as Clipboard from "expo-clipboard";
 import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { keyLine, keysByPerson } from "@/account";
@@ -55,16 +55,22 @@ function ApiKeys({ attempt }: { attempt: number }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
 
+  // Only the newest load's answers land: switching Yours → Everyone's → Yours fast must not let the Everyone's answer,
+  // arriving last, replace the list you are on and leave the loader up until a pull.
+  const latest = useRef(0);
   const load = useCallback(() => {
+    const ask = ++latest.current;
+    const current = () => ask === latest.current;
     core.tokens(everyone).then(
       (r) => {
+        if (!current()) return;
         setList({ everyone, tokens: r.tokens });
         setMessage(null);
       },
-      (e: Error) => setMessage({ text: e.message, error: true }),
+      (e: Error) => current() && setMessage({ text: e.message, error: true }),
     );
     // Names for the headings; without them each person is "Another member".
-    if (everyone) core.members().then((r) => setMembers(r.members), () => setMembers([]));
+    if (everyone) core.members().then((r) => current() && setMembers(r.members), () => current() && setMembers([]));
   }, [core, everyone]);
   useEffect(load, [load, attempt]);
 
