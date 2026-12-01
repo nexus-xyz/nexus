@@ -141,7 +141,7 @@ impl SubsessionsPage {
     }
 
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut App) {
-        self.watch_notice.sync(self.settings.watch_notice_limit, window, cx);
+        self.watch_notice.sync(&self.settings, window, cx);
         let limits = self.settings.orchestration.as_ref();
         for row in &mut self.limits {
             if row.number.read(cx).focus_handle(cx).is_focused(window) {
@@ -217,9 +217,7 @@ impl SubsessionsPage {
         }
         self.sync_inputs(window, cx);
         if std::mem::take(&mut self.watch_notice.queued) {
-            self.watch_notice
-                .read(window, cx)
-                .filter(|limit| *limit != self.settings.watch_notice_limit)
+            self.watch_notice.choose(&self.settings, window, cx)
         } else {
             None
         }

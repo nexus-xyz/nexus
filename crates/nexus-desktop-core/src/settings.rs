@@ -178,6 +178,9 @@ pub struct Settings {
         deserialize_with = "read_watch_notice_limit"
     )]
     pub watch_notice_limit: WatchNoticeLimit,
+    /// The person accepted the warning for Unlimited watched command wake-ups on this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch_notice_unlimited_confirmed: bool,
     /// Whether new sessions, schedules' runs and starts from another device get subsessions: their agent may start
     /// other sessions through `nexus_app`. A session's own switch changes one session. Default true
     /// ([`Settings::subsessions_on`]).
@@ -1280,6 +1283,27 @@ mod tests {
             assert_eq!(settings.org.as_deref(), Some("acme"));
             assert_eq!(settings.watch_notice_limit.cap(), Some(10));
         }
+    }
+
+    #[test]
+    fn watch_notice_confirmation_persists_across_settings_reloads() {
+        let dir = std::env::temp_dir().join(format!("watch-notice-settings-{}", uuid::Uuid::new_v4()));
+        let file = path(&dir);
+        let mut settings = Settings {
+            watch_notice_limit: WatchNoticeLimit::UNLIMITED,
+            watch_notice_unlimited_confirmed: true,
+            ..Settings::default()
+        };
+        save(&file, &settings).expect("save confirmation");
+        assert!(load(&file).watch_notice_unlimited_confirmed);
+        assert_eq!(load(&file).watch_notice_limit, WatchNoticeLimit::UNLIMITED);
+
+        settings.watch_notice_limit = WatchNoticeLimit::default();
+        save(&file, &settings).expect("save finite limit");
+        let restored = load(&file);
+        assert!(restored.watch_notice_unlimited_confirmed);
+        assert_eq!(restored.watch_notice_limit.cap(), Some(10));
+        std::fs::remove_dir_all(dir).expect("remove fixture");
     }
 
     /// Subsessions are on in a file written before the switch, and only a choice the person made is written.

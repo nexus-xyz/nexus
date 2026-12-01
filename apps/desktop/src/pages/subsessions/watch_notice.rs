@@ -1,8 +1,10 @@
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use nexus_desktop_core::settings::Settings;
 use nexus_workbench::WatchNoticeLimit;
 
 use super::{Palette, SubsessionsPage, ui};
@@ -14,6 +16,7 @@ const DETAIL: &str = "Applies to every local session. Set how many watched comma
 pub(super) struct WatchNoticeInput {
     number: Entity<InputState>,
     problem: Option<String>,
+    confirming: bool,
     pub(super) queued: bool,
 }
 
@@ -27,6 +30,7 @@ impl WatchNoticeInput {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => page.commit_watch_notice_limit(window, cx),
                 InputEvent::Change => {
                     page.watch_notice.problem = None;
+                    page.watch_notice.confirming = false;
                     page.watch_notice.queued |= page.saving;
                     cx.notify();
                 }
@@ -37,20 +41,40 @@ impl WatchNoticeInput {
             Self {
                 number,
                 problem: None,
+                confirming: false,
                 queued: false,
             },
             subscription,
         )
     }
 
-    pub(super) fn sync(&mut self, limit: WatchNoticeLimit, window: &mut Window, cx: &mut App) {
-        if !self.queued && !self.number.read(cx).focus_handle(cx).is_focused(window) {
-            self.show(limit, window, cx);
+    pub(super) fn sync(&mut self, settings: &Settings, window: &mut Window, cx: &mut App) {
+        self.confirming &= !settings.watch_notice_unlimited_confirmed;
+        if !self.queued && !self.confirming && !self.number.read(cx).focus_handle(cx).is_focused(window) {
+            self.show(settings.watch_notice_limit, window, cx);
             self.problem = None;
         }
     }
 
-    pub(super) fn read(&mut self, window: &mut Window, cx: &mut App) -> Option<WatchNoticeLimit> {
+    pub(super) fn choose(
+        &mut self,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<WatchNoticeLimit> {
+        self.confirming = false;
+        let limit = self.read(window, cx)?;
+        self.confirming = limit == WatchNoticeLimit::UNLIMITED && !settings.watch_notice_unlimited_confirmed;
+        (!self.confirming && limit != settings.watch_notice_limit).then_some(limit)
+    }
+
+    fn cancel(&mut self, limit: WatchNoticeLimit, window: &mut Window, cx: &mut App) {
+        self.confirming = false;
+        self.queued = false;
+        self.show(limit, window, cx);
+    }
+
+    fn read(&mut self, window: &mut Window, cx: &mut App) -> Option<WatchNoticeLimit> {
         let limit = parse(self.number.read(cx).value().as_ref());
         self.problem = limit.is_none().then(|| {
             format!(
@@ -94,14 +118,8 @@ impl SubsessionsPage {
         if self.locked() {
             return;
         }
-        if let Some(limit) = self.watch_notice.read(window, cx)
-            && self.settings.watch_notice_limit != limit
-        {
-            self.save(
-                move |settings| settings.watch_notice_limit = limit,
-                window.window_handle(),
-                cx,
-            );
+        if let Some(limit) = self.watch_notice.choose(&self.settings, window, cx) {
+            self.save_watch_notice_limit(limit, window.window_handle(), cx);
         }
         cx.notify();
     }
@@ -112,7 +130,44 @@ impl SubsessionsPage {
         window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
-        self.save(move |settings| settings.watch_notice_limit = limit, window, cx);
+        self.save(move |settings| save_choice(settings, limit), window, cx);
+    }
+
+    fn unlimited_confirmation(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let confirm = ui::button("watch-notice-confirm-unlimited", "Confirm", palette)
+            .when(self.locked(), |button| button.opacity(0.55))
+            .on_click(cx.listener(|page, _, window, cx| {
+                if page.watch_notice.confirming && !page.locked() {
+                    page.watch_notice.confirming = false;
+                    page.save_watch_notice_limit(WatchNoticeLimit::UNLIMITED, window.window_handle(), cx);
+                }
+            }));
+        let cancel = ui::button("watch-notice-cancel-unlimited", "Cancel", palette).on_click(cx.listener(
+            |page, _, window, cx| {
+                page.watch_notice.cancel(page.settings.watch_notice_limit, window, cx);
+                cx.notify();
+            },
+        ));
+        v_flex()
+            .gap(px(8.))
+            .pb(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(ui::icon(Lucide::TriangleAlert, palette.waiting())),
+                    )
+                    .child(
+                        div().flex_1().min_w(px(0.)).text_size(px(13.)).text_color(palette.foreground).child(
+                            "With no limit, an agent that keeps waiting on commands can run and spend until you stop it.",
+                        ),
+                    ),
+            )
+            .child(h_flex().gap(px(8.)).child(confirm).child(cancel))
     }
 
     pub(super) fn watch_notice_row(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -131,6 +186,9 @@ impl SubsessionsPage {
         });
         let row = v_flex()
             .child(ui::setting(LABEL, DETAIL, control, palette))
+            .when(self.watch_notice.confirming, |row| {
+                row.child(self.unlimited_confirmation(palette, cx))
+            })
             .children(
                 self.watch_notice
                     .problem
@@ -154,48 +212,11 @@ impl SubsessionsPage {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-
-    #[test]
-    fn edits_during_a_save_are_kept_for_the_next_save() {
-        let mut cx = super::super::tests::test_app();
-        let window = cx.add_window(SubsessionsPage::new);
-        cx.update_window(window.into(), |page, window, cx| {
-            page.downcast::<SubsessionsPage>()
-                .expect("Subsessions page")
-                .update(cx, |page, cx| {
-                    page.saving = true;
-                    page.watch_notice.number.update(cx, |state, cx| {
-                        state.set_value("23", window, cx);
-                        cx.emit(InputEvent::Change);
-                    });
-                });
-        })
-        .expect("open window");
-        cx.run_until_parked();
-        cx.update_window(window.into(), |page, window, cx| {
-            page.downcast::<SubsessionsPage>()
-                .expect("Subsessions page")
-                .update(cx, |page, cx| {
-                    let limit = page.finish_save(Ok(page.settings.clone()), window, cx);
-                    assert_eq!(limit.and_then(WatchNoticeLimit::cap), Some(23));
-                    assert_eq!(page.watch_notice.number.read(cx).value().as_ref(), "23");
-                    assert!(!page.watch_notice.queued);
-                });
-        })
-        .expect("open window");
-    }
-
-    #[test]
-    fn watch_notice_input_accepts_whole_numbers_and_unlimited() {
-        for (text, cap) in [("1", Some(1)), (" 1000 ", Some(1000)), ("unlimited", None)] {
-            assert_eq!(parse(text).expect("valid input").cap(), cap);
-        }
-        for text in ["", "0", "1001", "-1", "1.5", "one"] {
-            assert_eq!(parse(text), None, "{text:?}");
-        }
-    }
+fn save_choice(settings: &mut Settings, limit: WatchNoticeLimit) {
+    settings.watch_notice_limit = limit;
+    settings.watch_notice_unlimited_confirmed |= limit == WatchNoticeLimit::UNLIMITED;
 }
+
+#[cfg(test)]
+#[path = "watch_notice_tests.rs"]
+mod tests;
