@@ -243,3 +243,183 @@ async fn grok_shows_a_notice_when_it_rejects_the_picked_model() {
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
+
+fn billing_fixture(s: &Setup) -> nexus_workbench::harness::PlanProbe {
+    let profile = s.host.memory.join("grok-profile");
+    std::fs::create_dir_all(profile.join("logs")).unwrap();
+    std::fs::write(
+        profile.join("auth.json"),
+        r#"{"fixture":{"auth_mode":"oidc","refresh_token":"offline-fixture"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        profile.join("logs/unified.jsonl"),
+        r#"{"msg":"billing: fetched credits config","ts":"2026-12-01T15:43:21.818Z","ctx":{"config":{"creditUsagePercent":3.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2099-12-03T20:05:30.101+00:00"}},"subscriptionTier":"Free"}}"#,
+    ).unwrap();
+    let mut env = s.host.extra.lock().unwrap();
+    env.insert("GROK_HOME".into(), profile.to_string_lossy().into_owned());
+    let mut env = env.clone();
+    env.insert("FAKE_GROK_DIR".into(), s.host.memory.to_string_lossy().into_owned());
+    nexus_workbench::harness::PlanProbe {
+        program: env!("CARGO_BIN_EXE_fake-agy").into(),
+        env,
+        account: None,
+        dir: None,
+        cwd: Some(s.root.clone()),
+    }
+}
+
+async fn read_billing(probe: &nexus_workbench::harness::PlanProbe) -> nexus_workbench::plans::PlanUsage {
+    use nexus_workbench::harness::{PlanDepth, PlanProbe, harness};
+    harness(SessionAgent::Grok)
+        .read_plan(
+            PlanProbe {
+                program: probe.program.clone(),
+                env: probe.env.clone(),
+                account: None,
+                dir: None,
+                cwd: probe.cwd.clone(),
+            },
+            PlanDepth::Limits,
+        )
+        .expect("Grok billing reader")
+        .await
+}
+
+fn billing_requests(s: &Setup) -> usize {
+    std::fs::read_to_string(s.host.memory.join("billing"))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+async fn advance_billing_time(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailable() {
+    use std::sync::atomic::Ordering;
+
+    let s = setup("grok-billing", Default::default());
+    let probe = billing_fixture(&s);
+    s.host.grok_billing.store(true, Ordering::SeqCst);
+    let thread = s
+        .workbench
+        .create_thread(grok(&s, PermissionMode::Default, "hello"))
+        .await
+        .unwrap();
+    answered(&s.workbench, &thread.id, "hello").await;
+    until("Grok publishes a live billing report", || {
+        !s.host.grok_reports.lock().unwrap().is_empty()
+    })
+    .await;
+    let live = read_billing(&probe).await;
+    assert_eq!(live.limits[0].used_percent, 9.);
+    assert!(live.log_checked_at.is_none());
+    assert_eq!(live.plan.as_deref(), Some("Free"));
+    assert!(live.fetched_at.is_some());
+    assert_eq!(
+        std::fs::read_to_string(s.host.memory.join("args"))
+            .unwrap()
+            .lines()
+            .count(),
+        1,
+        "the plan probe reused the session, without a second process"
+    );
+
+    trigger_with(&s, "billing-mode", "failed");
+    let prior = billing_requests(&s);
+    s.workbench.send(&thread.id, "billing can fail").await.unwrap();
+    answered(&s.workbench, &thread.id, "billing can fail").await;
+    until("a request after the turn", || billing_requests(&s) > prior).await;
+    assert_eq!(read_billing(&probe).await, live);
+
+    trigger_with(&s, "billing-mode", "hang");
+    let prior = billing_requests(&s);
+    s.workbench.send(&thread.id, "start the hanging bill").await.unwrap();
+    answered(&s.workbench, &thread.id, "start the hanging bill").await;
+    until("the agent leaves a billing request unanswered", || {
+        billing_requests(&s) > prior
+    })
+    .await;
+    s.workbench
+        .send(&thread.id, "another turn still finishes")
+        .await
+        .unwrap();
+    let turns = answered(&s.workbench, &thread.id, "another turn still finishes").await;
+    assert_eq!(
+        turns.iter().rev().find_map(|event| match event.event {
+            WbEvent::TurnEnd { status, .. } => Some(status),
+            _ => None,
+        }),
+        Some(TurnStatus::Completed)
+    );
+    assert_eq!(read_billing(&probe).await, live);
+
+    // The hanging request times out. The next requested bill says that this build lacks the method.
+    trigger_with(&s, "billing-mode", "missing");
+    advance_billing_time(10).await;
+    until("the log fallback is published", || {
+        s.host.grok_reports.lock().unwrap().iter().any(|report| {
+            report
+                .snapshot
+                .as_ref()
+                .is_some_and(|plan| plan.log_checked_at.is_some() && plan.limits[0].used_percent == 3.)
+        })
+    })
+    .await;
+    let count = billing_requests(&s);
+    s.workbench.send(&thread.id, "no more polling").await.unwrap();
+    answered(&s.workbench, &thread.id, "no more polling").await;
+    assert_eq!(billing_requests(&s), count);
+    s.workbench.stop(&thread.id).unwrap();
+    until_stopped(&s.workbench, &thread.id).await;
+    assert!(read_billing(&probe).await.log_checked_at.is_some());
+    assert_eq!(
+        std::fs::read_to_string(s.host.memory.join("args"))
+            .unwrap()
+            .lines()
+            .count(),
+        1,
+        "the missing method is remembered for that executable"
+    );
+
+    // A different path may support billing. Between probes it reuses the live reading.
+    let other = setup("grok-background-billing", Default::default());
+    let mut probe = billing_fixture(&other);
+    let program = other.host.memory.join(if cfg!(windows) { "grok.exe" } else { "grok" });
+    std::fs::copy(&probe.program, &program).unwrap();
+    probe.program = program;
+    let live = read_billing(&probe).await;
+    assert_eq!(live.limits[0].used_percent, 9.);
+    assert!(live.log_checked_at.is_none());
+    assert!(!other.host.memory.join("prompts").exists());
+    trigger_with(&other, "billing-mode", "hang");
+    assert_eq!(read_billing(&probe).await, live);
+    assert_eq!(billing_requests(&other), 1);
+
+    advance_billing_time(300).await;
+    let pending = read_billing(&probe);
+    tokio::pin!(pending);
+    tokio::select! {
+        _ = &mut pending => panic!("the probe answered without a billing reply"),
+        () = until("the background probe requests billing", || billing_requests(&other) == 2) => {}
+    }
+    advance_billing_time(10).await;
+    let fallback = tokio::time::timeout(std::time::Duration::from_secs(2), pending)
+        .await
+        .expect("the Grok probe has a ten-second deadline");
+    assert!(fallback.log_checked_at.is_some());
+    assert_eq!(fallback.limits[0].used_percent, 3.);
+
+    trigger_with(&other, "billing-mode", "missing");
+    advance_billing_time(300).await;
+    assert_eq!(read_billing(&probe).await.limits[0].used_percent, 3.);
+    assert_eq!(billing_requests(&other), 3);
+    advance_billing_time(300).await;
+    assert_eq!(read_billing(&probe).await.limits[0].used_percent, 3.);
+    assert_eq!(billing_requests(&other), 3, "background remembers a missing method too");
+}

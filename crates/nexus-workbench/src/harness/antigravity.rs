@@ -91,6 +91,8 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("Antigravity"),
     sign_in: Some(Cow::Borrowed(SIGN_IN)),
     subscription_auth: None,
+    #[cfg(feature = "grok")]
+    plan_usage: None,
     sign_in_help: Cow::Borrowed("Run `agy` in a terminal and sign in with Google"),
     gateway_provider: None,
     meta: || json!({ "antigravity": { "systemPrompt": { "append": instructions() } } }),
@@ -300,7 +302,7 @@ impl Harness for Antigravity {
 
     fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
         match depth {
-            PlanDepth::Limits => Some(Box::pin(plans::antigravity(probe.program, probe.env))),
+            PlanDepth::Limits | PlanDepth::GrokLogOnly => Some(Box::pin(plans::antigravity(probe.program, probe.env))),
             PlanDepth::TierOnly => None,
         }
     }

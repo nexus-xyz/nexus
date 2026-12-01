@@ -173,6 +173,14 @@ impl Protocol for Titled {
         self.filter(out)
     }
 
+    fn plan_poll_at(&self) -> Option<tokio::time::Instant> {
+        self.inner.plan_poll_at()
+    }
+
+    fn poll_plan(&mut self) -> Vec<Out> {
+        self.inner.poll_plan()
+    }
+
     fn quiet_after(&self) -> Option<std::time::Duration> {
         self.inner.quiet_after()
     }

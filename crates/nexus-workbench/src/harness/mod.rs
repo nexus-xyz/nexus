@@ -19,7 +19,7 @@ pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod cursor;
-mod grok;
+pub(crate) mod grok;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
 
@@ -69,6 +69,8 @@ pub struct PlanProbe {
 pub enum PlanDepth {
     /// The login and its usage limits, as Settings displays them.
     Limits,
+    /// Read Grok's local log without starting a billing request.
+    GrokLogOnly,
     /// The plan tier, as the CLI sends it on a session open.
     TierOnly,
 }

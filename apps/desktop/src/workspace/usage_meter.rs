@@ -269,7 +269,10 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
         .gap(px(12.))
         .child(head)
         .children(rows)
-        .children(grok.map(|detail| quiet(detail.note, palette)))
+        .children(
+            grok.filter(|detail| !detail.note.is_empty())
+                .map(|detail| quiet(detail.note, palette)),
+        )
         .children(banked(plan, palette))
         .into_any_element()
 }

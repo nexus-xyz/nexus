@@ -247,7 +247,7 @@ impl Harness for Claude {
 
     fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
         match depth {
-            PlanDepth::Limits => Some(Box::pin(plans::claude(
+            PlanDepth::Limits | PlanDepth::GrokLogOnly => Some(Box::pin(plans::claude(
                 probe.program,
                 probe.env,
                 probe.account,

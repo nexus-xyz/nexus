@@ -26,6 +26,7 @@ fn login(agent: SessionAgent, account: Option<&str>, email: &str, signed_in: boo
         error: None,
         google_cloud: false,
         unavailable: false,
+        log_checked_at: None,
         fetched_at: None,
     }
 }

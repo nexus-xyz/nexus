@@ -354,7 +354,10 @@ impl Progress {
 /// Each installed agent's own login, then each extra account, probed all at once. `progress` gets the readings each
 /// time a login answers, so a fast agent shows while a slow one still runs. The active Claude account is the
 /// choice in `settings.json`, while its folder is there.
-pub(crate) fn probe_each(progress: futures::channel::mpsc::UnboundedSender<Progress>) -> Result<(), String> {
+pub(crate) fn probe_each(
+    progress: futures::channel::mpsc::UnboundedSender<Progress>,
+    show_grok: bool,
+) -> Result<(), String> {
     use futures::StreamExt;
     let root = accounts_root();
     let mut logins = vec![];
@@ -381,7 +384,12 @@ pub(crate) fn probe_each(progress: futures::channel::mpsc::UnboundedSender<Progr
                 dir,
                 cwd: None,
             };
-            if let Some(read) = harness(agent).read_plan(probe, PlanDepth::Limits) {
+            let depth = if crate::agents::grok_usage::applies(agent) && !show_grok {
+                PlanDepth::GrokLogOnly
+            } else {
+                PlanDepth::Limits
+            };
+            if let Some(read) = harness(agent).read_plan(probe, depth) {
                 logins.push((agent, account));
                 probes.push(read);
             }
@@ -589,7 +597,7 @@ pub(crate) fn chosen_by_person(agent: SessionAgent) -> bool {
 /// it (`code_run.rs`).
 pub(crate) fn probe_all() -> Result<Vec<PlanUsage>, String> {
     let (send, progress) = futures::channel::mpsc::unbounded();
-    probe_each(send)?;
+    probe_each(send, false)?;
     // `probe_each` dropped its sender, so the stream ends after the last reading it sent.
     Ok(futures::executor::block_on_stream(progress)
         .last()
@@ -768,7 +776,7 @@ impl Backend {
     /// This computer's agents and settings.
     fn local() -> Backend {
         Backend {
-            probe: Rc::new(|send| Box::pin(off_thread(move || probe_each(send)))),
+            probe: Rc::new(|send| Box::pin(off_thread(move || probe_each(send, true)))),
             remove: Rc::new(|agent, id, replacement| {
                 Box::pin(off_thread(move || remove_login(agent, id, replacement)))
             }),

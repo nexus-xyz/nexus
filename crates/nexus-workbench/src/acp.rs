@@ -14,6 +14,17 @@ use crate::driver::{Out, Protocol, Say, Start, cap};
 use crate::event::{Effort, Image, PermissionMode, PermissionSuggestion, Usage, WbEvent};
 use crate::mcp_servers::SessionMcp;
 
+#[cfg(feature = "grok")]
+mod plan_poll;
+
+/// The ACP capabilities Nexus sends when it initializes without client filesystem or terminal services.
+pub(crate) fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+    })
+}
+
 /// Compatibility export for the original launch-argument helper.
 pub use crate::harness::legacy_acp_args as args;
 
@@ -23,6 +34,9 @@ pub struct Profile {
     pub sign_in: Option<Cow<'static, str>>,
     /// When set, refuse to open if the agent advertises any competing sign-in method.
     pub subscription_auth: Option<SubscriptionAuth>,
+    /// Parse a billing reply if this harness offers plan usage over ACP.
+    #[cfg(feature = "grok")]
+    pub plan_usage: Option<PlanUsageParser>,
     pub sign_in_help: Cow<'static, str>,
     /// The provider id a Gateway launch locks the agent to (OpenCode's `nexus`). A sign-in error on a model under it is
     /// Gateway's refusal, not the agent's missing login, so the agent's own sign-in help would mislead.
@@ -38,6 +52,9 @@ pub struct Profile {
     pub own_turn_quiet: Duration,
 }
 
+#[cfg(feature = "grok")]
+type PlanUsageParser = fn(&Value, i64) -> Option<crate::plans::PlanUsage>;
+
 /// Methods a personal subscription session may advertise at initialization.
 pub struct SubscriptionAuth {
     pub required: &'static str,
@@ -45,7 +62,7 @@ pub struct SubscriptionAuth {
 }
 
 impl SubscriptionAuth {
-    fn accepts(&self, advertised: &Value) -> bool {
+    pub(crate) fn accepts(&self, advertised: &Value) -> bool {
         let Some(methods) = advertised.as_array() else {
             return false;
         };
@@ -129,6 +146,8 @@ enum Asked {
     /// `session/new` or `session/load`.
     Open,
     Prompt,
+    #[cfg(feature = "grok")]
+    Billing,
     /// A request from the workbench: its answer is an [`Out::Ack`].
     Ack(String),
     /// A setting applied as the conversation opens: only a refusal is said.
@@ -234,6 +253,8 @@ pub struct Driver {
     /// Tool calls the agent started and has not ended.
     open_calls: HashSet<String>,
     next_rpc: u64,
+    #[cfg(feature = "grok")]
+    plan_poll: plan_poll::Poll,
     asked: HashMap<u64, Asked>,
     asking: HashMap<String, Asking>,
     calls: HashMap<String, Call>,
@@ -290,6 +311,8 @@ impl Driver {
             own_turn: false,
             open_calls: HashSet::new(),
             next_rpc: 0,
+            #[cfg(feature = "grok")]
+            plan_poll: plan_poll::Poll::default(),
             asked: HashMap::new(),
             asking: HashMap::new(),
             calls: HashMap::new(),
@@ -673,6 +696,10 @@ impl Driver {
             interrupted,
             context_window: self.context_window,
         });
+        #[cfg(feature = "grok")]
+        if self.profile.plan_usage.is_some() {
+            self.plan_poll.turn_ended(tokio::time::Instant::now());
+        }
         out
     }
 
@@ -779,6 +806,10 @@ impl Driver {
             let (text, images) = self.waiting.remove(0);
             out.extend(self.prompt(text, images));
         }
+        #[cfg(feature = "grok")]
+        if self.profile.plan_usage.is_some() {
+            self.plan_poll.turn_ended(tokio::time::Instant::now());
+        }
         out
     }
 
@@ -795,6 +826,27 @@ impl Driver {
         let Some(asked) = self.asked.remove(&id) else {
             return Vec::new();
         };
+        #[cfg(feature = "grok")]
+        if asked == Asked::Billing {
+            let missing = message.pointer("/error/code").and_then(Value::as_i64) == Some(NO_SUCH_METHOD);
+            if !self.plan_poll.answer(id, tokio::time::Instant::now(), missing) {
+                return Vec::new();
+            }
+            if missing {
+                return vec![Out::PlanMethodMissing {
+                    version: self.version.clone(),
+                }];
+            }
+            return self
+                .profile
+                .plan_usage
+                .zip(message.get("result"))
+                .filter(|_| message.get("error").is_none())
+                .and_then(|(parse, result)| parse(result, crate::now_ms()))
+                .map(Out::PlanUsage)
+                .into_iter()
+                .collect();
+        }
         let error = message.get("error").map(|error| {
             error
                 .get("message")
@@ -805,6 +857,8 @@ impl Driver {
         let signed_out = code == Some(AUTH_REQUIRED);
         let result = message.get("result").cloned().unwrap_or(Value::Null);
         match (asked, error) {
+            #[cfg(feature = "grok")]
+            (Asked::Billing, _) => Vec::new(),
             (Asked::Initialize, None) => {
                 if let Some(auth) = &self.profile.subscription_auth {
                     if !auth.accepts(&result["authMethods"]) {
@@ -1356,11 +1410,39 @@ impl Protocol for Driver {
         if let Some(reason) = self.refused.take() {
             return Driver::fail(reason);
         }
-        let params = json!({
-            "protocolVersion": 1,
-            "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
-        });
-        vec![self.request(Asked::Initialize, "initialize", params)]
+        vec![self.request(Asked::Initialize, "initialize", initialize_params())]
+    }
+
+    #[cfg(feature = "grok")]
+    fn plan_poll_at(&self) -> Option<tokio::time::Instant> {
+        self.profile.plan_usage?;
+        self.session.as_ref()?;
+        if self.settling != 0
+            || self.opening_mode_failed
+            || (self.confirming_opening_mode()
+                && (self.in_force.1 != self.mode
+                    || self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. }))))
+        {
+            return None;
+        }
+        self.plan_poll.due(tokio::time::Instant::now())
+    }
+
+    #[cfg(feature = "grok")]
+    fn poll_plan(&mut self) -> Vec<Out> {
+        let now = tokio::time::Instant::now();
+        if let Some(id) = self.plan_poll.expire(now) {
+            self.asked.remove(&id);
+        }
+        if self
+            .plan_poll_at()
+            .is_some_and(|due| due <= tokio::time::Instant::now())
+        {
+            let request = self.request(Asked::Billing, crate::plans::grok::METHOD, json!({}));
+            self.plan_poll.send(self.next_rpc, now);
+            return vec![request];
+        }
+        Vec::new()
     }
 
     fn say(&mut self, say: Say) -> Vec<Out> {

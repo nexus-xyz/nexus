@@ -7,7 +7,7 @@
 //! banked on the account, and uses one on `account/rateLimitResetCredit/consume` (checked against 0.167.0). Claude
 //! Code has no such request.
 //! Antigravity answers `agy -p "/usage" --output-format json` without a model turn ([`antigravity`]), checked against
-//! agy 1.5.8. Grok's limits come from its own log.
+//! agy 1.5.8. Grok reports billing over ACP, with its own log as a fallback.
 
 #[cfg(feature = "grok")]
 pub(crate) mod grok;
@@ -93,6 +93,9 @@ pub struct PlanUsage {
     /// as it answers during a turn). [`crate::plan_book`] shows the login's last limits instead.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unavailable: bool,
+    /// When Grok's log was chosen as the usage source. The log's own timestamp remains in `fetched_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_checked_at: Option<i64>,
     /// When the agent fetched these limits (epoch milliseconds), when that is known: Claude Code may answer from a
     /// cache that is hours old ([`claude_fetched_at`]). None: not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,6 +117,7 @@ impl PlanUsage {
             error: None,
             google_cloud: false,
             unavailable: false,
+            log_checked_at: None,
             fetched_at: None,
         }
     }
@@ -836,6 +840,7 @@ mod tests {
                 error: None,
                 google_cloud: false,
                 unavailable: false,
+                log_checked_at: None,
                 fetched_at: None,
             }
         );

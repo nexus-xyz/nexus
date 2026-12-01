@@ -648,7 +648,10 @@ fn account_row(
                     .filter(|_| has_limits)
                     .map(|limit| meter(limit, now, palette)),
             )
-            .children(grok.map(|detail| ui::setting_detail(detail.note, palette)))
+            .children(
+                grok.filter(|detail| !detail.note.is_empty())
+                    .map(|detail| ui::setting_detail(detail.note, palette)),
+            )
             .children(banked_resets(page, seen, plan, now, palette))
             .into_any_element()
     });

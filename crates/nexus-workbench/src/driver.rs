@@ -269,6 +269,12 @@ pub enum Out {
     Cancelled { request_id: String },
     /// A line to write to the agent at once.
     Reply(String),
+    /// A complete plan reading from a running agent.
+    #[cfg(feature = "grok")]
+    PlanUsage(crate::plans::PlanUsage),
+    /// The running agent does not implement the billing request.
+    #[cfg(feature = "grok")]
+    PlanMethodMissing { version: Option<String> },
     /// Claude Code's `rate_limit_event` (Codex's `account/rateLimits/updated`): how much of the plan's five-hour
     /// (`session`) and weekly limits the last call left used, 0 to 100, and when each window resets (epoch
     /// milliseconds) when the agent said. `refused`: the call hit a limit, which resets at `resets_at`.
@@ -323,6 +329,14 @@ pub trait Protocol: Send {
     fn say(&mut self, say: Say) -> Vec<Out>;
     /// One line of the agent's stdout.
     fn read(&mut self, line: &str) -> Vec<Out>;
+    /// Absolute deadline for the next billing request or reply timeout.
+    fn plan_poll_at(&self) -> Option<tokio::time::Instant> {
+        None
+    }
+    /// Send a due billing request or clear an expired one.
+    fn poll_plan(&mut self) -> Vec<Out> {
+        Vec::new()
+    }
     /// How long the agent may say nothing before [`Protocol::quiet`] runs. None: its silence means nothing now.
     fn quiet_after(&self) -> Option<std::time::Duration> {
         None

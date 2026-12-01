@@ -40,6 +40,8 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("OpenCode"),
     sign_in: None,
     subscription_auth: None,
+    #[cfg(feature = "grok")]
+    plan_usage: None,
     sign_in_help: Cow::Borrowed("Configure a provider with `opencode auth login` in a terminal"),
     gateway_provider: Some("nexus"),
     meta: || json!({}),

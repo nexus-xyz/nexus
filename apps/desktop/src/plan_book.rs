@@ -124,6 +124,7 @@ mod tests {
             error: None,
             google_cloud: false,
             unavailable: false,
+            log_checked_at: None,
             fetched_at: None,
         }
     }
@@ -144,6 +145,46 @@ mod tests {
         grok.limits.clear();
         assert_eq!(super::read(std::slice::from_ref(&grok)), [grok.clone()]);
         assert_eq!(super::shown(std::slice::from_ref(&grok)), [grok]);
+    }
+
+    #[cfg(feature = "grok")]
+    #[test]
+    fn a_grok_session_report_updates_the_display_without_feeding_auto_routing() {
+        let agent = SessionAgent::Grok;
+        let mut old = PlanUsage {
+            agent,
+            email: None,
+            plan: Some("Free".into()),
+            fetched_at: Some(1),
+            log_checked_at: Some(1),
+            ..plan(None, 3.)
+        };
+        old.limits[0].label = "Weekly".into();
+        super::read(std::slice::from_ref(&old));
+        let before = super::changes();
+        let mut live = old.clone();
+        live.plan = Some("Premium".into());
+        live.log_checked_at = None;
+        live.fetched_at = Some(2);
+        live.limits[0].used_percent = 9.;
+        super::reported(&nexus_workbench::plan_book::PlanReport {
+            agent,
+            account: None,
+            limits: live.limits.clone(),
+            at: 2,
+            snapshot: Some(Box::new(live.clone())),
+        });
+        assert!(super::changes() > before);
+        assert_eq!(super::shown(std::slice::from_ref(&old)), [live]);
+        let fallback = PlanUsage {
+            log_checked_at: Some(3),
+            ..old
+        };
+        assert_eq!(super::shown(std::slice::from_ref(&fallback)), [fallback.clone()]);
+        assert_eq!(super::current(agent, &None), None);
+        let signed_out = PlanUsage::signed_out(agent, None);
+        assert_eq!(super::read(std::slice::from_ref(&signed_out)), [signed_out.clone()]);
+        assert_eq!(super::shown(std::slice::from_ref(&signed_out)), [signed_out.clone()]);
     }
 
     #[test]

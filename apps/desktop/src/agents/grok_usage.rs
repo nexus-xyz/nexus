@@ -13,7 +13,7 @@ pub(crate) fn applies(agent: SessionAgent) -> bool {
 pub(crate) struct Details {
     /// Whether the log reported a supported limit whose window is still open.
     pub(crate) has_limit: bool,
-    /// When the number was fetched, or how the person can check or load usage.
+    /// When the number was fetched, or how to check usage. Empty for a current ACP reading.
     pub(crate) note: String,
 }
 
@@ -32,18 +32,26 @@ pub(crate) fn details(plan: &PlanUsage, now: i64) -> Option<Details> {
             false,
             "Run `grok` in a terminal to load this week's Grok plan usage.".into(),
         ),
-        Some(_) => (true, refresh_note(plan.fetched_at, now, &Local)),
+        Some(_)
+            if plan.log_checked_at.is_some() || plan.fetched_at.is_some_and(|at| now.saturating_sub(at) > 600_000) =>
+        {
+            (
+                true,
+                refresh_note(plan.fetched_at, now, &Local, plan.log_checked_at.is_some()),
+            )
+        }
+        Some(_) => (true, String::new()),
     };
     Some(Details { has_limit, note })
 }
 
-fn refresh_note<Tz: TimeZone>(fetched_at: Option<i64>, now: i64, zone: &Tz) -> String
+fn refresh_note<Tz: TimeZone>(fetched_at: Option<i64>, now: i64, zone: &Tz, from_log: bool) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
-    const REFRESH: &str = "Run `grok` to refresh.";
+    let refresh = if from_log { " Run `grok` to refresh." } else { "" };
     let Some(at) = fetched_at.and_then(|at| zone.timestamp_millis_opt(at).single()) else {
-        return REFRESH.into();
+        return refresh.trim_start().into();
     };
     let day = if zone
         .timestamp_millis_opt(now)
@@ -55,7 +63,7 @@ where
         at.format("%b %-d, %Y").to_string()
     };
     format!(
-        "As of {day} at {}. {REFRESH}",
+        "As of {day} at {}.{refresh}",
         nexus_workbench::limit_stop::plan_time(&at)
     )
 }
@@ -92,6 +100,8 @@ mod tests {
             used_percent: 6.,
             resets_at: Some(600_000),
         });
+        assert_eq!(details(&plan, 0).unwrap().note, "");
+        plan.log_checked_at = plan.fetched_at;
         let current = details(&plan, 0).unwrap();
         assert!(current.has_limit);
         assert!(current.note.starts_with("As of today at "));
@@ -106,9 +116,28 @@ mod tests {
     }
 
     #[test]
+    fn a_live_reading_shows_its_age_only_after_ten_minutes() {
+        let plan = PlanUsage {
+            signed_in: true,
+            fetched_at: Some(0),
+            limits: vec![Limit {
+                models: vec![],
+                label: "Weekly".into(),
+                used_percent: 9.,
+                resets_at: Some(2_000_000),
+            }],
+            ..PlanUsage::signed_out(SessionAgent::Grok, None)
+        };
+        assert!(details(&plan, 600_000).unwrap().note.is_empty());
+        let note = details(&plan, 600_001).unwrap().note;
+        assert!(note.starts_with("As of "));
+        assert!(!note.contains("Run"));
+    }
+
+    #[test]
     fn the_refresh_note_dates_yesterdays_reading() {
         assert_eq!(
-            refresh_note(Some(0), 86_400_000, &Utc),
+            refresh_note(Some(0), 86_400_000, &Utc, true),
             "As of Jan 1, 1970 at 12:00 AM. Run `grok` to refresh."
         );
     }

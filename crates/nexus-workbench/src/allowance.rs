@@ -279,6 +279,7 @@ mod tests {
             error: None,
             google_cloud: false,
             unavailable: false,
+            log_checked_at: None,
             fetched_at: None,
         }
     }

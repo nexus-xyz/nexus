@@ -232,6 +232,11 @@ fn tail(text: &str, max: usize) -> &str {
 
 /// What the workbench asks of the app around it.
 pub trait Host: Send + Sync + 'static {
+    /// Whether this local host displays Grok billing and may poll open sessions for it.
+    fn live_grok_usage(&self) -> bool {
+        false
+    }
+
     fn local_providers_opt_in(&self) -> &provider::LocalProvidersOptIn {
         &provider::LocalProvidersOptIn::Disabled
     }
@@ -5337,6 +5342,12 @@ impl Workbench {
             }
         }
         launch.spawn.env.insert("NEXUS_SESSION_ID".into(), thread_id.clone());
+        #[cfg(feature = "grok")]
+        let billing = if agent == SessionAgent::Grok && self.inner.host.live_grok_usage() {
+            Some(plans::grok::Session::open(&launch.spawn))
+        } else {
+            None
+        };
         let started = Instant::now();
         let spawned = if live.saved_provider {
             local_provider::while_allowed(self.inner.host.as_ref(), || process::spawn(&launch.spawn))
@@ -5494,6 +5505,16 @@ impl Workbench {
         });
         let this = self.clone();
         tokio::spawn(async move {
+            let authorization = async {
+                #[cfg(feature = "grok")]
+                if let Some(billing) = &billing {
+                    return billing.can_poll().await;
+                }
+                false
+            };
+            tokio::pin!(authorization);
+            let mut checked = false;
+            let mut allowed = false;
             let pid = child.id();
             let mut exit = Box::pin(async move { child.wait().await.ok() });
             let mut status = None;
@@ -5503,7 +5524,20 @@ impl Workbench {
             loop {
                 // Counted from the last line: a line that comes first starts the wait again.
                 let quiet = live.protocol().quiet_after();
+                let poll = allowed.then(|| live.protocol().plan_poll_at()).flatten();
                 tokio::select! {
+                    can_poll = &mut authorization, if !checked => {
+                        checked = true;
+                        allowed = can_poll;
+                    }
+                    () = tokio::time::sleep_until(poll.unwrap_or_else(tokio::time::Instant::now)), if poll.is_some() => {
+                        let outs = live.protocol().poll_plan();
+                        for out in outs {
+                            if let Err(error) = this.handle(&thread_id, &live, out) {
+                                eprintln!("nexus-workbench: {thread_id}: {error}");
+                            }
+                        }
+                    }
                     // Raw lines, decoded leniently: one bad byte must not stop the reading, or the agent blocks on a
                     // full pipe. A line cut off by another branch stays in `buffer`, and the next read goes on with it.
                     read = reader.next(&mut buffer) => {
@@ -5513,6 +5547,10 @@ impl Workbench {
                         let line = String::from_utf8_lossy(&buffer);
                         let outs = live.protocol().read(line.trim_end_matches(['\n', '\r']));
                         for out in outs {
+                            #[cfg(feature = "grok")]
+                            let Some(out) = plans::grok::session_output(billing.as_ref(), &this.inner.host, out) else {
+                                continue;
+                            };
                             if let Err(error) = this.handle(&thread_id, &live, out) {
                                 eprintln!("nexus-workbench: {thread_id}: {error}");
                             }
@@ -6255,6 +6293,8 @@ impl Workbench {
                     }
                 }
             }
+            #[cfg(feature = "grok")]
+            Out::PlanUsage(_) | Out::PlanMethodMissing { .. } => {}
             Out::RateLimit {
                 session,
                 weekly,
@@ -6288,6 +6328,7 @@ impl Workbench {
                             account: summary.account.clone(),
                             limits,
                             at: now_ms(),
+                            snapshot: None,
                         }));
                     }
                 }

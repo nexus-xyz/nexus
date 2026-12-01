@@ -51,9 +51,18 @@ pub struct TestHost {
     pub nexus: Mutex<Option<PathBuf>>,
     /// Antigravity's Sandbox switch, as Settings would answer it.
     pub antigravity_sandbox: AtomicBool,
+    #[cfg(feature = "grok")]
+    pub grok_billing: AtomicBool,
+    #[cfg(feature = "grok")]
+    pub grok_reports: Mutex<Vec<nexus_workbench::plan_book::PlanReport>>,
 }
 
 impl Host for TestHost {
+    #[cfg(feature = "grok")]
+    fn live_grok_usage(&self) -> bool {
+        self.grok_billing.load(Ordering::SeqCst)
+    }
+
     fn session_sync(&self) -> Option<Arc<dyn nexus_workbench::session_sync::Backend>> {
         self.sync.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -152,6 +161,11 @@ impl Host for TestHost {
 
     fn emit(&self, emit: Emit) {
         match emit {
+            #[cfg(feature = "grok")]
+            Emit::Plan(report) if report.agent == SessionAgent::Grok => {
+                self.grok_reports.lock().unwrap_or_else(|p| p.into_inner()).push(report);
+            }
+
             Emit::Thread(summary) => {
                 self.summaries.lock().unwrap_or_else(|p| p.into_inner()).push(*summary);
             }

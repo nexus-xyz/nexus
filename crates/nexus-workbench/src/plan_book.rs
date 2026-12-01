@@ -30,6 +30,9 @@ pub struct PlanReport {
     pub limits: Vec<Limit>,
     /// When the agent reported them (epoch milliseconds).
     pub at: i64,
+    /// A complete billing reading, including its tier and source, when supplied by Grok.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<Box<PlanUsage>>,
 }
 
 /// Each login's newest limits.
@@ -38,6 +41,8 @@ pub struct PlanBook {
     /// By agent and account: a computer has a few logins.
     logins: Vec<((SessionAgent, Option<String>), Known)>,
     changes: u64,
+    #[cfg(feature = "grok")]
+    grok: Option<(i64, PlanUsage)>,
 }
 
 #[derive(Debug, Default)]
@@ -77,8 +82,16 @@ impl PlanBook {
     /// limits (a failed one, or Claude Code's "unavailable" during a turn) changes nothing. A limit the reading no
     /// longer has is gone, such as a model's own week that ended.
     pub fn read(&mut self, plans: &[PlanUsage]) {
+        #[cfg(feature = "grok")]
+        if plans
+            .iter()
+            .any(|plan| plan.agent == SessionAgent::Grok && !plan.signed_in)
+            && self.grok.take().is_some()
+        {
+            self.changes += 1;
+        }
         for plan in plans.iter().filter(|plan| plan.signed_in && plan.error.is_none()) {
-            // Grok's log is the entire reading. A missing entry must not bring back an older limit.
+            // A Grok reading describes the entire plan. Do not merge individual limits.
             #[cfg(feature = "grok")]
             if plan.agent == SessionAgent::Grok {
                 continue;
@@ -119,6 +132,16 @@ impl PlanBook {
 
     /// A running session's report: each limit it names joins the login's.
     pub fn reported(&mut self, report: &PlanReport) {
+        #[cfg(feature = "grok")]
+        if report.agent == SessionAgent::Grok {
+            if let Some(plan) = report.snapshot.as_deref()
+                && self.grok.as_ref().is_none_or(|(at, _)| report.at >= *at)
+            {
+                self.grok = Some((report.at, plan.clone()));
+                self.changes += 1;
+            }
+            return;
+        }
         let known = self.known_mut(report.agent, &report.account);
         for fresh in &report.limits {
             known.take(Dated {
@@ -143,14 +166,32 @@ impl PlanBook {
     pub fn shown(&self, plans: &[PlanUsage]) -> Vec<PlanUsage> {
         plans
             .iter()
-            .map(|plan| match self.known(plan.agent, &plan.account) {
-                Some(known) if plan.signed_in && plan.error.is_none() && !known.limits.is_empty() && known.is(plan) => {
-                    PlanUsage {
-                        limits: known.limits.iter().map(|dated| dated.limit.clone()).collect(),
-                        ..plan.clone()
-                    }
+            .map(|plan| {
+                #[cfg(feature = "grok")]
+                if plan.agent == SessionAgent::Grok
+                    && plan.signed_in
+                    && let Some((at, snapshot)) = &self.grok
+                    && plan
+                        .log_checked_at
+                        .or(plan.fetched_at)
+                        .is_none_or(|checked| *at > checked)
+                {
+                    return PlanUsage {
+                        active: plan.active,
+                        ..snapshot.clone()
+                    };
                 }
-                _ => plan.clone(),
+                match self.known(plan.agent, &plan.account) {
+                    Some(known)
+                        if plan.signed_in && plan.error.is_none() && !known.limits.is_empty() && known.is(plan) =>
+                    {
+                        PlanUsage {
+                            limits: known.limits.iter().map(|dated| dated.limit.clone()).collect(),
+                            ..plan.clone()
+                        }
+                    }
+                    _ => plan.clone(),
+                }
             })
             .collect()
     }
@@ -238,6 +279,7 @@ mod tests {
             error: None,
             google_cloud: false,
             unavailable: false,
+            log_checked_at: None,
             fetched_at,
         }
     }
@@ -253,6 +295,7 @@ mod tests {
             // A session's report says the window in whole seconds.
             limits: vec![limit("Session", used, Some(RESET / 1000 * 1000 + 58))],
             at,
+            snapshot: None,
         }
     }
 

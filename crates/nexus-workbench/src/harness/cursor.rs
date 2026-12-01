@@ -19,6 +19,8 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("Cursor"),
     sign_in: Some(Cow::Borrowed("cursor_login")),
     subscription_auth: None,
+    #[cfg(feature = "grok")]
+    plan_usage: None,
     sign_in_help: Cow::Borrowed("Run `cursor-agent login` in a terminal"),
     gateway_provider: None,
     meta: || json!({}),

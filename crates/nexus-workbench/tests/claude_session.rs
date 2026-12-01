@@ -5061,6 +5061,7 @@ async fn moves_a_session_on_the_plan_to_the_account_with_the_most_left() {
         error: None,
         google_cloud: false,
         unavailable: false,
+        log_checked_at: None,
         fetched_at: None,
     };
     *s.host.plans.lock().unwrap_or_else(|p| p.into_inner()) = vec![
@@ -5393,6 +5394,7 @@ async fn another_claude_account_with_room_goes_before_the_continue_at_reset() {
         error: None,
         google_cloud: false,
         unavailable: false,
+        log_checked_at: None,
         fetched_at: None,
     };
     *s.host.plans.lock().unwrap_or_else(|p| p.into_inner()) = vec![
@@ -5476,6 +5478,7 @@ async fn a_used_up_session_continues_on_the_account_the_person_chose() {
         error: None,
         google_cloud: false,
         unavailable: false,
+        log_checked_at: None,
         fetched_at: None,
     };
     *s.host.plans.lock().unwrap_or_else(|p| p.into_inner()) = vec![

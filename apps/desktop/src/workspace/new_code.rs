@@ -972,6 +972,7 @@ impl Workspace {
             self.plan_waiting.clear();
             self._plan_probe = None;
             self.plan_usage_host = host.clone();
+            self.plan_usage_grok = false;
             self.remote_plan_book = Default::default();
         }
         // This computer's plans show the plan book's news: a session's report, or Settings' newer reading.
@@ -992,16 +993,27 @@ impl Workspace {
             })
             .map(|session| session.updated_at);
         let turn_ended = idle_antigravity.is_some_and(|at| self.plan_usage_turn.is_none_or(|read| at > read));
+        let show_grok = host.is_none()
+            && matches!(self.view, View::Code(_) | View::NewCode)
+            && self.composer_plan().is_some_and(|(source, _, _)| {
+                matches!(source, nexus_workbench::allowance::Source::Plan(agent)
+                    if crate::agents::grok_usage::applies(agent))
+            });
+        let grok_became_visible = show_grok && !self.plan_usage_grok;
+        if !show_grok {
+            self.plan_usage_grok = false;
+        }
         let fresh = self
             .plan_usage
             .as_ref()
             .is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_secs(60) && !turn_ended);
         // Tests never read the real plans: `off_thread` starts an OS thread the test scheduler cannot follow, and its
         // answer would wake a test task from outside, after the test, and abort the whole run.
-        if fresh || self._plan_probe.is_some() || cfg!(test) {
+        if (fresh && !grok_became_visible) || self._plan_probe.is_some() || cfg!(test) {
             return;
         }
         self.plan_usage_turn = idle_antigravity;
+        self.plan_usage_grok = show_grok;
         let local = host.is_none();
         self._plan_probe = Some(cx.spawn(async move |this, cx| {
             let plans = match host {
@@ -1022,7 +1034,8 @@ impl Workspace {
                 None => {
                     use futures::StreamExt;
                     let (send, mut progress) = futures::channel::mpsc::unbounded();
-                    let probe = cx.background_spawn(async move { crate::pages::subscriptions::probe_each(send) });
+                    let probe =
+                        cx.background_spawn(async move { crate::pages::subscriptions::probe_each(send, show_grok) });
                     let mut last = None;
                     while let Some(read) = progress.next().await {
                         let open = this.update(cx, |this, cx| {
@@ -3661,7 +3674,7 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
             format!("Your {name} plan reported no usage limits.")
         };
     }
-    if let Some(detail) = grok {
+    if let Some(detail) = grok.filter(|detail| !detail.note.is_empty()) {
         lines.push(detail.note);
     }
     lines.join("\n")
@@ -4076,6 +4089,7 @@ mod tests {
             error: None,
             google_cloud: false,
             unavailable: false,
+            log_checked_at: None,
             fetched_at: None,
         }
     }
@@ -4166,6 +4180,7 @@ mod tests {
             used_percent: 6.,
             resets_at: Some(600_000),
         });
+        plan.log_checked_at = plan.fetched_at;
         let fresh = usage_hint(source, PlanRead::Read(Some(&plan)), 0);
         assert!(fresh.starts_with("Weekly limit: 94% left. Resets in 10 min"));
         assert!(fresh.contains("As of today at "));

@@ -1,4 +1,7 @@
-//! Read weekly plan usage from Grok's own interactive log.
+//! Parse the billing data Grok returns over ACP and writes to its own log.
+
+mod probe;
+pub(crate) use probe::{METHOD, Session, read_live, session_output};
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -25,6 +28,7 @@ struct Line<'a> {
 #[serde(rename_all = "camelCase")]
 struct Billing {
     config: Config,
+    #[serde(alias = "subscription_tier")]
     subscription_tier: Option<String>,
 }
 
@@ -48,19 +52,36 @@ struct Period {
 /// Keep the timestamp from a billing line even if its limit is unsupported.
 pub(crate) async fn read(env: HashMap<String, String>) -> PlanUsage {
     tokio::task::spawn_blocking(move || {
-        let Some(profile) = local_agents::grok::profile_dir(&|key| env.get(key).cloned()) else {
+        let Some(profile) = profile(&env) else {
             return PlanUsage::signed_out(SessionAgent::Grok, None);
         };
-        read_profile(&profile, local_agents::agents::grok_login(&profile))
+        if signed_in(&profile) {
+            read_log(&profile)
+        } else {
+            PlanUsage::signed_out(SessionAgent::Grok, None)
+        }
     })
     .await
     .unwrap_or_else(|_| PlanUsage::signed_out(SessionAgent::Grok, None))
 }
 
+fn profile(env: &HashMap<String, String>) -> Option<std::path::PathBuf> {
+    local_agents::grok::profile_dir(&|key| env.get(key).cloned())
+}
+
+fn signed_in(profile: &Path) -> bool {
+    local_agents::agents::grok_login(profile) == Some(Login::Plan)
+}
+
+#[cfg(test)]
 fn read_profile(profile: &Path, login: Option<Login>) -> PlanUsage {
     if login != Some(Login::Plan) {
         return PlanUsage::signed_out(SessionAgent::Grok, None);
     }
+    read_log(profile)
+}
+
+fn read_log(profile: &Path) -> PlanUsage {
     let tail = read_tail(&profile.join("logs/unified.jsonl"));
     usage(tail.as_deref())
 }
@@ -94,21 +115,27 @@ fn read_tail(path: &Path) -> Option<Vec<u8>> {
 fn usage(tail: Option<&[u8]>) -> PlanUsage {
     let mut plan = PlanUsage::signed_out(SessionAgent::Grok, None);
     plan.signed_in = true;
-    if let Some((tier, at, limit)) = tail.and_then(|tail| tail.rsplit(|byte| *byte == b'\n').find_map(read_line)) {
-        plan.plan = tier;
-        plan.fetched_at = Some(at);
-        plan.limits.extend(limit);
-    }
-    plan
+    tail.and_then(|tail| tail.rsplit(|byte| *byte == b'\n').find_map(read_line))
+        .unwrap_or(plan)
 }
 
-fn read_line(bytes: &[u8]) -> Option<(Option<String>, i64, Option<Limit>)> {
+fn read_line(bytes: &[u8]) -> Option<PlanUsage> {
     let line: Line<'_> = serde_json::from_slice(bytes).ok()?;
     if line.msg != BILLING_MESSAGE {
         return None;
     }
     let at = chrono::DateTime::parse_from_rfc3339(line.ts).ok()?.timestamp_millis();
-    let config = line.ctx.config;
+    Some(from_billing(line.ctx, at, true))
+}
+
+pub(crate) fn from_acp(result: &serde_json::Value, at: i64) -> Option<PlanUsage> {
+    Billing::deserialize(result)
+        .ok()
+        .map(|billing| from_billing(billing, at, false))
+}
+
+fn from_billing(billing: Billing, at: i64, from_log: bool) -> PlanUsage {
+    let config = billing.config;
     let limit = config
         .current_period
         .filter(|period| period.kind == "USAGE_PERIOD_TYPE_WEEKLY")
@@ -121,7 +148,14 @@ fn read_line(bytes: &[u8]) -> Option<(Option<String>, i64, Option<Limit>)> {
                 resets_at: Some(end.timestamp_millis()),
             })
         });
-    Some((line.ctx.subscription_tier.filter(|tier| !tier.is_empty()), at, limit))
+    PlanUsage {
+        plan: billing.subscription_tier.filter(|tier| !tier.is_empty()),
+        signed_in: true,
+        limits: limit.into_iter().collect(),
+        fetched_at: Some(at),
+        log_checked_at: from_log.then_some(at),
+        ..PlanUsage::signed_out(SessionAgent::Grok, None)
+    }
 }
 
 #[cfg(test)]
@@ -160,6 +194,27 @@ mod tests {
         let logs = profile.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
         std::fs::write(logs.join("unified.jsonl"), contents).unwrap();
+    }
+
+    #[test]
+    fn acp_and_log_use_the_same_billing_parser() {
+        for config in [
+            WEEK.to_string(),
+            format!(r#"{WEEK},"creditUsagePercent":9.0"#),
+            String::new(),
+            WEEK.replace("WEEKLY", "UNKNOWN"),
+            WEEK.replace("2026-12-03T20:05:30.101+00:00", "invalid"),
+        ] {
+            let log = billing(&config);
+            let mut logged = read_line(log.as_bytes()).unwrap();
+            assert!(logged.log_checked_at.is_some());
+            logged.log_checked_at = None;
+            let reply: serde_json::Value = serde_json::from_str(&format!(
+                r#"{{"config":{{{config}}},"subscription_tier":"Free","isUnifiedBillingUser":true}}"#
+            ))
+            .unwrap();
+            assert_eq!(from_acp(&reply, AT), Some(logged));
+        }
     }
 
     #[test]
