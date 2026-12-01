@@ -554,23 +554,8 @@ pub struct Workspace {
     composer_layout: composer::ComposerLayout,
     /// The floating composer's height, for the room under the transcript's end (`floating_dock.rs`).
     dock_height: floating_dock::DockHeight,
-    /// The prompt after a crash (`crash_prompt.rs`).
-    crash_prompt: crash_prompt::CrashPrompt,
-    /// The first start's question about usage data (`usage_prompt.rs`).
-    usage_prompt: usage_prompt::UsagePrompt,
-    /// Send Feedback… (`feedback_dialog.rs`).
-    feedback: feedback_dialog::FeedbackDialog,
-    /// A verified update's toast, in an app window (`update_toast.rs`).
-    update_toast: update_toast::UpdateToast,
-    /// The notice for a withdrawn build, in an app window (`revoked_notice.rs`).
-    revoked_notice: revoked_notice::RevokedNotice,
-    /// The one offline strip under the title bar (`offline_strip.rs`).
-    offline_strip: offline_strip::OfflineStrip,
-    update_restart: update_restart::UpdateRestart,
-    /// The notice at the foot of the window, with Undo after an archive (`notice_host.rs`).
-    notices: notice_host::NoticeState,
-    notice_motion: crate::command_tray::Motion,
-    closing_notice: Option<nexus_desktop_core::notice::Notice<notice_host::NoticeDo>>,
+    /// The notices and prompts over the window's content (`notice_host.rs`).
+    notices: notice_host::NoticeHost,
     /// Projects the person folded in the sidebar.
     folded_projects: HashSet<String>,
     /// Projects whose session list is expanded past the default five rows (`sidebar.rs`).
@@ -1244,16 +1229,7 @@ impl Workspace {
             claude_trust: Default::default(),
             composer_layout: Default::default(),
             dock_height: Default::default(),
-            crash_prompt: Default::default(),
-            usage_prompt: Default::default(),
-            feedback: Default::default(),
-            update_toast,
-            revoked_notice,
-            offline_strip,
-            update_restart: Default::default(),
-            notices: Default::default(),
-            notice_motion: Default::default(),
-            closing_notice: None,
+            notices: notice_host::NoticeHost::new(update_toast, revoked_notice, offline_strip),
             folded_projects: HashSet::new(),
             project_show_all: HashSet::new(),
             groups: Default::default(),

@@ -63,12 +63,12 @@ impl Workspace {
         if self.is_local() {
             return;
         }
-        let text = match self.feedback.text.clone() {
+        let text = match self.notices.feedback.text.clone() {
             Some(text) => text,
             None => {
-                let kind = self.feedback.kind;
+                let kind = self.notices.feedback.kind;
                 let text = cx.new(|cx| TextareaState::new(window, cx).placeholder(kind.placeholder()).rows(6));
-                self.feedback._subscription = Some(cx.subscribe_in(
+                self.notices.feedback._subscription = Some(cx.subscribe_in(
                     &text,
                     window,
                     |this, state, event: &InputEvent, window, cx| match event {
@@ -79,22 +79,22 @@ impl Workspace {
                                 state.update(cx, |state, cx| state.set_value(cut, window, cx));
                             }
                             let value = state.read(cx).value();
-                            this.feedback.chars = value.chars().count();
-                            this.feedback.empty = value.trim().is_empty();
+                            this.notices.feedback.chars = value.chars().count();
+                            this.notices.feedback.empty = value.trim().is_empty();
                             cx.notify();
                         }
                         InputEvent::PressEnter { secondary: true, .. } => this.send_feedback(window, cx),
                         _ => {}
                     },
                 ));
-                self.feedback.text = Some(text.clone());
-                self.feedback.empty = true;
+                self.notices.feedback.text = Some(text.clone());
+                self.notices.feedback.empty = true;
                 text
             }
         };
         self.open_overlay(Overlay::Feedback);
-        self.feedback.sent = false;
-        self.feedback.problem = None;
+        self.notices.feedback.sent = false;
+        self.notices.feedback.problem = None;
         text.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
@@ -105,8 +105,8 @@ impl Workspace {
     }
 
     fn pick_feedback_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
-        self.feedback.kind = kind;
-        if let Some(text) = &self.feedback.text {
+        self.notices.feedback.kind = kind;
+        if let Some(text) = &self.notices.feedback.text {
             text.update(cx, |state, cx| state.set_placeholder(kind.placeholder(), window, cx));
         }
         cx.notify();
@@ -140,35 +140,36 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let Some(text) = self.feedback.text.clone() else {
+        let Some(text) = self.notices.feedback.text.clone() else {
             return;
         };
         let message = text.read(cx).value().to_string();
-        if self.feedback.busy || message.trim().is_empty() || self.account.is_none() {
+        if self.notices.feedback.busy || message.trim().is_empty() || self.account.is_none() {
             return;
         }
-        let kind = self.feedback.kind;
+        let kind = self.notices.feedback.kind;
         let screen = self.feedback_screen();
-        self.feedback.busy = true;
-        self.feedback.problem = None;
+        self.notices.feedback.busy = true;
+        self.notices.feedback.problem = None;
         cx.notify();
         let gateway = account_gateway.clone();
-        self.feedback._task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.notices.feedback._task = Some(cx.spawn_in(window, async move |this, cx| {
             // The OS version is read once, off the UI thread.
             let os_version = cx.background_spawn(async { crate::crash::os_version() }).await;
             let body = feedback::body(kind, &message, screen, &os_version);
             let sent = gateway.request(Verb::Post, ENDPOINT.into(), Some(body)).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.feedback.busy = false;
+                this.notices.feedback.busy = false;
                 match sent {
                     Ok(_) => {
-                        this.feedback.sent = true;
+                        this.notices.feedback.sent = true;
                         text.update(cx, |state, cx| state.set_value("", window, cx));
-                        this.feedback.chars = 0;
-                        this.feedback.empty = true;
+                        this.notices.feedback.chars = 0;
+                        this.notices.feedback.empty = true;
                     }
                     Err(error) => {
-                        this.feedback.problem = Some(feedback::failure(&error, "Feedback and crash reports").into())
+                        this.notices.feedback.problem =
+                            Some(feedback::failure(&error, "Feedback and crash reports").into())
                     }
                 }
                 cx.notify();
@@ -178,7 +179,7 @@ impl Workspace {
 
     /// The dialog over the window, while it is open.
     pub(super) fn render_feedback(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let state = &self.feedback;
+        let state = &self.notices.feedback;
         if !self.overlay.feedback() {
             return None;
         }
@@ -302,7 +303,7 @@ impl Workspace {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
-                            if !this.feedback.busy {
+                            if !this.notices.feedback.busy {
                                 this.close_feedback(cx);
                             }
                         }),
