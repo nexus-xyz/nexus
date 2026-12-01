@@ -12,6 +12,8 @@
 //! - [`agent_entries`]: the coding agents, one entry each ([`agent_entries::Agent`]).
 //! - [`agents`], [`agent_setup`]: how `nexus claude` / `nexus codex` launch on each route, and what each route needs.
 //! - [`commit_trailer`]: the git hook that marks a commit made in a Nexus session with a `Co-authored-by` trailer.
+//! - [`connectors`]: Gateway's connector routes (catalogue, accounts, organization rules), each path named once, with
+//!   typed answers.
 //! - [`staff`]: whether the person signed in is one of Nexus's own people.
 //! - [`auto_route`]: Gateway's auto pick for a coding agent's session before it starts.
 //! - [`base`]: client-safe copies of Gateway's shared helpers (the CLI's version order, chat image limits).
@@ -35,6 +37,7 @@ pub mod auto_route;
 pub mod base;
 pub mod commit_trailer;
 pub mod config;
+pub mod connectors;
 pub mod device;
 pub mod e2e;
 pub mod error;
