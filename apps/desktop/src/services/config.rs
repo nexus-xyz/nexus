@@ -11,12 +11,15 @@
 use std::ffi::OsString;
 
 const CEF_SANDBOX: &str = "NEXUS_CEF_SANDBOX";
+const DESKTOP_APP_ID: &str = "NEXUS_DESKTOP_APP_ID";
 const DESKTOP_GUEST_TURNSTILE_TOKEN: &str = "NEXUS_DESKTOP_GUEST_TURNSTILE_TOKEN";
+const DESKTOP_KEYCHAIN_SERVICE: &str = "NEXUS_DESKTOP_KEYCHAIN_SERVICE";
 const DESKTOP_RECORD: &str = "NEXUS_DESKTOP_RECORD";
 const GPUI_UPDATE: &str = "NEXUS_GPUI_UPDATE";
 const LAYOUT_DUMP: &str = "NEXUS_LAYOUT_DUMP";
 const ONBOARDING: &str = "NEXUS_ONBOARDING";
 const SERVO_HOST: &str = "NEXUS_SERVO_HOST";
+const UI_WATCHDOG: &str = "NEXUS_UI_WATCHDOG";
 const WEB_CHROME_FLAGS: &str = "NEXUS_WEB_CHROME_FLAGS";
 const WEB_CONSOLE: &str = "NEXUS_WEB_CONSOLE";
 const WEB_ENGINE: &str = "NEXUS_WEB_ENGINE";
@@ -28,12 +31,15 @@ const WEB_TRACE_FILE: &str = "NEXUS_WEB_TRACE_FILE";
 /// Every setting read through this module.
 pub(crate) const NAMES: &[&str] = &[
     CEF_SANDBOX,
+    DESKTOP_APP_ID,
     DESKTOP_GUEST_TURNSTILE_TOKEN,
+    DESKTOP_KEYCHAIN_SERVICE,
     DESKTOP_RECORD,
     GPUI_UPDATE,
     LAYOUT_DUMP,
     ONBOARDING,
     SERVO_HOST,
+    UI_WATCHDOG,
     WEB_CHROME_FLAGS,
     WEB_CONSOLE,
     WEB_ENGINE,
@@ -126,6 +132,23 @@ pub(crate) fn record_seconds() -> Option<u64> {
 /// `NEXUS_GPUI_UPDATE=ready`: a development build shows an update as ready.
 pub(crate) fn gpui_update_is_ready() -> bool {
     is(GPUI_UPDATE, "ready")
+}
+
+// Identity and diagnostics
+
+/// The launcher identity Linux matches windows by, as written; the caller checks it is usable.
+pub(crate) fn desktop_app_id() -> Option<String> {
+    std::env::var(DESKTOP_APP_ID).ok()
+}
+
+/// The keychain service name to use instead of the default, if set to valid text.
+pub(crate) fn keychain_service() -> Option<String> {
+    std::env::var(DESKTOP_KEYCHAIN_SERVICE).ok()
+}
+
+/// `NEXUS_UI_WATCHDOG=1`: a release build runs the UI stall watchdog too.
+pub(crate) fn ui_watchdog_is_on() -> bool {
+    is(UI_WATCHDOG, "1")
 }
 
 // Sign-in and onboarding
