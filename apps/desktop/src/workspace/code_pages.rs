@@ -77,7 +77,7 @@ impl Workspace {
         let path = self.page_path(id);
         // The engine starts while Gateway answers with the page's address.
         crate::web::warm();
-        self.code_page_seen = Some((id.to_string(), self.newest_page_write(id)));
+        self.code_state.code_page_seen = Some((id.to_string(), self.newest_page_write(id)));
         self.page_opening = Some((id.to_string(), LATEST));
         self.page_opening_auto = auto;
         account_gateway.frame_page(id.to_string(), path);
@@ -96,6 +96,7 @@ impl Workspace {
     fn code_page_loaded(&self, id: &str) -> bool {
         self.page_block_loaded(&(id.to_string(), LATEST))
             && self
+                .code_state
                 .code_page_seen
                 .as_ref()
                 .is_some_and(|(seen, at)| seen == id && *at >= self.newest_page_write(id))

@@ -859,7 +859,9 @@ impl Workspace {
             }
             self.cancel_dictation();
             if self.start_cloud(prompt, window, cx) {
-                self.diff_comments.remove(super::diff_comments::NEW_CODE_DRAFT);
+                self.code_state
+                    .diff_comments
+                    .remove(super::diff_comments::NEW_CODE_DRAFT);
                 self.save_diff_comments();
                 self.composer.note = None;
                 self.composer
@@ -931,7 +933,7 @@ impl Workspace {
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     self.begin_upload(&mut draft, &prompt, window, cx);
                     runs.send(id.clone(), prompt, draft, queued);
-                    self.diff_comments.remove(&id);
+                    self.code_state.diff_comments.remove(&id);
                     self.save_diff_comments();
                     self.replies_sent(&id);
                 }
@@ -1162,7 +1164,7 @@ impl Workspace {
 
     /// Keep the working line's start: set while the session starts or its agent works, cleared once it stops.
     pub(super) fn sync_working(&mut self) {
-        self.working_times.retain(|id| {
+        self.code_state.working_times.retain(|id| {
             self.projects
                 .iter()
                 .flat_map(|project| &project.sessions)
@@ -1184,7 +1186,7 @@ impl Workspace {
                     _ => None,
                 })
                 .or_else(|| (view.loaded && !view.more).then_some(0));
-            view.working_since = Some(self.working_times.since(
+            view.working_since = Some(self.code_state.working_times.since(
                 &view.id,
                 previous_turn,
                 view.working_since.unwrap_or_else(Instant::now),
@@ -2525,7 +2527,7 @@ impl Workspace {
                 palette,
             );
             // One fork at a time: a second click while the worktree is made would make a second session.
-            if view.forking.is_some() || self.forking.is_some() {
+            if view.forking.is_some() || self.code_state.forking.is_some() {
                 return button.opacity(0.4).cursor_default();
             }
             button.on_click(cx.listener(move |this, _, window, cx| {

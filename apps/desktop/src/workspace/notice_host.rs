@@ -482,7 +482,7 @@ mod tests {
                     receive
                 }),
             );
-            workspace.run_fixtures.insert("dirty".into(), runs);
+            workspace.code_state.run_fixtures.insert("dirty".into(), runs);
             workspace.show_delete_warning("dirty".into(), "Dirty worktree".into(), cx);
             let warning = workspace.notices.read(cx).current().unwrap().clone();
             let first = warning.id;

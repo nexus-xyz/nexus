@@ -117,7 +117,7 @@ impl Workspace {
     /// holds this computer's sessions).
     pub(super) fn runs(&self, id: &str) -> Option<Runs> {
         #[cfg(test)]
-        if let Some(runs) = self.run_fixtures.get(id) {
+        if let Some(runs) = self.code_state.run_fixtures.get(id) {
             return Some(runs.clone());
         }
         if self.is_local() {

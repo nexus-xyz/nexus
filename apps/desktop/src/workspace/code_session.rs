@@ -1,0 +1,31 @@
+//! What the window keeps for Code sessions, apart from the open session's own view (`code_view.rs`, `View::Code`).
+//! These fields lived loose on `Workspace`; only Code session code reads or writes them.
+
+use std::collections::HashMap;
+
+use super::{code_title, fork_points, session_share, working_times};
+
+#[derive(Default)]
+pub(super) struct CodeSessionState {
+    /// Running clocks, by session: they outlive the views that navigation replaces (`working_times.rs`).
+    pub(super) working_times: working_times::WorkingTimes,
+    /// The open session's share sheet (`session_share.rs`).
+    pub(super) session_share: Option<session_share::SessionShare>,
+    /// Code sessions shared with Keep updated from this window, by id: each turn's end shares them again in place.
+    pub(super) followed_shares: HashMap<String, session_share::Followed>,
+    /// The open Fork page's points (`fork_points.rs`).
+    pub(super) fork_points: Option<fork_points::ForkPoints>,
+    /// The fork being made: one at a time.
+    pub(super) forking: Option<fork_points::Forking>,
+    /// Comments on diff lines waiting in each Code session's draft, from Changes (`nexus_workbench::diff_comment`):
+    /// chips over the composer, sent ahead of the text.
+    pub(super) diff_comments: HashMap<String, Vec<nexus_workbench::diff_comment::DiffComment>>,
+    /// A Code session's page in the Artifacts tab, and the event of its newest write when it opened: a later write
+    /// makes its cards load it again.
+    pub(super) code_page_seen: Option<(String, i64)>,
+    /// How much the open Code session's top bar sheds to fit (`title_fit.rs`).
+    pub(super) title_fit: code_title::title_fit::TitleFit,
+    /// Each session's or project's commands in tests, in place of the runner (`runs.rs`).
+    #[cfg(test)]
+    pub(super) run_fixtures: HashMap<String, super::runs::Runs>,
+}
