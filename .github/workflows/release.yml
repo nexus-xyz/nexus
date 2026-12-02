@@ -941,6 +941,14 @@ jobs:
             echo "The Windows installer is not signed yet: SmartScreen's \"More info\", then \"Run anyway\"."
             echo "\`SHA256SUMS\` lists each file's checksum; each \`.sig\` is the file's updater signature."
           } >> "$notes"
+          # The notes start from the app's previous release, never from a kit-<sha>, mobile or rehearsal tag, which
+          # GitHub would pick as the newest release. With no previous one, GitHub picks.
+          previous="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate \
+            --jq '.[].ref | ltrimstr("refs/tags/")' | .github/scripts/previous-release-tag.sh "$TAG")"
+          if [[ -n "$previous" ]]; then
+            flags+=(--notes-start-tag "$previous")
+          fi
+          echo "- Release notes start from ${previous:-the tag GitHub picks}." >> "$GITHUB_STEP_SUMMARY"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
             --title "Nexus $VERSION" --notes-file "$notes" --generate-notes "$OUT"/*
 
