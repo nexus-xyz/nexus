@@ -240,8 +240,10 @@ mod tests {
             "t",
             NOW
         ));
-        let mut settings = Settings::default();
-        settings.session_notifications = Some(false);
+        let settings = Settings {
+            session_notifications: Some(false),
+            ..Default::default()
+        };
         assert!(!allowed(&settings, Moment::NeedsYou, false, "t", NOW), "Sessions off");
     }
 
@@ -282,8 +284,10 @@ mod tests {
 
     #[test]
     fn the_assistant_follows_sessions_until_it_has_its_own_value() {
-        let mut settings = Settings::default();
-        settings.session_notifications = Some(false);
+        let mut settings = Settings {
+            session_notifications: Some(false),
+            ..Default::default()
+        };
         assert!(!assistant_on(&settings));
         settings.notification_rules.assistant = Some(true);
         assert!(assistant_on(&settings));
@@ -300,8 +304,10 @@ mod tests {
         set_organization(&mut settings, &groups, "usage_and_billing", true);
         assert!(settings.notification_rules.organization_off.is_empty());
         // The old switch was off: every group was off, so turning one on leaves the others off.
-        let mut settings = Settings::default();
-        settings.path_notifications = Some(false);
+        let mut settings = Settings {
+            path_notifications: Some(false),
+            ..Default::default()
+        };
         assert!(!organization_on(&settings, "account_and_security"));
         set_organization(&mut settings, &groups, "account_and_security", true);
         assert_eq!(settings.path_notifications, None);
