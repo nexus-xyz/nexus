@@ -569,7 +569,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let target = dir.path().join("dotfiles/config.json");
         let link = dir.path().join(".gemini/config/config.json");
-        fs::create_dir_all(link.parent().unwrap()).expect("mkdir");
+        fs::create_dir_all(link.parent().expect("link parent")).expect("mkdir");
         symlink(&target, &link).expect("symlink");
 
         let before = inspect(&link, &rules()).expect("inspect");
@@ -577,7 +577,12 @@ mod tests {
 
         let after = add(&link, &rules()).expect("add");
         assert!(after.all_allowed());
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("symlink metadata")
+                .file_type()
+                .is_symlink()
+        );
         assert!(target.exists());
     }
 
