@@ -19,7 +19,7 @@
 #   1. `<folder>/<version>/` on the downloads bucket: the packages, the hosts, each file's `.sig`, that version's own
 #      `latest.json`, and `SHA256SUMS` last, which marks the folder complete. Each object is written only if it does
 #      not exist yet, so a version is never written twice.
-#   2. A GitHub release with the same files (a prerelease for a beta).
+#   2. A GitHub release with the same files. Stable also includes install.sh. A beta is a prerelease.
 #   3. `<folder>/latest.json`, the feed. It moves last, only forward, and only over the generation it read, so an
 #      installed build never sees a version whose files are not there yet, nor an older one.
 #
@@ -923,6 +923,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           notes="$RUNNER_TEMP/notes.md"
+          assets=("$OUT"/*)
           if [[ "$CHANNEL" == beta ]]; then
             flags=(--prerelease)
             {
@@ -933,16 +934,17 @@ jobs:
               echo "updates from the beta feed."
             } > "$notes"
           else
-            flags=()
+            flags=(--latest)
+            assets+=(apps/desktop/packaging/install/install.sh)
             echo "Nexus $VERSION. Installed stable builds update to it." > "$notes"
           fi
           {
             echo
             echo "The Windows installer is not signed yet: SmartScreen's \"More info\", then \"Run anyway\"."
-            echo "\`SHA256SUMS\` lists each file's checksum; each \`.sig\` is the file's updater signature."
+            echo "\`SHA256SUMS\` lists the build files' checksums; each \`.sig\` is the file's updater signature."
           } >> "$notes"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
-            --title "Nexus $VERSION" --notes-file "$notes" --generate-notes "$OUT"/*
+            --title "Nexus $VERSION" --notes-file "$notes" --generate-notes "${assets[@]}"
 
       # Over the generation it reads here, so a pointer another run moved meanwhile is never overwritten.
       - name: Move the feed to this version
