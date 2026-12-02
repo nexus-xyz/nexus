@@ -41,6 +41,10 @@ signed or published.
 3. As for a beta: a second person approves `release`. It publishes `desktop/stable/<version>/`, the GitHub release, and
    then moves `desktop/stable/latest.json`, which installed stable builds, the one-line installers and the AUR package
    read.
+4. Raise `version` in `apps/desktop/Cargo.toml` on `main` to the next patch, in a pull request. Until it merges, an
+   internal build sorts below the stable that just shipped.
+
+If users do not update after a release, `STUCK-UPDATES.md` says how to find out why and how to reach them.
 
 The stable folder keeps the layout and headers that Nexus's earlier release used: the same file names, `latest.json`
 laid out the same way (`testdata/stable-0.11.2.json` is its last one, and `test_feed.py` checks it), and
