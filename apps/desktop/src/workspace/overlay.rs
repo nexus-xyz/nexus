@@ -19,6 +19,7 @@ use super::link_menu::LinkPopup;
 use super::new_code::LaunchMenu;
 use super::org_menu::OrgMenu;
 use super::page_card_menu::CardMenu;
+use super::search::PaletteOpen;
 use super::session_menu::SessionMenu;
 use gpui_kit::Context;
 
@@ -62,8 +63,8 @@ pub(super) enum Overlay {
     /// The open Code session's top bar panel: its meter, commands, git panel, pull request card, Cloud. Opening one
     /// also closes the pull request form (`pr_form`), as one top bar panel replaced another before.
     CodeTop(TopPanel),
-    /// The search palette, with the organizations its `@` scope lists once they are read.
-    Palette(Option<OrgMenu>),
+    /// The search palette: its own view, which owns the query, rows and the `@` scope's organizations.
+    Palette(PaletteOpen),
     /// An image shown full size over the window.
     ImageViewer(ImageViewer),
     /// Send Feedback… (`feedback_dialog.rs`).
@@ -236,6 +237,6 @@ slots! {
         LinkPopup(LinkPopup): link_popup, link_popup_mut, close_link_popup;
         ImageViewer(ImageViewer): image_viewer, image_viewer_mut, close_image_viewer;
         CodeTop(TopPanel): code_top, code_top_mut, close_code_top;
-        Palette(Option<OrgMenu>): palette, palette_mut, close_palette;
+        Palette(PaletteOpen): palette, palette_mut, close_palette;
     }
 }

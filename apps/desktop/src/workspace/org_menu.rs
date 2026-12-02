@@ -140,7 +140,7 @@ impl Workspace {
             return;
         };
         let request = account_gateway.request(Verb::Get, "/v1/orgs".into(), None);
-        fetch(cx, request, |this, answer, _| {
+        fetch(cx, request, |this, answer, cx| {
             let read = match answer {
                 Ok(list) => {
                     let orgs = ordered_orgs(&list);
@@ -151,8 +151,8 @@ impl Workspace {
             };
             if let Some(menu) = this.overlay.org_menu_mut() {
                 *menu = read;
-            } else if let Some(Some(orgs)) = this.overlay.palette_mut() {
-                *orgs = read;
+            } else if let Some(open) = this.overlay.palette() {
+                open.entity.update(cx, |palette, cx| palette.set_orgs(read, cx));
             }
         });
     }

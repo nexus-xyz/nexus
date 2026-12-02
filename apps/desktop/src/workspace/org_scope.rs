@@ -8,6 +8,7 @@
 //! Late answers of the old sign-in are dropped where they land: Gateway's reads go through `Event::ReadSnapshot`, and a
 //! Code access read names its credential (`CodeEvent::Access`).
 
+use super::overlay::OverlaySlot;
 use super::{View, Workspace, inbox_view, team_presence};
 use crate::gateway::Account;
 use gpui_kit::Context;
@@ -66,9 +67,9 @@ impl Workspace {
         self.page_opening_auto = false;
         self.models_page.providers = None;
         // A search still on its way answers for the old organization.
-        self.palette.seq += 1;
-        self.palette.hits.clear();
-        self.palette.searching = false;
+        if let Some(open) = self.overlay.palette() {
+            open.entity.update(cx, |palette, cx| palette.org_changed(cx));
+        }
     }
 
     /// The window's account is `org`'s now (its first account, or a switch): new sessions start on the agent accounts
