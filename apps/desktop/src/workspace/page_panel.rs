@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::page_canvas::{self, Ask, Kind, Message};
+use super::page_comment_anchors::Anchor;
 use super::page_comments::{self as comments_rail, PageCommentsRail, RailEvent};
 use super::page_loading::{self, PageLoading};
 use super::side_pane::Tool;
@@ -71,6 +72,8 @@ pub(super) struct PagePanel {
     /// The page's comments (`page_comments.rs`), for a page Gateway named; and whether the rail shows.
     comments: Option<(Entity<PageCommentsRail>, Subscription)>,
     comments_shown: bool,
+    /// A doc's selected passage and the point under its end, for the Comment button over the page.
+    selection: Option<(Anchor, (f32, f32))>,
     _title: Option<Subscription>,
 }
 
@@ -339,6 +342,7 @@ impl Workspace {
             retried: false,
             comments,
             comments_shown: false,
+            selection: None,
             _title: Some(title),
         });
         self.find_page_item();
@@ -399,6 +403,8 @@ impl Workspace {
                 }
                 // The page drew: the outline fades out over it, then goes.
                 WebEvent::Shown => {
+                    // A doc marks its passages once it drew.
+                    this.draw_comments_in_page(cx);
                     if let Some(panel) = &mut this.page {
                         panel.page_shown = true;
                         if let Some(loading) = panel.loading.clone() {
@@ -430,6 +436,8 @@ impl Workspace {
                     Some(Message::Ready(kind)) => {
                         // A design zooms with a touchpad pinch; a deck does not take one.
                         source.update(cx, |view, _| view.set_pinch_zoom(kind == Kind::Design));
+                        // A new canvas starts with no pins.
+                        this.draw_comments_in_page(cx);
                         // As Nexus UI: the page's once is used up on its first ready, even if it is in full view already.
                         if page_canvas::first_full_view(&key, auto) && !this.side.page_full() {
                             this.side.toggle_page_full();
@@ -445,6 +453,12 @@ impl Workspace {
                             cx.notify();
                         }
                     }
+                    Some(
+                        message @ (Message::Pin { .. }
+                        | Message::PinCancel
+                        | Message::OpenThread(_)
+                        | Message::Selection(_)),
+                    ) => this.page_comment_message(message, window, cx),
                     Some(Message::Escape) | None => {}
                 },
                 WebEvent::LoadFailed(status) if !reported_on_event.swap(true, Ordering::Relaxed) => {
@@ -634,6 +648,7 @@ impl Workspace {
             retried: false,
             comments: None,
             comments_shown: false,
+            selection: None,
             _title: None,
         });
         self.find_page_item();
@@ -663,8 +678,20 @@ impl Workspace {
             else {
                 return;
             };
-            if matches!(event, RailEvent::Close) || !rail.read(cx).available() {
-                panel.comments_shown = false;
+            match event {
+                RailEvent::Close => panel.comments_shown = false,
+                RailEvent::Focus(id) => {
+                    let focus = serde_json::json!({ "nexusDesign": 1, "type": "focus", "id": id });
+                    let scripts = vec![page_canvas::to_page(&focus), page_canvas::focus_quote(id)];
+                    return this.run_in_page(scripts, cx);
+                }
+                _ => {
+                    if !rail.read(cx).available() {
+                        panel.comments_shown = false;
+                    }
+                    let scripts = rail.read(cx).page_scripts();
+                    this.run_in_page(scripts, cx);
+                }
             }
             cx.notify();
         });
@@ -678,6 +705,66 @@ impl Workspace {
         let (rail, _) = panel.comments.as_ref()?;
         let rail = rail.read(cx);
         rail.available().then(|| (rail.open_count(), panel.comments_shown))
+    }
+
+    /// Run `scripts` in the open page, in order, for what they do: its answers are not read.
+    fn run_in_page(&mut self, scripts: Vec<String>, cx: &mut Context<Self>) {
+        let Some(PagePanel {
+            content: Content::Web(view),
+            ..
+        }) = &self.page
+        else {
+            return;
+        };
+        view.update(cx, |view, _| {
+            for script in scripts {
+                drop(view.call("Runtime.evaluate", json!({ "expression": script })));
+            }
+        });
+    }
+
+    /// The open page's rail draws its threads in the page: a page that loaded or loaded again has none yet.
+    fn draw_comments_in_page(&mut self, cx: &mut Context<Self>) {
+        let Some((rail, _)) = self.page.as_ref().and_then(|panel| panel.comments.as_ref()) else {
+            return;
+        };
+        let scripts = rail.read(cx).page_scripts();
+        self.run_in_page(scripts, cx);
+    }
+
+    /// A message about comments from the open page: a pin placed or dropped on a canvas, a thread's pin or passage
+    /// clicked, or a doc's selection.
+    fn page_comment_message(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        let Some(rail) = panel.comments.as_ref().map(|(rail, _)| rail.clone()) else {
+            return;
+        };
+        match message {
+            Message::Pin { pin, name } => {
+                panel.comments_shown = true;
+                rail.update(cx, |rail, cx| rail.anchor_on(Anchor::Pin { pin, name }, window, cx));
+            }
+            Message::PinCancel => rail.update(cx, |rail, cx| rail.drop_pin(cx)),
+            Message::OpenThread(id) => {
+                panel.comments_shown = true;
+                rail.update(cx, |rail, cx| rail.open_thread(id, cx));
+            }
+            Message::Selection(selection) => panel.selection = selection,
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// The person clicked Comment over a doc's selection: the rail's field takes the passage.
+    fn comment_on_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        let rail = panel.comments.as_ref().map(|(rail, _)| rail.clone());
+        let (Some((anchor, _)), Some(rail)) = (panel.selection.take(), rail) else {
+            return;
+        };
+        panel.comments_shown = true;
+        rail.update(cx, |rail, cx| rail.anchor_on(anchor, window, cx));
+        cx.notify();
     }
 
     /// Show the open page's comments, or hide them.
@@ -963,6 +1050,18 @@ impl Workspace {
             // The outline lies under the see-through page while it opens, and over it while it fades out.
             Content::Web(view) => {
                 let (under, over) = loading_layers(panel.loading.as_ref(), panel.page_shown);
+                let commentable = panel
+                    .comments
+                    .as_ref()
+                    .is_some_and(|(rail, _)| rail.read(cx).available());
+                // Under the selection's end, as the design's selection menu: the page's pixels are the view's.
+                let comment = panel.selection.as_ref().filter(|_| commentable).map(|(_, (x, y))| {
+                    div().absolute().left(px((x - 40.).max(8.))).top(px(y + 6.)).child(
+                        ui::primary_button("page-selection-comment", "Comment", palette)
+                            .shadow_md()
+                            .on_click(cx.listener(|this, _, window, cx| this.comment_on_selection(window, cx))),
+                    )
+                });
                 div()
                     .relative()
                     .flex_1()
@@ -971,6 +1070,7 @@ impl Workspace {
                     .children(under)
                     .child(view.clone())
                     .children(over)
+                    .children(comment)
                     .into_any_element()
             }
             Content::Pending => div()

@@ -3,6 +3,9 @@
 //! `GET /v1/pages/{id}/comments` when the page opens and again after each change of ours; Gateway sends no stream.
 //! The rules it draws by are in `page_comment_rules.rs`.
 //!
+//! A new thread may be on a doc's passage or a canvas's pin (`page_comment_anchors.rs`): the page reports them, and
+//! the rail hands the Workspace the scripts that draw the threads' pins and marks in the page.
+//!
 //! In full view the rail sits beside the page. A narrower Workbench shows it as a drawer over the page, so the page
 //! keeps its width and does not lay itself out again.
 
@@ -15,6 +18,8 @@ use serde_json::{Value, json};
 
 use super::gateway_access::AccountGateway;
 use super::glyph;
+use super::page_canvas;
+use super::page_comment_anchors::{self as anchors, Anchor};
 use super::page_comment_rules::{self as rules, Comment, Comments, Draft, Filter, Thread};
 use crate::gateway::Verb;
 use crate::model::SessionSummary;
@@ -40,11 +45,13 @@ enum Load {
     Hidden,
 }
 
-/// What the Workspace hears: the open count or the button's place changed, the person closed the rail, or Ask Nexus
-/// opened a chat on the page, with the instruction to send there.
+/// What the Workspace hears: the threads, the open count or the button's place changed (and with them the page's pins
+/// and marks), the person closed the rail, asked to see a thread's passage or pin in the page, or Ask Nexus opened a
+/// chat on the page, with the instruction to send there.
 pub(crate) enum RailEvent {
     Changed,
     Close,
+    Focus(String),
     Asked {
         session: SessionSummary,
         instruction: String,
@@ -67,6 +74,10 @@ pub(crate) struct PageCommentsRail {
     filter: Filter,
     /// The thread a reply goes to, while Reply is picked.
     reply_to: Option<String>,
+    /// What a new thread is on: a passage selected in a doc or a pin placed on a canvas; else the whole page.
+    anchor: Option<Anchor>,
+    /// The thread the page marks: the one whose pin or passage the person clicked.
+    active: Option<String>,
     field: Entity<TextareaState>,
     sending: bool,
     asking: Option<Asking>,
@@ -104,6 +115,8 @@ impl PageCommentsRail {
             load: Load::Loading,
             filter: Filter::default(),
             reply_to: None,
+            anchor: None,
+            active: None,
             field,
             sending: false,
             asking: None,
@@ -126,6 +139,68 @@ impl PageCommentsRail {
     /// Whether the header shows the Comments button.
     pub(crate) fn available(&self) -> bool {
         !matches!(self.load, Load::Hidden)
+    }
+
+    /// What the page runs to draw the threads: a canvas's pins (with the one being placed and the one shown), and a
+    /// doc's marked passages. Places only, never a comment's text. Empty until the comments are read.
+    pub(crate) fn page_scripts(&self) -> Vec<String> {
+        let Load::Ready { threads, .. } = &self.load else {
+            return Vec::new();
+        };
+        let draft = match &self.anchor {
+            Some(Anchor::Pin { pin, .. }) => Some(pin),
+            _ => None,
+        };
+        let pins = anchors::pins_message(threads, self.version, draft, self.active.as_deref());
+        vec![
+            page_canvas::to_page(&pins),
+            page_canvas::mark_quotes(&anchors::quote_marks(threads)),
+        ]
+    }
+
+    /// The next new thread is on `anchor`: a passage selected in a doc, or a pin placed on a canvas.
+    pub(crate) fn anchor_on(&mut self, anchor: Anchor, window: &mut Window, cx: &mut Context<Self>) {
+        self.anchor = Some(anchor);
+        self.reply_to = None;
+        self.active = None;
+        self.error = None;
+        self.field.update(cx, |field, cx| field.focus(window, cx));
+        cx.emit(RailEvent::Changed);
+        cx.notify();
+    }
+
+    /// The canvas dropped the pin it was placing.
+    pub(crate) fn drop_pin(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.anchor, Some(Anchor::Pin { .. })) {
+            self.clear_anchor(cx);
+        }
+    }
+
+    fn clear_anchor(&mut self, cx: &mut Context<Self>) {
+        self.anchor = None;
+        cx.emit(RailEvent::Changed);
+        cx.notify();
+    }
+
+    /// The reader clicked thread `id`'s pin or passage in the page: the rail lists and marks it.
+    pub(crate) fn open_thread(&mut self, id: String, cx: &mut Context<Self>) {
+        if let Load::Ready { threads, .. } = &self.load
+            && let Some(thread) = threads.iter().find(|thread| thread.root.id == id)
+            && !self.filter.shows(thread)
+        {
+            self.filter = Filter::All;
+        }
+        self.active = Some(id);
+        cx.emit(RailEvent::Changed);
+        cx.notify();
+    }
+
+    /// The person clicked thread `id`'s pin or passage in the rail: the page brings it into view.
+    fn show_in_page(&mut self, id: String, cx: &mut Context<Self>) {
+        self.active = Some(id.clone());
+        cx.emit(RailEvent::Changed);
+        cx.emit(RailEvent::Focus(id));
+        cx.notify();
     }
 
     /// Read the page's comments again.
@@ -179,7 +254,7 @@ impl PageCommentsRail {
             return;
         }
         let text = self.field.read(cx).value().to_string();
-        let body = match rules::new_comment(&text, self.reply_to.as_deref(), self.version) {
+        let body = match rules::new_comment(&text, self.reply_to.as_deref(), self.anchor.as_ref(), self.version) {
             Ok(body) => body,
             Err(Draft::Empty) => return,
             Err(Draft::TooLong(length)) => {
@@ -203,7 +278,10 @@ impl PageCommentsRail {
                 match answer {
                     Ok(_) => {
                         this.field.update(cx, |field, cx| field.set_value("", window, cx));
-                        this.reply_to = None;
+                        // A reply leaves the anchor picked for the next thread; a new thread used it.
+                        if this.reply_to.take().is_none() {
+                            this.anchor = None;
+                        }
                     }
                     Err(error) => this.error = Some(failure(&error, "Your comment was not sent.")),
                 }
@@ -451,19 +529,26 @@ impl PageCommentsRail {
                                 .on_click(cx.listener(|this, _, _, cx| this.ask(Asking::AllOpen, cx))),
                         )
                     })
-                    .children(
-                        shown
-                            .into_iter()
-                            .map(|thread| self.render_thread(thread, owner, palette, cx)),
-                    ),
+                    .children(shown.into_iter().map(|thread| {
+                        let pin = anchors::pin_number(threads, &thread.root.id);
+                        self.render_thread(thread, pin, owner, palette, cx)
+                    })),
             )
             .into_any_element()
     }
 
-    fn render_thread(&self, thread: &Thread, owner: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_thread(
+        &self,
+        thread: &Thread,
+        pin: Option<usize>,
+        owner: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = thread.root.id.clone();
         let open = thread.open();
         let replying = self.reply_to.as_deref() == Some(id.as_str());
+        let shown = self.active.as_deref() == Some(id.as_str());
         let mut actions = h_flex().gap(px(12.)).text_size(px(12.)).text_color(palette.muted);
         if open {
             let reply_id = id.clone();
@@ -501,18 +586,39 @@ impl PageCommentsRail {
             .gap(px(8.))
             .rounded(px(10.))
             .bg(palette.raised)
-            .when(replying, |thread| thread.border_1().border_color(palette.muted))
+            .border_1()
+            .border_color(if replying || shown {
+                palette.muted
+            } else {
+                transparent_black()
+            })
             .when(!open, |thread| thread.opacity(0.7))
             .child(self.render_comment(&thread.root, owner, palette, cx))
             .children(thread.root.quote.as_ref().map(|quote| {
+                let focus_id = id.clone();
                 div()
+                    .id(SharedString::from(format!("page-thread-quote-{id}")))
                     .pl(px(8.))
                     .border_l_2()
                     .border_color(palette.status_waiting)
                     .text_size(px(12.))
                     .text_color(palette.secondary)
                     .line_clamp(3)
+                    .cursor_pointer()
                     .child(quote.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_in_page(focus_id.clone(), cx)))
+            }))
+            .children(thread.root.pin.as_ref().zip(pin).map(|(place, n)| {
+                let focus_id = id.clone();
+                h_flex()
+                    .id(SharedString::from(format!("page-thread-pin-{id}")))
+                    .gap(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(palette.secondary)
+                    .cursor_pointer()
+                    .child(pin_dot(n.to_string(), palette))
+                    .child(anchors::pin_place(place))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_in_page(focus_id.clone(), cx)))
             }))
             .children(
                 self.version
@@ -605,6 +711,41 @@ impl PageCommentsRail {
 
     fn render_field(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let replying = self.reply_to.is_some();
+        // A reply joins its thread's anchor; the one picked waits for the next thread.
+        let anchor = self.anchor.as_ref().filter(|_| !replying).map(|anchor| {
+            let dot = matches!(anchor, Anchor::Pin { .. }).then(|| pin_dot("+".into(), palette));
+            h_flex()
+                .gap(px(6.))
+                .text_size(px(11.5))
+                .text_color(palette.secondary)
+                .children(dot)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(anchor.label()),
+                )
+                .child(
+                    div()
+                        .id("page-comment-drop-anchor")
+                        .cursor_pointer()
+                        .child(glyph(Lucide::X, palette.icon).size(px(12.)))
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new("Comment on the whole page").build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_anchor(cx))),
+                )
+        });
+        let place = if replying {
+            "Replying"
+        } else if self.anchor.is_some() {
+            ""
+        } else {
+            "On the whole page"
+        };
         v_flex()
             .flex_none()
             .m(px(12.))
@@ -615,17 +756,14 @@ impl PageCommentsRail {
             .bg(palette.raised)
             .border_1()
             .border_color(palette.border)
+            .children(anchor)
             .child(Textarea::new(&self.field).appearance(false))
             .child(
                 h_flex()
                     .gap(px(8.))
                     .text_size(px(11.5))
                     .text_color(palette.muted)
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(if replying { "Replying" } else { "On the whole page" }),
-                    )
+                    .child(div().flex_1().child(place))
                     .when(replying, |row| {
                         row.child(
                             ui::ghost_button("page-comment-cancel-reply", "Cancel", palette)
@@ -648,6 +786,23 @@ impl PageCommentsRail {
                     ),
             )
     }
+}
+
+/// A pin's numbered dot, as the canvas draws it: `+` for the one being placed.
+fn pin_dot(text: String, palette: Palette) -> Div {
+    div()
+        .size(px(18.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(9.))
+        .rounded_bl(px(2.))
+        .bg(palette.status_waiting)
+        .text_size(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(palette.background)
+        .child(text)
 }
 
 /// A text action under a thread: Reply, Resolve or Reopen.

@@ -1,6 +1,7 @@
 use serde_json::json;
 
 use super::*;
+use crate::workspace::page_comment_anchors::Anchor;
 
 fn comment(id: &str, thread: Option<&str>) -> Comment {
     Comment {
@@ -10,6 +11,8 @@ fn comment(id: &str, thread: Option<&str>) -> Comment {
         mine: false,
         body: "Which deploy was it?".into(),
         quote: None,
+        prefix: None,
+        suffix: None,
         pin: None,
         version: 7,
         resolved_at: None,
@@ -117,18 +120,38 @@ fn names_and_initials() {
 #[test]
 fn a_new_comment_is_trimmed_and_names_its_thread_or_version() {
     assert_eq!(
-        new_comment("  Link it. ", None, Some(7)),
+        new_comment("  Link it. ", None, None, Some(7)),
         Ok(json!({"body": "Link it.", "version": 7}))
     );
-    assert_eq!(new_comment("Link it.", None, None), Ok(json!({"body": "Link it."})));
-    // A reply has no version of its own: it joins its thread's.
     assert_eq!(
-        new_comment("Done.", Some("pcm_1"), Some(7)),
+        new_comment("Link it.", None, None, None),
+        Ok(json!({"body": "Link it."}))
+    );
+    let quote = Anchor::Quote {
+        quote: "The p99 rose".into(),
+        prefix: "".into(),
+        suffix: " after".into(),
+    };
+    assert_eq!(
+        new_comment("Link it.", None, Some(&quote), Some(7)),
+        Ok(json!({"body": "Link it.", "version": 7, "quote": "The p99 rose", "suffix": " after"}))
+    );
+    let pin = Anchor::Pin {
+        pin: json!({"board": "L1", "x": 4, "y": 5}),
+        name: "Home".into(),
+    };
+    assert_eq!(
+        new_comment("Tighter.", None, Some(&pin), None),
+        Ok(json!({"body": "Tighter.", "pin": {"board": "L1", "x": 4, "y": 5}}))
+    );
+    // A reply has no version or anchor of its own: it joins its thread's.
+    assert_eq!(
+        new_comment("Done.", Some("pcm_1"), Some(&pin), Some(7)),
         Ok(json!({"body": "Done.", "threadId": "pcm_1"}))
     );
-    assert_eq!(new_comment("   ", None, None), Err(Draft::Empty));
+    assert_eq!(new_comment("   ", None, None, None), Err(Draft::Empty));
     let long = "a".repeat(MAX_BODY + 1);
-    assert_eq!(new_comment(&long, None, None), Err(Draft::TooLong(MAX_BODY + 1)));
+    assert_eq!(new_comment(&long, None, None, None), Err(Draft::TooLong(MAX_BODY + 1)));
 }
 
 #[test]

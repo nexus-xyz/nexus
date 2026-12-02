@@ -5,6 +5,8 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::page_comment_anchors::Anchor;
+
 /// The longest comment Gateway takes, in characters.
 pub const MAX_BODY: usize = 4000;
 
@@ -24,6 +26,11 @@ pub struct Comment {
     /// The passage a thread is about, on a doc.
     #[serde(default)]
     pub quote: Option<String>,
+    /// The text just before and after the passage, which finds it again.
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub suffix: Option<String>,
     /// The point on a design's board a thread is pinned to.
     #[serde(default)]
     pub pin: Option<Value>,
@@ -166,9 +173,14 @@ pub enum Draft {
     TooLong(usize),
 }
 
-/// The body of `POST /v1/pages/{id}/comments` for `text`: a reply in `thread`, or a new thread on the whole page,
-/// made on `version` when it is known.
-pub fn new_comment(text: &str, thread: Option<&str>, version: Option<u32>) -> Result<Value, Draft> {
+/// The body of `POST /v1/pages/{id}/comments` for `text`: a reply in `thread`, or a new thread on `anchor` (a passage
+/// or a pin) or on the whole page, made on `version` when it is known.
+pub fn new_comment(
+    text: &str,
+    thread: Option<&str>,
+    anchor: Option<&Anchor>,
+    version: Option<u32>,
+) -> Result<Value, Draft> {
     let text = text.trim();
     if text.is_empty() {
         return Err(Draft::Empty);
@@ -183,6 +195,9 @@ pub fn new_comment(text: &str, thread: Option<&str>, version: Option<u32>) -> Re
         None => {
             if let Some(version) = version {
                 body["version"] = json!(version);
+            }
+            if let (Some(body), Some(Value::Object(fields))) = (body.as_object_mut(), anchor.map(Anchor::fields)) {
+                body.extend(fields);
             }
         }
     }
