@@ -268,6 +268,60 @@ impl Render for SettingsFixture {
 }
 
 #[gpui_kit::test]
+fn clicking_off_in_settings_saves_once_and_updates_the_choice(cx: &mut TestAppContext) {
+    use futures::channel::oneshot;
+    use nexus_agent_memory::Sharing;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+
+    let temp = tempfile::tempdir().expect("fixture directory");
+    let store = Store::new(temp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let choice = Arc::new(Mutex::new(Sharing::Repository));
+    let read_choice = choice.clone();
+    let read: super::ReadProjects = Arc::new(move || {
+        vec![super::ProjectSharing {
+            id: "p1".into(),
+            name: "api".into(),
+            sharing: *read_choice.lock().unwrap(),
+        }]
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let saved = requests.clone();
+    let write: super::SaveProjectSharing = Rc::new(move |id, mode, _| {
+        let (tx, rx) = oneshot::channel();
+        saved.borrow_mut().push((id, mode, tx));
+        Some(rx)
+    });
+    let (fixture, cx) = cx.add_window_view(|_, cx| {
+        gpui_kit::init(cx);
+        cx.set_global(Theme(Palette::for_choice(ThemeChoice::Dark, WindowAppearance::Dark)));
+        SettingsFixture(super::build_view_with(Ok(store), None, read, Some(write), cx))
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let current = cx.debug_bounds("memory-project-0-repository").expect("current choice");
+    cx.simulate_click(current.center(), Modifiers::default());
+    assert!(requests.borrow().is_empty());
+    let off = cx.debug_bounds("memory-project-0-off").expect("Off choice");
+    cx.simulate_click(off.center(), Modifiers::default());
+    cx.simulate_click(current.center(), Modifiers::default());
+    cx.simulate_click(off.center(), Modifiers::default());
+    assert_eq!(requests.borrow().len(), 1);
+    let (id, mode, reply) = requests.borrow_mut().pop().expect("request");
+    assert_eq!((id.as_str(), mode), ("p1", Sharing::Off));
+    *choice.lock().unwrap() = Sharing::Off;
+    reply.send(Ok(mode)).unwrap();
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let page = fixture.read(cx).0.read(cx);
+        assert!(!page.busy);
+        assert_eq!(page.snapshot.projects[0].sharing, Sharing::Off);
+    });
+}
+
+#[gpui_kit::test]
 fn change_lists_clones_and_closes_on_escape_outside_click_or_selection(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let first = git_checkout(temp.path(), "first");
@@ -374,72 +428,6 @@ fn change_lists_clones_and_closes_on_escape_outside_click_or_selection(cx: &mut 
         assert_eq!(
             page.snapshot.checkouts.exchange_checkout(&page.snapshot.selection),
             Some(third.as_path())
-        );
-    });
-}
-
-#[gpui_kit::test]
-fn the_exchange_rows_ask_which_checkout_to_use(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().expect("fixture directory");
-    let first = git_checkout(temp.path(), "first");
-    let second = first.parent().expect("fixture root").join("second");
-    for args in [
-        &[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.test",
-            "commit",
-            "--allow-empty",
-            "-m",
-            "Initial",
-        ][..],
-        &["worktree", "add", "--detach", second.to_str().expect("checkout path")],
-    ] {
-        assert!(
-            Command::new("git")
-                .args(args)
-                .current_dir(&first)
-                .status()
-                .expect("git")
-                .success()
-        );
-    }
-    let repo = Repository::discover(&first).expect("repository");
-    let store = Store::new(temp.path().join("memory"));
-    store.set_enabled(true).expect("enable");
-    store
-        .remember(repo.scope(), Source::Person, "Repository note")
-        .expect("save note");
-    let (fixture, cx) = cx.add_window_view(|_, cx| {
-        gpui_kit::init(cx);
-        cx.set_global(Theme(Palette::for_choice(ThemeChoice::Dark, WindowAppearance::Dark)));
-        SettingsFixture(build_view(Ok(store), None, cx))
-    });
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    let repository = cx.debug_bounds("memory-filter-0").expect("repository pill");
-    cx.simulate_click(repository.center(), Modifiers::default());
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(cx.debug_bounds("memory-checkout-0").is_some());
-    let choice = cx.debug_bounds("memory-checkout-1").expect("second checkout");
-    cx.update(|_, cx| {
-        let page = fixture.read(cx).0.read(cx);
-        assert!(
-            page.snapshot
-                .checkouts
-                .exchange_checkout(&page.snapshot.selection)
-                .is_none()
-        );
-    });
-    cx.simulate_click(choice.center(), Modifiers::default());
-    cx.run_until_parked();
-    cx.update(|_, cx| {
-        let page = fixture.read(cx).0.read(cx);
-        assert_eq!(
-            page.snapshot.checkouts.exchange_checkout(&page.snapshot.selection),
-            Some(second.as_path())
         );
     });
 }

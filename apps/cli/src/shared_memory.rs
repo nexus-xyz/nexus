@@ -21,22 +21,16 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "list [--repo <path>] [--all] [--json]",
-        "List the notes agents see in this repository, or every note with --all",
+        "List the notes agents see in this repository. Use --all to see every note",
     ),
     (
         "add <text> [--repo <path>]",
-        "Save a note for all your projects, or for one repository with --repo",
+        "Save a note in Shared. Use --repo to save it in one repository",
     ),
     ("edit <id> <text>", "Replace the text of a note"),
     ("forget <id>", "Delete a note"),
-    (
-        "move <id> --to <all|path>",
-        "Move a note to all projects or to a repository. Notes never move on their own",
-    ),
-    (
-        "copy <id> --to <all|path>",
-        "Copy a note to all projects or to a repository",
-    ),
+    ("move <id> --to <all|path>", "Move a note to Shared or to a repository"),
+    ("copy <id> --to <all|path>", "Copy a note to Shared or to a repository"),
     (
         "sharing [shared|repository|off] [--repo <path>]",
         "Show or set shared memory for sessions in this repository. Shared is the default",
@@ -47,7 +41,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "export <claude|codex|markdown> [--output <path>] [--repo <path>]",
-        "Export to an agent profile or Markdown. Codex reads the notes for all projects and this repository's in every session",
+        "Export to an agent profile or Markdown. Codex reads Shared and repository notes in every session",
     ),
 ];
 
@@ -146,10 +140,12 @@ fn run(store: &Store, words: &[String], ctx: &Context, args: &Args, as_json: boo
         }
         ["list"] => {
             let repository = repository();
-            let sharing = match memory(store.sharing(repository.as_ref()))? {
-                Sharing::Off => Sharing::Repository,
-                sharing => sharing,
-            };
+            let sharing = memory(store.sharing(repository.as_ref()))?;
+            if sharing == Sharing::Off {
+                return Err(
+                    CliError::new("Shared memory is off for this repository. Use --all to see saved notes.").into(),
+                );
+            }
             let snapshot = memory(store.entries_for(repository.as_ref(), sharing))?;
             skipped(ctx, snapshot.skipped);
             let entries = snapshot.entries;

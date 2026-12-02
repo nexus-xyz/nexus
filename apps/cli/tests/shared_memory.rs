@@ -130,6 +130,11 @@ fn notes_move_between_projects_and_each_repository_keeps_its_sharing_choice() {
     assert_eq!(ok(run(&["sharing", "--repo", "app"]))["sharing"], "repository");
     assert_eq!(ok(run(&["sharing", "off", "--repo", "app"]))["sharing"], "off");
     assert_eq!(ok(run(&["sharing", "--repo", "app"]))["sharing"], "off");
+    let off = run(&["list", "--repo", "app"]);
+    assert!(!off.status.success());
+    let output = [off.stdout, off.stderr].concat();
+    assert!(String::from_utf8_lossy(&output).contains("Shared memory is off for this repository."));
+    assert!(!String::from_utf8_lossy(&output).contains("Only in app"));
     assert_eq!(ok(run(&["list", "--all"])).as_array().expect("entry list").len(), 3);
     assert!(!run(&["sharing", "everywhere", "--repo", "app"]).status.success());
 }

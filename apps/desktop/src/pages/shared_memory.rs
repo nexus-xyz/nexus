@@ -15,7 +15,7 @@ use std::sync::Arc;
 use filter::{Filter, RepositoryPill};
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
-use nexus_agent_memory::{Counts, Entry, Repository, Scope, Source, Store, preview};
+use nexus_agent_memory::{Counts, Entry, Repository, Scope, Sharing, Source, Store, preview};
 use nexus_client::local_agents::native_memory::{self, ExchangeScope};
 use nexus_workbench::{accounts, event::SessionAgent};
 use projects::{ProjectSharing, ReadProjects};
@@ -24,8 +24,8 @@ use uuid::Uuid;
 
 use super::{DeviceCtx, desktop_app::off_thread, download::downloads_folder};
 
-/// The runner's project commands, while this build owns the Code sessions' store.
-type ProjectsNow = Rc<dyn Fn(&App) -> Option<crate::code_run::Projects>>;
+/// Save through the runner if this app owns the Code sessions' store.
+type SaveProjectSharing = Rc<dyn Fn(String, Sharing, &App) -> Option<crate::code_run::Answer<Sharing>>>;
 
 pub fn build(ctx: DeviceCtx, cx: &mut App) -> Option<AnyView> {
     #[cfg(not(test))]
@@ -35,9 +35,10 @@ pub fn build(ctx: DeviceCtx, cx: &mut App) -> Option<AnyView> {
     let selection_file =
         crate::paths::app_settings_file().map(|file| file.with_file_name("shared-memory-repository.json"));
     let code = ctx.code.clone();
-    let projects: ProjectsNow = Rc::new(move |cx| code(cx).projects);
+    let save: SaveProjectSharing =
+        Rc::new(move |id, sharing, cx| Some(code(cx).projects?.set_memory_sharing(id, sharing)));
     let read: ReadProjects = Arc::new(projects::read_local);
-    Some(build_view_with(store, selection_file, read, Some(projects), cx).into())
+    Some(build_view_with(store, selection_file, read, Some(save), cx).into())
 }
 
 #[cfg(test)]
@@ -49,7 +50,7 @@ fn build_view_with(
     store: Result<Store, String>,
     selection_file: Option<PathBuf>,
     read_projects: ReadProjects,
-    projects: Option<ProjectsNow>,
+    save_project: Option<SaveProjectSharing>,
     cx: &mut App,
 ) -> Entity<SharedMemory> {
     cx.new(|cx| {
@@ -57,7 +58,7 @@ fn build_view_with(
             store,
             selection_file,
             read_projects,
-            projects,
+            save_project,
             moving: None,
             snapshot: Snapshot::default(),
             filter: Filter::All,
@@ -162,7 +163,7 @@ struct SharedMemory {
     store: Result<Store, String>,
     selection_file: Option<PathBuf>,
     read_projects: ReadProjects,
-    projects: Option<ProjectsNow>,
+    save_project: Option<SaveProjectSharing>,
     /// The note whose Move to… is open.
     moving: Option<moving::Moving>,
     snapshot: Snapshot,

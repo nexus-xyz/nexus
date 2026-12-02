@@ -3622,7 +3622,7 @@
         {
           "name": "memory list",
           "usage": "nexus memory list [--repo <path>] [--all] [--json]",
-          "description": "List the notes agents see in this repository, or every note with --all",
+          "description": "List the notes agents see in this repository. Use --all to see every note",
           "flags": [
             {
               "name": "--repo",
@@ -3643,12 +3643,12 @@
         {
           "name": "memory add",
           "usage": "nexus memory add <text> [--repo <path>]",
-          "description": "Save a note for all your projects, or for one repository with --repo",
+          "description": "Save a note in Shared. Use --repo to save it in one repository",
           "flags": [
             {
               "name": "--repo",
               "value": "<path>",
-              "description": "Save the note for this repository instead of all projects"
+              "description": "Save the note for this repository"
             }
           ],
           "examples": []
@@ -3670,12 +3670,12 @@
         {
           "name": "memory move",
           "usage": "nexus memory move <id> --to <all|path>",
-          "description": "Move a note to all projects or to a repository. Notes never move on their own",
+          "description": "Move a note to Shared or to a repository",
           "flags": [
             {
               "name": "--to",
               "value": "<all|path>",
-              "description": "all for all projects, or a folder in the repository to move it to"
+              "description": "Use all for Shared, or give a folder in the target repository"
             }
           ],
           "examples": []
@@ -3683,12 +3683,12 @@
         {
           "name": "memory copy",
           "usage": "nexus memory copy <id> --to <all|path>",
-          "description": "Copy a note to all projects or to a repository",
+          "description": "Copy a note to Shared or to a repository",
           "flags": [
             {
               "name": "--to",
               "value": "<all|path>",
-              "description": "all for all projects, or a folder in the repository to copy it to"
+              "description": "Use all for Shared, or give a folder in the target repository"
             }
           ],
           "examples": []
@@ -3722,7 +3722,7 @@
         {
           "name": "memory export",
           "usage": "nexus memory export <claude|codex|markdown> [--output <path>] [--repo <path>]",
-          "description": "Export to an agent profile or Markdown. Codex reads the notes for all projects and this repository's in every session",
+          "description": "Export to an agent profile or Markdown. Codex reads Shared and repository notes in every session",
           "flags": [
             {
               "name": "--output",

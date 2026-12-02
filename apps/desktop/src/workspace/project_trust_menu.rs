@@ -146,7 +146,9 @@ impl Workspace {
 
     /// Read the projects' Memory choices as the menu opens (`project_memory_menu.rs`).
     pub(super) fn read_project_menu_memory(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        self.claude_trust.memory.menu_ids = ids.to_vec();
         self.claude_trust.memory.reading.clear();
+        self.claude_trust.memory.answered.clear();
         for id in ids {
             if self.claude_trust.memory.saving.contains(id) {
                 continue;
@@ -161,6 +163,7 @@ impl Workspace {
                 this.update(cx, |this, cx| {
                     this.claude_trust.memory.reading.remove(&task_id);
                     if let Ok(sharing) = answer {
+                        this.claude_trust.memory.answered.insert(task_id.clone());
                         this.claude_trust.memory.read.insert(task_id, sharing);
                         cx.notify();
                     }
@@ -172,12 +175,23 @@ impl Workspace {
     }
 
     fn save_project_memory(&mut self, ids: &[String], sharing: Sharing, cx: &mut Context<Self>) {
-        self.overlay.close_project_menu();
-        let targets: Vec<_> = ids
+        let menu = &self.claude_trust.memory;
+        if ids.iter().any(|id| menu.saving.contains(id)) {
+            return;
+        }
+        let changed: Vec<_> = ids
             .iter()
-            .filter_map(|id| self.runs(id).map(|runs| (id.clone(), runs)))
+            .filter(|id| menu.answered.contains(*id) && menu.read.get(*id) != Some(&sharing))
             .collect();
-        if targets.len() != ids.len() {
+        if changed.is_empty() {
+            return;
+        }
+        self.overlay.close_project_menu();
+        let targets: Vec<_> = changed
+            .iter()
+            .filter_map(|id| self.runs(id).map(|runs| ((*id).clone(), runs)))
+            .collect();
+        if targets.len() != changed.len() {
             self.refuse_read_only();
             cx.notify();
             return;
@@ -211,6 +225,10 @@ impl Workspace {
                         }
                     }
                 }
+                if this.overlay.project_menu().is_some() {
+                    let ids = this.claude_trust.memory.menu_ids.clone();
+                    this.read_project_menu_memory(&ids, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -241,19 +259,26 @@ impl Workspace {
                 ),
             );
         }
-        let choices: Option<Vec<Sharing>> = ids
+        let choices: Vec<_> = ids
             .iter()
-            .map(|id| self.claude_trust.memory.read.get(id).copied())
+            .filter(|id| self.claude_trust.memory.answered.contains(*id))
+            .filter_map(|id| self.claude_trust.memory.read.get(id).copied())
             .collect();
-        let choices = choices?;
+        if choices.is_empty() {
+            return None;
+        }
         Some(v_flex().children(CHOICES.map(|(sharing, id, label)| {
             let ids = ids.to_vec();
-            memory_row(id, tr(label), selected(&choices, sharing), palette.icon)
-                .cursor_pointer()
-                .hover(|style| menu_item_hover(style, palette))
+            let checked = selected(&choices, sharing);
+            memory_row(id, tr(label), checked, palette.icon)
+                .when(!checked, |row| {
+                    row.cursor_pointer().hover(|style| menu_item_hover(style, palette))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.save_project_memory(&ids, sharing, cx);
+                    if !checked {
+                        this.save_project_memory(&ids, sharing, cx);
+                    }
                 }))
         })))
     }

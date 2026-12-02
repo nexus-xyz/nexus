@@ -1196,17 +1196,14 @@ const FLAG_TEXT: &[(&str, &str)] = &[
         "memory list --all",
         "List every note on this computer, with where it applies",
     ),
-    (
-        "memory add --repo",
-        "Save the note for this repository instead of all projects",
-    ),
+    ("memory add --repo", "Save the note for this repository"),
     (
         "memory move --to",
-        "all for all projects, or a folder in the repository to move it to",
+        "Use all for Shared, or give a folder in the target repository",
     ),
     (
         "memory copy --to",
-        "all for all projects, or a folder in the repository to copy it to",
+        "Use all for Shared, or give a folder in the target repository",
     ),
     (
         "memory disable --export",

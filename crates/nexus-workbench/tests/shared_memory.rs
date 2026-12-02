@@ -168,3 +168,68 @@ async fn launch_with_and_without_memory(agent: SessionAgent) {
     memory.set_enabled(false).expect("disable");
     assert!(!memory.root().join("prompts").exists());
 }
+
+#[tokio::test]
+async fn a_review_worktree_keeps_project_memory_off() {
+    let s = setup_with("review-off", Limits::default(), true, |config| {
+        let fixture = config.worktrees.as_deref().unwrap().parent().unwrap();
+        nexus_workbench::Config {
+            memory: Some(Store::new(fixture.join("shared-memory"))),
+            reviews: Some(fixture.join("reviews")),
+            instructions: Some(fixture.join("instructions")),
+            ..config
+        }
+    });
+    let repo = s.root.join("repo");
+    let origin = s.root.join("origin.git");
+    support::git(
+        &s.root,
+        &[
+            "clone",
+            "--bare",
+            "--quiet",
+            repo.to_str().unwrap(),
+            origin.to_str().unwrap(),
+        ],
+    );
+    support::git(&origin, &["update-ref", "refs/pull/17/head", "HEAD"]);
+    support::git(&repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+
+    let memory = Store::new(s.root.join("shared-memory"));
+    memory.set_enabled(true).unwrap();
+    memory
+        .remember(
+            Scope::Personal,
+            Source::Person,
+            "A note that must stay out of the review",
+        )
+        .unwrap();
+    s.workbench.set_memory_sharing(&s.project, Sharing::Off).unwrap();
+
+    let capture = s.root.join("review-prompt");
+    s.host
+        .extra
+        .lock()
+        .unwrap()
+        .insert("FAKE_PROMPT_CAPTURE".into(), capture.display().to_string());
+    let mut request = new_root(&s.project, "Review this change");
+    request.worktree = Some(nexus_workbench::NewWorktree {
+        review: Some(nexus_workbench::NewReview {
+            number: 17,
+            url: "https://github.com/example/repository/pull/17".into(),
+            base: "main".into(),
+            tool_path: std::env::var("PATH").unwrap_or_default(),
+        }),
+        ..Default::default()
+    });
+    let session = root(&s, request).await;
+    assert_eq!(session.worktree.unwrap().review.unwrap().number, 17);
+    assert_eq!(
+        s.host.launches.lock().unwrap().last().unwrap().memory_sharing,
+        Sharing::Off
+    );
+    let prompt = std::fs::read_to_string(capture).unwrap();
+    assert!(!prompt.contains("<nexus-shared-memory>"));
+    assert!(!prompt.contains("Nexus Shared memory"));
+    assert!(!prompt.contains("A note that must stay out of the review"));
+}

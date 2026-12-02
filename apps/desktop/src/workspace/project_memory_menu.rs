@@ -18,6 +18,8 @@ use super::sidebar::menu_row_with_icon_color;
 #[derive(Default)]
 pub(super) struct MemoryMenu {
     pub(super) read: HashMap<String, Sharing>,
+    pub(super) menu_ids: Vec<String>,
+    pub(super) answered: HashSet<String>,
     pub(super) reading: HashMap<String, Task<()>>,
     pub(super) saving: HashSet<String>,
 }
@@ -49,6 +51,15 @@ pub(super) fn memory_row(id: &'static str, label: SharedString, checked: bool, c
 #[cfg(test)]
 mod tests {
     use super::{CHOICES, Sharing, selected};
+
+    #[test]
+    fn every_memory_choice_has_a_translation() {
+        for (_, _, label) in CHOICES {
+            for (code, _, _) in crate::i18n::LANGUAGES {
+                assert!(crate::i18n::has_translation(code, label), "{code}: {label}");
+            }
+        }
+    }
 
     #[test]
     fn all_modes_are_available_and_only_a_common_choice_is_marked() {

@@ -56,21 +56,34 @@ pub(super) fn label(sharing: Sharing) -> &'static str {
 impl SharedMemory {
     /// Keep a project's choice through the runner, then read the page again.
     pub(super) fn set_project_sharing(&mut self, project: String, sharing: Sharing, cx: &mut Context<Self>) {
-        let Some(projects) = self.projects.as_ref().and_then(|source| source(cx)) else {
+        if self.busy
+            || !self
+                .snapshot
+                .projects
+                .iter()
+                .any(|item| item.id == project && item.sharing != sharing)
+        {
+            return;
+        }
+        let Some(answer) = self.save_project.as_ref().and_then(|save| save(project, sharing, cx)) else {
             self.error = Some("Open Code once to change a project's memory.".into());
             cx.notify();
             return;
         };
-        let answer = projects.set_memory_sharing(project, sharing);
+        self.busy = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let saved = answer
                 .await
                 .unwrap_or_else(|_| Err("The Code sessions stopped before they answered.".into()));
-            let applied = this.update(cx, |page, cx| match saved {
-                Ok(_) => page.operate(|_, _| Ok(Some(CHANGED.into())), cx),
-                Err(error) => {
-                    page.error = Some(error);
-                    cx.notify();
+            let applied = this.update(cx, |page, cx| {
+                page.busy = false;
+                match saved {
+                    Ok(_) => page.operate(|_, _| Ok(Some(CHANGED.into())), cx),
+                    Err(error) => {
+                        page.error = Some(error);
+                        cx.notify();
+                    }
                 }
             });
             if let Err(error) = applied {
@@ -88,16 +101,16 @@ impl SharedMemory {
         let rows = self.snapshot.projects.iter().enumerate().map(|(index, project)| {
             let choice = |sharing: Sharing, cx: &mut Context<Self>| {
                 let id = project.id.clone();
+                let selector = format!("memory-project-{index}-{}", sharing.as_str());
                 pill(
-                    SharedString::from(format!("memory-project-{index}-{}", sharing.as_str())),
+                    SharedString::from(selector.clone()),
                     label(sharing),
                     project.sharing == sharing,
                     palette,
                 )
+                .debug_selector(move || selector.clone())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.busy {
-                        this.set_project_sharing(id.clone(), sharing, cx);
-                    }
+                    this.set_project_sharing(id.clone(), sharing, cx);
                 }))
             };
             let detail = match project.sharing {

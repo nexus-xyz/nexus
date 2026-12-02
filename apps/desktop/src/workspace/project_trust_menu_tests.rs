@@ -363,3 +363,61 @@ fn the_label_reflects_the_answers() {
     }
     assert_eq!(trust_action(std::iter::empty()), None);
 }
+
+#[gpui_kit::test]
+fn sidebar_memory_menu_shows_three_choices_and_hides_failed_reads(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    let rpc = Rpc::default();
+    let calls = rpc.0.clone();
+    let runs = Runs::deferred_source(
+        Source::Local {
+            data: "fixture-store".into(),
+            scope: "fixture-org".into(),
+        },
+        Arc::new(move |name, args| {
+            let (reply, receive) = oneshot::channel();
+            if name == READ {
+                reply.send(Ok(json!(answer(None)))).ok();
+            } else {
+                calls.lock().unwrap().push(Request { name, args, reply });
+            }
+            receive
+        }),
+    );
+    let open_memory = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, _, cx| {
+            workspace.toggle_project_menu("local", &["local".into()], cx);
+        });
+    };
+    workspace.update_in(cx, |workspace, _, _| {
+        workspace.run_fixtures.insert("local".into(), runs);
+    });
+
+    open_memory(cx);
+    rpc.assert_calls("wb_project_memory_sharing", &["local"], None);
+    rpc.0.lock().unwrap().remove(0).reply.send(Ok(json!("shared"))).unwrap();
+    let shared = drawn(cx, "project-memory-shared").expect("Shared");
+    let repository = drawn(cx, "project-memory-repository").expect("This repository only");
+    let off = drawn(cx, "project-memory-off").expect("Off");
+    assert!(shared.bottom() <= repository.top());
+    assert!(repository.bottom() <= off.top());
+    click(cx, "project-memory-shared");
+    assert!(rpc.0.lock().unwrap().is_empty());
+    click(cx, "project-memory-off");
+    let request = rpc.0.lock().unwrap().remove(0);
+    assert_eq!(request.name, "wb_project_memory_sharing_set");
+    assert_eq!(request.args, json!({"projectId": "local", "sharing": "off"}));
+    request.reply.send(Ok(json!("off"))).unwrap();
+    cx.run_until_parked();
+
+    open_memory(cx);
+    rpc.assert_calls("wb_project_memory_sharing", &["local"], None);
+    rpc.0
+        .lock()
+        .unwrap()
+        .remove(0)
+        .reply
+        .send(Err("Request failed".into()))
+        .unwrap();
+    assert_eq!(drawn(cx, "project-memory-off"), None);
+}
