@@ -4223,9 +4223,13 @@ impl Render for Workspace {
                 on_screen.as_deref(),
             );
             apply_kit_theme(Palette::is_dark(self.theme, window.appearance()), window, cx);
-            self.sync_browser_return(window, cx);
-            self.sync_files_return(window, cx);
-            self.sync_commands_return(window, cx);
+        }
+        // A pending return waits on its source window and store, which change without notifying this one. Each is a
+        // no-op without a pending return, and notifies when it lands.
+        self.sync_browser_return(window, cx);
+        self.sync_files_return(window, cx);
+        self.sync_commands_return(window, cx);
+        if due {
             // The composer holds the draft of what is on screen (`drafts.rs`). Typing syncs it as it types.
             self.sync_draft(window, cx);
             self.sync_placeholder(window, cx);
