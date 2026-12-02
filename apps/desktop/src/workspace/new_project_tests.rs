@@ -334,7 +334,7 @@ fn a_new_project_is_made_with_its_repo_and_member_then_opens(cx: &mut TestAppCon
     // The dialog closed, the project shows at once and opens, and the list is read again.
     assert!(!is_open(&workspace, cx));
     workspace.read_with(cx, |workspace, cx| {
-        assert_eq!(workspace.projects_mode.read(cx).made(), Some("gw:chk"));
+        assert_eq!(workspace.org_scope.projects_mode.read(cx).made(), Some("gw:chk"));
     });
     assert_eq!(names(&workspace, cx)[0], "Checkout");
     assert!(drawn(cx, "project-gw:chk"));
@@ -399,7 +399,10 @@ fn a_failed_repo_is_retried_alone_with_its_first_key(cx: &mut TestAppContext) {
         "the project is kept, never deleted"
     );
     workspace.update_in(cx, |workspace, _, cx| {
-        workspace.projects_mode.update(cx, |mode, cx| mode.retry_create(cx))
+        workspace
+            .org_scope
+            .projects_mode
+            .update(cx, |mode, cx| mode.retry_create(cx))
     });
     cx.run_until_parked();
     assert_eq!(
@@ -512,7 +515,7 @@ fn an_answer_for_another_account_is_dropped(cx: &mut TestAppContext) {
     assert!(names(&workspace, cx).is_empty(), "A's project never shows in B");
     assert!(!is_open(&workspace, cx), "the dialog went with its account");
     workspace.read_with(cx, |workspace, cx| {
-        assert!(workspace.projects_mode.read(cx).creating().is_none());
+        assert!(workspace.org_scope.projects_mode.read(cx).creating().is_none());
     });
     assert!(
         project_writes(&backend).iter().all(|path| !path.contains("/repos/")),

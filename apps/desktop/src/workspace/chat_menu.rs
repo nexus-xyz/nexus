@@ -469,7 +469,7 @@ impl Workspace {
             return;
         };
         account_gateway.list_sessions();
-        if self.sidebar.archived_open {
+        if self.sidebar.state(cx).archived_open {
             self.load_archived(cx);
         }
     }

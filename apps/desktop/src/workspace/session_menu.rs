@@ -15,6 +15,7 @@ use nexus_workbench::api::UpdateArgs;
 
 use super::code_dock::menu_box;
 use super::row_exit;
+use super::sidebar::Sidebar;
 use super::sidebar::{ROW, ROW_TEXT, hint, small_button, thread_row_marked};
 use super::{View, Workspace, glyph};
 use crate::cloud::words::End;
@@ -165,8 +166,10 @@ impl Workspace {
 
     /// A Code session's row: its title, then its pull request's icon and its state at the right; "…" takes the state's
     /// place on hover (canon `session_row`).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_session_row(
         &self,
+        sb: &Sidebar,
         session: &CodeSession,
         aside: Option<Aside>,
         now: i64,
@@ -174,7 +177,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.render_session_row_at(session, 0, false, aside, now, palette, window, cx)
+        self.render_session_row_at(sb, session, 0, false, aside, now, palette, window, cx)
     }
 
     /// A session's row at `depth` in its project's tree: a top one's title sits under the project's name, a linked one's
@@ -183,6 +186,7 @@ impl Workspace {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_session_row_at(
         &self,
+        sb: &Sidebar,
         session: &CodeSession,
         depth: usize,
         crew: bool,
@@ -225,8 +229,7 @@ impl Workspace {
         }
         let selected = matches!(&self.view, View::Code(open) if open.id == session.id);
         // Deleted: the row leaves, or comes back when the delete failed (`row_exit.rs`).
-        let exit = self
-            .sidebar
+        let exit = sb
             .row_exits
             .frame(&session.id, std::time::Instant::now(), cx.reduce_motion());
         let menu_open = self
@@ -314,7 +317,7 @@ impl Workspace {
         let gateway_here = self
             .gateway_view(cx)
             .and_then(|gateway| gateway.session_here(&session.id));
-        let picked = self.sidebar.filter.picked.has(&session.id);
+        let picked = sb.filter.picked.has(&session.id);
         let mark_slot = if picked {
             super::sidebar::picked_mark(palette)
         } else {
@@ -464,6 +467,7 @@ impl Workspace {
     /// The "Snoozed" and "Settled" groups under the projects, folded until clicked, each with its count.
     pub(super) fn render_aside_groups(
         &self,
+        sb: &Sidebar,
         now: i64,
         palette: Palette,
         window: &mut Window,
@@ -487,16 +491,17 @@ impl Workspace {
         });
         let mut drawn: Vec<AnyElement> = groups
             .into_iter()
-            .map(|(group, sessions)| self.render_aside_slot(group, sessions, palette, window, cx))
+            .map(|(group, sessions)| self.render_aside_slot(sb, group, sessions, palette, window, cx))
             .collect();
         // During a drag that rests over "Snoozed", its presets open under it (`session_snooze_drops.rs`).
-        drawn.insert(1, self.render_snooze_drops(palette, cx));
+        drawn.insert(1, self.render_snooze_drops(sb, palette, cx));
         v_flex().children(drawn)
     }
 
     /// One aside group, or, empty, the target it opens as while a dragged session could go in it.
     fn render_aside_slot(
         &self,
+        sb: &Sidebar,
         group: Aside,
         sessions: Vec<&CodeSession>,
         palette: Palette,
@@ -511,9 +516,10 @@ impl Workspace {
             };
             // An empty group opens only while a dragged session could go in it: a place to drop it.
             if sessions.is_empty() {
-                let open = self.drag_could_land(&place, cx);
-                let head = self.history_head(group.label(), icon, None, false, palette, cx);
+                let open = self.drag_could_land(sb, &place, cx);
+                let head = self.history_head(sb, group.label(), icon, None, false, palette);
                 let zone = self.drop_zone(
+                    sb,
                     head.into_any_element(),
                     format!("{place:?}"),
                     super::session_drag::Target::Group(place),
@@ -527,7 +533,7 @@ impl Workspace {
                 )
                 .into_any_element();
             }
-            self.render_aside_group(group, place, icon, sessions, palette, window, cx)
+            self.render_aside_group(sb, group, place, icon, sessions, palette, window, cx)
         }
     }
 
@@ -535,6 +541,7 @@ impl Workspace {
     #[allow(clippy::too_many_arguments)]
     fn render_aside_group(
         &self,
+        sb: &Sidebar,
         group: Aside,
         place: super::session_drag::Place,
         icon: Lucide,
@@ -544,23 +551,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let now = code::now_ms();
-        let open = self.sidebar.open_aside.contains(&group);
-        let expansion = self
-            .sidebar
+        let open = sb.open_aside.contains(&group);
+        let expansion = sb
             .aside_fold_motion
             .get(&group)
             .copied()
             .unwrap_or_else(|| super::folder_motion::Transition::settled(if open { 1. } else { 0. }));
         let head = self
-            .history_head(group.label(), icon, Some(sessions.len()), open, palette, cx)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.sidebar.open_aside.remove(&group) {
-                    this.sidebar.open_aside.insert(group);
+            .history_head(sb, group.label(), icon, Some(sessions.len()), open, palette)
+            .on_click(sb.on(move |sb, _, _, cx| {
+                if !sb.open_aside.remove(&group) {
+                    sb.open_aside.insert(group);
                 }
-                let open = this.sidebar.open_aside.contains(&group);
+                let open = sb.open_aside.contains(&group);
                 // The same fold as a project's sessions (`render_projects`).
-                this.sidebar
-                    .aside_fold_motion
+                sb.aside_fold_motion
                     .entry(group)
                     .or_insert_with(|| super::folder_motion::Transition::settled(if open { 0. } else { 1. }))
                     .retarget(if open { 1. } else { 0. }, motion::UI_LONG);
@@ -568,7 +573,7 @@ impl Workspace {
             }));
         // While it folds shut, it keeps its rows until the motion ends. Each row is one ROW tall, less
         // what a deleted one has folded (`row_exit.rs`).
-        let height = self.sidebar.row_exits.height(
+        let height = sb.row_exits.height(
             sessions
                 .iter()
                 .map(|session| (session.id.as_str(), super::session_tree::row_height(session))),
@@ -583,8 +588,8 @@ impl Workspace {
             sessions
                 .into_iter()
                 .map(|session| {
-                    let row = self.render_session_row(session, Some(group), now, palette, window, cx);
-                    self.drag_row(row, session, place.clone(), 0, None, palette, cx)
+                    let row = self.render_session_row(sb, session, Some(group), now, palette, window, cx);
+                    self.drag_row(sb, row, session, place.clone(), 0, None, palette, cx)
                 })
                 .collect()
         });
@@ -600,6 +605,7 @@ impl Workspace {
         );
         // The whole group takes a dropped session, its rows as well as its head.
         self.drop_zone(
+            sb,
             v_flex().child(head).child(body).into_any_element(),
             format!("{place:?}"),
             super::session_drag::Target::Group(place),
@@ -1331,7 +1337,10 @@ impl Workspace {
             .session_by_id(&id)
             .map(|session| session.title.clone())
             .unwrap_or_default();
-        self.sidebar.row_exits.start(&id, std::time::Instant::now());
+        self.sidebar.edit(cx, |sidebar, cx| {
+            sidebar.row_exits.start(&id, std::time::Instant::now());
+            cx.notify();
+        });
         let answer = runs.call(
             "wb_thread_delete",
             serde_json::json!({
@@ -1356,9 +1365,11 @@ impl Workspace {
                         this.show_notice(text, None, row_exit::DELETED_STAY, cx);
                     }
                     Err(error) => {
-                        this.sidebar
-                            .row_exits
-                            .bring_back(&id, std::time::Instant::now(), cx.reduce_motion());
+                        let reduced = cx.reduce_motion();
+                        this.sidebar.edit(cx, |sidebar, cx| {
+                            sidebar.row_exits.bring_back(&id, std::time::Instant::now(), reduced);
+                            cx.notify();
+                        });
                         if !discard_uncommitted
                             && error == nexus_workbench::api::WORKTREE_DELETE_CONFIRMATION_REQUIRED
                             && this.session_by_id(&id).is_some()

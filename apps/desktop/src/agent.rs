@@ -107,6 +107,10 @@ pub enum Call {
     Learning {
         body: String,
     },
+    /// `POST /agent/memory/import` with `{"from","notes"}`, from [`Call::import_memory`].
+    ImportMemory {
+        body: String,
+    },
     /// `PUT /agent/approvals/settings` with `{"spendLimitUsd"}`.
     SaveLine {
         body: String,
@@ -258,6 +262,19 @@ impl Call {
         rules::note_body(Some(&body)).then_some(Call::EditNote { path, body })
     }
 
+    /// Import the rows the person kept; None when none is kept or more than the API takes.
+    pub fn import_memory(
+        origin: nexus_desktop_core::agent_memory_import::Origin,
+        rows: &[nexus_desktop_core::agent_memory_import::Row],
+    ) -> Option<Call> {
+        nexus_desktop_core::agent_memory_import::import_body(origin, rows).map(|body| Call::ImportMemory { body })
+    }
+
+    /// Undo one import: forget every note it added.
+    pub fn forget_import(id: &str) -> Option<Call> {
+        nexus_desktop_core::agent_memory_import::import_path(id).map(|path| Call::Delete { path })
+    }
+
     pub fn learning(paused: bool) -> Call {
         Call::Learning {
             body: serde_json::json!({ "paused": paused }).to_string(),
@@ -341,6 +358,7 @@ impl Call {
             Call::ProjectView { path } => (Method::GET, path.clone(), None),
             Call::LinkProject { body } => (Method::POST, rules::PROJECT_LINK_PATH.into(), Some(body.clone())),
             Call::Learning { body } => (Method::PUT, rules::MEMORY_LEARNING_PATH.into(), Some(body.clone())),
+            Call::ImportMemory { body } => (Method::POST, rules::MEMORY_IMPORT_PATH.into(), Some(body.clone())),
             Call::SaveLine { body } => (Method::PUT, rules::APPROVALS_SETTINGS_PATH.into(), Some(body.clone())),
             Call::Privacy(request) => {
                 let (method, path, body) = request.request();

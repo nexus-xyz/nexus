@@ -1092,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn saves_the_nexus_apps_app_choices() {
+    fn saves_the_nexus_desktop_app_choices() {
         let file = crate::desktop_settings::TempFile::new("app");
         for choice in [Choice::MenuBarOnly, Choice::KeepAgentsRunning, Choice::KeepAwake] {
             for on in [true, false] {

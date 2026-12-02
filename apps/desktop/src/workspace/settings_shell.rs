@@ -85,6 +85,8 @@ pub(super) struct Shell {
     pub folded: bool,
     /// The nav row or sub-row the keyboard is on.
     pub cursor: Option<NavItem>,
+    /// Around the Assistant's page or view: while the keys are inside it, Esc is the view's (`settings_assistant.rs`).
+    pub assistant_focus: FocusHandle,
     /// Each control's last change, by its field's anchor.
     pub status: HashMap<&'static str, RowStatus>,
     _query: Subscription,
@@ -133,6 +135,7 @@ impl Shell {
             fold_motion: false,
             folded: false,
             cursor: None,
+            assistant_focus: cx.focus_handle(),
             status: HashMap::new(),
             _query: subscription,
         }
@@ -147,8 +150,9 @@ impl SettingsSection {
     pub(super) fn needs_account(self) -> bool {
         match self {
             Self::Page(id) => !id.is_native() || id.builder().needs_account(),
-            Self::Account | Self::ApiKeys | Self::GatewayLink(_) => true,
-            Self::Appearance | Self::Notifications | Self::Shortcuts | Self::LocalProviders => false,
+            Self::Account | Self::ApiKeys | Self::GatewayLink(_) | Self::AssistantView(_) => true,
+            // Without an account, the Assistant's page says why it is not here (`settings_assistant.rs`).
+            Self::Appearance | Self::Notifications | Self::Shortcuts | Self::LocalProviders | Self::Assistant => false,
         }
     }
 }
@@ -196,6 +200,11 @@ impl Workspace {
         {
             return;
         }
+        // An Assistant view needs the Assistant here; without it, its page says why.
+        let section = match section {
+            SettingsSection::AssistantView(_) if self.assistant_away().is_some() => SettingsSection::Assistant,
+            other => other,
+        };
         if !self.is_local()
             && let SettingsSection::GatewayLink(dest) = section
         {
@@ -277,6 +286,9 @@ impl Workspace {
                             window,
                             cx,
                         )),
+                        SettingsSection::Assistant | SettingsSection::AssistantView(_) => {
+                            self.build_assistant_section(*each, account.clone(), window, cx)
+                        }
                         SettingsSection::Page(id) if id.is_native() => {
                             let builder = id.builder();
                             if self.is_local() && builder.needs_account() {
@@ -330,10 +342,7 @@ impl Workspace {
             self.settings.shell.status.clear();
             self.settings.scroll.set_offset(point(px(0.), px(0.)));
             if shown.contains(&SettingsSection::Notifications) {
-                self.settings.session_notifications = crate::notify::setting();
-                self.settings.session_note = None;
-                self.settings.path_notifications = crate::path_notices::setting();
-                self.settings.path_note = None;
+                self.settings.this_computer.load();
                 self.refresh_channels(cx);
             }
             if shown.contains(&SettingsSection::ApiKeys)
@@ -488,11 +497,6 @@ impl Workspace {
             self.open_settings(SettingsSection::GatewayLink(dest), window, cx);
             return;
         }
-        // Account › Assistant opens the Assistant's own views here: What Nexus knows first, Approvals beside it.
-        if dest == Dest::Assistant && self.assistant_available() {
-            self.open_native(crate::pages::PageId::AgentMemory, window, cx);
-            return;
-        }
         match dest.first_for(&self.settings_visibility()) {
             Some(section) => match dest.target() {
                 Some(anchor) => self.open_settings_field(section, anchor, window, cx),
@@ -512,15 +516,10 @@ impl Workspace {
             self.settings.shell.searching = false;
             return;
         }
-        // Account › Assistant's hits open the Assistant's own views: Passwords and payments, Privacy, else What Nexus
-        // knows. Without the Assistant here they open in the browser.
+        // Account › Assistant's hits open its page or one of its views inside Settings: a view is a place, not a
+        // field to scroll to. Without the Assistant here, its page says why.
         if hit.dest == Dest::Assistant {
-            let view = super::settings_registry::assistant_view(hit.anchor);
-            if self.assistant_available() {
-                self.open_native(view, window, cx);
-            } else {
-                self.open_in_browser(view.web_path(), cx);
-            }
+            self.open_settings(hit.section.unwrap_or(SettingsSection::Assistant), window, cx);
             self.settings.shell.searching = false;
             return;
         }
@@ -568,6 +567,9 @@ impl Workspace {
             )
         {
             self.settings_nav_key(key, window, cx);
+            return true;
+        }
+        if key.key == "escape" && self.assistant_settings_escape(window, cx) {
             return true;
         }
         if key.key == "escape"
@@ -739,6 +741,10 @@ impl Workspace {
         if self.settings.shell.searching && !self.settings.shell.query.read(cx).value().trim().is_empty() {
             return self.render_settings_results(palette, window, cx).into_any_element();
         }
+        // An Assistant view has its own frame: it fills the pane under its breadcrumb.
+        if let SettingsSection::AssistantView(part) = section {
+            return self.render_assistant_part(part, palette, window, cx);
+        }
         let dest = section.dest();
         let visibility = self.settings_visibility();
         let shell = &self.settings.shell;
@@ -879,7 +885,9 @@ impl Workspace {
                             Some(view) => view.clone().into_any_element(),
                             None => self.render_web_section(*id, palette, cx).into_any_element(),
                         },
-                        SettingsSection::GatewayLink(_) => div().into_any_element(),
+                        SettingsSection::Assistant => self.render_assistant_settings(view.as_ref(), palette, cx),
+                        // Drawn whole by `render_assistant_part`, above.
+                        SettingsSection::GatewayLink(_) | SettingsSection::AssistantView(_) => div().into_any_element(),
                     }
                 };
                 let anchors: &[&'static str] = match each {

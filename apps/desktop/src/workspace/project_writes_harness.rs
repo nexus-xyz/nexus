@@ -75,7 +75,7 @@ pub(super) fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<Backen
         workspace._code_poll = Task::ready(());
         workspace._subscriptions.clear();
         // The window follows its projects model, as it does outside tests.
-        let projects_mode = workspace.projects_mode.clone();
+        let projects_mode = workspace.org_scope.projects_mode.clone();
         workspace
             ._subscriptions
             .extend(Workspace::follow_projects(&projects_mode, cx));
@@ -166,6 +166,7 @@ pub(super) fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> bool 
 pub(super) fn names(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
     workspace.read_with(cx, |workspace, cx| {
         workspace
+            .org_scope
             .projects_mode
             .read(cx)
             .gateway_projects()

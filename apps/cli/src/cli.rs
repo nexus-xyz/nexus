@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use nexus_client::agent_entries::Agent;
+use nexus_client::agent_entries::{Agent, Platform};
 use nexus_client::device::{self, Poll};
 use serde_json::{Value, json};
 
@@ -269,7 +269,7 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
                 let (org, who) = identity(config, me.as_ref());
                 return crate::tui::run(ctx, config, style, &[org, who], budget);
             }
-            for line in home_lines(style, config, me.as_ref()) {
+            for line in home_lines(style, config, me.as_ref(), Platform::current()) {
                 out(line);
             }
             return Ok(0);
@@ -2021,8 +2021,25 @@ fn example_run(manifest: &Value) -> String {
 
 // ---------------------------------------------------------------- home
 
+/// Launchers available on this platform, with short hints for their saved route or plan.
+fn home_launcher_rows(platform: Option<Platform>) -> impl Iterator<Item = (&'static str, String)> {
+    agent_routes::launchers()
+        .filter(move |agent| agent.entry().session.supports_platform(platform))
+        .map(|agent| {
+            let entry = agent.entry();
+            let name = entry.identity.name;
+            let plan = entry.identity.plan;
+            let text = if entry.billing.gateway.is_some() {
+                format!("{name} on your saved Gateway or {plan}-plan route")
+            } else {
+                format!("{name} on your {plan} plan")
+            };
+            (agent.command(), text)
+        })
+}
+
 /// `nexus` alone: a header (version, organization, you) and the commands to start with.
-fn home_lines(style: &Style, config: &Config, me: Option<&Value>) -> Vec<String> {
+fn home_lines(style: &Style, config: &Config, me: Option<&Value>, platform: Option<Platform>) -> Vec<String> {
     let (org, who) = identity(config, me);
     let header: Vec<Option<String>> = if config.api_key.is_some() {
         let mut header = vec![Some(VERSION.to_string()), org.clone(), who.clone()];
@@ -2049,19 +2066,18 @@ fn home_lines(style: &Style, config: &Config, me: Option<&Value>) -> Vec<String>
         ("models", "The models you may use, with their prices"),
         ("models pick", "Choose the model nexus chat uses"),
         ("spend", "Your budget, what is spent and the latest calls"),
-        ("search \"<query>\"", "Your chats, people, teams and models"),
-        ("claude", "Claude Code on your saved Gateway or Claude-plan route"),
-        ("codex", "Codex on your saved Gateway or ChatGPT-plan route"),
-        ("agy", "Antigravity on your Google AI plan"),
+        ("search \"query\"", "Your chats, people, teams and models"),
     ]);
+    let row = |command: &str, text: &str| vec![style.accent(&format!("nexus {command}")), style.dim(text)];
     let mut lines = vec![format!("{} {}", brand(style), meta(style, &header)), String::new()];
     lines.extend(list(
         style,
         &[col(""), flex("")],
         rows_of(
             start
-                .iter()
-                .map(|(command, text)| vec![style.accent(&format!("nexus {command}")), style.dim(text)])
+                .into_iter()
+                .map(|(command, text)| row(command, text))
+                .chain(home_launcher_rows(platform).map(|(command, text)| row(command, &text)))
                 .collect(),
         ),
         None,
@@ -3015,6 +3031,54 @@ fn run_failure_hint(error: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_lists_linux_launchers_in_order() {
+        let rows: Vec<_> = home_launcher_rows(Some(Platform::Linux)).collect();
+        let commands: Vec<_> = rows.iter().map(|(command, _)| *command).collect();
+        #[cfg(feature = "grok")]
+        let expected = ["claude", "codex", "agy", "cursor-agent", "grok"];
+        #[cfg(not(feature = "grok"))]
+        let expected = ["claude", "codex", "agy", "cursor-agent"];
+        assert_eq!(commands, expected);
+        assert_eq!(
+            rows[0],
+            (
+                "claude",
+                "Claude Code on your saved Gateway or Claude-plan route".into()
+            )
+        );
+        assert_eq!(rows[2], ("agy", "Antigravity on your Google AI plan".into()));
+    }
+
+    #[test]
+    fn home_omits_cursor_on_windows() {
+        let commands: Vec<_> = home_launcher_rows(Some(Platform::Windows))
+            .map(|(command, _)| command)
+            .collect();
+        assert!(commands.contains(&"claude"));
+        assert!(!commands.contains(&"cursor-agent"));
+    }
+
+    #[test]
+    fn home_launcher_descriptions_fit_at_80_columns() {
+        let mut style = Style::new(false);
+        style.width = Some(80);
+        let config = Config::with_url(DEFAULT_URL);
+        for platform in [Platform::Linux, Platform::MacOs, Platform::Windows] {
+            let lines = home_lines(&style, &config, None, Some(platform));
+            for (command, text) in home_launcher_rows(Some(platform)) {
+                assert!(text.chars().count() <= 54, "{command}: {text}");
+                let command = format!("nexus {command} ");
+                assert!(
+                    lines
+                        .iter()
+                        .any(|line| line.contains(&command) && line.ends_with(&text)),
+                    "{command}: {text}"
+                );
+            }
+        }
+    }
 
     /// A run's budget hint follows what its 402's message left, and never calls money left "used up".
     #[test]

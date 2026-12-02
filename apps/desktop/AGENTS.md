@@ -12,8 +12,10 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - `src/workspace/`: the window. `Workspace` (`workspace/mod.rs`) is the root view.
   Feature state lives in structs next to the code that uses it, such as `ChatTurns` (`workspace/live_chat.rs`),
   `ChatEdits` (`workspace/chat_rewind.rs`), `ChatOpening` (`workspace/warm_chat.rs`),
-  `SidebarState` (`workspace/sidebar.rs`, field `sidebar`) and `OrgScope` (`workspace/org_scope.rs`, field `org_scope`).
-  `NoticeHost` (`workspace/notice_host.rs`) is the first one that is its own entity.
+  `SidebarFrame` (`workspace/sidebar.rs`, field `sidebar`) and `OrgScope` (`workspace/org_scope.rs`, field `org_scope`).
+  `NoticeHost` (`workspace/notice_host.rs`) and `Sidebar` (`workspace/sidebar.rs`, `sidebar.view`) are their own entities.
+  The sidebar's folds, hovers, drags and filter live in `Sidebar`. Read them with `sidebar.state(cx)`, change them with
+  `sidebar.edit(cx, ..)` and `cx.notify()` on the context it gives. While the sidebar draws, its helpers get `sb: &Sidebar`.
 - `src/workspace/overlay.rs`: the one `Option<Overlay>` for menus and dialogs.
 - `src/workspace/org_scope.rs`: what resets when the organization changes.
 - `src/pages/`: native Settings and account pages.
@@ -49,7 +51,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 2. Hold it in `Workspace` as one field. Never add a loose field to `Workspace`.
 3. Add it to the reset in `leave_org` if it is scoped to an organization.
 4. When it changes often or has its own view, make it an `Entity` that sends typed events.
-   `NoticeHost` is the example.
+   `NoticeHost` and `Sidebar` are the examples.
 
 ## State and data flow
 

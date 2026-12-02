@@ -80,9 +80,13 @@ pub struct Settings {
     /// Whether Code sessions show a system notification when they finish or need the person. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_notifications: Option<bool>,
-    /// Whether this computer shows the organization's notifications ([`crate::path_notices`]). Default true.
+    /// Whether this computer shows the organization's notifications ([`crate::path_notices`]). Default true. Off, it
+    /// turns every group off ([`crate::notify_rules::organization_on`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_notifications: Option<bool>,
+    /// Which notifications this computer shows, by what they are about ([`crate::notify_rules`]).
+    #[serde(default, skip_serializing_if = "crate::notify_rules::NotifyRules::is_default")]
+    pub notification_rules: crate::notify_rules::NotifyRules,
     /// Whether a Code session's Browser opens on its own when the agent starts a local dev server
     /// (`auto-preview`). Default true ([`Settings::opens_browser_on_server`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -3563,12 +3563,14 @@
     },
     {
       "name": "memory",
-      "usage": "nexus memory [status|enable|disable|list|add|edit|forget|import|export]",
-      "description": "Manage the local shared memory that coding agents use across sessions and worktrees",
+      "usage": "nexus memory [status|enable|disable|list|add|edit|forget|move|copy|sharing|import|export]",
+      "description": "Manage the local shared memory that coding agents use across sessions, worktrees and projects",
       "examples": [
         "nexus memory enable",
         "nexus memory import claude",
-        "nexus memory list --json"
+        "nexus memory list --all --json",
+        "nexus memory sharing repository",
+        "nexus memory sharing off"
       ],
       "subcommands": [
         {
@@ -3619,13 +3621,17 @@
         },
         {
           "name": "memory list",
-          "usage": "nexus memory list [--repo <path>] [--json]",
-          "description": "List personal and repository entries",
+          "usage": "nexus memory list [--repo <path>] [--all] [--json]",
+          "description": "List the notes agents see in this repository. Use --all to see every note",
           "flags": [
             {
               "name": "--repo",
               "value": "<path>",
               "description": "Choose the repository whose notes to use"
+            },
+            {
+              "name": "--all",
+              "description": "List every note on this computer, with where it applies"
             },
             {
               "name": "--json",
@@ -3636,28 +3642,61 @@
         },
         {
           "name": "memory add",
-          "usage": "nexus memory add <text>",
-          "description": "Save a personal note",
-          "flags": [],
-          "examples": []
-        },
-        {
-          "name": "memory edit",
-          "usage": "nexus memory edit <id> <text> [--repo <path>]",
-          "description": "Replace the text of an entry",
+          "usage": "nexus memory add <text> [--repo <path>]",
+          "description": "Save a note in Shared. Use --repo to save it in one repository",
           "flags": [
             {
               "name": "--repo",
               "value": "<path>",
-              "description": "Choose the repository whose notes to use"
+              "description": "Save the note for this repository"
             }
           ],
           "examples": []
         },
         {
+          "name": "memory edit",
+          "usage": "nexus memory edit <id> <text>",
+          "description": "Replace the text of a note",
+          "flags": [],
+          "examples": []
+        },
+        {
           "name": "memory forget",
-          "usage": "nexus memory forget <id> [--repo <path>]",
-          "description": "Delete an entry",
+          "usage": "nexus memory forget <id>",
+          "description": "Delete a note",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "memory move",
+          "usage": "nexus memory move <id> --to <all|path>",
+          "description": "Move a note to Shared or to a repository",
+          "flags": [
+            {
+              "name": "--to",
+              "value": "<all|path>",
+              "description": "Use all for Shared, or give a folder in the target repository"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "memory copy",
+          "usage": "nexus memory copy <id> --to <all|path>",
+          "description": "Copy a note to Shared or to a repository",
+          "flags": [
+            {
+              "name": "--to",
+              "value": "<all|path>",
+              "description": "Use all for Shared, or give a folder in the target repository"
+            }
+          ],
+          "examples": []
+        },
+        {
+          "name": "memory sharing",
+          "usage": "nexus memory sharing [shared|repository|off] [--repo <path>]",
+          "description": "Show or set shared memory for sessions in this repository. Shared is the default",
           "flags": [
             {
               "name": "--repo",
@@ -3683,7 +3722,7 @@
         {
           "name": "memory export",
           "usage": "nexus memory export <claude|codex|markdown> [--output <path>] [--repo <path>]",
-          "description": "Export to an agent profile or Markdown. Codex loads every repository block in every session on that profile",
+          "description": "Export to an agent profile or Markdown. Codex reads Shared and repository notes in every session",
           "flags": [
             {
               "name": "--output",

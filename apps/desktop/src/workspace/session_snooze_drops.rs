@@ -9,6 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::session_drag::Target;
+use super::sidebar::Sidebar;
 use super::sidebar::{ROW, ROW_TEXT, hint};
 use super::{Workspace, glyph};
 use crate::motion;
@@ -16,14 +17,13 @@ use crate::palette::Palette;
 
 impl Workspace {
     /// The presets under "Snoozed", open only while a drag rests there and could snooze.
-    pub(super) fn render_snooze_drops(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_snooze_drops(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let place = super::session_drag::Place::Aside(crate::code::Aside::Snoozed);
-        let presets = self
-            .sidebar
+        let presets = sb
             .session_drag
             .presets
             .clone()
-            .filter(|_| self.drag_could_land(&place, cx));
+            .filter(|_| self.drag_could_land(sb, &place, cx));
         let open = presets.is_some();
         let rows = presets.map(|presets| {
             let now = chrono::Local::now();
@@ -40,6 +40,7 @@ impl Workspace {
                     .child(div().flex_1().min_w(px(0.)).truncate().child(label))
                     .child(hint(crate::snooze::wake_text(at, now), palette));
                 self.drop_zone(
+                    sb,
                     row.into_any_element(),
                     format!("snooze-{label}"),
                     Target::SnoozeUntil(at),

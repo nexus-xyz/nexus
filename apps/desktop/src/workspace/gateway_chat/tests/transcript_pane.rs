@@ -46,7 +46,7 @@ fn a_caret_blink_draws_the_composer_and_not_the_transcript(cx: &mut TestAppConte
     );
 
     // So does the main area told to draw again on its own, as a streamed answer is.
-    let center = workspace.read_with(cx, |workspace, _| workspace.panes.clone().expect("panes").1);
+    let center = workspace.read_with(cx, |workspace, _| workspace.panes.clone().expect("panes"));
     center.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     assert!(

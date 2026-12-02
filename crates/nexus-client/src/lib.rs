@@ -26,6 +26,8 @@
 //! - [`machine_key`]: a cloud machine's own Nexus sign-in, for `nexus mcp` there.
 //! - [`session_share`]: a coding-session snapshot cut to Gateway's limits.
 //! - [`qr`]: a QR code in a terminal.
+//! - [`runner`]: the machine runner of "bring your own cloud": its messages with Gateway (always built) and, with the
+//!   `runner` feature, the engine that runs a dispatch script for each job.
 //! - [`url`]: paths and query strings encoded as the browser encodes them.
 //! - [`local_agents`]: the coding agents on this machine (installed? signed in to the person's plan?), for
 //!   `nexus agents` and Nexus for desktop.
@@ -58,10 +60,12 @@ pub mod local_sessions;
 pub mod machine_key;
 pub mod notifications;
 pub mod org_teams;
+pub mod page_comments;
 pub mod policies;
 pub mod projects;
 pub mod providers;
 pub mod qr;
+pub mod runner;
 pub mod session_share;
 pub mod sse;
 pub mod staff;

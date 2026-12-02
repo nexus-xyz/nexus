@@ -16,8 +16,11 @@ By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 Follow "Build from source" in the [README](README.md). Then run the app in the `fast` profile:
 
 ```sh
-cargo +1.97 run -p nexus-desktop-gpui --locked --profile fast
+cargo run -p nexus-desktop-gpui --locked --profile fast
 ```
+
+rustup installs the Rust version that `rust-toolchain.toml` pins on first use.
+The `.devcontainer/` folder builds a Linux box with the toolchain and the system packages, if you prefer a container.
 
 These settings help while you work:
 
@@ -25,8 +28,8 @@ These settings help while you work:
 - `CEF_PATH=$HOME/.cache/nexus-cef` shares one CEF download between checkouts.
 - `NEXUS_BUILD_SHA=local` avoids rebuilds when the commit changes.
 
-A guide for where code goes, how state moves, and the rules that keep frames cheap will come later.
-Until then, follow the patterns in the code next to your change.
+The [contributor guide](docs/guides/contributing.md) says where code goes, how state moves, and the rules that keep frames cheap.
+[ARCHITECTURE.md](ARCHITECTURE.md) maps the repository.
 
 ## Tests and checks
 
@@ -37,6 +40,8 @@ cargo fmt --check
 cargo test --locked
 cargo clippy --locked --all-targets
 ```
+
+If you have [just](https://github.com/casey/just), `just --list` shows shortcuts for these commands. It is optional.
 
 Run the first two before you open a pull request. Pull requests run the repository's checks, so keep them green.
 The crate is not clippy-clean yet, so add no new warnings.

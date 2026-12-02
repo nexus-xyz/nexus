@@ -43,6 +43,8 @@ export interface ClaudeSettingsFound {
   /** OpenCode plugins and custom tools. Absent from an older runner. */
   plugins?: number;
 }
+/** Whether a project's agents share notes with the person's other projects. */
+export type MemorySharing = "shared" | "repository" | "off";
 /** A project's answer about its own Claude settings and OpenCode config. `trusted` null: never asked. */
 export interface ClaudeTrust {
   trusted: boolean | null;
@@ -1270,6 +1272,10 @@ export interface Commands {
   wb_project_claude_trust: { args: { projectId: string }; result: ClaudeTrust };
   /** Keeps the answer. Untrusted, Claude and OpenCode sessions there load only the person's own settings. */
   wb_project_claude_trust_set: { args: { projectId: string; trusted: boolean }; result: ClaudeTrust };
+  /** The project's Memory choice. "shared" is the default. "repository" keeps notes in this repository. "off" disables shared memory. */
+  wb_project_memory_sharing: { args: { projectId: string }; result: MemorySharing };
+  /** Keeps the choice and answers with it. Existing notes stay where they are. */
+  wb_project_memory_sharing_set: { args: { projectId: string; sharing: MemorySharing }; result: MemorySharing };
   /** The organization's schedules on this computer, oldest first. */
   wb_schedules: { args: Record<string, never>; result: Schedule[] };
   /** Adds a schedule (no `scheduleId`) or replaces one, and answers with what was saved. Refused with a reason Settings shows. */

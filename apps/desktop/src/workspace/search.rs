@@ -844,7 +844,7 @@ impl Workspace {
     /// New project, from any view, in both modes: the same dialog. Offline in Gateway mode it says why, and the dialog
     /// it opens keeps Create off. Local mode lists it once signed in, as the "+" menu does.
     pub(super) fn new_project_rows(&self, cx: &App) -> Vec<Row> {
-        if !self.projects_mode.read(cx).mode().gateway() && self.account_gateway().is_none() {
+        if !self.org_scope.projects_mode.read(cx).mode().gateway() && self.account_gateway().is_none() {
             return Vec::new();
         }
         let sub = if self.projects_offline(cx) {
@@ -1838,10 +1838,14 @@ fn settings_rows(query: &str, visibility: &super::settings_registry::Visibility)
         .take(PER_GROUP)
         .map(|hit| {
             let locked = visibility.signed_out && hit.requires_sign_in();
+            // An Assistant view is a place inside Settings, not a field to scroll to.
+            let anchor = hit
+                .anchor
+                .filter(|_| hit.dest != super::settings_registry::Dest::Assistant);
             let target = match hit.section {
-                Some(section) => hit
-                    .anchor
-                    .map_or(Target::Setting(section), |anchor| Target::SettingField(section, anchor)),
+                Some(section) => {
+                    anchor.map_or(Target::Setting(section), |anchor| Target::SettingField(section, anchor))
+                }
                 None if locked => {
                     let section = super::SettingsSection::GatewayLink(hit.dest);
                     hit.anchor

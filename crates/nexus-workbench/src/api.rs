@@ -211,6 +211,8 @@ pub const COMMANDS: &[&str] = &[
     "wb_project_defaults_set",
     "wb_project_claude_trust",
     "wb_project_claude_trust_set",
+    "wb_project_memory_sharing",
+    "wb_project_memory_sharing_set",
     "wb_schedules",
     "wb_schedule_save",
     "wb_schedule_delete",
@@ -940,6 +942,22 @@ impl Api {
                 let a: Args = args_of(name, args)?;
                 let wb = self.wb.clone();
                 json(blocking(move || wb.set_claude_trust(&a.project_id, a.trusted)).await)
+            }
+            "wb_project_memory_sharing" => {
+                let a: ProjectArg = args_of(name, args)?;
+                let wb = self.wb.clone();
+                json(blocking(move || wb.memory_sharing(&a.project_id)).await)
+            }
+            "wb_project_memory_sharing_set" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    project_id: String,
+                    sharing: nexus_agent_memory::Sharing,
+                }
+                let a: Args = args_of(name, args)?;
+                let wb = self.wb.clone();
+                json(blocking(move || wb.set_memory_sharing(&a.project_id, a.sharing)).await)
             }
             "wb_schedules" => json(self.schedules().await),
             "wb_schedule_save" => {

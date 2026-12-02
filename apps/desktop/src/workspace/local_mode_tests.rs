@@ -40,7 +40,7 @@ fn computer() -> Vec<crate::code::CodeProject> {
 }
 
 fn mode(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Mode {
-    workspace.read_with(cx, |workspace, cx| workspace.projects_mode.read(cx).mode())
+    workspace.read_with(cx, |workspace, cx| workspace.org_scope.projects_mode.read(cx).mode())
 }
 
 /// Local mode for `org`: the probe answers 404, as a Gateway with projects off does. This computer's folders are known
@@ -147,7 +147,7 @@ fn the_dialog_opens_in_local_mode_with_create_off_and_the_reason(cx: &mut TestAp
     assert_no_project_calls(&backend, from);
     assert!(open_dialog_entity(&workspace, cx).is_some());
     workspace.read_with(cx, |workspace, cx| {
-        assert!(workspace.projects_mode.read(cx).creating().is_none());
+        assert!(workspace.org_scope.projects_mode.read(cx).creating().is_none());
     });
     // The "+" menu has Gateway mode's row, with no offline line.
     dialog(&workspace, cx).update_in(cx, |dialog, window, cx| dialog.close(window, cx));
@@ -419,6 +419,7 @@ fn local_to_gateway_and_back_loses_nothing(cx: &mut TestAppContext) {
     workspace.read_with(cx, |workspace, cx| {
         assert!(
             workspace
+                .org_scope
                 .projects_mode
                 .read(cx)
                 .offer_scope()

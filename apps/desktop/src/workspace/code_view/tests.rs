@@ -7,8 +7,9 @@ fn opening_a_long_transcript_leaves_markdown_unparsed(cx: &mut TestAppContext) {
     let blocks: Vec<_> = (0..600)
         .map(|ix| Block::Text(format!("Answer {ix}\n\n```rust\nfn main() {{}}\n```")))
         .collect();
+    let starts: Vec<i64> = (1..=600).collect();
     cx.update(|cx| {
-        let mut texts = retain_texts(&[], &mut [], &blocks, cx);
+        let mut texts = retain_texts(&[], &[], &mut [], &blocks, &starts, cx);
         assert_eq!(texts.len(), blocks.len());
         assert!(texts.iter().all(Option::is_none));
         // The list asks for one answer. A refresh preserves that entity without parsing the other 599.
@@ -17,9 +18,24 @@ fn opening_a_long_transcript_leaves_markdown_unparsed(cx: &mut TestAppContext) {
         };
         let visible = cx.new(|cx| TextViewState::markdown(markdown, cx));
         texts[599] = Some(visible.clone());
-        let refreshed = retain_texts(&blocks, &mut texts, &blocks, cx);
+        let refreshed = retain_texts(&blocks, &starts, &mut texts, &blocks, &starts, cx);
         assert!(refreshed[..599].iter().all(Option::is_none));
         assert_eq!(refreshed[599].as_ref(), Some(&visible));
+
+        // A subagent step inserted above shifts index 599 to 600; the same TextViewState survives by seq.
+        let mut shifted_blocks = blocks.clone();
+        shifted_blocks.insert(
+            10,
+            Block::Inside {
+                path: vec!["explore".into()],
+                block: Box::new(tool("Read", "src/lib.rs")),
+            },
+        );
+        let mut shifted_starts = starts.clone();
+        shifted_starts.insert(10, 999);
+        let mut cached = refreshed;
+        let after = retain_texts(&blocks, &starts, &mut cached, &shifted_blocks, &shifted_starts, cx);
+        assert_eq!(after[600].as_ref(), Some(&visible));
     });
 }
 

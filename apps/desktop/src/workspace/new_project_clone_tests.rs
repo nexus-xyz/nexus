@@ -57,7 +57,7 @@ fn ready<'a>(
     read(&workspace, account(org, "p1"), cx);
     answer(&backend, PROBE_PATH, refused(404, "not_found"), cx);
     assert_eq!(
-        workspace.read_with(cx, |workspace, cx| workspace.projects_mode.read(cx).mode()),
+        workspace.read_with(cx, |workspace, cx| workspace.org_scope.projects_mode.read(cx).mode()),
         Mode::Local
     );
     workspace.update_in(cx, |workspace, window, cx| workspace.open_new_project(window, cx));

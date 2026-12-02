@@ -67,6 +67,7 @@ mod project_import_run;
 #[cfg(test)]
 mod project_import_tests;
 mod project_import_view;
+mod project_ui;
 mod projects_mode;
 mod setup_fix;
 mod share_ui;
@@ -87,6 +88,8 @@ mod code_view;
 pub(crate) mod commands_detach;
 mod composer;
 mod composer_indent;
+#[cfg(test)]
+mod composer_switch_tests;
 mod crash_prompt;
 mod crew_line;
 mod cross_project;
@@ -132,6 +135,8 @@ mod menu_side;
 mod message_actions;
 pub(crate) mod message_text;
 mod mic;
+mod mic_actions;
+mod mic_view;
 mod minimap;
 mod missing_agents;
 mod model_menu;
@@ -157,6 +162,9 @@ mod overlay;
 mod page_canvas;
 mod page_card;
 mod page_card_menu;
+mod page_comment_anchors;
+mod page_comment_rules;
+mod page_comments;
 mod page_header;
 mod page_loading;
 mod page_panel;
@@ -170,6 +178,7 @@ mod plans_off;
 mod project_files;
 mod project_list;
 mod project_match;
+mod project_memory_menu;
 mod project_menu;
 mod project_menu_github;
 mod project_trust_menu;
@@ -225,6 +234,7 @@ mod session_start;
 mod session_tree;
 mod sessions_list;
 mod settings_access;
+mod settings_assistant;
 mod settings_registry;
 mod settings_results;
 mod settings_search;
@@ -490,10 +500,6 @@ pub struct Workspace {
     view: View,
     /// The organization this window shows and what belongs to it alone (`org_scope.rs`).
     org_scope: org_scope::OrgScope,
-    /// Whether the organization's Gateway has projects on, and its projects: its own model (`models/projects_mode.rs`).
-    projects_mode: Entity<crate::models::projects_mode::ProjectsMode>,
-    /// A Gateway project's name being edited in its row (`gateway_rows.rs`).
-    project_renaming: Option<gateway_rows::ProjectRenaming>,
     terminal_identity: Option<crate::windows::retention::Identity>,
     /// Unread notifications, for the Inbox row.
     inbox: usize,
@@ -511,8 +517,8 @@ pub struct Workspace {
     /// A Code session's pull request form (`pr_form.rs`). Not an overlay: it holds a typed title and description and
     /// a create in flight, so a popup opened over it leaves it. Opening a top bar panel replaces it.
     pr_form: Option<code_title::PrForm>,
-    /// The sidebar's own state: what is folded, hovered, dragged or filtered in it (`sidebar.rs`).
-    sidebar: sidebar::SidebarState,
+    /// The sidebar: its layout, and its view with what is folded, hovered, dragged or filtered in it (`sidebar.rs`).
+    sidebar: sidebar::SidebarFrame,
     /// The panel's Settings, while open: the App choices (`pages/desktop_app.rs`, compact), or none signed out.
     panel_settings: Option<panel_view::PanelSettings>,
     /// The panel's Move here: the chat the app window shows, and the watch on the app windows that keeps it current.
@@ -569,6 +575,11 @@ pub struct Workspace {
     /// The New session question about a project's own Claude settings (`claude_trust.rs`).
     claude_trust: claude_trust::Asks,
     composer_layout: composer::ComposerLayout,
+    /// Which conversation the composer serves, by the times it changed hands (`reset_chat`): the id of the rows over
+    /// its text, so each conversation's rows draw at rest when it opens and animate only for its own changes.
+    composer_owner: u64,
+    /// The height of the area Code sessions draw in, kept across sessions (`command_tray::Pane`).
+    code_pane: crate::command_tray::Pane,
     /// The floating composer's height, for the room under the transcript's end (`floating_dock.rs`).
     dock_height: floating_dock::DockHeight,
     /// The notice at the foot of the window, a view of its own (`notice_host.rs`).
@@ -691,8 +702,8 @@ pub struct Workspace {
     file_picker: file_picker::PickerState,
     /// The Agents tab's pull request section (`pull_card.rs`).
     pull_card: pull_card::PullCard,
-    /// The sidebar and the main area as cached views (`pane.rs`).
-    panes: Option<(Entity<pane::Pane>, Entity<pane::Pane>)>,
+    /// The main area as a cached view (`pane.rs`). The sidebar is a view of its own (`sidebar.view`).
+    panes: Option<Entity<pane::Pane>>,
     /// The chat's and a Code session's transcripts as cached views, so a caret blink does not draw them (`pane.rs`).
     transcripts: pane::Transcripts,
     library: library_view::LibraryState,
@@ -1113,36 +1124,16 @@ impl Workspace {
             gateway.restore();
         }
         let this = cx.entity();
-        let sidebar_pane = cx.new(|cx| pane::Pane::new(&this, pane::Region::Sidebar, cx));
         let center_pane = cx.new(|cx| pane::Pane::new(&this, pane::Region::Center, cx));
         let sidebar_filter = sidebar_filter::SidebarFilter::default();
         let sidebar_marks = sidebar_marks::Marks::new(&sidebar_filter.scroll, cx);
         let sidebar_edge_cue = sidebar_edge_cue::EdgeCue::new(&this, &sidebar_marks, &sidebar_filter.scroll, cx);
-        let sidebar = sidebar::SidebarState {
-            filter: sidebar_filter,
-            marks: sidebar_marks,
-            edge_cue: sidebar_edge_cue,
-            hold: Default::default(),
-            open: !panel,
-            size: sidebar_resize::SidebarSize::new(cx),
-            toggles: 0,
-            hovered_chat: None,
-            server_retries: HashMap::new(),
-            folded_projects: HashSet::new(),
-            project_show_all: HashSet::new(),
-            project_hover_motion: HashMap::new(),
-            project_fold_motion: HashMap::new(),
-            row_exits: Default::default(),
-            session_drag: Default::default(),
-            project_drag: Default::default(),
-            archived_open: false,
-            archived_fold_motion: folder_motion::Transition::settled(0.),
-            open_aside: HashSet::new(),
-            aside_fold_motion: HashMap::new(),
-            history_hover_motion: HashMap::new(),
-            sessions_step: Default::default(),
-            recent_folded: crate::paths::recent_folded(),
-        };
+        let sidebar = cx.new(|cx| sidebar::Sidebar::new(&this, sidebar_filter, sidebar_marks, sidebar_edge_cue, cx));
+        subscriptions.push(cx.subscribe_in(
+            &sidebar,
+            window,
+            |this, _, event: &sidebar::SidebarEvent, window, cx| this.on_sidebar_event(event, window, cx),
+        ));
         let transcripts = pane::Transcripts::new(&this, &center_pane, cx);
         let mut workspace = Workspace {
             #[cfg(test)]
@@ -1170,9 +1161,7 @@ impl Workspace {
             #[cfg(test)]
             account_view_fixture: false,
             view: View::Chat,
-            org_scope: org_scope::OrgScope::default(),
-            projects_mode,
-            project_renaming: None,
+            org_scope: org_scope::OrgScope::new(projects_mode),
             terminal_identity: None,
             inbox: 0,
             agent: agent_configured(),
@@ -1214,6 +1203,8 @@ impl Workspace {
             readiness: Default::default(),
             claude_trust: Default::default(),
             composer_layout: Default::default(),
+            composer_owner: 0,
+            code_pane: Default::default(),
             dock_height: Default::default(),
             notices,
             prompts: notice_host::Prompts::new(update_toast, revoked_notice, offline_strip),
@@ -1284,7 +1275,12 @@ impl Workspace {
             who_pays_open: None,
             model_visible_rows: Vec::new(),
             model_scroll: ScrollHandle::new(),
-            sidebar,
+            sidebar: sidebar::SidebarFrame {
+                view: sidebar,
+                open: !panel,
+                size: sidebar_resize::SidebarSize::new(cx),
+                toggles: 0,
+            },
             palette: search::PaletteState {
                 input: palette_input,
                 query: String::new(),
@@ -1300,7 +1296,7 @@ impl Workspace {
             side: side_pane::SidePane::new(),
             file_picker: file_picker::PickerState::default(),
             pull_card: pull_card::PullCard::new(cx),
-            panes: Some((sidebar_pane, center_pane)),
+            panes: Some(center_pane),
             transcripts,
             library: library_view::LibraryState::new(),
             settings: settings_view::SettingsState::new(window, cx),
@@ -2156,7 +2152,7 @@ impl Workspace {
         self.settings.shell.positions.clear();
         self.leave_org(cx);
         // The mode and the Gateway's projects (`models/projects_mode.rs`).
-        self.projects_mode.update(cx, |mode, _| mode.forget());
+        self.org_scope.projects_mode.update(cx, |mode, _| mode.forget());
         self.diff_comments.clear();
         self.replies.clear();
         self.forget_assistant();
@@ -2498,7 +2494,11 @@ impl Workspace {
     fn machines_changed(&mut self, cx: &mut Context<Self>) {
         let machines = self.machine_source.clone();
         self.servers = machines.servers();
-        sidebar_machines::settle_retries(&mut self.sidebar.server_retries, &self.servers);
+        let servers = self.servers.clone();
+        self.sidebar.edit(cx, |sidebar, cx| {
+            sidebar_machines::settle_retries(&mut sidebar.server_retries, &servers);
+            cx.notify();
+        });
         self.cloud_machines = machines.cloud();
         self.settle_wakes();
         self.cloud_panel_follow(cx);
@@ -2638,9 +2638,13 @@ impl Workspace {
                     .chain(&this.archived_code)
                     .map(|session| session.id.clone())
                     .collect();
-                this.sidebar
-                    .row_exits
-                    .forget(|id| listed.contains(id), std::time::Instant::now(), cx.reduce_motion());
+                let reduced = cx.reduce_motion();
+                this.sidebar.edit(cx, |sidebar, cx| {
+                    sidebar
+                        .row_exits
+                        .forget(|id| listed.contains(id), std::time::Instant::now(), reduced);
+                    cx.notify();
+                });
                 this.note_seen(cx);
                 this.note_inbox_completion_seen(cx);
                 if let View::Code(view) = &this.view
@@ -3199,6 +3203,8 @@ impl Workspace {
 
     /// What `reset_chat` leaves behind, without choosing the next view.
     fn clear_chat(&mut self) {
+        // The composer passes to another conversation: its rows start at rest there.
+        self.composer_owner = self.composer_owner.wrapping_add(1);
         self.chat_open.kept.leave(self.current.as_deref(), &mut self.entries);
         self.chat_open.read.clear();
         self.launch_motion = Default::default();
@@ -4326,7 +4332,7 @@ impl Render for Workspace {
                             .flex_1()
                             .min_w(px(0.))
                             .h_full()
-                            .children(self.panes.as_ref().map(|(_, center)| {
+                            .children(self.panes.as_ref().map(|center| {
                                 // A chat's or a Code session's transcript is a cached pane of its own (`pane.rs`), and
                                 // GPUI draws again every cached view inside one it draws again: there, the main area
                                 // is not cached, so a caret blink keeps the transcript and draws only the composer.

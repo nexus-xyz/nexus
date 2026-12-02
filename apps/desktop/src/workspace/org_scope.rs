@@ -18,9 +18,9 @@ use crate::models::gateway_projects::ProjectsGateway;
 use crate::models::projects_mode::{self, ProjectsEvent, ProjectsMode};
 use gpui_kit::{App, Context, Entity, Subscription};
 
-/// What a window holds for the organization it shows: who is signed in there, who pays and what was spent, and the
-/// team. `leave_org` forgets all of it except `had_account`.
-#[derive(Default)]
+/// What a window holds for the organization it shows: who is signed in there, who pays and what was spent, the team,
+/// and its Gateway projects. `leave_org` forgets all of it except `had_account` and `projects_mode`, which keys its own
+/// state by account and organization and reads again on the next account.
 pub(super) struct OrgScope {
     /// Who is signed in and in which organization (`GET /v1/tenants/me`).
     pub(super) account: Option<Account>,
@@ -32,6 +32,25 @@ pub(super) struct OrgScope {
     pub(super) spend: Option<serde_json::Value>,
     /// `GET /v1/people/me/budget` as last read: an owner's or admin's own month, for the sidebar's budget card.
     pub(super) own_budget: Option<serde_json::Value>,
+    /// Whether the organization's Gateway has projects on, and its projects: its own model (`models/projects_mode.rs`).
+    pub(super) projects_mode: Entity<ProjectsMode>,
+    /// The window's own state for the organization's projects: a name being edited in its row (`project_ui.rs`).
+    pub(super) project_ui: super::project_ui::ProjectUi,
+}
+
+impl OrgScope {
+    /// No organization yet. The projects mode is the window's own model, made before the window subscribes to it.
+    pub(super) fn new(projects_mode: Entity<ProjectsMode>) -> Self {
+        Self {
+            account: None,
+            had_account: false,
+            team_presence: Default::default(),
+            spend: None,
+            own_budget: None,
+            projects_mode,
+            project_ui: Default::default(),
+        }
+    }
 }
 
 impl Workspace {
@@ -64,6 +83,8 @@ impl Workspace {
         self.inbox = 0;
         self.inbox_state = inbox_view::InboxState::new();
         self.org_scope.team_presence = Default::default();
+        // A rename still open names the old organization's project.
+        self.org_scope.project_ui = Default::default();
         self.chat_skills = Default::default();
         self.library.lists = None;
         // An artifact or a chat still opening answers for the old organization, and is dropped: nothing waits on it.
@@ -114,7 +135,7 @@ impl Workspace {
             runner.load_access();
         }
         self.refresh_code(cx);
-        if self.sidebar.archived_open {
+        if self.sidebar.state(cx).archived_open {
             self.load_archived(cx);
         }
         match self.view {
@@ -192,7 +213,7 @@ impl Workspace {
     /// Read the organization's linked repositories for the import offer, once per account, in both modes, when a
     /// folder here could join and the offer was not dismissed (`ProjectsMode::read_linked_for_offer`).
     pub(super) fn read_linked_for_offer(&mut self, cx: &mut Context<Self>) {
-        let mode = self.projects_mode.read(cx);
+        let mode = self.org_scope.projects_mode.read(cx);
         let Some(scope) = mode.offer_scope() else {
             return;
         };
@@ -209,14 +230,16 @@ impl Workspace {
             return;
         }
         let gateway = self.projects_gateway();
-        self.projects_mode
+        self.org_scope
+            .projects_mode
             .update(cx, |mode, cx| mode.read_linked_for_offer(gateway, cx));
     }
 
     /// Retry a made project's missing steps from its group's line (`ProjectsMode::retry_gap`).
     pub(super) fn retry_gap(&mut self, id: &str, cx: &mut Context<Self>) {
         let (org, gateway) = (self.org_shown(), self.projects_gateway());
-        self.projects_mode
+        self.org_scope
+            .projects_mode
             .update(cx, |mode, cx| mode.retry_gap(id, org, gateway, cx));
     }
 
@@ -237,13 +260,14 @@ impl Workspace {
             eprintln!("nexus-desktop-gpui: projects account: {error}");
         }
         let gateway = self.projects_gateway();
-        self.projects_mode
+        self.org_scope
+            .projects_mode
             .update(cx, |mode, cx| mode.account_read(scope, gateway, cx));
     }
 
     /// Signed in, before the account is read: the account this sign-in was last in draws its saved mode and list.
     pub(super) fn projects_signed_in(&mut self, cx: &mut Context<Self>) {
-        if self.projects_mode.read(cx).scope().is_some() {
+        if self.org_scope.projects_mode.read(cx).scope().is_some() {
             return;
         }
         let remembered = self
@@ -251,31 +275,39 @@ impl Workspace {
             .marker()
             .and_then(|marker| projects_mode::remembered(self.gateway.url(), &marker));
         let gateway = self.projects_gateway();
-        self.projects_mode
+        self.org_scope
+            .projects_mode
             .update(cx, |mode, cx| mode.signed_in(remembered, gateway, cx));
     }
 
     /// Read the Gateway's projects again, unless a read is on its way.
     pub(super) fn projects_refresh(&mut self, cx: &mut Context<Self>) {
         let gateway = self.projects_gateway();
-        self.projects_mode.update(cx, |mode, cx| mode.refresh(gateway, cx));
+        self.org_scope
+            .projects_mode
+            .update(cx, |mode, cx| mode.refresh(gateway, cx));
     }
 
     /// Gateway mode, and the last read could not reach the Gateway: the offline line, and no writes.
     pub(super) fn projects_offline(&self, cx: &App) -> bool {
-        self.projects_mode.read(cx).offline()
+        self.org_scope.projects_mode.read(cx).offline()
     }
 
     /// The Gateway projects as the sidebar's groups (`gateway_groups.rs`); None in Local mode or before any list.
     pub(super) fn gateway_view<'a>(&'a self, cx: &'a App) -> Option<GatewayGroups<'a>> {
-        GatewayGroups::new(self.projects_mode.read(cx), &self.groups.groups, &self.projects)
+        GatewayGroups::new(
+            self.org_scope.projects_mode.read(cx),
+            &self.groups.groups,
+            &self.projects,
+        )
     }
 
     /// Rename Gateway project `id` to `to` (`ProjectsMode::rename`).
     pub(super) fn rename_gateway_project(&mut self, id: &str, to: String, cx: &mut Context<Self>) {
         let org = self.org_shown();
         let gateway = self.projects_gateway();
-        self.projects_mode
+        self.org_scope
+            .projects_mode
             .update(cx, |mode, cx| mode.rename(id, to, org, gateway, cx));
     }
 
@@ -294,6 +326,7 @@ impl Workspace {
         let groups = &self.groups.groups;
         let picks = |local: &str| groups.gateway_link(local).map(str::to_string);
         let changed = self
+            .org_scope
             .projects_mode
             .update(cx, |mode, _| mode.link(&self.projects, &picks, folder));
         let (Some((scope, links)), Some(runner)) = (changed, &self.runner) else {
@@ -315,7 +348,10 @@ impl Workspace {
 
     /// How the project cloud parts are drawn (`projects_mode.rs`); `None` with no account in Local mode.
     pub(super) fn project_cloud(&self, cx: &App) -> Option<Cloud> {
-        Cloud::of(self.org_scope.account.as_ref(), self.projects_mode.read(cx).mode())
+        Cloud::of(
+            self.org_scope.account.as_ref(),
+            self.org_scope.projects_mode.read(cx).mode(),
+        )
     }
 }
 

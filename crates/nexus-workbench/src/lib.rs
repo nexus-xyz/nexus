@@ -84,6 +84,7 @@ pub mod mcp_launch;
 pub mod mcp_servers;
 #[cfg(feature = "memory-mcp")]
 pub mod memory;
+pub mod memory_sharing;
 pub mod mentions;
 pub mod moving;
 pub mod nexus;
@@ -365,6 +366,9 @@ pub struct LaunchRequest {
     pub scope: SessionScope,
     /// Shape counts of the first message (never its text) for Auto launch routing.
     pub prompt_counts: Option<nexus_client::auto_route::Counts>,
+    /// Whether the session's memory tools share notes across projects ([`memory_sharing`]); the host passes it to
+    /// them in `nexus_agent_memory::tools::SHARING_ENV`.
+    pub memory_sharing: nexus_agent_memory::Sharing,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -4889,6 +4893,8 @@ impl Workbench {
             .worktree_of(&record)
             .is_some_and(|worktree| worktree.review.is_some());
         let trust = self.claude_trust_launch(record.summary.agent, &project, &cwd, review, &events);
+        // Shared memory follows the project's Memory choice, and a review keeps to its repository.
+        let memory_sharing = self.memory_sharing_launch(&project, review);
         // Claude Code reads the workbench's instructions from a file: inline, they would put line breaks on its command
         // line, which `claude.cmd` can't be started with. Inline only when the file can't be written (a full disk).
         let agent_harness = harness::harness(record.summary.agent);
@@ -4901,7 +4907,7 @@ impl Workbench {
                         record.summary.agent == SessionAgent::Claude,
                     )
                 });
-                match store.instructions(Path::new(&folder), guidance.as_deref()) {
+                match store.instructions_for(Path::new(&folder), guidance.as_deref(), memory_sharing) {
                     Ok(memory) if !memory.is_empty() => Some(format!("{}\n\n{memory}", driver::instructions())),
                     Ok(_) => None,
                     Err(error) => {
@@ -5111,6 +5117,7 @@ impl Workbench {
             args,
             scope: record.scope.clone().into(),
             prompt_counts,
+            memory_sharing,
         };
         // The launch failed: the run ends here. Like `finish`, it leaves `live` only after its last write, so a message
         // sent meanwhile waits for it rather than start a run this would then mark failed.
@@ -7254,7 +7261,7 @@ impl Workbench {
             return Err("This session is not waiting for a plan's usage limit to reset.".into());
         }
         // A linked session never runs above the sessions it was started under.
-        let lowered = patch.permission_mode;
+        let mut lowered = patch.permission_mode;
         if let Some(mode) = lowered {
             self.check_mode(thread_id, mode)?;
         }
@@ -7283,6 +7290,10 @@ impl Workbench {
                     mode,
                 })?
             {
+                // A mode the running driver must refuse gives its descendants the same ceiling.
+                if harness::harness(live.agent).mode_change_requires_restart(before.permission_mode, mode) {
+                    lowered = None;
+                }
                 patch.permission_mode = None;
             }
             if let Some(model) = patch.model.clone() {

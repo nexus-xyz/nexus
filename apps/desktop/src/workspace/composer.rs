@@ -391,8 +391,7 @@ impl Workspace {
         let focused = self.composer_focused || dragging;
         // Focused, or with files dragged over the window, the ring turns from the hairline to a neutral ink.
         let note = self
-            .mic_note
-            .clone()
+            .composer_mic_note()
             .or_else(|| self.composer_note.clone())
             .or_else(|| self.draft_problem(cx));
         // A Code session's agent and model are the session's own: no attach or chat model chip, but the session's own
@@ -491,72 +490,78 @@ impl Workspace {
                 }))
             })
             // Each row over the text opens and closes in height (`motion::reveal`), so the box grows and shrinks
-            // instead of jumping.
-            .child(section("composer-plans-off", self.render_plans_off(palette, cx)))
-            .child(section(
-                "composer-blockers",
-                self.render_start_blockers(palette, cx)
-                    .or_else(|| self.render_limit_line(palette, cx)),
-            ))
-            // Passages of answers with their replies, sent ahead of the text (`stacked_replies.rs`).
-            .child(section("composer-replies", self.render_reply_chips(palette, cx)))
-            .child({
-                // The note's words stay while it closes. Dictation's note may end with a link (`mic.rs`).
-                let shown = note.is_some();
-                let link = self
-                    .render_mic_note_link(palette, cx)
-                    .or_else(|| self.render_pick_project_link(note.as_ref(), palette, cx));
-                let note = motion::presence_of("composer-note", note, cx)
-                    .map(|(_, note)| composer_note_line(note, link, palette).into_any_element());
-                motion::reveal("composer-note", shown, note)
-            })
-            // A chat's follow-ups queued behind its answer (`chat_queue.rs`), at the box's top as the Nexus app's.
-            .child(section("composer-chat-queue", self.render_chat_queue(palette, cx)))
-            // A Code session's messages the agent has not read yet, "On queue" (`code_dock.rs`), in the same place.
-            .child(section("composer-on-queue", self.render_code_on_queue(palette, cx)))
-            // A cloud session's machine holds commits on no remote: "Archive anyway" or "Delete anyway".
-            .child(section(
-                "composer-cloud-question",
-                self.render_cloud_question(palette, cx),
-            ))
-            // A sent message's files while they go up in pieces, then what waits for the next message.
-            .child(section("composer-uploading", self.render_uploading(palette, cx)))
-            .child(section(
-                "composer-diff-comments",
-                self.render_diff_comments(palette, cx),
-            ))
-            .child(section(
-                "composer-attachments",
-                (!self.draft.is_empty()).then(|| {
-                    div()
-                        .pt(px(14.))
-                        .pr(px(12.))
-                        .pl(px(16.))
-                        .child(artifact_chips(
-                            "composer",
-                            &self.draft,
-                            palette,
-                            Some(remove),
-                            None,
-                            Some(open),
-                            Some(open_artifact),
-                        ))
-                        .into_any_element()
-                }),
-            ))
-            .child(motion::reveal(
-                "composer-attaching",
-                self.attaching > 0,
-                Some(
-                    div()
-                        .pt(px(10.))
-                        .px(px(16.))
-                        .text_size(px(13.))
-                        .text_color(palette.muted)
-                        .child(tr("Preparing attachments…"))
-                        .into_any_element(),
-                ),
-            ))
+            // instead of jumping. Their motion is the conversation's own: under an id that changes when the composer
+            // passes to another one, a session opens with its rows at rest, not opening or closing from the last one's.
+            .child(
+                v_flex()
+                    .id(ElementId::NamedInteger("composer-rows".into(), self.composer_owner))
+                    .w_full()
+                    .child(section("composer-plans-off", self.render_plans_off(palette, cx)))
+                    .child(section(
+                        "composer-blockers",
+                        self.render_start_blockers(palette, cx)
+                            .or_else(|| self.render_limit_line(palette, cx)),
+                    ))
+                    // Passages of answers with their replies, sent ahead of the text (`stacked_replies.rs`).
+                    .child(section("composer-replies", self.render_reply_chips(palette, cx)))
+                    .child({
+                        // The note's words stay while it closes. Dictation's note may end with a link (`mic.rs`).
+                        let shown = note.is_some();
+                        let link = self
+                            .render_mic_note_link(palette, cx)
+                            .or_else(|| self.render_pick_project_link(note.as_ref(), palette, cx));
+                        let note = motion::presence_of("composer-note", note, cx)
+                            .map(|(_, note)| composer_note_line(note, link, palette).into_any_element());
+                        motion::reveal("composer-note", shown, note)
+                    })
+                    // A chat's follow-ups queued behind its answer (`chat_queue.rs`), at the box's top as the Nexus app's.
+                    .child(section("composer-chat-queue", self.render_chat_queue(palette, cx)))
+                    // A Code session's messages the agent has not read yet, "On queue" (`code_dock.rs`), in the same place.
+                    .child(section("composer-on-queue", self.render_code_on_queue(palette, cx)))
+                    // A cloud session's machine holds commits on no remote: "Archive anyway" or "Delete anyway".
+                    .child(section(
+                        "composer-cloud-question",
+                        self.render_cloud_question(palette, cx),
+                    ))
+                    // A sent message's files while they go up in pieces, then what waits for the next message.
+                    .child(section("composer-uploading", self.render_uploading(palette, cx)))
+                    .child(section(
+                        "composer-diff-comments",
+                        self.render_diff_comments(palette, cx),
+                    ))
+                    .child(section(
+                        "composer-attachments",
+                        (!self.draft.is_empty()).then(|| {
+                            div()
+                                .pt(px(14.))
+                                .pr(px(12.))
+                                .pl(px(16.))
+                                .child(artifact_chips(
+                                    "composer",
+                                    &self.draft,
+                                    palette,
+                                    Some(remove),
+                                    None,
+                                    Some(open),
+                                    Some(open_artifact),
+                                ))
+                                .into_any_element()
+                        }),
+                    ))
+                    .child(motion::reveal(
+                        "composer-attaching",
+                        self.attaching > 0,
+                        Some(
+                            div()
+                                .pt(px(10.))
+                                .px(px(16.))
+                                .text_size(px(13.))
+                                .text_color(palette.muted)
+                                .child(tr("Preparing attachments…"))
+                                .into_any_element(),
+                        ),
+                    )),
+            )
             // The text sits 16px in and 14px down, as the Nexus app's: the text area keeps 10px and 8px of its own, so
             // 6px here. 62px tall at least puts the toolbar's middle 90px down, where the Nexus app's is.
             .child(
@@ -564,7 +569,7 @@ impl Workspace {
                     .id("composer-text")
                     .when_some(
                         match &self.view {
-                            View::Code(view) => Some((view.dock.tray_layout.pane_height() * 0.25).clamp(62., 240.)),
+                            View::Code(_) => Some((self.code_pane.height() * 0.25).clamp(62., 240.)),
                             _ => None,
                         },
                         |area, height| area.max_h(px(height)).overflow_y_scroll(),

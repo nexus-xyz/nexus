@@ -34,6 +34,9 @@ mod hooks;
 #[path = "claude_trust/storage.rs"]
 mod claude_trust;
 
+#[path = "memory_sharing/storage.rs"]
+mod memory_sharing;
+
 #[path = "terminal/storage.rs"]
 mod terminal_history;
 
@@ -734,6 +737,7 @@ impl Store {
         db.execute_batch(cli_log::SCHEMA).map_err(sql)?;
         db.execute_batch(hooks::SCHEMA).map_err(sql)?;
         db.execute_batch(claude_trust::SCHEMA).map_err(sql)?;
+        db.execute_batch(memory_sharing::SCHEMA).map_err(sql)?;
         db.execute_batch(terminal_history::SCHEMA).map_err(sql)?;
         db.execute_batch(crate::project_links::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
@@ -942,6 +946,7 @@ impl Store {
             .execute("delete from project_defaults where project_id = ?1", [id])
             .map_err(sql)?;
         self.forget_claude_trust(id)?;
+        self.forget_memory_sharing(id)?;
         self.db
             .execute("delete from schedules where project_id = ?1", [id])
             .map_err(sql)?;

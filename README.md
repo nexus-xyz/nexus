@@ -19,14 +19,16 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111113?style=flat-square" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-111113?style=flat-square" alt="Runs on macOS, Linux and Windows">
-  <a href="https://github.com/nexus-xyz/nexus-apps/stargazers"><img src="https://img.shields.io/github/stars/nexus-xyz/nexus-apps?style=flat-square&color=111113" alt="GitHub stars"></a>
+  <a href="https://github.com/nexus-xyz/nexus/stargazers"><img src="https://img.shields.io/github/stars/nexus-xyz/nexus?style=flat-square&color=111113" alt="GitHub stars"></a>
 </p>
 
 <h3 align="center">
   <a href="https://nexus.inc/download">Download</a> &nbsp;·&nbsp;
   <a href="https://nexus.inc">Website</a> &nbsp;·&nbsp;
   <a href="https://nexus.inc/docs">Docs</a> &nbsp;·&nbsp;
-  <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="CONTRIBUTING.md">Contribute</a> &nbsp;·&nbsp;
+  <a href="https://github.com/nexus-xyz/nexus/discussions">Discussions</a> &nbsp;·&nbsp;
+  <a href="https://x.com/nexusinc">X</a>
 </h3>
 
 Nexus is one place for all your coding agents. Run Claude Code, Codex, Cursor, OpenCode and Antigravity side by side,
@@ -43,12 +45,33 @@ The desktop app draws its interface on the GPU with [GPUI](https://www.gpui.rs),
 
 ## Install
 
-**Desktop app.** Download a package for your platform from the [download page](https://nexus.inc/download).
+**Desktop app.** Download a package for your platform from the [download page](https://nexus.inc/download),
+or install it with one command.
+
+On macOS or Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/packaging/install/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/packaging/install/install.ps1 | iex
+```
+
+The command installs the latest stable release and checks its SHA-256. Run it again to update.
 
 **Command line.** Install the `nexus` command on macOS or Linux:
 
 ```sh
 curl -fsSL https://nexus.inc/install.sh | bash
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://api.nexus.inc/install.ps1 | iex
 ```
 
 **Phone.** [The mobile app](#the-mobile-app) is in `apps/mobile`, and you can build it from this repository.
@@ -98,16 +121,13 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 The app is one Rust crate that draws its windows with GPUI. A root `Workspace` view holds the sidebar, the main area,
 the side pane and the overlays. Calls to the Gateway go through `nexus-client`. Coding sessions, the workbench and
 the shared host service live in the `nexus-workbench`, `nexus-host` and `nexus-remote` crates. Embedded web pages run
-in CEF, in a separate web host process, so a page crash does not stop the app. Longer
-architecture and contributor guides will come later.
+in CEF, in a separate web host process, so a page crash does not stop the app. [ARCHITECTURE.md](ARCHITECTURE.md)
+maps the repository, and the [contributor guide](docs/guides/contributing.md) says where code goes.
 
 ## Build from source
 
-You need Rust 1.97.
-
-```sh
-rustup toolchain install 1.97
-```
+You need Rust 1.97, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it, so rustup installs it
+the first time you run `cargo` in the repository.
 
 Then install the system packages for your platform.
 
@@ -121,7 +141,7 @@ Then install the system packages for your platform.
 Build and run from the repository root:
 
 ```sh
-cargo +1.97 run -p nexus-desktop-gpui --locked --release
+cargo run -p nexus-desktop-gpui --locked --release
 ```
 
 The first build takes several minutes. Use the committed `Cargo.lock`.
@@ -130,7 +150,7 @@ A debug build of GPUI is much slower, so use `--release` to judge how the app fe
 For a faster edit loop, use the `fast` profile:
 
 ```sh
-cargo +1.97 run -p nexus-desktop-gpui --locked --profile fast
+cargo run -p nexus-desktop-gpui --locked --profile fast
 ```
 
 Two optional settings save time when you build more than once:
@@ -182,6 +202,7 @@ To bump a pin, change the sha to a newer `kit-*` release and run `npm install`.
 
 We welcome bug reports, fixes and features. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 All participants follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+For help, see [SUPPORT.md](SUPPORT.md). To find release notes, see [CHANGELOG.md](CHANGELOG.md).
 To report a security problem, follow [SECURITY.md](SECURITY.md).
 What the app sends over the network, and how to turn usage data off, is in [PRIVACY.md](PRIVACY.md).
 Project decisions are described in [GOVERNANCE.md](GOVERNANCE.md).

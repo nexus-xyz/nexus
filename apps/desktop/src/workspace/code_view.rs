@@ -212,11 +212,11 @@ pub(super) struct CodeView {
     /// The cards and folds the person opened (true) or closed (false), by key (`code_folds::Head::key`).
     pub fold_open: std::collections::HashMap<super::code_folds::Key, bool>,
     /// The cards whose earlier steps the person asked to see.
-    pub fold_all: HashSet<isize>,
+    pub fold_all: HashSet<i64>,
     /// The rows a card or fold just showed or hid (`code_folds::Moving`).
     pub fold_moving: super::code_folds::Moving,
-    /// The thoughts opened to their text, by the same keys.
-    pub thoughts_open: HashSet<isize>,
+    /// The thoughts opened to their text, by event seq.
+    pub thoughts_open: HashSet<i64>,
     /// The linked sessions' messages the person turned from how they start (`session_message.rs`): by the message's
     /// event, and `Some(n)` for its batch's child `n`.
     pub messages_turned: HashSet<(i64, Option<usize>)>,
@@ -404,6 +404,8 @@ impl CodeView {
         self.interrupted = interrupted;
         self.crew = crew;
         self.context_estimate = context_estimate;
+        // Snapshot the fold keys that correspond to `self.folds` before prepending any older page.
+        let old_fold_keys = super::code_folds::fold_keys(&self.blocks, &self.starts);
         // An older page landed above: its blocks go in before the ones shown. The list moves its anchor past them,
         // which keeps the reader on the block they were reading.
         let earlier = matches!((self.start, start), (Some(shown), Some(read)) if read < shown);
@@ -415,32 +417,31 @@ impl CodeView {
         if above > 0 {
             self.texts.splice(0..0, std::iter::repeat_n(None, above));
             self.blocks.splice(0..0, blocks[..above].iter().cloned());
+            self.starts.splice(0..0, starts[..above].iter().copied());
             self.list.splice(0..0, above);
+            // The previous row 0 carried 28 px top padding; now that blocks sit above it, it drops to 14 px.
+            if above < blocks.len() {
+                self.list.remeasure_items(above..above + 1);
+            }
             self.shifted += above;
         }
-        let texts = retain_texts(&self.blocks, &mut self.texts, &blocks, cx);
-        // Only the blocks that changed are measured again; the tail always is. A splice puts the reader at the top of
-        // the first block it replaces, so it takes only the blocks added or removed. A change above the reader, such as
-        // a sub-agent's step under its row, leaves them on the line they were reading.
-        let mut same = common_prefix(&self.blocks, &blocks);
-        // The block where an older page joins can take in its events: when only it changed, only it is measured again.
-        if above > 0
-            && same == above
-            && self.blocks.get(above + 1).is_some()
-            && self.blocks.get(above + 1) == blocks.get(above + 1)
-        {
-            self.list.remeasure_items(above..above + 1);
-            same = above + 1 + common_prefix(&self.blocks[above + 1..], &blocks[above + 1..]);
+        let texts = retain_texts(&self.blocks, &self.starts, &mut self.texts, &blocks, &starts, cx);
+        let live_texts: HashSet<EntityId> = texts
+            .iter()
+            .filter_map(|view| view.as_ref().map(Entity::entity_id))
+            .collect();
+        self.cite.observers.retain(|id, _| live_texts.contains(id));
+        // Plan minimal per-hunk list edits and dirty answer-link rows in one alignment pass so insertions under one
+        // running subagent splice at that subagent without disturbing unrelated rows or re-scanning earlier turns.
+        let updates = sync::plan_updates(&self.blocks, &self.starts, &blocks, &starts);
+        for edit in updates.edits {
+            match edit {
+                sync::ListEdit::Remeasure(range) => self.list.remeasure_items(range),
+                sync::ListEdit::Splice { range, count } => self.list.splice(range, count),
+            }
         }
-        let kept = common_suffix(&self.blocks[same..], &blocks[same..]);
-        let (old_end, new_end) = (self.blocks.len() - kept, blocks.len() - kept);
-        let in_place = (old_end - same).min(new_end - same);
-        self.list.remeasure_items(same..same + in_place);
-        self.list.splice(same + in_place..old_end, new_end - same - in_place);
         self.list.remeasure_items(blocks.len()..blocks.len() + 1);
-        // The message whose answer changed shows a new row of links (`answer_links.rs`): measured again too.
-        let row = super::answer_links::row_of(&blocks, same);
-        if row < same {
+        for row in updates.changed_answer_rows {
             self.list.remeasure_items(row..row + 1);
         }
         self.start = start;
@@ -462,11 +463,7 @@ impl CodeView {
         self.texts = texts;
         self.turn_cost = turn_cost;
         self.cache = cache;
-        if above > 0 {
-            // The places from the last layout sit `above` blocks lower now.
-            self.folds.splice(0..0, std::iter::repeat_n(Default::default(), above));
-        }
-        self.relayout();
+        self.relayout_from(&old_fold_keys);
         self.last_seq = last_seq;
         self.loaded = true;
         self.error = None;
@@ -624,20 +621,6 @@ impl CodeView {
     }
 }
 
-/// How many blocks at the start are as they were.
-fn common_prefix(old: &[Block], new: &[Block]) -> usize {
-    old.iter().zip(new).take_while(|(old, new)| old == new).count()
-}
-
-/// How many blocks at the end are as they were: they keep their heights.
-fn common_suffix(old: &[Block], new: &[Block]) -> usize {
-    old.iter()
-        .rev()
-        .zip(new.iter().rev())
-        .take_while(|(old, new)| old == new)
-        .count()
-}
-
 /// How many blocks an older page put above the ones shown (`old`), now read as `new`. The first block shown can take
 /// in older events, and the last can grow, so the blocks between them find where `old` sits in `new`.
 fn older_blocks(old: &[Block], new: &[Block]) -> usize {
@@ -654,27 +637,35 @@ fn older_blocks(old: &[Block], new: &[Block]) -> usize {
         .unwrap_or(added)
 }
 
-/// Keep parsed Markdown only for rows the virtual list has requested.
+/// Keep parsed Markdown only for rows the virtual list has requested, matched by each block's originating event seq
+/// so mid-list insertions under a subagent never drop or re-parse unchanged answers below it.
 fn retain_texts(
     previous: &[Block],
+    previous_starts: &[i64],
     cached: &mut [Option<Entity<TextViewState>>],
     blocks: &[Block],
+    starts: &[i64],
     cx: &mut App,
 ) -> Vec<Option<Entity<TextViewState>>> {
+    let plan = sync::plan_text_retention(
+        previous,
+        previous_starts,
+        |ix| cached.get(ix).is_some_and(Option::is_some),
+        blocks,
+        starts,
+    );
     let mut texts = Vec::with_capacity(blocks.len());
-    for (ix, block) in blocks.iter().enumerate() {
-        let Block::Text(markdown) = block.inner() else {
-            texts.push(None);
-            continue;
-        };
-        let kept = match (previous.get(ix).map(Block::inner), cached.get_mut(ix)) {
-            (Some(Block::Text(old)), Some(view @ Some(_))) if old == markdown => view.take(),
-            (Some(Block::Text(_)), Some(Some(view))) => {
-                let view = view.clone();
-                view.update(cx, |state, cx| state.set_text(markdown, cx));
-                Some(view)
+    for (ix, step) in plan.into_iter().enumerate() {
+        let kept = match step {
+            sync::TextMatch::Keep(old_ix) => cached.get_mut(old_ix).and_then(Option::take),
+            sync::TextMatch::Update(old_ix) => {
+                let view = cached.get_mut(old_ix).and_then(Option::take);
+                if let (Some(view), Block::Text(markdown)) = (&view, blocks[ix].inner()) {
+                    view.update(cx, |state, cx| state.set_text(markdown, cx));
+                }
+                view
             }
-            _ => None,
+            sync::TextMatch::Fresh => None,
         };
         // Unseen answers stay unparsed until the virtual list requests their row.
         texts.push(kept);
@@ -1271,7 +1262,7 @@ impl Workspace {
             .relative()
             // The home leaving under a session just started (`launch_motion.rs`).
             .children(self.render_launch_exit(palette, cx))
-            .child(view.dock.tray_layout.measure(false, cx))
+            .child(self.code_pane.measure(cx))
             .capture_any_mouse_down(cx.listener(|this, event, window, cx| this.cite_pointer_down(event, window, cx)))
             .capture_any_mouse_up(cx.listener(|this, event, window, cx| this.cite_pointer_up(event, window, cx)))
             .on_mouse_up_out(
@@ -1309,12 +1300,7 @@ impl Workspace {
                             .inset_0()
                             .bg(crate::frost::cover(&palette))
                             .p(px(12.))
-                            .children(self.render_permission_queue(
-                                view,
-                                palette,
-                                view.dock.tray_layout.pane_height() - 24.,
-                                cx,
-                            )),
+                            .children(self.render_permission_queue(view, palette, self.code_pane.height() - 24., cx)),
                     )
                 },
             )
@@ -1398,9 +1384,10 @@ impl Workspace {
             && text.is_none()
         {
             let entity = cx.new(|cx| TextViewState::markdown(markdown, cx));
-            view.cite
-                .observers
-                .push(cx.observe_in(&entity, window, |this, _, window, cx| this.refresh_cite(window, cx)));
+            view.cite.observers.insert(
+                entity.entity_id(),
+                cx.observe_in(&entity, window, |this, _, window, cx| this.refresh_cite(window, cx)),
+            );
             *text = Some(entity);
         }
         self.mark_code_text(ix, cx);
@@ -1413,12 +1400,14 @@ impl Workspace {
         let Some(agent_depth) = entry.map_or(Some(0), |block| view.place_in_view(block)) else {
             return div().into_any_element();
         };
+        let row_seq = super::code_folds::event_seq(&view.starts, ix);
+        let row_id = sync::row_element_id(entry, row_seq, ix);
         // The lead's message to the focused sub-agent and its report back, as one agent's words to another.
         if let Some(block) = entry.filter(|block| view.focus_edge(block)) {
             let block = block.inner().clone();
             let width = self.column_width();
             return v_flex()
-                .id(("code-row", ix))
+                .id(row_id)
                 .w_full()
                 .max_w(px(width))
                 .mx_auto()
@@ -1435,13 +1424,18 @@ impl Workspace {
         let View::Code(view) = &self.view else { unreachable!() };
         let lead = (!lead.is_empty()).then(|| make_column().pt(px(if ix == 0 { 28. } else { 14. })).children(lead));
         // A row in a card or fold eases open and closed (`motion::reveal`). Closed at rest it builds nothing, but its
-        // area still draws, so it keeps its state and eases open next time.
-        let moving = view.fold_motion(ix);
+        // area still draws, so it keeps its state and eases open next time. Both the outer row container (`row_id`)
+        // and the reveal (`fold_id`) are keyed by event seq so mid-list subagent insertions keep in-flight animations
+        // attached to their block and never shift a visible block onto a closed fold's Reveal state.
+        let moving = row_seq.and_then(|seq| view.fold_motion(seq));
         let in_fold = place.hidden || place.depth > 0 || moving.is_some();
-        let fold_id = ("fold-row", ix);
+        let fold_id = match row_seq {
+            Some(seq) => ("fold-row", seq as u64),
+            None => ("fold-row-syn", ix as u64),
+        };
         if place.hidden && moving.is_none() {
             return div()
-                .id(("code-row", ix))
+                .id(row_id)
                 .w_full()
                 .children(lead)
                 .child(crate::motion::reveal(fold_id, false, None))
@@ -1493,7 +1487,7 @@ impl Workspace {
                                 .map(|card| div().w_full().pb(px(8.)).child(card)),
                         )
                     })
-                    .child(self.render_agent(ix, row, view.agent_open(&row.call_id), palette, cx))
+                    .child(self.render_agent(row, view.agent_open(&row.call_id), palette, cx))
             }
             Some(Block::AgentEnd(end)) => {
                 column
@@ -1513,8 +1507,11 @@ impl Workspace {
                 .pt(px(if first { 28. } else { 14. }))
                 .child(self.render_session_message(ix, *seq, *at, text, from, (media.take(), *images), palette, cx)),
             Some(Block::Thinking(text, ms)) => {
-                let open = view.thoughts_open.contains(&(ix as isize - view.shifted as isize));
-                column.pt(top).child(self.thought_row(ix, text, *ms, open, palette, cx))
+                let key = super::code_folds::stable_key(&view.starts, ix);
+                let open = view.thoughts_open.contains(&key);
+                column
+                    .pt(top)
+                    .child(self.thought_row(ix, key, text, *ms, open, palette, cx))
             }
             // Sent into the turn and not read yet, the message waits on the composer, "On queue" (`code_dock.rs`).
             Some(Block::User { seq, from: None, .. }) if self.waits_on_composer(*seq) => {
@@ -1646,7 +1643,7 @@ impl Workspace {
             body.into_any_element()
         };
         div()
-            .id(("code-row", ix))
+            .id(row_id)
             .w_full()
             .when_some(turn, |row, seq| {
                 row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -2244,7 +2241,6 @@ impl Workspace {
     /// and its steps. A click opens it to what it did, or folds it to this one line.
     fn render_agent(
         &self,
-        ix: usize,
         row: &AgentRow,
         open: bool,
         palette: Palette,
@@ -2259,13 +2255,17 @@ impl Workspace {
             .collect::<Vec<_>>()
             .join("\n")
             .into();
-        let title = if row.title.is_empty() {
-            "Sub-agent".to_string()
-        } else {
-            row.title.clone()
-        };
+        let title = row
+            .title
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("Sub-agent")
+            .to_string();
+        let row_id: SharedString = format!("agent-{}", row.call_id).into();
+        let inspect_id: SharedString = format!("inspect-agent-{}", row.call_id).into();
         h_flex()
-            .id(("agent", ix))
+            .id(row_id)
             .w_full()
             .min_h(px(28.))
             .px(px(8.))
@@ -2281,14 +2281,38 @@ impl Workspace {
                 super::crew_line::mark_view(row.mark(), palette)
             })
             .when(row.policy.is_some(), |line| {
-                line.child(div().text_color(palette.faint).child("Blocked"))
+                line.child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(palette.faint)
+                        .child("Blocked"),
+                )
             })
-            .child(div().flex_none().text_color(palette.foreground).child(title))
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_color(palette.foreground)
+                    .child(title),
+            )
             .when(row.status == AgentStatus::Needs, |line| {
-                line.child(div().flex_none().text_color(palette.foreground).child(row.state_word()))
+                line.child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(palette.foreground)
+                        .child(row.state_word()),
+                )
             })
             .when(row.status == AgentStatus::Stopped, |line| {
-                line.child(div().flex_none().text_color(palette.faint).child(row.state_word()))
+                line.child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(palette.faint)
+                        .child(row.state_word()),
+                )
             })
             .child(
                 div()
@@ -2299,19 +2323,28 @@ impl Workspace {
                     .child(row.aside().unwrap_or_default().to_string()),
             )
             .when_some(row.meta(), |line, meta| {
-                line.child(div().flex_none().text_color(palette.faint).child(meta))
+                line.child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(palette.faint)
+                        .child(meta),
+                )
             })
             .when(row.status == AgentStatus::Failed && row.policy.is_none(), |line| {
                 line.child(
                     div()
                         .flex_none()
+                        .whitespace_nowrap()
                         .text_color(palette.status_failed)
                         .child(row.state_word()),
                 )
             })
             .child(
                 div()
-                    .id(("inspect-agent", ix))
+                    .id(inspect_id)
+                    .flex_none()
+                    .whitespace_nowrap()
                     .px(px(8.))
                     .py(px(4.))
                     .rounded(px(8.))
@@ -2897,7 +2930,7 @@ impl Workspace {
         let permissions =
             !priority && !view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty();
         let groups = usize::from(activity.is_some()) + usize::from(permissions);
-        let limit = view.dock.tray_layout.budget(groups);
+        let limit = view.dock.tray_layout.budget(&self.code_pane, groups);
         if let Some(activity) = &activity {
             activity.update(cx, |activity, cx| {
                 activity.set_inline_limit(if priority { crate::command_tray::HEADER } else { limit }, cx)
@@ -2911,13 +2944,13 @@ impl Workspace {
                 .id("code-primary-dock")
                 .debug_selector(|| "code-primary-dock".into())
                 .min_h(px(0.))
-                .max_h(px(view.dock.tray_layout.primary_limit(groups) + room))
+                .max_h(px(view.dock.tray_layout.primary_limit(&self.code_pane, groups) + room))
                 .overflow_y_scroll(),
         )
         .child(
             div()
                 .relative()
-                .child(view.dock.tray_layout.measure(true, cx))
+                .child(view.dock.tray_layout.measure_composer(cx))
                 .child(self.render_dock(view, palette, cx)),
         );
         let dock = v_flex()
@@ -4596,6 +4629,8 @@ pub(super) fn moved_on(id: &str, moved: MovedFrom) -> Vec<MovedOnCall> {
         },
     ]
 }
+
+mod sync;
 
 #[cfg(test)]
 mod tests;

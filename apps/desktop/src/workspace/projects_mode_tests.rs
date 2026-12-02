@@ -90,7 +90,7 @@ fn probes(backend: &BackendFixture) -> usize {
 }
 
 fn mode(workspace: &Entity<Workspace>, cx: &TestAppContext) -> Mode {
-    workspace.read_with(cx, |workspace, cx| workspace.projects_mode.read(cx).mode())
+    workspace.read_with(cx, |workspace, cx| workspace.org_scope.projects_mode.read(cx).mode())
 }
 
 fn saved(org: &str, person: &str) -> Option<Mode> {
@@ -163,7 +163,9 @@ fn a_probe_past_its_deadline_keeps_the_saved_mode(cx: &mut TestAppContext) {
         .advance_clock(PROBE_DEADLINE + std::time::Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(mode(&workspace, cx), Mode::Gateway);
-    workspace.read_with(cx, |workspace, cx| assert!(!workspace.projects_mode.read(cx).probing()));
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(!workspace.org_scope.projects_mode.read(cx).probing())
+    });
     // The call is dropped at the deadline, so no late answer can change the mode.
     assert_eq!(probes(&backend), 0);
     assert_eq!(saved("slow", "p1"), Some(Mode::Gateway));
@@ -195,7 +197,7 @@ fn another_person_in_the_same_organization_has_their_own_mode(cx: &mut TestAppCo
     assert_eq!(mode(&workspace, cx), Mode::Gateway);
     // A sign-out forgets the window's account; the next one probes for itself.
     workspace.update(cx, |workspace, cx| {
-        workspace.projects_mode.update(cx, |mode, _| mode.forget())
+        workspace.org_scope.projects_mode.update(cx, |mode, _| mode.forget())
     });
     read(&workspace, account("people", "p2"), cx);
     assert_eq!(mode(&workspace, cx), Mode::Local, "p2 has no saved mode");

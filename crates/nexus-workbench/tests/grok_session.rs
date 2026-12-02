@@ -3,7 +3,7 @@
 mod support;
 
 use nexus_workbench::event::{Decision, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
-use nexus_workbench::{NewThread, ThreadPatch};
+use nexus_workbench::{NewThread, StartChild, ThreadPatch};
 use support::*;
 
 fn grok(s: &Setup, mode: PermissionMode, text: &str) -> NewThread {
@@ -34,6 +34,129 @@ fn prompts(s: &Setup) -> Vec<String> {
                 .to_owned()
         })
         .collect()
+}
+
+#[tokio::test]
+async fn grok_auto_starts_and_picks_up_mode_changes_after_stop() {
+    let s = setup("grok-auto", Default::default());
+    let opened = s
+        .workbench
+        .create_thread(grok(&s, PermissionMode::Auto, "run ls"))
+        .await
+        .expect("create the Auto thread");
+    let id = &opened.id;
+    let ask = approval(&s.workbench, id).await;
+    s.workbench
+        .approve(id, &ask, Decision::Allow, None, None, None)
+        .expect("answer a permission request in Auto");
+    let events = answered(&s.workbench, id, "run ls").await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
+    for (mode, prompt) in [(PermissionMode::Default, "second"), (PermissionMode::Auto, "third")] {
+        s.workbench.stop(id).expect("stop Grok");
+        until_stopped(&s.workbench, id).await;
+        s.workbench
+            .update(
+                id,
+                ThreadPatch {
+                    permission_mode: Some(mode),
+                    ..Default::default()
+                },
+            )
+            .expect("pick a mode for the stopped session");
+        assert_eq!(thread(&s.workbench, id).permission_mode, mode);
+        s.workbench.send(id, prompt).await.expect("restart Grok");
+        let events = answered(&s.workbench, id, prompt).await;
+        assert_eq!(turn_ends(&events).last(), Some(&TurnStatus::Completed));
+    }
+    assert_eq!(prompts(&s), ["run ls", "second", "third"]);
+    let meta = std::fs::read_to_string(s.host.memory.join("session-meta")).expect("read the recorded metadata");
+    let meta: Vec<serde_json::Value> = meta
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("parse the recorded metadata"))
+        .collect();
+    assert_eq!(
+        meta,
+        [
+            serde_json::json!({"autoMode": true}),
+            serde_json::json!({}),
+            serde_json::json!({"autoMode": true})
+        ]
+    );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn grok_auto_child_restarts_without_halting_when_its_parent_lowers_the_ceiling() {
+    let s = setup(
+        "grok-auto-child",
+        nexus_workbench::Limits {
+            max_depth: Some(2),
+            ..bounded()
+        },
+    );
+    let lead = root(
+        &s,
+        NewThread {
+            permission_mode: PermissionMode::Auto,
+            ..new_root(&s.project, "Plan the release")
+        },
+    )
+    .await;
+    let worker = finished_child(
+        &s,
+        &lead.id,
+        StartChild {
+            permission_mode: Some(PermissionMode::Auto),
+            ..child(SessionAgent::Grok, "Build it")
+        },
+    )
+    .await;
+    assert_eq!(worker.permission_mode, PermissionMode::Auto);
+    assert!(s.workbench.is_live(&worker.id));
+    let reviewer = finished_child(&s, &worker.id, child(SessionAgent::Claude, "Review the build")).await;
+    assert_eq!(reviewer.permission_mode, PermissionMode::Auto);
+    s.workbench
+        .update(
+            &lead.id,
+            ThreadPatch {
+                permission_mode: Some(PermissionMode::Default),
+                ..Default::default()
+            },
+        )
+        .expect("lower the parent's mode");
+    until_stopped(&s.workbench, &worker.id).await;
+    assert_eq!(
+        thread(&s.workbench, &worker.id).permission_mode,
+        PermissionMode::Default
+    );
+    until("the grandchild switches to Ask first", || {
+        thread(&s.workbench, &reviewer.id).permission_mode == PermissionMode::Default
+    })
+    .await;
+    assert!(s.workbench.is_live(&reviewer.id));
+    s.workbench
+        .message_child(&lead.id, &worker.id, "Continue in Ask first")
+        .await
+        .expect("the parent can resume Grok");
+    let events = answered(&s.workbench, &worker.id, "Continue in Ask first").await;
+    assert_eq!(turn_ends(&events).last(), Some(&TurnStatus::Completed));
+    assert!(events.iter().any(|row| matches!(
+        &row.event,
+        WbEvent::Notice { text }
+            if text == "A session above this one lowered its permissions, so Grok stopped. \
+                        It runs in Ask first when it resumes."
+    )));
+    s.workbench
+        .message_child(&worker.id, &reviewer.id, "Check the result")
+        .await
+        .expect("Grok can message its grandchild's live process");
+    answered(&s.workbench, &reviewer.id, "Check the result").await;
+    assert_eq!(launches_of(&s, &reviewer.id).len(), 1);
+    let meta = std::fs::read_to_string(s.host.memory.join("session-meta")).expect("read the recorded metadata");
+    assert_eq!(meta.lines().collect::<Vec<_>>(), [r#"{"autoMode":true}"#, "{}"]);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 #[tokio::test]

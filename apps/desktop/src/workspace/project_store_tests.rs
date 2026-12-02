@@ -74,10 +74,17 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<BackendFixture>, 
         workspace._code_poll = Task::ready(());
         workspace._subscriptions.clear();
         // The window follows its projects model, as it does outside tests.
-        let projects_mode = workspace.projects_mode.clone();
+        let projects_mode = workspace.org_scope.projects_mode.clone();
         workspace
             ._subscriptions
             .extend(Workspace::follow_projects(&projects_mode, cx));
+        // And what its sidebar asks of it (`SidebarEvent`).
+        let sidebar = workspace.sidebar.view.clone();
+        workspace._subscriptions.push(cx.subscribe_in(
+            &sidebar,
+            window,
+            |this, _, event: &super::super::sidebar::SidebarEvent, window, cx| this.on_sidebar_event(event, window, cx),
+        ));
         workspace.auth = Auth::SignedIn;
         workspace
     });
@@ -111,7 +118,7 @@ fn status(code: u16) -> nexus_client::Result<Value> {
 
 fn names(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
     workspace.read_with(cx, |workspace, cx| {
-        let mode = workspace.projects_mode.read(cx);
+        let mode = workspace.org_scope.projects_mode.read(cx);
         mode.gateway_projects()
             .map(|listed| listed.projects.iter().map(|project| mode.name_of(project)).collect())
             .unwrap_or_default()
@@ -153,7 +160,7 @@ fn the_saved_list_draws_at_once_then_the_read_replaces_it(cx: &mut TestAppContex
     assert_eq!(names(&workspace, cx), ["Web App", "Payments API"]);
     workspace.read_with(cx, |workspace, cx| {
         assert!(!workspace.projects_offline(cx));
-        let mode = workspace.projects_mode.read(cx);
+        let mode = workspace.org_scope.projects_mode.read(cx);
         assert!(mode.gateway_projects().unwrap().read_at_ms > 1_000);
         // A good read is read again a few minutes later; one that could not reach the Gateway, soon.
         assert!(mode.refresh_scheduled());
@@ -198,7 +205,11 @@ fn offline_the_saved_list_shows_with_its_line_and_writes_are_off(cx: &mut TestAp
     answer(&backend, offline(), cx);
     workspace.read_with(cx, |workspace, cx| {
         assert!(workspace.projects_offline(cx));
-        assert_eq!(workspace.projects_mode.read(cx).mode(), Mode::Gateway, "the mode stays");
+        assert_eq!(
+            workspace.org_scope.projects_mode.read(cx).mode(),
+            Mode::Gateway,
+            "the mode stays"
+        );
     });
     assert_eq!(names(&workspace, cx), ["Web App", "Payments API"]);
     assert!(drawn(cx, "projects-offline"));
@@ -347,13 +358,18 @@ fn a_refused_rename_comes_back_with_its_line(cx: &mut TestAppContext) {
     assert_eq!(names(&workspace, cx), ["Web App", "Payments API"], "rolled back");
     workspace.read_with(cx, |workspace, cx| {
         assert_eq!(
-            workspace.projects_mode.read(cx).error_of("pay").as_deref(),
+            workspace.org_scope.projects_mode.read(cx).error_of("pay").as_deref(),
             Some("Couldn't rename to Payments. That name is taken in Acme.")
         );
     });
     assert!(drawn(cx, "project-error"));
     // The next action on the sidebar clears it.
-    workspace.update_in(cx, |workspace, _, cx| workspace.fold_project("gw:web", true, cx));
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace
+            .sidebar
+            .edit(cx, |sidebar, cx| sidebar.fold_project("gw:web", true, cx))
+    });
+    cx.run_until_parked();
     assert!(!drawn(cx, "project-error"));
     // A rename the Gateway takes keeps its name.
     workspace.update_in(cx, |workspace, _, cx| {
@@ -423,7 +439,7 @@ fn local_mode_and_back_lose_nothing(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
     answer(&backend, status(404), cx);
     workspace.read_with(cx, |workspace, cx| {
-        assert_eq!(workspace.projects_mode.read(cx).mode(), Mode::Local)
+        assert_eq!(workspace.org_scope.projects_mode.read(cx).mode(), Mode::Local)
     });
     assert!(!drawn(cx, "project-gw:web"));
     assert!(drawn(cx, "project-l-web"));
@@ -448,8 +464,10 @@ fn a_hidden_project_waits_under_archived_and_comes_back(cx: &mut TestAppContext)
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects = vec![folder("l-pay", Some("https://github.com/acme/payments"), false)];
         workspace.hide_gateway_project("pay", true, cx);
-        workspace.sidebar.archived_open = true;
-        workspace.sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
+        workspace.sidebar.edit(cx, |sidebar, _| {
+            sidebar.archived_open = true;
+            sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
+        });
         workspace.archived_chats = Some(Ok(Vec::new()));
     });
     assert!(!drawn(cx, "project-gw:pay"));
@@ -470,8 +488,10 @@ fn every_new_part_draws_in_both_modes(cx: &mut TestAppContext) {
                 folder("l-web", Some("https://github.com/acme/web"), false),
                 folder("l-notes", None, false),
             ];
-            workspace.sidebar.archived_open = true;
-            workspace.sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
+            workspace.sidebar.edit(cx, |sidebar, _| {
+                sidebar.archived_open = true;
+                sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
+            });
             workspace.archived_chats = Some(Ok(Vec::new()));
             cx.notify();
         });

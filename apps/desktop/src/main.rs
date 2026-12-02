@@ -400,7 +400,26 @@ fn show_notifications(mut notifications: futures::channel::mpsc::UnboundedReceiv
     })
     .detach();
     cx.on_system_notification_response(move |response, cx| {
+        // "Mute": the session's later moments stay quiet (Settings lists it); no window comes forward.
+        if response.action_id.as_deref() == Some(notify::MUTE) {
+            if let Err(error) = notify::mute(&response.tag) {
+                eprintln!("nexus-desktop: notifications: mute: {error}");
+            }
+            return;
+        }
         let opens = notify::clicked(&response.tag);
+        // "Send to the agent": the pull request change goes to the session's agent, as the pull request card sends it.
+        if response.action_id.as_deref() == Some(notify::SEND)
+            && let Some(notify::Opens { thread_id, .. }) = opens.clone()
+        {
+            cx.spawn(async move |_| {
+                if let Err(error) = crate::pr_watch::send(thread_id).await {
+                    eprintln!("nexus-desktop: notifications: send to the agent: {error}");
+                }
+            })
+            .detach();
+            return;
+        }
         // "Allow once": the approval is answered where the session runs, and no window comes forward. With no window
         // that runs it (the Nexus app holds the sessions), the session opens instead.
         if response.action_id.as_deref() == Some(notify::ALLOW)
