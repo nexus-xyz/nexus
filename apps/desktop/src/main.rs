@@ -6,75 +6,47 @@
 mod activity;
 mod agent;
 mod agents;
-mod app_id;
 mod app_socket;
-mod appearance;
 mod artifact_refs;
 mod assets;
 mod attachments;
 mod backend;
-mod canon_keys;
 mod canon_preview;
 mod catalog;
-mod channel;
 mod chat_bar;
-mod chat_width;
 mod cloud;
 mod code;
 mod code_media;
 mod code_run;
 mod command_tray;
-mod computer_name;
-mod connector_gap;
 mod crash;
-mod crew_route;
 mod desktop_settings;
 mod dictation;
-mod docs;
 mod editor_choice;
-mod external_link;
 mod feedback;
 mod file_icons;
-mod frame_prefetch;
 mod frost;
 mod gateway;
-mod github_cli;
 #[cfg(test)]
 mod guest;
-mod http;
-mod i18n;
 mod inbox;
-mod internal_access;
 mod keep_awake;
 mod key_bindings;
-mod keychain;
 mod launch;
-mod layout_dump;
 mod library;
 mod limit_stop;
-mod links;
-mod live_fields;
-mod local_providers_opt_in;
-mod local_store;
 mod logging;
-mod machine_view;
 mod machines;
-mod managed;
 mod mcp;
 mod measure;
-mod microphones;
 mod model;
 mod motion;
 mod notify;
 mod onboarding;
-mod os_motion;
-mod outbox;
 mod outside;
-mod owner;
 mod pages;
 mod palette;
 mod panel;
-mod panel_motion;
 mod path_notices;
 mod paths;
 mod pay_notice;
@@ -85,10 +57,8 @@ mod project_commands;
 mod project_groups;
 mod pull_page;
 mod record;
-mod redact;
 mod revoked;
 mod rich_text;
-mod secret_request;
 mod selection;
 mod service;
 mod settings;
@@ -97,29 +67,28 @@ mod setup;
 mod shortcut_label;
 mod side;
 mod single_instance;
-mod snooze;
 mod sounds;
-#[cfg(unix)]
-mod stdio;
-mod stream;
-mod title_bar;
-mod tokens;
-mod touch_id;
 mod tray;
-mod ui_thread;
-mod update_recovery;
 mod updates;
-mod vault_device;
 #[cfg(test)]
 mod vendor_names_tests;
 mod voice;
-mod wakeups;
 mod warm_cache;
-mod watchdog;
 mod web;
 mod windows;
 mod workspace;
-mod zoom;
+
+mod services;
+mod ui;
+// Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
+#[rustfmt::skip]
+pub(crate) use services::{app_id, canon_keys, channel, computer_name, connectivity, connector_gap, docs, frame_prefetch, github_cli, http, internal_access, keychain, layout_dump, links, live_fields, local_providers_opt_in, local_store, managed, microphones, outbox, owner, redact, secret_request, stream, ui_thread, update_recovery, vault_device, wakeups, watchdog};
+#[cfg(unix)]
+pub(crate) use services::stdio;
+#[allow(unused_imports)]
+pub(crate) use services::touch_id;
+#[rustfmt::skip]
+pub(crate) use ui::{appearance, chat_width, crew_route, external_link, i18n, machine_view, os_motion, panel_motion, snooze, title_bar, tokens, zoom};
 
 use gpui_kit::*;
 
@@ -159,7 +128,7 @@ fn key_bindings() -> Vec<KeyBinding> {
     key_bindings_with(canon_keys::enabled())
 }
 
-/// [`key_bindings`], with the canon's new keys (`canon_keys.rs`) in or out.
+/// [`key_bindings`], with the canon's new keys (`services/canon_keys.rs`) in or out.
 fn key_bindings_with(canon: bool) -> Vec<KeyBinding> {
     let mut bindings = vec![
         KeyBinding::new(shortcut!("q"), Quit, None),
@@ -235,7 +204,7 @@ fn main() {
     {
         std::process::exit(code);
     }
-    // Before anything prints: a print to a stderr whose reader is gone panics the app (`stdio.rs`).
+    // Before anything prints: a print to a stderr whose reader is gone panics the app (`services/stdio.rs`).
     #[cfg(unix)]
     stdio::guard();
     // First in the app's own process: the version the core reports, and a panic anywhere after is kept for the next
@@ -250,7 +219,7 @@ fn main() {
     // One copy per person: a second launch hands its arguments to the first, which comes forward, and exits.
     // A copy the running one started in its place (`workspace/sign_in.rs`) waits for it to quit instead.
     let run = paths::cache_dir().join("run");
-    let launch = if std::env::var_os("NEXUS_RESTARTED").is_some() {
+    let launch = if services::config::restarted() {
         single_instance::claim_after_restart(&run)
     } else {
         single_instance::claim(&run)
@@ -266,7 +235,7 @@ fn main() {
             None
         }
     };
-    // What a later launch brings: its `nexus://` prompt links, or nothing (`links.rs`).
+    // What a later launch brings: its `nexus://` prompt links, or nothing (`services/links.rs`).
     let (arrive, arrivals) = futures::channel::mpsc::unbounded();
     if let Some(instance) = instance {
         instance.serve(move |handoff| {
@@ -298,9 +267,9 @@ fn main() {
     // Who is signed in, before the first window: it opens on the workspace or on sign-in, never on one then the other.
     gateway.preload(std::time::Duration::from_millis(1500));
     let gateway: std::sync::Arc<dyn backend::Backend> = std::sync::Arc::new(gateway);
-    // The last light or dark, for windows that open before the desktop says which (`appearance.rs`).
+    // The last light or dark, for windows that open before the desktop says which (`ui/appearance.rs`).
     appearance::start();
-    // The interface's language, before any text is drawn (`i18n.rs`).
+    // The interface's language, before any text is drawn (`ui/i18n.rs`).
     i18n::start();
     log::debug!("start: GPUI");
     let mut app = gpui_kit::application().with_assets(assets::Assets);
@@ -355,13 +324,13 @@ fn main() {
         // The system's reduce transparency (macOS, Windows), before the first window picks its background.
         frost::read_system();
         chat_width::start(cx);
-        // The UI-thread stall log, in debug builds or with NEXUS_UI_WATCHDOG=1 (`watchdog.rs`).
+        // The UI-thread stall log, in debug builds or with NEXUS_UI_WATCHDOG=1 (`services/watchdog.rs`).
         watchdog::start(cx);
         // Started by the login item, or menu-bar only: just the tray item, the window when asked for. With no tray,
         // the window opens anyway, or nothing would show.
         let menu_bar_only = nexus_desktop_core::prefs::menu_bar_only(&desktop_settings::load());
         let window_at_launch = !(menu_bar_only || prefs::autostarted());
-        // What each window drew, as JSON, with NEXUS_LAYOUT_DUMP=<file> (`layout_dump.rs`, `polish/`).
+        // What each window drew, as JSON, with NEXUS_LAYOUT_DUMP=<file> (`services/layout_dump.rs`, `polish/`).
         layout_dump::start(cx);
         // The tray item: with it, closing the window keeps the app running there. Without one (no
         // StatusNotifierItem host or libappindicator), closing the window quits. With a window at launch, it goes up
@@ -383,7 +352,7 @@ fn main() {
         }
         windows::start(gateway, events, arrivals, commands, open_now, cx);
         // Development and checks: open the panel once launched, as the tray's Ask Nexus does.
-        if std::env::var("NEXUS_DESKTOP_SHOW_PANEL").is_ok_and(|value| !value.is_empty()) {
+        if services::config::show_panel_at_launch() {
             cx.spawn(async |cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
                 cx.update(panel::show);
@@ -391,7 +360,7 @@ fn main() {
             .detach();
         }
         // Development and checks: open the feedback dialog once launched, as the tray's Send Feedback… does.
-        if std::env::var("NEXUS_DESKTOP_SHOW_FEEDBACK").is_ok_and(|value| !value.is_empty()) {
+        if services::config::show_feedback_at_launch() {
             cx.spawn(async |cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
                 cx.update(|cx| windows::run(tray::Command::Feedback, cx));
@@ -414,7 +383,14 @@ fn show_notifications(mut notifications: futures::channel::mpsc::UnboundedReceiv
                     tag: shown.tag.into(),
                     title: shown.title.into(),
                     body: shown.body.into(),
-                    actions: Vec::new(),
+                    actions: shown
+                        .actions
+                        .into_iter()
+                        .map(|(id, label)| SystemNotificationAction {
+                            id: id.into(),
+                            label: label.into(),
+                        })
+                        .collect(),
                 })
             });
         }
@@ -422,6 +398,18 @@ fn show_notifications(mut notifications: futures::channel::mpsc::UnboundedReceiv
     .detach();
     cx.on_system_notification_response(move |response, cx| {
         let opens = notify::clicked(&response.tag);
+        // "Allow once": the approval is answered where the session runs, and no window comes forward. With no window
+        // that runs it (the Nexus app holds the sessions), the session opens instead.
+        if response.action_id.as_deref() == Some(notify::ALLOW)
+            && let Some(notify::Opens {
+                thread_id,
+                allows: Some(request),
+                ..
+            }) = &opens
+            && windows::allow_notified(cx, thread_id, request)
+        {
+            return;
+        }
         let agent = notify::agent_clicked(&response.tag);
         // The organization's: its page, here when this build draws it, else in the browser (`path_notices.rs`).
         let nexus = notify::nexus_clicked(&response.tag).flatten();

@@ -110,8 +110,12 @@ impl Workspace {
             .collect()
     }
 
-    /// The rows under the models. The fold opens by itself when no model can be picked.
+    /// The rows under the models. The fold opens by itself when no model can be picked. A session with no project
+    /// installs nothing, and a calm panel shows only the favorites and "All models".
     pub(super) fn missing_panel_rows(&self) -> Vec<MissingRow> {
+        if self.chat_picker() || self.launch_panel().calm {
+            return Vec::new();
+        }
         let open = self.code_form.missing_open || self.launch_rows().is_empty();
         missing_rows(&self.missing_agents(), open, &self.model_query)
     }

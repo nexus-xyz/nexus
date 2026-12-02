@@ -220,7 +220,7 @@ async fn collect(stream: crate::agent::Stream) -> Option<Reply> {
 impl Workspace {
     /// The account on screen, by its key.
     fn account_key(&self) -> Option<String> {
-        self.account.as_ref().map(|account| account.org.clone())
+        self.org_scope.account.as_ref().map(|account| account.org.clone())
     }
 
     /// What the account on screen says now, from the row, the errands and the pause.

@@ -485,7 +485,7 @@ impl Workspace {
                     row.cursor_pointer().hover(|style| menu_item_hover(style, palette))
                 })
                 .when(!enabled, |row| row.text_color(palette.faint))
-                .child(glyph(icon, palette.icon).size(px(15.)))
+                .child(glyph(icon, palette.icon).size(px(14.)))
                 .child(div().flex_1().min_w(px(0.)).truncate().child(label))
         };
         let gap = || div().h(px(6.));
@@ -538,7 +538,7 @@ impl Workspace {
                         .cursor_pointer()
                         .hover(|style| menu_item_hover(style, palette))
                         .on_click(cx.listener(move |this, _, _, cx| this.pick_git_repo(Some(name.clone()), cx)))
-                        .child(glyph(Lucide::Folder, palette.icon).size(px(15.)))
+                        .child(glyph(Lucide::Folder, palette.icon).size(px(14.)))
                         .child(div().flex_none().max_w(px(140.)).truncate().child(repo.name.clone()))
                         .child(
                             div()
@@ -575,14 +575,14 @@ impl Workspace {
                     .h(px(30.))
                     .px(px(8.))
                     .gap(px(8.))
-                    .child(glyph(Lucide::GitBranch, palette.icon).size(px(15.)))
+                    .child(glyph(Lucide::GitBranch, palette.icon).size(px(14.)))
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
                             .font_family("monospace")
-                            .text_size(px(12.5))
+                            .text_size(px(12.))
                             .child(label),
                     )
                     .children(sync.map(|(text, words)| {
@@ -771,7 +771,7 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(8.))
+                                    .rounded(px(crate::tokens::radius::CONTROL))
                                     .when(panel.more, |button| button.bg(palette.selected))
                                     .when(ready && git.is_some(), |button| {
                                         button
@@ -836,7 +836,7 @@ impl Workspace {
             h_flex()
                 .id(id)
                 .h(px(28.))
-                .pl(px(31.))
+                .pl(px(30.))
                 .pr(px(8.))
                 .gap(px(8.))
                 .rounded(px(8.))
@@ -856,7 +856,7 @@ impl Workspace {
                             .min_w(px(0.))
                             .truncate()
                             .font_family("monospace")
-                            .text_size(px(12.5))
+                            .text_size(px(12.))
                             .child(name.clone()),
                     )
                     .when(current, |row| {
@@ -896,7 +896,7 @@ impl Workspace {
             h_flex()
                 .id(key)
                 .h(px(28.))
-                .pl(px(31.))
+                .pl(px(30.))
                 .pr(px(8.))
                 .rounded(px(8.))
                 .text_color(palette.muted)
@@ -958,7 +958,7 @@ fn render_stat(stat: Stat, palette: Palette) -> impl IntoElement {
         .text_size(px(12.))
         .child(
             div()
-                .text_color(gpui_kit::rgb(0x3a8f3e))
+                .text_color(Palette::added())
                 .child(format!("+{}", stat.insertions)),
         )
         .child(

@@ -41,7 +41,7 @@ impl Workspace {
             return None;
         }
         let identity = self.terminal_identity.as_ref()?;
-        let account = self.account.as_ref()?;
+        let account = self.org_scope.account.as_ref()?;
         if self.current_identity(account).as_ref() != Some(identity) {
             return None;
         }

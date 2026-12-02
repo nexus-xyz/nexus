@@ -250,7 +250,7 @@ impl Drop for StopOnDrop {
 
 /// The chosen microphone, found and ready to open.
 enum Chosen {
-    /// A sound server's source, opened through PipeWire's ALSA device (`microphones.rs` says why).
+    /// A sound server's source, opened through PipeWire's ALSA device (`services/microphones.rs` says why).
     #[cfg(target_os = "linux")]
     PipeWire(String),
     #[cfg_attr(target_os = "linux", allow(dead_code))]

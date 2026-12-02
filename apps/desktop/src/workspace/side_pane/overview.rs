@@ -18,7 +18,7 @@ use super::*;
 use crate::motion::Tween;
 use std::time::Instant;
 
-/// The named column fits the Background tasks label, icon, gap and padding.
+/// The named column fits its widest label, icon, gap and padding.
 const WIDTH: f32 = 158.;
 /// The column's width with icons only: a row's padding and its icon.
 const ICONS_WIDTH: f32 = 35.;
@@ -87,7 +87,7 @@ impl Layout {
 
 /// How the column fits a main area `room` px wide, with the conversation's text `column` px wide in its middle: the
 /// widest layout whose rows stay clear of the text, or None. Code blocks and tables may grow wider than the text
-/// (`chat_width.rs`); they are rare at the top right, and holding the whole gutter for them hid the column in the
+/// (`ui/chat_width.rs`); they are rare at the top right, and holding the whole gutter for them hid the column in the
 /// wider presets.
 fn layout(room: f32, column: f32) -> Option<Layout> {
     let gutter = (room - column) / 2.;
@@ -177,7 +177,7 @@ impl Workspace {
                 .absolute()
                 .top(px(TOP))
                 .right(px(RIGHT))
-                // At least the layout's width, and wider when a row needs it: the Background tasks row's count
+                // At least the layout's width, and wider when a row needs it: the Overview row's count
                 // keeps the row's padding to its right instead of running into its hover fill.
                 .min_w(px(layout.width()))
                 .with_tween(
@@ -249,7 +249,7 @@ impl Workspace {
                     .relative()
                     .text_color(if loud { palette.foreground } else { palette.icon })
                     .group_hover(group, |style| style.text_color(palette.foreground))
-                    .child(Icon::new(entry.icon()).size(px(15.)))
+                    .child(Icon::new(entry.icon()).size(px(16.)))
                     .when(dot && layout == Layout::Icons, |icon| {
                         icon.child(
                             div()

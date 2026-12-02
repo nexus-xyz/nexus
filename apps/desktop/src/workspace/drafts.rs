@@ -264,7 +264,7 @@ impl Workspace {
         })
     }
     pub(super) fn promote_detached_draft(&mut self, previous: Option<DetachedDraft>, id: &str, cx: &mut Context<Self>) {
-        let (Some(previous), Some(account)) = (previous, self.account.as_ref()) else {
+        let (Some(previous), Some(account)) = (previous, self.org_scope.account.as_ref()) else {
             return;
         };
         let Ok(key) = serde_json::to_string(&(&account.org, Some(id))) else {
@@ -290,7 +290,7 @@ impl Workspace {
                 let org = if self.is_local() {
                     nexus_workbench::session_scope::SessionScope::local_text()
                 } else {
-                    self.account.as_ref()?.org.as_str()
+                    self.org_scope.account.as_ref()?.org.as_str()
                 };
                 let project = self.code_form.project.as_deref();
                 let machine = if self.cloud_ui.on {
@@ -307,7 +307,7 @@ impl Workspace {
             }
             View::Chat => Some(format!(
                 "chat:{}",
-                serde_json::to_string(&(&self.account.as_ref()?.org, self.current.as_deref())).ok()?
+                serde_json::to_string(&(&self.org_scope.account.as_ref()?.org, self.current.as_deref())).ok()?
             )),
             _ => None,
         }
@@ -317,7 +317,7 @@ impl Workspace {
         let org = if local {
             nexus_workbench::session_scope::SessionScope::local_text()
         } else {
-            &self.account.as_ref()?.org
+            &self.org_scope.account.as_ref()?.org
         };
         let proof = if matches!(self.view, View::Chat) {
             Some(self.gateway_account_authority.as_ref()?)

@@ -42,7 +42,11 @@ impl Workspace {
             return guard.clone();
         }
         let gateway = self.session_account_gateway();
-        let identity = self.account.as_ref().and_then(|account| self.current_identity(account));
+        let identity = self
+            .org_scope
+            .account
+            .as_ref()
+            .and_then(|account| self.current_identity(account));
         Rc::new(move || {
             identity.as_ref().is_some_and(|identity| {
                 gateway

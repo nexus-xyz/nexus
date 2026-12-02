@@ -86,7 +86,7 @@ impl UsageLimit {
         self.billing = Load::Loading;
         read(
             cx,
-            self.ctx.gateway.query("/v1/billing".into()),
+            self.ctx.gateway.query(nexus_client::billing::SUMMARY.into()),
             move |this, answer, _| {
                 if !this.allowed() || this.epoch != epoch {
                     return;
@@ -147,7 +147,7 @@ impl UsageLimit {
             cx,
             self.ctx
                 .gateway
-                .request(Verb::Put, "/v1/billing/after-the-fact".into(), Some(body)),
+                .request(Verb::Put, nexus_client::billing::AFTER_THE_FACT.into(), Some(body)),
             |this, answer, cx| {
                 if !this.current() {
                     return;

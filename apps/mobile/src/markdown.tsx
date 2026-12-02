@@ -1,6 +1,5 @@
 import * as Clipboard from "expo-clipboard";
 import { router, type Href } from "expo-router";
-import * as WebBrowser from "expo-web-browser";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from "react-native";
 import { SvgXml } from "react-native-svg";
@@ -13,6 +12,7 @@ import MermaidRenderer from "@/mermaid-renderer";
 import { parseMarkdownInline, type MarkdownInline as Inline, type MarkdownList } from "@nexus/kit";
 import { pressedFill, ripple } from "@/press";
 import { font, mono, text, useTheme, type Theme } from "@/theme";
+import { openWeb } from "@/web-links";
 
 /**
  * Where links go: `cite`, where the n-th source opens, if the text has one (a run page); `base`, a
@@ -374,17 +374,25 @@ export function DiagramRenderer() {
 
 const OPENS = /^https?:\/\//i;
 
+/**
+ * The other schemes a link may hand to another app: mail, a call, a text and this app's own. No other, so
+ * `x-safari-https:` or a browser's scheme never opens a web page past `web-links.ts` (App Review 5.6).
+ */
+const HANDS_OFF = /^(?:mailto|tel|sms|nexus):/i;
+
 /** A relative path to a file (`src/index.ts`, `./README.md`), never a scheme (`javascript:`), as Nexus UI's. */
 const RELATIVE_FILE = /^(?:\.\/)?(?![a-z][a-z0-9+.-]*:)(?!\/)[\w@.-][\w@./-]*(?:#[\w-]*)?$/i;
 
 /**
- * Opens a link: one of the app's screens (`/run/…`) in the app, a web page in the in-app browser, as
- * Claude's and ChatGPT's apps do, anything else (mailto:) in its app. One that can't open is dropped rather than left
- * as an unhandled rejection.
+ * Opens a link: one of the app's screens (`/run/…`) in the app, a web page where `web-links.ts` says (Nexus's in
+ * Safari, someone else's in the in-app browser, a page that buys something nowhere), `mailto:`, `tel:`, `sms:` and
+ * `nexus:` in their app, and any other scheme nowhere. One that can't open is dropped rather than left as an
+ * unhandled rejection.
  */
 export function open(url: string) {
   if (/^\/(?!\/)/.test(url)) return router.push(url as Href);
-  void (OPENS.test(url) ? WebBrowser.openBrowserAsync(url) : Linking.openURL(url)).catch(() => undefined);
+  if (OPENS.test(url)) return void openWeb(url);
+  if (HANDS_OFF.test(url)) void Linking.openURL(url).catch(() => undefined);
 }
 
 /** The host a web link goes to. */

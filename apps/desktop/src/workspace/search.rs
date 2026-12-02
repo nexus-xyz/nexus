@@ -19,7 +19,7 @@ use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -44,6 +44,19 @@ const WIDTH: f32 = 640.;
 const TOP: f32 = 96.;
 /// Rows per group.
 const PER_GROUP: usize = 6;
+
+/// The search palette's state: what was typed, the rows' cursor, and Gateway's results.
+pub(super) struct PaletteState {
+    pub(super) input: Entity<InputState>,
+    pub(super) query: String,
+    pub(super) cursor: usize,
+    pub(super) hits: Vec<SearchHit>,
+    /// The latest query's number; Gateway's results for older ones are dropped.
+    pub(super) seq: u64,
+    pub(super) searching: bool,
+    pub(super) failed: bool,
+    pub(super) _debounce: Option<Task<()>>,
+}
 
 /// A place or an action the palette offers (`sources.ts`'s `PAGES` and `ACTIONS`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -280,7 +293,7 @@ pub(super) enum Target {
     Chat(usize),
     /// A Code session of this computer, by its id.
     Code(String),
-    /// A Gateway result, by its index in `palette_hits`.
+    /// A Gateway result, by its index in `palette.hits`.
     Hit(usize),
     /// An action on the open session, as its menu has it.
     Session(SessionAction),
@@ -410,7 +423,7 @@ fn score(text: &str, query: &str) -> Option<f32> {
 impl Workspace {
     /// The palette's rows, group by group, for the query as typed.
     pub(super) fn palette_rows(&self, cx: &App) -> Vec<Row> {
-        let raw = self.palette_query.trim().to_lowercase();
+        let raw = self.palette.query.trim().to_lowercase();
         let now = code::now_ms();
         // `>` keeps to actions, `/` to pages.
         let (scope, query) = match raw.chars().next() {
@@ -620,7 +633,7 @@ impl Workspace {
             let mut rows: Vec<Row> = found.into_iter().take(PER_GROUP).map(|(_, row)| row).collect();
             // Gateway's results: its sessions join the local ones; the rest keep their own groups, in its order.
             let mut others: Vec<(SharedString, Vec<Row>)> = Vec::new();
-            for (ix, hit) in self.palette_hits.iter().enumerate() {
+            for (ix, hit) in self.palette.hits.iter().enumerate() {
                 let row = hit_row(ix, hit, now);
                 if hit.entity == "session" {
                     if rows.len() < PER_GROUP && !local.contains(&row.title) {
@@ -649,7 +662,7 @@ impl Workspace {
 
     /// The typed text the Assistant would take: none in a scope (`>`, `/`, `?`, `@`), or without the Assistant here.
     pub(super) fn hand_off_text(&self) -> Option<String> {
-        let text = self.palette_query.trim();
+        let text = self.palette.query.trim();
         (self.assistant_available() && !text.is_empty() && !text.starts_with(['>', '/', '?', '@']))
             .then(|| text.to_string())
     }
@@ -780,7 +793,7 @@ impl Workspace {
                 };
                 let mut rows = Vec::new();
                 if !self.entries.is_empty() {
-                    if self.asking.is_none() {
+                    if self.chat_turns.asking.is_none() {
                         rows.push(chat_row(
                             Lucide::Share,
                             "Share chat",
@@ -1063,17 +1076,18 @@ impl Workspace {
 
     /// Stay open and move to a scope: `?` (shortcuts) or `@` (organizations).
     fn palette_scope(&mut self, sign: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette_input
+        self.palette
+            .input
             .update(cx, |state, cx| state.set_value(sign, window, cx));
         self.palette_typed(sign.to_string(), cx);
     }
 
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_overlay(Overlay::Palette(None));
-        self.palette_cursor = 0;
-        self.palette_query.clear();
-        self.palette_hits.clear();
-        self.palette_input.update(cx, |state, cx| {
+        self.palette.cursor = 0;
+        self.palette.query.clear();
+        self.palette.hits.clear();
+        self.palette.input.update(cx, |state, cx| {
             state.set_value("", window, cx);
             state.focus(window, cx);
         });
@@ -1082,8 +1096,8 @@ impl Workspace {
 
     pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_palette();
-        self.palette_searching = false;
-        self._palette_debounce = None;
+        self.palette.searching = false;
+        self.palette._debounce = None;
         self.focus_page(window, cx);
         cx.notify();
     }
@@ -1104,11 +1118,11 @@ impl Workspace {
 
     /// The query changed: match here at once, ask Gateway once typing pauses.
     pub(super) fn palette_typed(&mut self, query: String, cx: &mut Context<Self>) {
-        self.palette_query = query;
-        self.palette_cursor = 0;
-        self.palette_seq += 1;
-        let seq = self.palette_seq;
-        let query = self.palette_query.trim().to_string();
+        self.palette.query = query;
+        self.palette.cursor = 0;
+        self.palette.seq += 1;
+        let seq = self.palette.seq;
+        let query = self.palette.query.trim().to_string();
         // The organizations are read when their scope opens, and dropped when it closes.
         if query.starts_with('@') && self.account_gateway().is_some() {
             if let Some(orgs) = self.overlay.palette_mut()
@@ -1121,15 +1135,15 @@ impl Workspace {
             *orgs = None;
         }
         if self.account_gateway().is_none() || query.is_empty() || query.starts_with(['>', '/', '?', '@']) {
-            self.palette_hits.clear();
-            self.palette_searching = false;
-            self._palette_debounce = None;
+            self.palette.hits.clear();
+            self.palette.searching = false;
+            self.palette._debounce = None;
         } else {
-            self.palette_searching = true;
-            self._palette_debounce = Some(cx.spawn(async move |this, cx| {
+            self.palette.searching = true;
+            self.palette._debounce = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(DEBOUNCE).await;
                 let _ = this.update(cx, |this, _| {
-                    if this.palette_seq == seq
+                    if this.palette.seq == seq
                         && let Some(account) = this.account_gateway()
                     {
                         account.search(seq, query);
@@ -1240,7 +1254,7 @@ impl Workspace {
             }
             Target::Code(id) => self.open_code(&id, window, cx),
             Target::Hit(ix) => {
-                let Some(hit) = self.palette_hits.get(ix).cloned() else {
+                let Some(hit) = self.palette.hits.get(ix).cloned() else {
                     return;
                 };
                 if hit.entity == "session"
@@ -1278,8 +1292,8 @@ impl Workspace {
         let count = rows.len();
         match key {
             "escape" => self.close_palette(window, cx),
-            "up" if count > 0 => self.palette_cursor = (self.palette_cursor + count - 1) % count,
-            "down" if count > 0 => self.palette_cursor = (self.palette_cursor + 1) % count,
+            "up" if count > 0 => self.palette.cursor = (self.palette.cursor + count - 1) % count,
+            "down" if count > 0 => self.palette.cursor = (self.palette.cursor + 1) % count,
             "tab" if count > 0 => {
                 // The first row of the next (or previous) group.
                 let starts: Vec<usize> = (0..count)
@@ -1287,17 +1301,17 @@ impl Workspace {
                     .collect();
                 let at = starts
                     .iter()
-                    .rposition(|&start| start <= self.palette_cursor)
+                    .rposition(|&start| start <= self.palette.cursor)
                     .unwrap_or(0);
                 let next = if shift {
                     (at + starts.len() - 1) % starts.len()
                 } else {
                     (at + 1) % starts.len()
                 };
-                self.palette_cursor = starts[next];
+                self.palette.cursor = starts[next];
             }
             "enter" => {
-                if let Some(row) = rows.into_iter().nth(self.palette_cursor) {
+                if let Some(row) = rows.into_iter().nth(self.palette.cursor) {
                     self.palette_open_row(row.target, window, cx);
                 }
             }
@@ -1309,7 +1323,7 @@ impl Workspace {
 
     pub(super) fn render_palette(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.palette_rows(cx);
-        let query = self.palette_query.trim().to_string();
+        let query = self.palette.query.trim().to_string();
         let scope = query.chars().next().filter(|c| matches!(c, '?' | '@'));
         let mut list = v_flex().px(px(8.)).pb(px(8.));
         let mut row_elements = Vec::new();
@@ -1328,7 +1342,7 @@ impl Workspace {
                 );
             }
             // A shortcut row only tells; it is never "the one Enter opens".
-            let selected = ix == self.palette_cursor && !matches!(row.target, Target::Info);
+            let selected = ix == self.palette.cursor && !matches!(row.target, Target::Info);
             let target = row.target.clone();
             let web = matches!(&row.target, Target::Entry(entry) if opens_web(entry.go));
             let hand_off = matches!(row.target, Target::HandOff(_));
@@ -1344,8 +1358,8 @@ impl Workspace {
                     .when(!matches!(row.target, Target::Info), |item| item.cursor_pointer())
                     .when(selected, |item| item.bg(palette.menu_hover))
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if this.palette_cursor != ix {
-                            this.palette_cursor = ix;
+                        if this.palette.cursor != ix {
+                            this.palette.cursor = ix;
                             cx.notify();
                         }
                     }))
@@ -1414,7 +1428,7 @@ impl Workspace {
                     .items_center()
                     .text_size(px(13.))
                     .text_color(palette.muted)
-                    .when(self.palette_searching, |empty| empty.child("Searching…"))
+                    .when(self.palette.searching, |empty| empty.child("Searching…"))
                     .when(
                         scope == Some('@') && matches!(self.palette_orgs(), Some(OrgMenu::Loading) | None),
                         |empty| empty.child("Loading your organizations…"),
@@ -1424,13 +1438,13 @@ impl Workspace {
                         |empty| empty.child("Couldn't load your organizations."),
                     )
                     .when(
-                        !self.palette_searching && scope != Some('@')
+                        !self.palette.searching && scope != Some('@')
                             || scope == Some('@') && matches!(self.palette_orgs(), Some(OrgMenu::Ready(_))),
                         |empty| empty.child(format!("Nothing matches \u{201c}{query}\u{201d}.")),
                     ),
             );
         }
-        if self.palette_failed {
+        if self.palette.failed {
             list = list.child(
                 div()
                     .px(px(10.))
@@ -1468,9 +1482,9 @@ impl Workspace {
                         div()
                             .flex_1()
                             .text_size(px(14.))
-                            .child(Input::new(&self.palette_input).appearance(false)),
+                            .child(Input::new(&self.palette.input).appearance(false)),
                     )
-                    .when(self.palette_searching, |head| {
+                    .when(self.palette.searching, |head| {
                         head.child(
                             Icon::new(Lucide::LoaderCircle)
                                 .size(px(16.))
@@ -1518,6 +1532,9 @@ impl Workspace {
                     .child(
                         div()
                             .id("palette-shortcuts")
+                            .h(px(24.))
+                            .flex()
+                            .items_center()
                             .cursor_pointer()
                             .hover(|style| style.text_color(palette.foreground))
                             .on_click(cx.listener(|this, _, window, cx| this.palette_scope("?", window, cx)))
@@ -1575,7 +1592,7 @@ fn shortcut_rows() -> Vec<Row> {
         "SideTool3" => Some("Workbench: Browser"),
         "SideTool4" => Some("Workbench: Terminal"),
         "SideTool5" => Some("Workbench: Artifacts"),
-        "SideTool6" => Some("Workbench: Background tasks"),
+        "SideTool6" => Some("Workbench: Overview"),
         // Code's session keys (`session_keys.rs`), with the Nexus app's labels. Mod+1 to Mod+9 fold into one row.
         "JumpSession1" => Some("Jump to the 1st to 9th session in the sidebar"),
         "AddProject" => Some("Add a project (a folder)"),
@@ -1862,7 +1879,7 @@ pub(super) fn keycaps(keys: &str, selected: bool, palette: Palette) -> impl Into
         div()
             .min_w(px(20.))
             .h(px(20.))
-            .px(px(5.))
+            .px(px(4.))
             .flex()
             .items_center()
             .justify_center()

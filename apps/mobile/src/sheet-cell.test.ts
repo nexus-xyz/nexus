@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
 import { goToCellScript, readSheetSelection, sheetCellScript } from "./sheet-cell";
 
-// The pages host renders the sheet; it lives in nexus-pages-service. Set NEXUS_PAGES_SERVICE to the pages host's
+// The pages host renders the sheet; it lives in a private repository. Set NEXUS_PAGES_SERVICE to the pages host's
 // directory in a checkout of it (the one holding `src/sheet.ts`) to run this test against its page; unset, it is skipped.
 const PAGES_SERVICE = process.env.NEXUS_PAGES_SERVICE;
 

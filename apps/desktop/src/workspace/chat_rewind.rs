@@ -36,6 +36,16 @@ pub(super) struct ChatRewind {
     pub ask: u64,
 }
 
+/// What Rewind and editing a sent message hold for the chat that is open.
+#[derive(Default)]
+pub(super) struct ChatEdits {
+    /// Rewind's confirmation or the editor, open on one of the person's messages, the last rewind sent.
+    pub(super) rewind: Option<ChatRewind>,
+    pub(super) rewind_ask: u64,
+    pub(super) rewind_edit: bool,
+    pub(super) edit_sent: Option<EditSent>,
+}
+
 /// A question an edit sent, until Gateway stores it: a send that fails before then gives the prompt back
 /// (`session-view.tsx`: `if (!accepted) restorePrompt(prompt)`).
 #[derive(Clone)]
@@ -64,7 +74,7 @@ pub(super) fn incoming(prompt: &RestoredPrompt) -> Vec<Incoming> {
 impl Workspace {
     /// Whether an answer or a rewind runs, so Rewind and Edit wait (`session-view.tsx`'s `busy`).
     pub(super) fn chat_busy(&self) -> bool {
-        self.asking.is_some() || self.chat_rewind.as_ref().is_some_and(|open| open.busy)
+        self.chat_turns.asking.is_some() || self.chat_edits.rewind.as_ref().is_some_and(|open| open.busy)
     }
 
     fn entry_of(&self, entry: usize) -> Option<&Entry> {
@@ -76,20 +86,20 @@ impl Workspace {
         if self.chat_busy() {
             return;
         }
-        self.chat_rewind = Some(ChatRewind {
+        self.chat_edits.rewind = Some(ChatRewind {
             entry,
             editor: None,
             busy: false,
             error: None,
-            ask: self.rewind_ask,
+            ask: self.chat_edits.rewind_ask,
         });
         cx.notify();
     }
 
     /// Close the confirmation or the editor, unless its rewind is under way.
     pub(super) fn cancel_chat_rewind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat_rewind.as_ref().is_some_and(|open| !open.busy) {
-            let editing = self.chat_rewind.take().is_some_and(|open| open.editor.is_some());
+        if self.chat_edits.rewind.as_ref().is_some_and(|open| !open.busy) {
+            let editing = self.chat_edits.rewind.take().is_some_and(|open| open.editor.is_some());
             if editing {
                 self.focus_composer(window, cx);
             }
@@ -116,12 +126,12 @@ impl Workspace {
                 this.send_chat_edit(window, cx);
             }
         });
-        self.chat_rewind = Some(ChatRewind {
+        self.chat_edits.rewind = Some(ChatRewind {
             entry,
             editor: Some((input, subscription)),
             busy: false,
             error: None,
-            ask: self.rewind_ask,
+            ask: self.chat_edits.rewind_ask,
         });
         cx.notify();
     }
@@ -134,7 +144,8 @@ impl Workspace {
     /// The editor's Save & send: rewind, then send the edited text with the message's attachments.
     pub(super) fn send_chat_edit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = self
-            .chat_rewind
+            .chat_edits
+            .rewind
             .as_ref()
             .and_then(|open| open.editor.as_ref())
             .map(|(input, _)| input.read(cx).value().to_string())
@@ -150,12 +161,12 @@ impl Workspace {
             return;
         };
         let busy = self.chat_busy();
-        let Some(open) = self.chat_rewind.as_ref().filter(|open| !open.busy) else {
+        let Some(open) = self.chat_edits.rewind.as_ref().filter(|open| !open.busy) else {
             return;
         };
         let entry = open.entry;
         if busy {
-            if let Some(open) = &mut self.chat_rewind {
+            if let Some(open) = &mut self.chat_edits.rewind {
                 open.error = Some(chat_rewind::BUSY.into());
             }
             cx.notify();
@@ -178,16 +189,16 @@ impl Workspace {
         {
             return;
         }
-        self.cached_chat.mutated(Some(&session));
-        self.kept_chats.mutated();
-        self.rewind_ask += 1;
-        let ask = self.rewind_ask;
-        if let Some(open) = &mut self.chat_rewind {
+        self.chat_open.read.mutated(Some(&session));
+        self.chat_open.kept.mutated();
+        self.chat_edits.rewind_ask += 1;
+        let ask = self.chat_edits.rewind_ask;
+        if let Some(open) = &mut self.chat_edits.rewind {
             open.busy = true;
             open.error = None;
             open.ask = ask;
         }
-        self.rewind_edit = edit.is_some();
+        self.chat_edits.rewind_edit = edit.is_some();
         let attachments = refs.into_iter().map(|attachment| attachment.id).collect();
         account_gateway.rewind(ask, session, message, edit.unwrap_or(text), attachments);
         cx.notify();
@@ -206,13 +217,14 @@ impl Workspace {
             return;
         };
         let active = self
-            .chat_rewind
+            .chat_edits
+            .rewind
             .as_ref()
             .is_some_and(|open| open.ask == ask && open.busy);
         let (chat, prompt) = match outcome {
             Ok(done) => done,
             Err((error, text)) => {
-                if active && let Some(open) = &mut self.chat_rewind {
+                if active && let Some(open) = &mut self.chat_edits.rewind {
                     open.busy = false;
                     open.error = Some(error.into());
                 } else {
@@ -225,8 +237,8 @@ impl Workspace {
         let session = chat.id;
         let same_chat = active && self.current.as_deref() == Some(session.as_str());
         let edit = if active {
-            self.chat_rewind = None;
-            std::mem::take(&mut self.rewind_edit) && same_chat
+            self.chat_edits.rewind = None;
+            std::mem::take(&mut self.chat_edits.rewind_edit) && same_chat
         } else {
             false
         };
@@ -274,12 +286,12 @@ impl Workspace {
         let mut rejected = false;
         if edit {
             let refused = self.gateway_payload_submission(&text, &draft);
-            if self.asking.is_none()
+            if self.chat_turns.asking.is_none()
                 && self.ensure_gateway_execution(cx)
                 && self.try_ask(text.clone(), draft.clone(), cx)
             {
-                self.edit_sent = Some(EditSent {
-                    turn: self.turn,
+                self.chat_edits.edit_sent = Some(EditSent {
+                    turn: self.chat_turns.turn,
                     text,
                     draft,
                 });
@@ -325,7 +337,7 @@ impl Workspace {
 
     /// An edit's question that Gateway never stored (failed or stopped first) goes back to the composer.
     pub(super) fn edit_not_sent(&mut self, turn: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(sent) = self.edit_sent.take_if(|sent| sent.turn == turn) {
+        if let Some(sent) = self.chat_edits.edit_sent.take_if(|sent| sent.turn == turn) {
             self.put_back_prompt(&sent.text, sent.draft, window, cx);
         }
     }
@@ -339,7 +351,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let editing = self
-            .chat_rewind
+            .chat_edits
+            .rewind
             .as_ref()
             .is_some_and(|open| open.entry == entry.id && open.editor.is_some());
         if entry.stored.id.is_none() || entry.stored.rewound || editing {
@@ -385,7 +398,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let open = self.chat_rewind.as_ref().filter(|open| open.entry == entry.id)?;
+        let open = self.chat_edits.rewind.as_ref().filter(|open| open.entry == entry.id)?;
         let (input, _) = open.editor.as_ref()?;
         let busy = open.busy;
         let sendable = chat_rewind::can_send_edit(&input.read(cx).value(), entry.stored.attachments.len(), busy);
@@ -448,7 +461,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let open = self
-            .chat_rewind
+            .chat_edits
+            .rewind
             .as_ref()
             .filter(|open| open.entry == entry.id && open.editor.is_none())?;
         let busy = open.busy;

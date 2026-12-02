@@ -12,21 +12,15 @@ use nexus_client::{Client, ClientOptions, Error, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The switch: `on` turns guest chat on. Unset or anything else: off.
-pub const FLAG: &str = "NEXUS_DESKTOP_GUEST";
 const STATUS_PATH: &str = "/v1/guest/chat";
 const MESSAGES_PATH: &str = "/v1/guest/chat/messages";
 const GUEST_HEADER: &str = "x-nexus-guest";
 const ROUNDS_USED_HEADER: &str = "x-nexus-guest-rounds-used";
 const ROUNDS_LIMIT_HEADER: &str = "x-nexus-guest-rounds-limit";
 
-/// Whether guest chat is on in this process.
+/// Whether guest chat is on in this process: the switch says `on`. Unset or anything else: off.
 pub fn enabled() -> bool {
-    flag_on(std::env::var(FLAG).ok().as_deref())
-}
-
-fn flag_on(value: Option<&str>) -> bool {
-    value == Some("on")
+    crate::services::config::guest_chat_is_on()
 }
 
 /// A debug build's fixed Turnstile token, used instead of the challenge page.
@@ -34,9 +28,7 @@ pub fn token() -> Option<String> {
     if !cfg!(debug_assertions) {
         return None;
     }
-    std::env::var("NEXUS_DESKTOP_GUEST_TURNSTILE_TOKEN")
-        .ok()
-        .filter(|token| !token.trim().is_empty())
+    crate::services::config::guest_turnstile_token()
 }
 
 /// Nexus UI's challenge page at `site`: Turnstile's widget alone, empty unless Cloudflare needs the person.

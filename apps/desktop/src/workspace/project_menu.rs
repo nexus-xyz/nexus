@@ -213,7 +213,7 @@ impl Workspace {
         let query = project_match::normalize(self.repo_query());
         let searching = !query.is_empty();
         let found = |text: &str| project_match::find(&query, text);
-        let plain = matches!(self.view, View::Chat);
+        let plain = self.new_plain();
         let cloud = self.cloud_ui.on && !plain;
         let picked_key = if cloud {
             self.cloud_ui.repo.as_ref()
@@ -415,10 +415,15 @@ impl Workspace {
         }
         match pick {
             ProjectPick::NoProject => {
+                // Only the context row changes: the machine and the model stay picked.
                 self.overlay.close_launch_menu();
                 self.code_form.plain = true;
+                self.groups.pending = None;
                 self.code_form.remember();
-                self.new_chat(window, cx);
+                if !matches!(self.view, View::NewCode) {
+                    self.new_plain_session(window, cx);
+                }
+                cx.notify();
             }
             ProjectPick::Own(id) => self.pick_own_project(id, window, cx),
             ProjectPick::Repo(ids) => self.pick_repo_project(ids, window, cx),
@@ -634,7 +639,7 @@ impl Workspace {
                     .px(px(9.))
                     .gap(px(5.))
                     .rounded_full()
-                    .text_size(px(11.5))
+                    .text_size(px(11.))
                     .cursor_pointer()
                     .when(on, |chip| chip.bg(palette.menu_hover).text_color(palette.foreground))
                     .when(!on, |chip| {
@@ -819,7 +824,7 @@ fn section_label(title: SharedString, count: Option<SharedString>, palette: Pale
         .px(px(10.))
         .pt(px(8.))
         .pb(px(2.))
-        .text_size(px(11.5))
+        .text_size(px(11.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(palette.faint)
         .child(div().flex_1().min_w(px(0.)).truncate().child(title))
@@ -846,11 +851,12 @@ fn render_hints(lit: Option<&ProjectPick>, searching: bool, palette: Palette) ->
         .flex_none()
         .mt(px(6.))
         .pt(px(6.))
+        .pb(px(2.))
         .px(px(10.))
         .gap(px(14.))
         .border_t_1()
         .border_color(palette.border)
-        .text_size(px(11.5))
+        .text_size(px(11.))
         .text_color(palette.faint)
         .child(hint("↑↓", "move"))
         .children(enter.map(|what| hint("↵", what)))
@@ -913,7 +919,7 @@ pub(super) fn pick_row(
         }
         Badge::GitHub { private, age } => div()
             .gap(px(4.))
-            .text_size(px(11.5))
+            .text_size(px(11.))
             .text_color(palette.faint)
             .when(private, |badge| {
                 badge.child(glyph(Lucide::Lock, palette.faint).size(px(11.)))

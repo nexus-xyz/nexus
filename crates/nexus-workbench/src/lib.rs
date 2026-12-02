@@ -66,6 +66,7 @@ pub mod file_origin;
 pub mod file_refs;
 pub mod files;
 pub mod find;
+pub mod first_action;
 pub mod git;
 pub mod gitlab;
 pub mod harness;
@@ -88,6 +89,7 @@ pub mod moving;
 pub mod nexus;
 pub mod nexus_runtime;
 pub mod open;
+pub mod opencode_catalog;
 pub mod orchestra;
 pub mod output_files;
 pub mod output_media;
@@ -182,6 +184,7 @@ use crate::plans::PlanUsage;
 use crate::process::Spawn;
 use crate::rotate::Accounts;
 use crate::store::{Reader, Store, ThreadRecord};
+pub use crate::terminal::WatchNoticeLimit;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -229,6 +232,11 @@ fn tail(text: &str, max: usize) -> &str {
 
 /// What the workbench asks of the app around it.
 pub trait Host: Send + Sync + 'static {
+    /// Whether this host may poll live plan usage in open sessions.
+    fn allows_live_plan_usage(&self) -> bool {
+        false
+    }
+
     fn local_providers_opt_in(&self) -> &provider::LocalProvidersOptIn {
         &provider::LocalProvidersOptIn::Disabled
     }
@@ -462,6 +470,8 @@ pub struct Config {
     pub wake_timing: wake::Timing,
     /// This host offers command PTYs through the session's authenticated app tools.
     pub terminal: bool,
+    /// How many watched commands can wake one session between messages from the person.
+    pub watch_notice_limit: WatchNoticeLimit,
     /// Enables signed pairing invitations and native desktop-to-desktop control.
     pub remote_pairing_preview: bool,
     /// The loopback port schedules' webhooks listen on ([`schedules::trigger`]), or a free one when it is taken; None:
@@ -501,6 +511,7 @@ impl Default for Config {
             orchestra_timing: orchestra::Timing::default(),
             wake_timing: wake::Timing::default(),
             terminal: false,
+            watch_notice_limit: WatchNoticeLimit::default(),
             remote_pairing_preview: computer::remote_pairing_preview(),
             trigger_port: None,
             instructions: None,
@@ -1046,8 +1057,13 @@ struct Inner {
     session_sync: tokio::sync::Mutex<session_sync::Coordinator>,
     session_sync_threads: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     session_sync_stop: watch::Sender<bool>,
+    /// Events a CLI run just logged: the upload loop runs at once instead of at its next tick.
+    session_sync_wake: tokio::sync::Notify,
     /// The last content policy Phone control read, for whom, and when: a brief read failure keeps it.
     control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
+    /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
+    /// `control_loop::UNVERIFIED_NOTICE_EVERY`.
+    control_notices: Mutex<HashMap<String, tokio::time::Instant>>,
     store: Arc<Mutex<Store>>,
     /// Reads that must not wait for the store's lock (the log replayed on open, scope checks on every event).
     reader: Reader,
@@ -1083,6 +1099,8 @@ struct Inner {
     session_choices: Mutex<session_choice::Choices>,
     /// Where hooks come from ([`hooks`]): set only by the app that owns the store.
     hooks: Mutex<Option<Arc<dyn hooks::Source>>>,
+    /// Who hears of each thread's first agent action ([`first_action`]).
+    first_action: Mutex<first_action::FirstAction>,
     /// Whether agy offers its `auto` mode on this computer's sign-in, as its last run said ([`Out::AutoOffered`]);
     /// None until a run says. agy's arguments depend on it ([`harness::antigravity::args`]).
     agy_auto: Mutex<Option<bool>>,
@@ -1775,7 +1793,9 @@ impl Workbench {
                 session_sync: tokio::sync::Mutex::new(session_sync::Coordinator::default()),
                 session_sync_threads: Mutex::new(HashMap::new()),
                 session_sync_stop: watch::channel(false).0,
+                session_sync_wake: tokio::sync::Notify::new(),
                 control_policy: Mutex::new(None),
+                control_notices: Mutex::new(HashMap::new()),
                 reader,
                 store,
                 host,
@@ -1801,6 +1821,7 @@ impl Workbench {
                 terminals,
                 session_choices: Mutex::new(session_choice::Choices::default()),
                 hooks: Mutex::new(None),
+                first_action: Mutex::default(),
                 agy_auto: Mutex::new(None),
             }),
         };
@@ -2028,6 +2049,7 @@ impl Workbench {
             created = live.created.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
         }
         drop(lives);
+        self.note_action(thread_id, producer.is_some(), &event);
         if self.shown(thread_id) {
             self.inner.host.emit(Emit::Event(stored.clone()));
         }
@@ -5194,6 +5216,11 @@ impl Workbench {
         };
         // OpenCode's limit on the project's own config (claude_trust.rs), over anything the host set.
         launch.spawn.env.extend(trust.env);
+        // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
+        #[cfg(feature = "opencode")]
+        if agent == SessionAgent::Opencode {
+            harness::opencode::with_mode(&mut launch.spawn.env, record.summary.permission_mode);
+        }
         let mut local_run = launch.local_run.take().map(|id| LocalRun {
             host: self.inner.host.clone(),
             id,
@@ -5315,6 +5342,7 @@ impl Workbench {
             }
         }
         launch.spawn.env.insert("NEXUS_SESSION_ID".into(), thread_id.clone());
+        let billing = plans::session_poll::SessionPoll::open(agent, self.inner.host.as_ref(), &launch.spawn);
         let started = Instant::now();
         let spawned = if live.saved_provider {
             local_provider::while_allowed(self.inner.host.as_ref(), || process::spawn(&launch.spawn))
@@ -5478,10 +5506,11 @@ impl Workbench {
             let mut drained_by = None;
             let mut reader = lines::Lines::new(BufReader::new(stdout), lines::MAX_LINE, thread_id.clone());
             let mut buffer = Vec::new();
+            let mut last_line = tokio::time::Instant::now();
             loop {
-                // Counted from the last line: a line that comes first starts the wait again.
                 let quiet = live.protocol().quiet_after();
                 tokio::select! {
+                    () = billing.tick(&live) => {}
                     // Raw lines, decoded leniently: one bad byte must not stop the reading, or the agent blocks on a
                     // full pipe. A line cut off by another branch stays in `buffer`, and the next read goes on with it.
                     read = reader.next(&mut buffer) => {
@@ -5489,7 +5518,10 @@ impl Workbench {
                             break;
                         }
                         let line = String::from_utf8_lossy(&buffer);
-                        let outs = live.protocol().read(line.trim_end_matches(['\n', '\r']));
+                        let mut outs = live.protocol().read(line.trim_end_matches(['\n', '\r']));
+                        if billing.consume(&this.inner.host, &mut outs) {
+                            last_line = tokio::time::Instant::now();
+                        }
                         for out in outs {
                             if let Err(error) = this.handle(&thread_id, &live, out) {
                                 eprintln!("nexus-workbench: {thread_id}: {error}");
@@ -5498,7 +5530,7 @@ impl Workbench {
                         this.notice_turn_begun(&thread_id, &live);
                         buffer.clear();
                     }
-                    () = tokio::time::sleep(quiet.unwrap_or_default()), if quiet.is_some() => {
+                    () = tokio::time::sleep_until(last_line + quiet.unwrap_or_default()), if quiet.is_some() => {
                         let outs = live.protocol().quiet();
                         for out in outs {
                             if let Err(error) = this.handle(&thread_id, &live, out) {
@@ -6233,6 +6265,8 @@ impl Workbench {
                     }
                 }
             }
+            #[cfg(feature = "grok")]
+            Out::PlanReply(_) => {}
             Out::RateLimit {
                 session,
                 weekly,
@@ -6266,6 +6300,7 @@ impl Workbench {
                             account: summary.account.clone(),
                             limits,
                             at: now_ms(),
+                            snapshot: None,
                         }));
                     }
                 }

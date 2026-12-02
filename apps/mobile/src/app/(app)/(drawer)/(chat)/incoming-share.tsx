@@ -1,6 +1,6 @@
-import { router, useLocalSearchParams } from "expo-router";
+import { Redirect, router, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Platform, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useCore } from "@/auth";
 import { GlassButton } from "@/glass";
@@ -13,7 +13,12 @@ import { font, text, useTheme } from "@/theme";
 type Session = { id: string; title: string };
 type State = { kind: "loading" } | { kind: "ready"; sessions: Session[] } | { kind: "error" };
 
+/** Only Android's share intent opens this page (`+native-intent.tsx`). A link to it elsewhere opens the app's start. */
 export default function IncomingShare() {
+  return Platform.OS === "android" ? <AttachToChat /> : <Redirect href="/" />;
+}
+
+function AttachToChat() {
   const theme = useTheme();
   const core = useCore();
   const insets = useSafeAreaInsets();

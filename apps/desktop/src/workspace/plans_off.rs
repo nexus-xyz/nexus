@@ -88,7 +88,11 @@ impl Workspace {
             return None;
         }
         let agent = self.code_form.agent;
-        let org = self.account.as_ref().map_or("", |account| account.org_name.as_str());
+        let org = self
+            .org_scope
+            .account
+            .as_ref()
+            .map_or("", |account| account.org_name.as_str());
         let this = cx.entity().downgrade();
         let plan_only = super::new_code::plan_only(agent);
         let use_credits = (!plan_only).then(|| {

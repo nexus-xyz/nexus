@@ -55,6 +55,7 @@ fn project(id: &str, remote: Option<&str>, machine: Option<&str>) -> CodeProject
         sessions: Vec::new(),
         machine: machine.map(String::from),
         added_at: 0,
+        empty_workspace: false,
     }
 }
 

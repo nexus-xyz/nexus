@@ -1164,3 +1164,14 @@ fn a_start_names_each_step_and_the_total() {
     }
     assert!(line.contains("; first message in "), "{line}");
 }
+
+/// A session with no project starts on an empty workspace: its start names no repository to clone.
+#[test]
+fn a_start_with_no_project_has_no_repository() {
+    let mut with = start("t_r");
+    assert_eq!(with.repo_url(), Some("https://github.com/acme/api"));
+    with.repo = String::new();
+    assert_eq!(with.repo_url(), None);
+    with.repo = "  ".into();
+    assert_eq!(with.repo_url(), None);
+}

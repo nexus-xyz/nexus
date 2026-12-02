@@ -11,7 +11,15 @@
 //! - [`config`]: the config file (`~/.nexus/factory/config.json`), the managed config (enterprise presets) and links.
 //! - [`agent_entries`]: the coding agents, one entry each ([`agent_entries::Agent`]).
 //! - [`agents`], [`agent_setup`]: how `nexus claude` / `nexus codex` launch on each route, and what each route needs.
+//! - [`billing`]: Gateway's billing routes (balance, receipts, Stripe's pages), each path named once, with typed small
+//!   answers.
 //! - [`commit_trailer`]: the git hook that marks a commit made in a Nexus session with a `Co-authored-by` trailer.
+//! - [`connectors`]: Gateway's connector routes (catalogue, accounts, organization rules), each path named once, with
+//!   typed answers.
+//! - [`team`]: Gateway's team routes (presence, team-visible sessions, the organization's settings), each path named
+//!   once, with typed answers.
+//! - [`devices`], [`agent_routes`], [`org_teams`], [`policies`], [`providers`], [`notifications`]: Gateway's device,
+//!   coding agent, organization team, policy, model provider and notification routes, each path named once.
 //! - [`staff`]: whether the person signed in is one of Nexus's own people.
 //! - [`auto_route`]: Gateway's auto pick for a coding agent's session before it starts.
 //! - [`base`]: client-safe copies of Gateway's shared helpers (the CLI's version order, chat image limits).
@@ -29,24 +37,34 @@
 //! - `mcp` and `mcp_ask` (feature `mcp`): the Nexus MCP server's tools and protocol, for `nexus mcp` and Nexus Desktop.
 
 pub mod agent_entries;
+pub mod agent_routes;
 pub mod agent_setup;
 pub mod agents;
 pub mod auto_route;
 pub mod base;
+pub mod billing;
 pub mod commit_trailer;
 pub mod config;
+pub mod connectors;
 pub mod device;
+pub mod devices;
 pub mod e2e;
 pub mod error;
 mod etag;
 pub mod fence;
+mod lenient;
 pub use nexus_local_agents as local_agents;
 pub mod local_sessions;
 pub mod machine_key;
+pub mod notifications;
+pub mod org_teams;
+pub mod policies;
+pub mod providers;
 pub mod qr;
 pub mod session_share;
 pub mod sse;
 pub mod staff;
+pub mod team;
 pub mod url;
 
 mod client;

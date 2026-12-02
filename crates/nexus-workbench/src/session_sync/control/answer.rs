@@ -9,6 +9,57 @@ use crate::event::{Decision, PLAN_TOOL, PermissionSuggestion, QUESTION_TOOL};
 pub const SENT: &str = "Your phone sent a message.";
 pub const STOPPED: &str = "Your phone stopped the turn.";
 
+/// Why this computer rejected a phone command, for the notice it leaves in the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rejection {
+    /// The command was refused before it opened ([`super::Refusal`]).
+    Refused(super::Refusal),
+    /// Remote control is off on this computer.
+    ControlOff,
+    /// Remote control is on, and the sender is not a device it takes commands from.
+    SenderNotAllowed,
+    /// The command was too old to run when it arrived.
+    Stale,
+    /// The action is invalid.
+    InvalidAction,
+    /// The agent here can't take commands now.
+    NotReady,
+    /// The session could not apply the action.
+    Failed,
+}
+
+/// The notice for a rejected phone command. Fixed words: never an agent's or an error's text. A command whose sender did
+/// not verify is "a phone command": it may not be the person's phone.
+pub fn rejected_notice(rejection: Rejection) -> &'static str {
+    use super::Refusal;
+    match rejection {
+        Rejection::Refused(Refusal::UnknownSender) => {
+            "A phone command didn't run. This computer doesn't trust the device that sent it."
+        }
+        Rejection::Refused(Refusal::BadSignature) => {
+            "A phone command didn't run. Its signature doesn't match the device that sent it."
+        }
+        Rejection::Refused(Refusal::Unreadable) => "Your phone's command didn't run. This computer can't open it.",
+        Rejection::Refused(Refusal::Expired) => "Your phone's command didn't run. It expired before it arrived.",
+        Rejection::Refused(Refusal::ClockOff) => {
+            "Your phone's command didn't run. The phone's clock and this computer's are too far apart."
+        }
+        Rejection::Refused(Refusal::InvalidAction) | Rejection::InvalidAction => {
+            "Your phone's command didn't run. This computer doesn't know that action."
+        }
+        Rejection::Refused(Refusal::WrongVersion) => {
+            "Your phone's command didn't run. Update Nexus on your phone and on this computer."
+        }
+        Rejection::ControlOff => "Your phone's command didn't run. Remote control is off on this computer.",
+        Rejection::SenderNotAllowed => {
+            "Your phone's command didn't run. This computer doesn't take commands from that device."
+        }
+        Rejection::Stale => "Your phone's command didn't run. It was too old when it arrived.",
+        Rejection::NotReady => "Your phone's command didn't run. The agent here can't take commands right now.",
+        Rejection::Failed => "Your phone's command didn't run. The session couldn't apply it.",
+    }
+}
+
 /// The notice for a phone message that waited while this computer slept. `sent_at`: when the phone sent it,
 /// in Unix milliseconds, shown in this computer's time zone.
 pub(super) fn waited_notice(sent_at: i64) -> String {
@@ -156,6 +207,40 @@ mod tests {
             "Your phone's message arrived while this computer was asleep."
         );
         assert!(waited_notice(1_800_000_000_000).starts_with("Your phone's message from "));
+    }
+
+    #[test]
+    fn a_rejection_says_why_in_fixed_words_and_an_unverified_sender_is_not_your_phone() {
+        use super::super::Refusal;
+        let refusals = [
+            Refusal::UnknownSender,
+            Refusal::BadSignature,
+            Refusal::Unreadable,
+            Refusal::Expired,
+            Refusal::ClockOff,
+            Refusal::InvalidAction,
+            Refusal::WrongVersion,
+        ];
+        let others = [
+            Rejection::ControlOff,
+            Rejection::SenderNotAllowed,
+            Rejection::Stale,
+            Rejection::InvalidAction,
+            Rejection::NotReady,
+            Rejection::Failed,
+        ];
+        for rejection in refusals.into_iter().map(Rejection::Refused).chain(others) {
+            let notice = rejected_notice(rejection);
+            assert!(notice.ends_with('.') && notice.len() < 120, "{notice}");
+            assert!(notice.contains("didn't run."), "{notice}");
+        }
+        for unverified in [Refusal::UnknownSender, Refusal::BadSignature] {
+            assert!(rejected_notice(Rejection::Refused(unverified)).starts_with("A phone command"));
+        }
+        assert_eq!(
+            rejected_notice(Rejection::ControlOff),
+            "Your phone's command didn't run. Remote control is off on this computer."
+        );
     }
 
     #[test]

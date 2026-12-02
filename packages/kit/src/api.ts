@@ -1202,6 +1202,24 @@ export interface CloudHistoryEventPage {
   events: CloudHistoryEvent[];
 }
 
+/** One workbench thread with stored history on a cloud machine (`GET /v1/cloud/machines/{id}/history`). */
+export interface CloudHistoryThread {
+  threadId: string;
+  firstSeq: number;
+  lastSeq: number;
+  /** The machine's time of the last event, in milliseconds since 1970. */
+  lastEventAt: number;
+  updatedAt: string;
+}
+
+/** `GET /v1/cloud/machines/{id}/history`: the machine's threads with stored history, most recently updated first. */
+export interface CloudHistoryThreads {
+  machineId: string;
+  /** The organization's `cloudHistory`: false, with no threads, while it is off. */
+  enabled: boolean;
+  threads: CloudHistoryThread[];
+}
+
 /** `POST /v1/cloud/machines/{id}/links`: a port on the machine, or its desktop stream. */
 export interface CloudLinkRequest {
   kind: "port" | "desktop";

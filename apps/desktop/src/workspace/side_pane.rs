@@ -8,6 +8,7 @@
 
 use crate::motion::TweenExt as _;
 use crate::workspace::MenuTrigger;
+use crate::workspace::glass::FloatingGround;
 use crate::workspace::menu_item_hover;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -41,7 +42,6 @@ mod entries;
 mod files_detach;
 mod fix_terminal;
 pub(super) mod navigation;
-pub(super) mod nothing_open;
 mod overview;
 mod server_terminal;
 mod tab_motion;
@@ -104,7 +104,7 @@ impl Tool {
             Tool::Terminal => "Terminal",
             Tool::Browser => "Browser",
             Tool::Artifacts => "Artifacts",
-            Tool::Agents => "Background tasks",
+            Tool::Agents => "Overview",
         }
     }
 
@@ -128,7 +128,7 @@ impl Tool {
             Tool::Terminal => Lucide::SquareTerminal,
             Tool::Browser => Lucide::Globe,
             Tool::Artifacts => Lucide::FileText,
-            Tool::Agents => Lucide::Bot,
+            Tool::Agents => Lucide::LayoutDashboard,
         }
     }
 }
@@ -747,6 +747,7 @@ impl Workspace {
         // Home belongs to this primary resource slot, not its retired native window. Keep
         // the CEF/session identity inside Browser intact, remapping only the new UI lookup.
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.org.as_str())
@@ -1149,6 +1150,7 @@ impl Workspace {
                 !identity.matches_credential(self.gateway.url(), self.gateway.marker().as_deref())
             })
             || self
+                .org_scope
                 .account
                 .as_ref()
                 .and_then(|account| self.current_identity(account))
@@ -1274,6 +1276,7 @@ impl Workspace {
     /// Gateway, organization and credential, saved unless the organization keeps nothing on this computer.
     fn browser_profile(&self) -> Profile {
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.org.clone())
@@ -1366,6 +1369,7 @@ impl Workspace {
         self.side.home.home = home;
         if home {
             let org = self
+                .org_scope
                 .account
                 .as_ref()
                 .map(|account| account.org.as_str())
@@ -2226,6 +2230,16 @@ impl Workspace {
         nexus_desktop_core::pane_resize::clamp(self.side.width, self.side_maximum(window))
     }
 
+    /// The room the Workbench takes beside the session: its width when docked, none when it is shut, maximized, or a
+    /// drawer, which floats over the session instead.
+    pub(super) fn side_room(&self, window: &Window) -> f32 {
+        if self.side.open && !self.side.maximized && !self.side.layout.drawer {
+            self.side_width(window)
+        } else {
+            0.
+        }
+    }
+
     fn set_side_width(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) {
         self.side.width = nexus_desktop_core::pane_resize::clamp(width, self.side_maximum(window));
         let saved = self.side.width;
@@ -2366,7 +2380,7 @@ impl Workspace {
         };
         // Too narrow for every tab's name: the tabs not chosen show their icon only, named by their tooltip, rather
         // than run under the buttons on the right. A named tab is its padding and icon (36px), about 7px a letter at
-        // 12.5px, and 20px more for a ×; the buttons are 28px, all 4px apart, with the header's 10px of padding.
+        // 12px, and 24px more for a ×; the buttons are 28px, all 4px apart, with the header's 10px of padding.
         let pane_width = if frame.kind == Kind::Expanded { full } else { width };
         let plus = !offered.is_empty();
         if !plus {
@@ -2417,7 +2431,7 @@ impl Workspace {
             .map(|tool| {
                 let closable = matches!(tool, Tool::Terminal | Tool::Browser | Tool::Artifacts)
                     && !(*tool == Tool::Terminal && self.side.shows_commands());
-                36. + 7. * tool.label().len() as f32 + if closable { 20. } else { 0. } + 4.
+                36. + 7. * tool.label().len() as f32 + if closable { 24. } else { 0. } + 4.
             })
             .sum();
         let compact = named
@@ -2540,7 +2554,7 @@ impl Workspace {
                 Tool::Artifacts => {
                     self.render_page(palette, 44., pane_width < super::page_header::SHARE_LABEL_MIN_WIDTH, cx)
                 }
-                Tool::Agents => Some(self.render_agents_tool(palette, pane_width, cx)),
+                Tool::Agents => Some(self.render_agents_tool(palette, pane_width, window, cx)),
             }
             .unwrap_or_else(|| div().into_any_element())
         };
@@ -2630,8 +2644,14 @@ impl Workspace {
                 pane.w(px(frame.slide_width(width, full).unwrap_or(width))).flex_none()
             })
             .h_full()
-            // A pane on the page's fill, set off by one hairline on its left edge (below).
-            .bg(palette.background)
+            // A pane on the page's fill, set off by one hairline on its left edge (below). A drawer lies over the
+            // session's text, so on a see-through window it takes the floating tier, as a menu does: the page's fill
+            // there is barely tinted and the conversation read through it.
+            .bg(if drawer && palette.frosted {
+                palette.pop
+            } else {
+                palette.background
+            })
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Resize>, window, cx| {
                 if this.side.open {
                     this.resize_side(event.event.position.x, window, cx);
@@ -2745,8 +2765,8 @@ impl Workspace {
                 .when(icon_only, |tab| tab.w(px(30.)).justify_center())
                 .when(!icon_only, |tab| tab.pl(px(8.)).pr(px(4.)))
                 .gap(px(6.))
-                .rounded(px(7.))
-                .text_size(px(12.5))
+                .rounded(px(crate::tokens::radius::CONTROL))
+                .text_size(px(12.))
                 .cursor_pointer()
                 .when(selected, |tab| tab.bg(p.selected).text_color(p.foreground))
                 .when(!selected, |tab| {
@@ -2826,17 +2846,21 @@ impl Workspace {
             // Icon only, the tab still grows for its dot and the Agents count: at a fixed 30px they spilled onto the
             // next tab.
             .when(icon_only, |tab| tab.min_w(px(30.)).px(px(8.)).justify_center())
-            .when(!icon_only, |tab| tab.pl(px(8.)).pr(px(if closable { 4. } else { 8. })))
+            .when(!icon_only, |tab| tab.pl(px(8.)).pr(px(if closable { 2. } else { 8. })))
             .gap(px(6.))
-            .rounded(px(7.))
-            .text_size(px(12.5))
+            .rounded(px(crate::tokens::radius::CONTROL))
+            .text_size(px(12.))
             .cursor_pointer()
             .relative()
             // The fill fades under the pointer, as the sidebar's rows; the chosen tab is filled already.
             .when(!chosen, |tab| {
-                tab.child(crate::motion::hover_fill("hover", palette.hover, 7.))
-                    .text_color(palette.muted)
-                    .hover(|style| style.text_color(palette.foreground))
+                tab.child(crate::motion::hover_fill(
+                    "hover",
+                    palette.hover,
+                    crate::tokens::radius::CONTROL,
+                ))
+                .text_color(palette.muted)
+                .hover(|style| style.text_color(palette.foreground))
             })
             .when(chosen, |tab| tab.text_color(palette.foreground))
             // Not on the chosen tab: its pane is already open, and the tooltip would sit over the first rows of it.
@@ -2862,11 +2886,12 @@ impl Workspace {
                 tab.child(
                     div()
                         .id(("side-tab-close", tool as usize))
-                        .size(px(18.))
+                        // 24px: the smallest hit target, 2px in from the tab's top, bottom and right edges.
+                        .size(px(24.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(5.))
+                        .rounded(px(crate::tokens::radius::INLINE))
                         .when(!chosen, |close| {
                             close.invisible().group_hover(group.clone(), |style| style.visible())
                         })
@@ -2962,7 +2987,7 @@ impl Workspace {
             .p(px(4.))
             .gap(px(1.))
             .rounded(px(10.))
-            .bg(palette.menu)
+            .floating_ground(10.0, palette.menu, false, &palette)
             .shadow(palette.pop_shadow(palette.pop_ring()))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if this.side.plus_menu {

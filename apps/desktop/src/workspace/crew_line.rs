@@ -10,6 +10,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::crew_chips::{Crews, Session, crew_chips, running_text};
 
+mod group;
+pub(super) use group::mark_view;
+
 use super::Workspace;
 use super::code_dock::action_button;
 use crate::palette::Palette;

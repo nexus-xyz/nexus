@@ -439,7 +439,7 @@ impl TeamsPage {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.confirm == Some(Confirm::CancelPerson(target.clone())) {
                             this.cancel_pending(
-                                format!("email={}", encode(&target)),
+                                nexus_client::org_teams::cancel_pending_email(&target),
                                 format!("Cancelled {target}."),
                                 format!("{target} is still pending"),
                                 cx,
@@ -512,7 +512,7 @@ impl TeamsPage {
                         move |this, _, window, cx| {
                             this.change_team(
                                 Verb::Put,
-                                "/v1/people/me/default-team".into(),
+                                nexus_client::org_teams::DEFAULT_TEAM.into(),
                                 Some(json!({ "team": slug })),
                                 format!("{name} is now your default team."),
                                 "Your default team didn't change".into(),
@@ -682,7 +682,7 @@ impl TeamsPage {
                                     if this.confirm == Some(Confirm::CancelEntry(id.clone())) {
                                         this.change_team(
                                             Verb::Delete,
-                                            format!("/v1/teams/pending?id={}", encode(&id)),
+                                            nexus_client::org_teams::cancel_pending_entry(&id),
                                             None,
                                             format!("Cancelled {email} in {name}."),
                                             format!("{email} is still pending"),
@@ -744,7 +744,7 @@ impl TeamsPage {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.change_team(
                         Verb::Put,
-                        "/v1/people/me/default-team".into(),
+                        nexus_client::org_teams::DEFAULT_TEAM.into(),
                         Some(json!({ "team": slug })),
                         format!("{name} is now your default team."),
                         "Your default team didn't change".into(),
@@ -776,7 +776,7 @@ impl TeamsPage {
                     if this.confirm == Some(Confirm::RemoveMember(user_id.clone())) {
                         this.change_team(
                             Verb::Delete,
-                            format!("/v1/teams/{}/members/{}", encode(&slug), encode(&user_id)),
+                            nexus_client::org_teams::member(&slug, &user_id),
                             None,
                             format!("Removed {label} from {name}. They stay in the organization."),
                             format!("{who} wasn't removed"),

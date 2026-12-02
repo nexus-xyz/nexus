@@ -52,6 +52,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
                 session("retries", "Fix provider retries"),
                 session("picker", "Polish model picker"),
             ],
+            empty_workspace: false,
         }];
         workspace.folded_projects.insert("p".into());
     });
@@ -142,6 +143,60 @@ fn project_search_matches_parent_branch_and_titles_and_rejects_stale_broad_hits(
         assert!(!workspace.project_filter_open());
         assert!(workspace.sidebar_filter.query.is_empty());
         assert_eq!(workspace.filter_kept().chats.len(), 1);
+    });
+}
+
+/// A session with no project on this computer runs in the empty workspace (`~/nexus`): Recent lists it with the chats,
+/// and the projects, the pickers and the keys' order never show that folder as a project.
+#[gpui_kit::test]
+fn the_empty_workspace_sessions_are_in_recent_not_a_project(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let summary = serde_json::from_value(serde_json::json!({
+            "id": "memo", "projectId": "home", "title": "Draft the launch memo", "agent": "claude", "model": null,
+            "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0,
+            "nexusSessions": [], "contextTokens": null, "contextWindow": null,
+            "createdAt": 0, "updatedAt": 5, "archived": false
+        }))
+        .unwrap();
+        workspace.projects.push(CodeProject {
+            id: "home".into(),
+            name: "nexus".into(),
+            branch: None,
+            pinned: false,
+            remotes: vec![],
+            machine: None,
+            added_at: 9,
+            sessions: vec![CodeSession::of(summary)],
+            empty_workspace: true,
+        });
+        let loose: Vec<&str> = workspace
+            .loose_sessions()
+            .iter()
+            .map(|session| session.id.as_str())
+            .collect();
+        assert_eq!(loose, ["memo"]);
+        // Recent is above the projects, so its session is first in the keys' order.
+        assert_eq!(workspace.jump_order().first().map(String::as_str), Some("memo"));
+        assert_eq!(workspace.drawn_code_ids().first().map(String::as_str), Some("memo"));
+        // No picker offers it, and New session never lands on it.
+        assert!(
+            super::super::repo_groups::group_projects(&workspace.projects)
+                .iter()
+                .all(|group| group.lead.id != "home")
+        );
+        workspace.open_filter(window, cx);
+        workspace.filter_typed("memo".into(), cx);
+        let kept = workspace.filter_kept();
+        assert_eq!(kept.loose.len(), 1);
+        assert!(kept.projects.is_empty());
+        assert!(
+            workspace
+                .filter_targets()
+                .iter()
+                .any(|(target, _)| matches!(target, super::Open::Code(id) if id == "memo"))
+        );
     });
 }
 

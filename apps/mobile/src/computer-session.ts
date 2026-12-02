@@ -6,6 +6,7 @@ import { isComputerEffort, openComputerReply, sealComputerRequest, verifyCompute
 import { thisDevice } from "@nexus/kit/pairing";
 import { followComputerEvents } from "@nexus/kit/synced-follow";
 import { connectionSignal, RECONNECT_MS } from "./reconnect";
+import { shownError } from "./shown-error";
 
 export interface ComputerSaved {
   draft: string;
@@ -500,7 +501,8 @@ export function availableBranches(state: Pick<ComputerState, "branches">, projec
   return list && project && list.projectId === project.id && list.revision === project.revision ? list.branches : undefined;
 }
 
-function message(e: unknown) { if (e instanceof CoreError && e.status === 404) return "Update Nexus Gateway to connect computers from this phone."; return e instanceof Error ? e.message : String(e); }
+// Gateway's words that send the person to pay become a fact (`shown-error.ts`); the app's own words stay.
+function message(e: unknown) { if (e instanceof CoreError) return e.status === 404 ? "Update Nexus Gateway to connect computers from this phone." : shownError(e); return e instanceof Error ? e.message : String(e); }
 
 const owners = new WeakMap<CoreClient, Map<string, Promise<ComputerSession>>>();
 /** A route releases only its foreground lease; the same account and phone reacquire the unresolved request. */

@@ -114,7 +114,7 @@ impl Workspace {
     }
 
     /// The sign-in page, with the sidebar collapsing over its left edge when the window just left the workspace or
-    /// the startup shell. Reduced motion shows the animation's end at once (`zoom.rs`).
+    /// the startup shell. Reduced motion shows the animation's end at once (`ui/zoom.rs`).
     pub(super) fn render_signed_out(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let page = self.render_sign_in(palette, cx).into_any_element();
         let Some(run) = self.sign_in_collapse else {

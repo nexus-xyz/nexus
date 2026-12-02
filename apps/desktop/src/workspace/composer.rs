@@ -27,7 +27,7 @@ use crate::attachments::{self, Draft, Target};
 use crate::code::{self, Status};
 use crate::file_icons::FileIcon;
 use crate::i18n::tr;
-use crate::motion::{self, TweenExt as _};
+use crate::motion;
 use crate::palette::Palette;
 
 /// The composer's corners (`--radius-composer`).
@@ -434,7 +434,7 @@ impl Workspace {
         let agent_view = self.focused_agent().is_some();
         let busy = match agent_view {
             true => self.focused_agent_stop().is_some(),
-            false => self.asking.is_some() || self.code_running(),
+            false => self.chat_turns.asking.is_some() || self.code_running(),
         };
         let activity = self.composer_activity();
         let home = matches!(self.view, View::NewCode);
@@ -577,7 +577,8 @@ impl Workspace {
                     .when(!code || session || home, |bar| {
                         bar.child(self.render_attach(palette, cx))
                     })
-                    .when(!code, |bar| bar.child(self.render_model_chip(palette, cx)))
+                    // A session with no project: the one model picker's chip (`session_picker.rs`).
+                    .when(!code, |bar| bar.child(self.render_chat_model_chip(palette, cx)))
                     .when(!code, |bar| bar.children(self.render_chat_team_chip(palette, cx)))
                     .when(session && !trading, |bar| {
                         let chips = self.render_code_chips(palette, cx).into_any_element();
@@ -721,8 +722,9 @@ impl Workspace {
                     cx.stop_propagation();
                 }
             }))
+            // Shift+Tab lifts a list item; at the start of a Code prompt it cycles the permission mode (`code_dock.rs`).
             .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
-                if this.indent_list_item(true, window, cx) {
+                if this.indent_list_item(true, window, cx) || this.cycle_mode_at_prompt(cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -777,7 +779,7 @@ impl Workspace {
                 false,
                 view.working_since,
             ),
-            View::Chat => activity_of(false, None, Start::None, self.asking.is_some(), None),
+            View::Chat => activity_of(false, None, Start::None, self.chat_turns.asking.is_some(), None),
             _ => None,
         }
     }
@@ -911,7 +913,7 @@ impl Workspace {
                 } else {
                     tr("Reply to the agent")
                 }
-            } else if self.asking.is_some() {
+            } else if self.chat_turns.asking.is_some() {
                 tr("Queue a follow-up while this answers")
             } else if self.current.is_some() {
                 tr("Reply")
@@ -947,7 +949,6 @@ impl Workspace {
                 cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.open_overlay(Overlay::AttachMenu);
-                    this.overlay.close_model_menu();
                     cx.notify();
                 }),
             );
@@ -1022,84 +1023,6 @@ impl Workspace {
         } else {
             self.attach(files, cx);
         }
-    }
-
-    /// The model, as plain text (`.wb-model-chip`): a sparkle for Auto, else the maker's mark, the name, and a chevron
-    /// that turns over while the menu is open.
-    fn render_model_chip(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = self.overlay.model_menu();
-        let (label, maker): (SharedString, Option<String>) = match &self.model {
-            Some(model) => (model.name.clone().into(), Some(model.maker.clone())),
-            None => (tr("Auto"), None),
-        };
-        let mark = match maker.as_deref() {
-            Some(maker) => super::model_menu::maker_mark(maker, 14., palette),
-            None => Icon::new(Lucide::Sparkles)
-                .size(px(14.))
-                .text_color(palette.icon)
-                .into_any_element(),
-        };
-        let chip = h_flex()
-            .id("model-chip")
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .tooltip({
-                let label = label.clone();
-                move |window, cx| Tooltip::new(label.clone()).build(window, cx)
-            })
-            .h(px(26.))
-            .pl(px(4.))
-            .pr(px(2.))
-            .gap(px(5.))
-            .rounded(px(6.))
-            .text_size(px(13.))
-            .text_color(if open { palette.foreground } else { palette.muted })
-            .cursor_pointer()
-            .hover(|style| style.text_color(palette.foreground))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_model_menu(window, cx)))
-            .child(mark)
-            .min_w_0()
-            .flex_shrink(1.)
-            .child(
-                div()
-                    .min_w_0()
-                    .max_w(px(if self.composer_layout.control_icons { 96. } else { 160. }))
-                    .truncate()
-                    .child(label),
-            )
-            .when(!self.composer_layout.chat_icons, |chip| {
-                chip.child(
-                    Icon::new(Lucide::ChevronDown)
-                        .size(px(13.))
-                        .text_color(palette.faint)
-                        .with_tween(
-                            "model-chip-chevron",
-                            if open { 1. } else { 0. },
-                            motion::Tween::new(motion::COLLAPSE, motion::ease_out),
-                            |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
-                        ),
-                )
-            });
-        // The menu opens from the chip, its bottom-left 8px over the chip's top: over the prompt box, as the Nexus
-        // app's, and above everything else.
-        div().min_w_0().flex_shrink(1.).relative().child(chip).when_some(
-            motion::presence("model-menu", open, cx),
-            |frame, phase| {
-                let menu = phase.menu("model-menu", 4., self.render_model_menu(palette, cx));
-                frame.child(
-                    div().absolute().top_0().left_0().child(
-                        deferred(
-                            anchored()
-                                .anchor(Anchor::BottomLeft)
-                                .offset(point(px(0.), px(-8.)))
-                                .snap_to_window_with_margin(px(12.))
-                                .child(menu),
-                        )
-                        .with_priority(1),
-                    ),
-                )
-            },
-        )
     }
 
     pub(super) fn composer_send_enabled(&self) -> bool {

@@ -41,25 +41,25 @@ fn esc_closes_an_open_menu_before_it_stops_the_answer(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         // An answer is streaming.
-        workspace.asking = Some(7);
+        workspace.chat_turns.asking = Some(7);
         // The sidebar's project menu (… or a right click on the project).
         workspace.open_overlay(Overlay::ProjectMenu("project".into()));
         workspace.on_keystroke(&escape(), window, cx);
         assert_eq!(workspace.overlay.project_menu(), None, "Esc closes the project menu");
-        assert_eq!(workspace.asking, Some(7), "and the answer goes on");
+        assert_eq!(workspace.chat_turns.asking, Some(7), "and the answer goes on");
         // The chat's team chip menu.
         workspace.open_overlay(Overlay::TeamMenu);
         workspace.on_keystroke(&escape(), window, cx);
         assert!(!workspace.overlay.team_menu());
-        assert_eq!(workspace.asking, Some(7));
+        assert_eq!(workspace.chat_turns.asking, Some(7));
         // The composer's "+" menu: Esc reaches the workspace before the composer's own key handler.
         workspace.open_overlay(Overlay::AttachMenu);
         workspace.on_keystroke(&escape(), window, cx);
         assert!(!workspace.overlay.attach_menu());
-        assert_eq!(workspace.asking, Some(7));
+        assert_eq!(workspace.chat_turns.asking, Some(7));
         // With nothing open, Esc stops the answer.
         workspace.on_keystroke(&escape(), window, cx);
-        assert_eq!(workspace.asking, None);
+        assert_eq!(workspace.chat_turns.asking, None);
     });
 }
 
@@ -77,9 +77,9 @@ fn a_pick_whose_session_is_gone_does_not_take_the_esc(cx: &mut TestAppContext) {
                 )
                 .is_none()
         );
-        workspace.asking = Some(7);
+        workspace.chat_turns.asking = Some(7);
         workspace.on_keystroke(&escape(), window, cx);
-        assert_eq!(workspace.asking, None, "Esc stops the answer the first time");
+        assert_eq!(workspace.chat_turns.asking, None, "Esc stops the answer the first time");
     });
 }
 
@@ -109,7 +109,6 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
         }),
         Overlay::LaunchMenu(LaunchMenu::Machine),
         Overlay::LinkPopup(LinkPopup::sample(window, cx)),
-        Overlay::ModelMenu,
         Overlay::AttachMenu,
         Overlay::MicMenu,
         Overlay::TeamMenu,
@@ -123,6 +122,11 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
         Overlay::Feedback,
         Overlay::AssistantMenu,
         Overlay::ConversationList,
+        Overlay::CardMenu(crate::workspace::page_card_menu::CardMenu {
+            card: "card".into(),
+            page_id: "pag_1".into(),
+            copied: false,
+        }),
     ];
     let mut kinds: Vec<usize> = every.iter().map(kind).collect();
     kinds.sort();
@@ -144,20 +148,20 @@ fn kind(overlay: &Overlay) -> usize {
         Overlay::RowMenu(_) => 6,
         Overlay::LaunchMenu(_) => 7,
         Overlay::LinkPopup(_) => 8,
-        Overlay::ModelMenu => 9,
-        Overlay::AttachMenu => 10,
-        Overlay::MicMenu => 11,
-        Overlay::TeamMenu => 12,
-        Overlay::AddGroupMenu => 13,
-        Overlay::StashMenu => 14,
-        Overlay::UsageMeter => 15,
-        Overlay::CodeTop(_) => 16,
-        Overlay::Palette(_) => 17,
-        Overlay::ImageViewer(_) => 18,
-        Overlay::Feedback => 19,
-        Overlay::AssistantMenu => 20,
-        Overlay::TeamSharing => 21,
-        Overlay::ConversationList => 22,
+        Overlay::AttachMenu => 9,
+        Overlay::MicMenu => 10,
+        Overlay::TeamMenu => 11,
+        Overlay::AddGroupMenu => 12,
+        Overlay::StashMenu => 13,
+        Overlay::UsageMeter => 14,
+        Overlay::CodeTop(_) => 15,
+        Overlay::Palette(_) => 16,
+        Overlay::ImageViewer(_) => 17,
+        Overlay::Feedback => 18,
+        Overlay::AssistantMenu => 19,
+        Overlay::TeamSharing => 20,
+        Overlay::ConversationList => 21,
+        Overlay::CardMenu(_) => 22,
     }
 }
 
@@ -167,14 +171,21 @@ fn esc_closes_every_overlay_before_it_stops_the_answer(cx: &mut TestAppContext) 
     workspace.update_in(cx, |workspace, window, cx| {
         for overlay in every_overlay(window, cx) {
             let which = kind(&overlay);
-            workspace.asking = Some(7);
+            workspace.chat_turns.asking = Some(7);
             workspace.open_overlay(overlay);
             workspace.on_keystroke(&escape(), window, cx);
             assert!(workspace.overlay.is_none(), "Esc closes overlay kind {which}");
-            assert_eq!(workspace.asking, Some(7), "and the answer goes on (kind {which})");
+            assert_eq!(
+                workspace.chat_turns.asking,
+                Some(7),
+                "and the answer goes on (kind {which})"
+            );
         }
         workspace.on_keystroke(&escape(), window, cx);
-        assert_eq!(workspace.asking, None, "with nothing open, Esc stops the answer");
+        assert_eq!(
+            workspace.chat_turns.asking, None,
+            "with nothing open, Esc stops the answer"
+        );
     });
 }
 
@@ -236,10 +247,10 @@ fn a_typed_pull_request_form_outlives_a_popup_opened_over_it(cx: &mut TestAppCon
         assert!(workspace.overlay.is_none(), "Esc closes the link menu");
         assert!(workspace.pr_form.is_some(), "and leaves the form");
         // With no overlay over it, Esc closes the form, as before.
-        workspace.asking = Some(7);
+        workspace.chat_turns.asking = Some(7);
         workspace.on_keystroke(&escape(), window, cx);
         assert!(workspace.pr_form.is_none(), "then Esc closes the form");
-        assert_eq!(workspace.asking, Some(7), "and the answer goes on");
+        assert_eq!(workspace.chat_turns.asking, Some(7), "and the answer goes on");
         // Another top bar panel replaces the form, as one panel replaced another before.
         workspace.open_pr_form("session", window, cx);
         assert!(workspace.pr_form.is_some());

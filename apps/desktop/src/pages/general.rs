@@ -504,7 +504,7 @@ impl GeneralPage {
         self.read_settings(cx);
         super::read(
             cx,
-            gateway.query("/v1/policies/review-events".into()),
+            gateway.query(nexus_client::policies::REVIEW_EVENTS.into()),
             move |this, answer, _| {
                 if !this.current() || this.load_epoch != epoch {
                     return;
@@ -538,7 +538,7 @@ impl GeneralPage {
         let mut draft = self.form_snapshot(cx);
         super::read(
             cx,
-            self.ctx.gateway.query("/v1/orgs/settings".into()),
+            self.ctx.gateway.query(nexus_client::team::ORG_SETTINGS.into()),
             move |this, answer, cx| {
                 if !this.current() || this.settings_epoch != epoch {
                     return;
@@ -702,7 +702,7 @@ impl GeneralPage {
             cx,
             self.ctx
                 .gateway
-                .request(Verb::Put, "/v1/orgs/settings".into(), Some(body)),
+                .request(Verb::Put, nexus_client::team::ORG_SETTINGS.into(), Some(body)),
             move |this, answer, cx| {
                 if !this.current() || this.load_epoch != epoch {
                     return;
@@ -746,7 +746,7 @@ impl GeneralPage {
             cx,
             self.ctx.gateway.request(
                 Verb::Put,
-                "/v1/policies/review-events".into(),
+                nexus_client::policies::REVIEW_EVENTS.into(),
                 Some(json!({ "level": level })),
             ),
             move |this, answer, _| {
@@ -1456,7 +1456,7 @@ fn field(input: &Entity<InputState>, width: Option<f32>, disabled: bool, palette
     h_flex()
         .h(px(32.))
         .px(px(10.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .bg(palette.hover)
         .text_size(px(13.))
         .text_color(palette.foreground)

@@ -174,7 +174,7 @@ Keys (Cmd on macOS, Ctrl on Windows and Linux):
 It also has the Inbox, the docs, the models catalog and the settings, drawn natively.
 The organization's admin pages (members, teams, billing and the rest) open in the browser.
 It includes a Workbench terminal and composer attachments (`src/side/terminal.rs` and `src/attachments.rs`).
-It applies the organization's managed policy through `nexus-desktop-core` (`src/managed.rs`).
+It applies the organization's managed policy through `nexus-desktop-core` (`src/services/managed.rs`).
 
 ## Run it
 
@@ -321,7 +321,7 @@ The channels are stable (`desktop/stable/`), internal (`desktop/internal/`, Nexu
 (`desktop-oss/beta/`, the `-beta.<N>` releases of this repository). A build stays on its own channel: the beta is
 signed with its own key and a stable or internal build refuses a beta version. To try the beta from a stable or internal
 install, install a beta by hand from this repository's
-[releases](https://github.com/nexus-xyz/nexus-apps/releases); it then updates from the beta feed. A beta whose update
+[releases](https://github.com/nexus-xyz/nexus/releases); it then updates from the beta feed. A beta whose update
 key is broken sends you to that page too, not to the stable download page.
 
 - Linux: the new `.tar.xz` folder is unpacked beside this one and takes its place. The launcher entry still works.
@@ -349,6 +349,8 @@ Nexus's releases also compile in the official OAuth client id as `NEXUS_DESKTOP_
 A build without it, such as one from source, signs in as the shared third-party client.
 A fork must also change `Channel::feed` in `crates/nexus-desktop-updates/src/lib.rs`, because the feed is hard-coded to
 `downloads.nexus.inc`.
+
+Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE.md](ARCHITECTURE.md) for the target shape.
 
 ## How it is built
 

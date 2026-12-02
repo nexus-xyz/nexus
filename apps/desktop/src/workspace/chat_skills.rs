@@ -2,6 +2,7 @@
 mod model;
 use super::{View, Workspace};
 use crate::palette::Palette;
+use crate::workspace::glass::FloatingGround;
 use gpui_kit::component::input::Position;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -22,7 +23,7 @@ pub(super) struct SkillsState {
 
 impl Workspace {
     fn chat_skill_token(&self, cx: &App) -> Option<Token> {
-        if !matches!(self.view, View::Chat) || self.asking.is_some() {
+        if !matches!(self.view, View::Chat) || self.chat_turns.asking.is_some() {
             return None;
         }
         let input = self.composer.read(cx);
@@ -43,7 +44,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let Some(account) = &self.account else {
+        let Some(account) = &self.org_scope.account else {
             return;
         };
         let scope = format!(
@@ -215,6 +216,7 @@ impl Workspace {
                 let scope = match skill.scope.as_deref() {
                     Some("org") => "organization".to_string(),
                     Some("team") => self
+                        .org_scope
                         .account
                         .iter()
                         .flat_map(|account| account.teams.iter())
@@ -262,7 +264,7 @@ impl Workspace {
             .p_2()
             .gap_1()
             .rounded_md()
-            .bg(p.menu)
+            .floating_scroll_ground(6., p.menu, &p)
             .shadow_sm()
             .text_size(px(13.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());

@@ -211,7 +211,7 @@ export function useComposerImages() {
 }
 
 /** One image as the viewer shows it: its data URL once it is read, its name and its size. */
-type Viewed = { key: string; uri?: string; name: string; detail: string; width?: number; height?: number };
+export type Viewed = { key: string; uri?: string; name: string; detail: string; width?: number; height?: number };
 
 /** The composer's images, waiting to be sent: open one, or remove it; one being prepared; and why one was left out. */
 export function ImageTray({ images, problem, preparing, onRemove, theme }: { images: ComposerImage[]; problem?: string; preparing: boolean; onRemove: (id: string) => void; theme: Theme }) {
@@ -359,7 +359,7 @@ function StoredTile({
  * Full size, one of `images` at a time, on black: swipe between them, pinch to zoom on iOS, and Close (or Android's
  * Back) to leave. Its name, place and size are under it, as the web's viewer has them.
  */
-function ImageViewer({ images, index, onIndex, onClose }: { images: Viewed[]; index: number | null; onIndex: (index: number) => void; onClose: () => void }) {
+export function ImageViewer({ images, index, onIndex, onClose }: { images: Viewed[]; index: number | null; onIndex: (index: number) => void; onClose: () => void }) {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const shown = index === null ? undefined : images[index];

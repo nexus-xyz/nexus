@@ -55,12 +55,20 @@ fn fixture_with(
             machine: None,
             added_at: 0,
             sessions: vec![session("a", 3), session("b", 2), session("c", 1)],
+            empty_workspace: false,
         }];
         change(workspace);
         cx.notify();
     });
     cx.run_until_parked();
     (workspace, cx)
+}
+
+/// The targets that open during a drag (an empty group, the snooze presets) open with `motion::reveal`, which eases on
+/// the wall clock, not the test's. With motion reduced they open at once, so the pointer finds them where they rest
+/// however fast the test runs. Not for the spring tests: those time the rest itself.
+fn open_targets_at_once(cx: &mut VisualTestContext) {
+    cx.update(|_, cx| cx.set_reduce_motion(true));
 }
 
 fn center(cx: &mut VisualTestContext, selector: &'static str) -> Point<Pixels> {
@@ -257,6 +265,7 @@ fn a_picked_row_carries_the_other_picked_sessions(cx: &mut TestAppContext) {
 fn resting_over_snoozed_shows_its_presets_as_targets(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx);
+    open_targets_at_once(cx);
     let from = center(cx, "session-drag-a");
     drag(cx, from, from + point(px(0.), px(40.)));
     cx.executor().advance_clock(crate::motion::COLLAPSE * 2);
@@ -296,6 +305,7 @@ fn resting_over_snoozed_shows_its_presets_as_targets(cx: &mut TestAppContext) {
 fn an_empty_settled_group_opens_as_a_target_only_during_a_drag(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx);
+    open_targets_at_once(cx);
     let zone = "session-drop-zone-Aside(Settled)";
     let closed = cx.debug_bounds(zone).map(|bounds| bounds.size.height);
     assert!(

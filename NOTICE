@@ -73,6 +73,10 @@ Other companies' marks (apps/desktop/assets/connectors, apps/desktop/assets/mark
   GitHub mark (apps/desktop/assets/connectors/github.svg, and icons/github.svg in the gpui-kit-assets crate)
     A trademark of GitHub, Inc. The drawing is the simple-icons 16.35.0 `github` icon (CC0-1.0), unaltered.
     Used under https://brand.github.com/foundations/logo
+  Slack logo (apps/desktop/assets/connectors/slack.svg)
+    A trademark of Slack Technologies, LLC, a Salesforce company. The drawing is `SLA-Slack-icon-RGB.svg` from Slack's
+    media kit (https://slack.com/media-kit), unaltered; only the canvas around it is widened to match the other logos.
+    Used under https://slack.com/media-kit
   PostHog logo (apps/desktop/assets/connectors/posthog.svg)
     A trademark of PostHog. The drawing is the simple-icons 16.35.0 `posthog` icon (CC0-1.0), unaltered.
     Used under https://posthog.com/handbook/company/brand-assets

@@ -1,5 +1,4 @@
 import type { AgentWriteSetting, ChatWriteSetting, Connection, ConnectorAvailability, ConnectorSummary, TeamSummary } from "@nexus/kit";
-import * as WebBrowser from "expo-web-browser";
 import { Stack, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { connectorLabel } from "@/activity";
@@ -9,12 +8,13 @@ import { ConnectorMark } from "@/connector-mark";
 import { accountServices, accountsLine, byOffer, canDo, canDoLine, connectorAction, integrationsOn, PREVIEW_NOTE, whoLine } from "@/integrations";
 import { Empty, Footnote, LargeTitle, Loading, Page, Row, Section } from "@/list";
 import { CustomizeTabs, useCustomize } from "@/customize-tabs";
+import { openWeb } from "@/web-links";
 
 /**
  * Integrations, as brand v5's P11·C draws it on the phone: the title in the list, then the connectors this Gateway
  * offers, each with who may use it in the organization (owners and admins read the organization's choice; a member
  * whether it is on for them) and what it waits on from you (Connect, Sign in again). A connector opens its own page
- * (`integration/[name]`). Customize also links directly to Nexus on the web to connect an account. Requests and MCP
+ * (`integration/[name]`). Customize also links directly to Nexus on the web, in Safari, to connect an account. Requests and MCP
  * servers are left out: Gateway has no requests to use a connector and no MCP servers to list yet.
  * The connectors this Gateway does not offer follow under "In preview", as Nexus UI and desktop list them.
  * With `EXPO_PUBLIC_NEXUS_INTEGRATIONS=on` (Assistant board A6), it starts with your accounts: one row per
@@ -57,13 +57,9 @@ export default function Integrations() {
   const connect = async (name: string) => {
     if (!uiLink) return;
     haptic("tap");
-    try {
-      await WebBrowser.openBrowserAsync(uiLink(`/settings/connectors?open=${encodeURIComponent(name)}`));
-      load();
-    } catch {
-      haptic("error");
-      setError("Nexus on the web didn’t open. Try again.");
-    }
+    if (await openWeb(uiLink(`/settings/connectors?open=${encodeURIComponent(name)}`))) return load();
+    haptic("error");
+    setError("Nexus on the web didn’t open. Try again.");
   };
   if (!connectors && !error && !customize) return <Loading alone />;
   const { offered, preview } = byOffer(connectors ?? []);
@@ -75,7 +71,7 @@ export default function Integrations() {
       {!connectors && !error ? <Loading /> : null}
       {error ? <Footnote tone="danger">{error}</Footnote> : null}
       {A6 && connections.length ? (
-        <Section title={accountsLine(connections)} footer={customize && uiLink ? "Manage connected accounts in Nexus on the web." : "Connect, sign in again or disconnect on a computer."}>
+        <Section title={accountsLine(connections)} footer={customize && uiLink ? "Manage connected accounts in Nexus on the web, in Safari." : "Connect, sign in again or disconnect on a computer."}>
           {accountServices(connections, connectorLabel).map((s) => (
             <Row
               key={s.connector}
@@ -89,7 +85,7 @@ export default function Integrations() {
           ))}
         </Section>
       ) : null}
-      <Section title={offered.length ? `Connectors · ${offered.length}` : "Connectors"} footer={customize && uiLink ? "Connect opens the account in Nexus on the web." : "Connect accounts and choose who may use them on a computer."}>
+      <Section title={offered.length ? `Connectors · ${offered.length}` : "Connectors"} footer={customize && uiLink ? "Connect opens Nexus on the web in Safari." : "Connect accounts and choose who may use them on a computer."}>
         {connectors && !offered.length ? <Empty>No connectors on this Gateway yet.</Empty> : null}
         {offered.map((c) => {
           const action = connectorAction(c, connections);
@@ -108,7 +104,7 @@ export default function Integrations() {
               value={action}
               valueTone={openConnection || action === "Sign in again" ? "foreground" : undefined}
               href={openConnection ? undefined : { pathname: "/integration/[name]", params: { name: c.name } }}
-              accessibilityHint={openConnection ? "Opens account authorization in Nexus on the web" : undefined}
+              accessibilityHint={openConnection ? "Opens account authorization in Nexus on the web, in Safari" : undefined}
               onPress={openConnection ? () => void connect(c.name) : undefined}
             />
           );

@@ -156,7 +156,11 @@ impl Workspace {
 
     /// The chat Move here offers: the app window's, unless the panel shows it already or an answer is coming in.
     fn movable(&self) -> Option<&SessionSummary> {
-        movable(self.main_chat.as_ref(), self.current.as_deref(), self.asking.is_some())
+        movable(
+            self.main_chat.as_ref(),
+            self.current.as_deref(),
+            self.chat_turns.asking.is_some(),
+        )
     }
 
     /// Move here continues the app window's chat in the panel.
@@ -237,7 +241,7 @@ impl Workspace {
         self.overlay.close_panel_menu();
         self.panel_settings = None;
         // A question on its way keeps its chat.
-        if self.asking.is_none() {
+        if self.chat_turns.asking.is_none() {
             self.new_chat(window, cx);
         }
         cx.notify();
@@ -287,7 +291,7 @@ impl Workspace {
         self.composer_focused = focused;
         let body = match self.auth {
             _ if self.panel_settings.is_some() => self.render_panel_settings(palette, cx).into_any_element(),
-            Auth::SignedIn if matches!(self.view, View::Chat) && self.entries.is_empty() && !self.opening => {
+            Auth::SignedIn if matches!(self.view, View::Chat) && self.entries.is_empty() && !self.chat_open.loading => {
                 self.render_panel_empty(palette, cx).into_any_element()
             }
             Auth::SignedIn => self.render_chat(palette, cx).into_any_element(),
@@ -321,33 +325,29 @@ impl Workspace {
             .text_color(palette.foreground)
             .child(self.render_panel_head(palette, cx))
             .child(v_flex().flex_1().min_h(px(0.)).child(body))
-            .when(
-                self.overlay.model_menu() || self.overlay.attach_menu() || self.overlay.mic_menu(),
-                |root| {
-                    // A click outside the open model, "+" or microphone menu closes it, as in the app window.
-                    root.child(
-                        deferred(
-                            div()
-                                .id("menu-backdrop")
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .occlude()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.overlay.close_model_menu();
-                                        this.overlay.close_attach_menu();
-                                        this.close_mic_menu();
-                                        cx.notify();
-                                    }),
-                                ),
-                        )
-                        .with_priority(0),
+            .when(self.overlay.attach_menu() || self.overlay.mic_menu(), |root| {
+                // A click outside the open "+" or microphone menu closes it, as in the app window.
+                root.child(
+                    deferred(
+                        div()
+                            .id("menu-backdrop")
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .occlude()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.overlay.close_attach_menu();
+                                    this.close_mic_menu();
+                                    cx.notify();
+                                }),
+                            ),
                     )
-                },
-            );
+                    .with_priority(0),
+                )
+            });
         div()
             .relative()
             .size_full()
@@ -381,7 +381,7 @@ impl Workspace {
                     .h_full()
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
-            .when(signed_in && self.account.is_some(), |head| {
+            .when(signed_in && self.org_scope.account.is_some(), |head| {
                 head.child(self.render_panel_org(palette, cx))
             })
             .child(
@@ -609,7 +609,8 @@ impl Workspace {
                     .gap(px(6.))
                     .child(fact("Gateway", format!("{}{gateway_note}", self.gateway.url()).into()))
                     .children(
-                        self.account
+                        self.org_scope
+                            .account
                             .as_ref()
                             .map(|account| fact("Organization", account.org_name.clone().into())),
                     )
@@ -650,7 +651,12 @@ impl Workspace {
 
     /// A new chat: the greeting and the chips, the composer at the foot.
     fn render_panel_empty(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = self.account.as_ref().map(|account| account.name.as_str()).unwrap_or("");
+        let name = self
+            .org_scope
+            .account
+            .as_ref()
+            .map(|account| account.name.as_str())
+            .unwrap_or("");
         let [first, second] = greeting(name);
         let chips = SUGGESTIONS.iter().enumerate().map(|(index, chip)| {
             let delay = CHIP_STEP * (index as u32 + 1);

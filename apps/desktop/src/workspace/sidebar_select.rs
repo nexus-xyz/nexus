@@ -141,13 +141,23 @@ impl Workspace {
     /// The Code sessions in the order the sidebar draws them (folded projects' rows are not drawn, so never picked).
     pub(super) fn drawn_code_ids(&self) -> Vec<String> {
         let now = crate::code::now_ms();
+        // Recent is drawn above the projects: its sessions with no project come first, newest first.
+        let first = |mut loose: Vec<&crate::code::CodeSession>| -> Vec<String> {
+            loose.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
+            loose.into_iter().map(|session| session.id.clone()).collect()
+        };
         if self.filtering() {
             // A search draws the same repository groups, and folds nothing.
-            return drawn_order(self.filter_kept().projects, &HashSet::new());
+            let kept = self.filter_kept();
+            return first(kept.loose)
+                .into_iter()
+                .chain(drawn_order(kept.projects, &HashSet::new()))
+                .collect();
         }
         let listed = self
             .projects
             .iter()
+            .filter(|project| !project.empty_workspace)
             .map(|project| {
                 // The open session stays in its project while it is on screen, as the sidebar keeps it.
                 let active = project
@@ -161,7 +171,10 @@ impl Workspace {
                 (project, active)
             })
             .collect();
-        drawn_order(listed, &self.folded_projects)
+        first(self.loose_sessions())
+            .into_iter()
+            .chain(drawn_order(listed, &self.folded_projects))
+            .collect()
     }
 
     /// Esc lets go of the picked rows, unless an overlay or a title field is open (Esc closes that first).
@@ -392,6 +405,7 @@ mod tests {
             sessions: Vec::new(),
             machine: machine.map(String::from),
             added_at: 0,
+            empty_workspace: false,
         }
     }
 

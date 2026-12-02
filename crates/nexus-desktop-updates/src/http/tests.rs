@@ -285,9 +285,9 @@ async fn a_missing_feed_or_a_redirect_is_not_reported_as_unreachable() {
         assert_eq!(failure.code, "release_not_found", "{status}");
         assert!(!failure.retryable);
     }
-    let listener = TcpListener::bind("127.0.0.1:0").expect("port");
-    let address = format!("http://{}", listener.local_addr().expect("address"));
-    drop(listener);
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket.bind("127.0.0.1:0".parse().expect("address")).expect("bind");
+    let address = format!("http://{}", socket.local_addr().expect("address"));
     let closed = Server {
         address,
         hits: Arc::default(),

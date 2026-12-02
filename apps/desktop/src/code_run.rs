@@ -56,7 +56,6 @@ use nexus_workbench::{
 use serde_json::{Map, Value, json};
 
 use crate::app_socket::AppSocket;
-use crate::notify::Notifier as _;
 use crate::outside::OutsideAccess;
 use crate::owner::Refused;
 use crate::secret_request::GpuiSecrets;
@@ -768,6 +767,7 @@ impl CodeRunner {
             terminal: true,
             memory: nexus_agent_memory::Store::local().ok(),
             orchestration: settings.linked_limits(),
+            watch_notice_limit: settings.watch_notice_limit,
             subsessions: settings.subsessions_on(),
             subsessions_first_start: settings.subsessions().first_start,
             cross_agent_off: settings.subsessions().cross_agent_off,
@@ -950,6 +950,7 @@ impl CodeRunner {
             let _entered = runtime.enter();
             let config = Config {
                 scope: scope.to_string(),
+                watch_notice_limit: (loops.settings)().watch_notice_limit,
                 shell: shell(),
                 ..Config::default()
             };
@@ -1776,6 +1777,12 @@ impl CodeRunner {
         })
     }
 
+    /// The empty workspace (`~/nexus`) as a project, made when missing: where a session with no project runs on this
+    /// computer (`wb_project_default`). Answers its id.
+    pub fn default_project(&self) -> futures::channel::oneshot::Receiver<Result<String, String>> {
+        self.ask(move |api| async move { api.project_default().await.map(|project| project.id) })
+    }
+
     /// The folders in `path` on this computer, for Add a project's folder field (`wb_dirs`).
     pub fn dirs(
         &self,
@@ -2125,8 +2132,9 @@ struct GpuiHost {
     agent_models: Arc<RwLock<Vec<AgentInfo>>>,
     /// Where events go: the app's reader, which hands them to every window (`windows.rs`).
     events: Mutex<UnboundedSender<CodeEvent>>,
-    /// Each session's title, as its summary last said, for its notifications.
-    titles: Mutex<HashMap<String, String>>,
+    /// Each session's title and its agent and model (`notify::context`), as its summary last said, for its
+    /// notifications.
+    titles: Mutex<HashMap<String, (String, String)>>,
     /// Sub-agents' names, so an approval says which one asks.
     agents: crate::notify::AgentNames,
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
@@ -2147,20 +2155,24 @@ impl GpuiHost {
                         .unbounded_send(CodeEvent::TurnEnded(event.thread_id.clone()));
                 }
                 let asker = self.agents.read(&event.thread_id, &event.event);
-                let Some(body) = crate::notify::message(&event.event, asker.as_deref()) else {
+                let Some(message) = crate::notify::message(&event.event, asker.as_deref()) else {
                     return;
                 };
-                let title = self
+                let (title, context) = self
                     .titles
                     .lock()
                     .ok()
                     .and_then(|titles| titles.get(&event.thread_id).cloned())
-                    .unwrap_or_else(|| "Code session".into());
-                crate::notify::GpuiNotifier.show(None, &event.thread_id, &title, &body);
+                    .unwrap_or_default();
+                // The title is filled in from the store: the session's name and project (`notify::headline`).
+                let body = crate::notify::body(&message, Some(&context));
+                let buttons = crate::notify::buttons(&event.event);
+                crate::notify::show_moment(None, &event.thread_id, &title, &body, buttons);
             }
             Emit::Thread(thread) => {
                 if let Ok(mut titles) = self.titles.lock() {
-                    titles.insert(thread.id.clone(), thread.title.clone());
+                    let context = crate::notify::context(thread);
+                    titles.insert(thread.id.clone(), (thread.title.clone(), context));
                 }
                 // The windows read the store, which never holds these: keep them for the reads.
                 crate::live_fields::noted(thread);
@@ -2345,6 +2357,10 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    fn allows_live_plan_usage(&self) -> bool {
+        true
+    }
+
     fn local_providers_opt_in(&self) -> &LocalProvidersOptIn {
         &self.local_providers_opt_in
     }
@@ -2726,6 +2742,13 @@ impl Host for GpuiHost {
                 Route::Gateway
             };
             let web_search = codex_web_search(&client, client_agent, route).await;
+            // OpenCode takes its model from its injected config, not a flag, and lists only the models it names.
+            let opencode = client_agent == nexus_client::agent_entries::Agent::Opencode;
+            let opencode_catalog = if opencode && route == Route::Gateway {
+                nexus_workbench::opencode_catalog::gateway_catalog(&client, &data).await
+            } else {
+                None
+            };
             let (args, env) = nexus_workbench::agent_launch::launch(
                 client_agent,
                 &program,
@@ -2736,13 +2759,13 @@ impl Host for GpuiHost {
                     api_key: &token,
                     session_id: &session_id,
                     team: team.as_deref(),
-                    model: if request.model.is_some() {
+                    model: if request.model.is_some() && !opencode {
                         None
                     } else {
                         model.as_deref()
                     },
                     route,
-                    model_catalog: None,
+                    model_catalog: opencode_catalog.as_deref(),
                     web_search,
                     args,
                     env,
@@ -3732,6 +3755,25 @@ mod tests {
     }
 
     #[test]
+    fn apply_settings_updates_the_workbench_watch_notice_limit() {
+        let scope = format!("{GATEWAY}|org-watch-limit");
+        let data = store_with_a_missed_schedule("watch-limit", &scope);
+        let (runner, _events) = CodeRunner::start_in(data.clone(), GATEWAY, &scope, quick(Duration::from_secs(60)))
+            .expect("the store opens")
+            .expect("free, so taken");
+        let workbench = runner.api.workbench();
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(10));
+        let settings = Settings {
+            watch_notice_limit: nexus_workbench::WatchNoticeLimit::try_from(Some(25)).expect("valid cap"),
+            ..Settings::default()
+        };
+        runner.apply_settings(&settings);
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(25));
+        drop(runner);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
     fn the_schedules_run_only_while_this_build_owns_the_store() {
         let scope = format!("{GATEWAY}|org-gated");
         let data = store_with_a_missed_schedule("gated", &scope);
@@ -4231,7 +4273,7 @@ mod tests {
     }
 
     // Quarantine owner: Kristian Sosnin (GitHub: slumber). Expires 2026-12-07.
-    // Failed: https://github.com/nexus-xyz/nexus-apps/actions/runs/46459439529
+    // Failed: https://github.com/nexus-xyz/nexus/actions/runs/46459439529
     #[test]
     #[cfg_attr(windows, ignore = "Flaky: the branch list was empty after 79 seconds on Windows CI")]
     fn new_sessions_branches_use_the_saved_prefix() {

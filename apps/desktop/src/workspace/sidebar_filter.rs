@@ -155,6 +155,8 @@ fn session_matches(query: &str, session: &CodeSession, project: &CodeProject) ->
 /// The sidebar rows the filter keeps, in the order they are drawn.
 pub(super) struct Kept<'a> {
     pub chats: Vec<&'a SessionSummary>,
+    /// Matching sessions in the empty workspace (a session with no project): Recent lists them with the chats.
+    pub loose: Vec<&'a CodeSession>,
     pub projects: Vec<(&'a CodeProject, Vec<&'a CodeSession>)>,
 }
 
@@ -186,9 +188,18 @@ impl Workspace {
             .iter()
             .filter(|chat| self.sidebar_filter.scope == Scope::Sidebar && matches(query, &[&chat.title]))
             .collect();
+        // A session with no project is found as a chat is, by its own words: the workspace's name is not its project.
+        let loose = self
+            .projects
+            .iter()
+            .filter(|project| project.empty_workspace && self.sidebar_filter.scope == Scope::Sidebar)
+            .flat_map(|project| project.sessions.iter())
+            .filter(|session| matches(query, &[&session.title, session.branch.as_deref().unwrap_or("")]))
+            .collect();
         let projects = self
             .projects
             .iter()
+            .filter(|project| !project.empty_workspace)
             .filter_map(|project| {
                 let sessions: Vec<&CodeSession> = project
                     .sessions
@@ -200,16 +211,15 @@ impl Workspace {
                 (!sessions.is_empty() || own).then_some((project, sessions))
             })
             .collect();
-        Kept { chats, projects }
+        Kept { chats, loose, projects }
     }
 
     /// Every row in the order drawn: chats, project sessions, then message hits.
     fn filter_targets(&self) -> Vec<(Open, bool)> {
         let kept = self.filter_kept();
-        let mut targets: Vec<(Open, bool)> = kept
-            .chats
+        let mut targets: Vec<(Open, bool)> = super::sidebar::recent_rows(kept.chats, kept.loose)
             .iter()
-            .map(|chat| (Open::Chat(chat.id.clone()), false))
+            .map(|row| (row.open(), false))
             .collect();
         targets.extend(
             kept.projects
@@ -519,7 +529,11 @@ impl Workspace {
     /// Marks the row Down/Up reached with the hover tone.
     pub(super) fn filter_cursor_mark(&self, row: AnyElement, target: &Open, palette: Palette) -> AnyElement {
         if self.filter_cursor() == Some(&(target.clone(), false)) {
-            div().rounded(px(8.)).bg(palette.hover).child(row).into_any_element()
+            div()
+                .rounded(px(crate::tokens::radius::CONTROL))
+                .bg(palette.hover)
+                .child(row)
+                .into_any_element()
         } else {
             row
         }
@@ -539,7 +553,7 @@ impl Workspace {
                 .mb(px(4.))
                 .px(px(8.))
                 .gap(px(6.))
-                .rounded(px(8.))
+                .rounded(px(crate::tokens::radius::CONTROL))
                 .bg(palette.hover)
                 .text_xs()
                 .child(glyph(Lucide::Search, palette.muted).size(px(13.)))
@@ -616,7 +630,7 @@ impl Workspace {
                     .h(px(ROW + 12.))
                     .px(px(8.))
                     .justify_center()
-                    .rounded(px(8.))
+                    .rounded(px(crate::tokens::radius::CONTROL))
                     .cursor_pointer()
                     .text_color(palette.muted)
                     .when(under, |row| row.bg(palette.hover).text_color(palette.foreground))

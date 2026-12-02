@@ -7,6 +7,9 @@
 //! and toasts on Windows. A click comes back as `on_system_notification_response` on every platform, and opens the
 //! session ([`clicked`]).
 //!
+//! Its title says which session it is: a local session's name (else its title) and project, read from the store
+//! ([`headline`]); a remote one's as `machines.rs` names it, with its computer.
+//!
 //! A notification is shown unless "Your sessions" is off (Settings, Notifications, On this computer; `sessionNotifications` in
 //! the Nexus app's `settings.json`, on by default), or the person is looking at that session: a focused window with
 //! the session on screen ([`viewing`]). Each window reports what it shows; only the focused one counts.
@@ -15,7 +18,11 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-pub use nexus_desktop_core::notify::{AgentNames, Notifier, message, screen_key, wanted};
+pub use nexus_desktop_core::notify::{AgentNames, Notifier, body, context, message, screen_key, title, wanted};
+pub use nexus_desktop_core::notify_buttons::{ALLOW, Buttons, buttons};
+use nexus_workbench::event::ThreadSummary;
+#[cfg(test)]
+use nexus_workbench::event::WbEvent;
 
 /// What one window shows now, as its workspace last drew it.
 #[derive(Default)]
@@ -40,6 +47,8 @@ pub struct Shown {
     pub tag: String,
     pub title: String,
     pub body: String,
+    /// Its buttons, as (id, label): a response names the one pressed.
+    pub actions: Vec<(&'static str, &'static str)>,
 }
 
 /// What a clicked notification opens: a session, or its pull request page for a pull request change.
@@ -47,6 +56,8 @@ pub struct Shown {
 pub struct Opens {
     pub thread_id: String,
     pub pull: bool,
+    /// The approval its "Allow once" button ([`ALLOW`]) answers; None without that button.
+    pub allows: Option<String>,
 }
 
 struct State {
@@ -147,15 +158,52 @@ impl Notifier for GpuiNotifier {
 
     fn show(&self, machine: Option<&str>, thread_id: &str, title: &str, body: &str) {
         if let Some(state) = STATE.get() {
-            state.show(machine, thread_id, title, body, false);
+            let title = headline(machine, thread_id, title);
+            state.show(machine, thread_id, &title, body, false, Buttons::default());
         }
+    }
+}
+
+/// A session's moment (`notify::message`), with its event's buttons ([`buttons`]): an approval's or a question's.
+pub fn show_moment(machine: Option<&str>, thread_id: &str, title: &str, body: &str, buttons: Buttons) {
+    if let Some(state) = STATE.get() {
+        let title = headline(machine, thread_id, title);
+        state.show(machine, thread_id, &title, body, false, buttons);
     }
 }
 
 /// A pull request change (`pr_watch.rs`): a click opens the session's pull request page.
 pub fn show_pull(machine: Option<&str>, thread_id: &str, title: &str, body: &str) {
     if let Some(state) = STATE.get() {
-        state.show(machine, thread_id, title, body, true);
+        let title = headline(machine, thread_id, title);
+        state.show(machine, thread_id, &title, body, true, Buttons::default());
+    }
+}
+
+/// A session of this computer as its store holds it, and its project's name. None when the store has no such session.
+fn local_session(thread_id: &str) -> Option<(ThreadSummary, Option<String>)> {
+    let store = crate::local_store::open_reading_in(&crate::paths::data_dir()?).ok()??;
+    let session = store.thread(thread_id).ok()??.summary;
+    let project = store
+        .project(&session.project_id)
+        .ok()
+        .flatten()
+        .map(|project| project.name);
+    Some((session, project))
+}
+
+/// The title of a session's notification: its name (else its title, else `title`) and its project. A remote
+/// session's caller names it itself (`machines.rs`), from what its server pushed.
+fn headline(machine: Option<&str>, thread_id: &str, fallback: &str) -> String {
+    if machine.is_some() {
+        return match fallback.trim() {
+            "" => nexus_desktop_core::notify::UNTITLED.to_string(),
+            named => named.to_string(),
+        };
+    }
+    match local_session(thread_id) {
+        Some((session, project)) => title(Some(&session), fallback, project.as_deref(), None),
+        None => title(None, fallback, None, None),
     }
 }
 
@@ -210,6 +258,7 @@ impl State {
             tag,
             title: notice.title,
             body: notice.body,
+            actions: Vec::new(),
         });
     }
 
@@ -245,10 +294,11 @@ impl State {
             tag,
             title,
             body: body.into(),
+            actions: Vec::new(),
         });
     }
 
-    fn show(&self, machine: Option<&str>, thread_id: &str, title: &str, body: &str, pull: bool) {
+    fn show(&self, machine: Option<&str>, thread_id: &str, title: &str, body: &str, pull: bool, buttons: Buttons) {
         let (focused, on_screen) = match self.seen.lock() {
             Ok(windows) => looking(&windows),
             Err(_) => return,
@@ -269,6 +319,7 @@ impl State {
                 Opens {
                     thread_id: thread_id.to_string(),
                     pull,
+                    allows: buttons.allows,
                 },
             );
         }
@@ -276,6 +327,7 @@ impl State {
             tag,
             title: title.to_string(),
             body: body.to_string(),
+            actions: buttons.shown,
         });
     }
 }
@@ -298,19 +350,38 @@ mod tests {
         state.viewing(2, false, Some("t-2"));
         assert!(state.looking_at("t-1"));
         assert!(!state.looking_at("t-2"));
-        state.show(None, "t-1", "Fix the tests", "Finished", false);
-        state.show(None, "t-2", "Write the docs", "Needs your approval", false);
+        state.show(None, "t-1", "Fix the tests", "Finished", false, Buttons::default());
+        let ls = WbEvent::Approval {
+            request_id: "r-7".into(),
+            tool_use_id: None,
+            tool: "Bash".into(),
+            input: serde_json::json!({ "command": "ls" }),
+            description: None,
+            suggestions: vec![],
+            parent: None,
+        };
+        state.show(None, "t-2", "Write the docs", "Wants to run: ls", false, buttons(&ls));
         let first = shown.try_recv().expect("t-2 is shown");
         assert_eq!(first.title, "Write the docs");
+        assert_eq!(first.actions, vec![(ALLOW, "Allow once"), ("open", "Open")]);
         assert_eq!(
             state.clicked(&first.tag),
             Some(Opens {
                 thread_id: "t-2".into(),
-                pull: false
-            })
+                pull: false,
+                allows: Some("r-7".into()),
+            }),
+            "its Allow once answers that request"
         );
         // A pull request change opens the session's pull request page.
-        state.show(None, "t-2", "Write the docs", "A check failed", true);
+        state.show(
+            None,
+            "t-2",
+            "Write the docs",
+            "A check failed",
+            true,
+            Buttons::default(),
+        );
         let pull = shown.try_recv().expect("shown");
         assert_eq!(state.clicked(&pull.tag).map(|opens| opens.pull), Some(true));
         assert!(shown.try_recv().is_err(), "t-1 was on screen");
@@ -322,7 +393,14 @@ mod tests {
         assert!(state.looking_at("t-2"));
         state.closed(2);
         assert!(!state.looking_at("t-2"));
-        state.show(Some("box"), "t-1", "Fix the tests", "Finished", false);
+        state.show(
+            Some("box"),
+            "t-1",
+            "Fix the tests",
+            "Finished",
+            false,
+            Buttons::default(),
+        );
         let remote = shown.try_recv().expect("shown");
         assert_eq!(
             state.clicked(&remote.tag).map(|opens| opens.thread_id),

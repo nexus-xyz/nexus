@@ -158,7 +158,7 @@ impl PolicyPage {
     /// Where a card's rule is read and saved.
     pub(super) fn card_path(&self, kind: Kind) -> String {
         match &self.team {
-            Some(team) => format!("/v1/policies/teams/{}", super::super::usage::encode(&team.slug)),
+            Some(team) => nexus_client::policies::team(&team.slug),
             None => kind.path().to_string(),
         }
     }
@@ -166,13 +166,8 @@ impl PolicyPage {
     /// Where the controls are listed, set and ended: a team's own route for whoever manages it.
     pub(super) fn controls_path(&self) -> String {
         match &self.team {
-            Some(team) if self.leads_team() => {
-                format!(
-                    "/v1/policies/teams/{}/controls",
-                    super::super::usage::encode(&team.slug)
-                )
-            }
-            _ => "/v1/policies/controls".into(),
+            Some(team) if self.leads_team() => nexus_client::policies::team_controls(&team.slug),
+            _ => nexus_client::policies::CONTROLS.into(),
         }
     }
 
@@ -264,7 +259,7 @@ impl PolicyPage {
                 Err(error) => Load::Failed(error.into()),
             };
         });
-        let request = self.ctx.gateway.query("/v1/teams".into());
+        let request = self.ctx.gateway.query(nexus_client::org_teams::TEAMS.into());
         super::super::read(cx, request, |this, answer, _| {
             this.teams = match answer {
                 Ok(value) => Load::Ready(parse_teams(&value)),
@@ -458,7 +453,7 @@ impl PolicyPage {
         let request = self
             .ctx
             .gateway
-            .request(Verb::Post, "/v1/policies/test".into(), Some(body));
+            .request(Verb::Post, nexus_client::policies::TEST.into(), Some(body));
         fetch(cx, request, move |this, answer, _| {
             // A later question already went out: this answer is stale.
             if this.test_run != run {

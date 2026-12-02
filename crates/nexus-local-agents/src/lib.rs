@@ -30,9 +30,11 @@ pub mod claude_models;
 pub mod codex_models;
 mod codex_rollouts;
 pub mod grok;
+mod grok_models;
 pub mod launch;
 pub mod models;
 pub mod native_memory;
+pub mod opencode_models;
 mod output;
 pub use output::stdout_within;
 mod shell;
@@ -352,6 +354,21 @@ fn settled_login(agent: Agent, home: Option<&str>) -> Option<Login> {
     local(agent).settled_login(home)
 }
 
+/// [`settled_login`] for a caller that knows the environment. Grok reads its sign-in from `GROK_HOME` when that is
+/// set, so its folder comes from the environment, not from `home` alone.
+fn settled_login_in(agent: Agent, home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
+    if agent != Agent::Grok {
+        return settled_login(agent, home);
+    }
+    let moved = agent.entry().profile.var.and_then(env).filter(|dir| !dir.is_empty());
+    let profile = match (moved, home.filter(|home| !home.is_empty())) {
+        (Some(dir), _) => PathBuf::from(dir),
+        (None, Some(home)) => shell::profile_under(agent, Path::new(home)),
+        (None, None) => return None,
+    };
+    agents::grok_login(&profile)
+}
+
 /// Models that share a limit on the person's Google AI plan, as `agy`'s `/usage` lists them.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -606,7 +623,7 @@ pub fn detect_in(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<St
     // A check that is not run leaves `login` unset, which `LocalAgentStatus` reads as not checked.
     let entry = agent.entry();
     let home = env("HOME").or_else(|| env("USERPROFILE"));
-    let (login, plan) = match settled_login(agent, home.as_deref()) {
+    let (login, plan) = match settled_login_in(agent, home.as_deref(), env) {
         Some(login) => (Some(login), None),
         None => match status_command(entry, version.as_deref(), &path, env, |args| {
             agent_command(&bin, args, &path, env, agent)
@@ -651,7 +668,7 @@ pub fn login_with(
     cwd: &Path,
 ) -> Option<(Login, Option<String>, Option<String>)> {
     let home = env.get("HOME").or_else(|| env.get("USERPROFILE"));
-    if let Some(login) = settled_login(agent, home.map(String::as_str)) {
+    if let Some(login) = settled_login_in(agent, home.map(String::as_str), &|name| env.get(name).cloned()) {
         return Some((login, None, None));
     }
     let output = status_output(agent.entry(), bin, env, cwd)?;

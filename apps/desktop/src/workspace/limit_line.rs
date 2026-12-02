@@ -23,7 +23,8 @@ const CHAT: &str = "limit:chat";
 
 impl Workspace {
     fn limit_org(&self) -> String {
-        self.account
+        self.org_scope
+            .account
             .as_ref()
             .map(|account| account.org_name.clone())
             .unwrap_or_default()

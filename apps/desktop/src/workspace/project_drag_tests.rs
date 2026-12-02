@@ -92,6 +92,7 @@ fn project(id: &str, added_at: i64) -> CodeProject {
         remotes: vec![],
         machine: None,
         added_at,
+        empty_workspace: false,
         sessions: vec![],
     }
 }

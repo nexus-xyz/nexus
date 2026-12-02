@@ -771,6 +771,14 @@ impl Engine {
         }
     }
 
+    /// The empty workspace (`~/nexus`) as a project, made when missing (`wb_project_default`).
+    pub async fn project_default(&self) -> Result<Project, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_project_default", json!({})).await,
+            None => self.api.project_default().await,
+        }
+    }
+
     /// The folders in `path`, for Add a project's folder field (`wb_dirs`).
     pub async fn dirs(&self, path: String) -> Result<nexus_workbench::dirs::Dirs, String> {
         match &self.service {

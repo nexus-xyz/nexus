@@ -222,7 +222,7 @@ impl Workspace {
 
     /// Whether Esc stops the turn: never while a tool approval shows, which has Esc of its own.
     pub(super) fn esc_stops_turn(&self) -> bool {
-        (self.asking.is_some() || self.code_running()) && !self.tool_approval_shown()
+        (self.chat_turns.asking.is_some() || self.code_running()) && !self.tool_approval_shown()
     }
 }
 

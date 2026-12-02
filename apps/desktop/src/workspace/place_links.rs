@@ -141,11 +141,13 @@ impl Workspace {
             .text_color(palette.muted)
             .child("No subscription linked.")
             .child(
-                link("fork-link-subscription", "Link one", palette).on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.overlay.close_session_menu();
-                    this.run_setup_fix(FORK_PLANS.into(), Fix::open(PageId::Subscriptions), window, cx);
-                })),
+                link("fork-link-subscription", "Link one", palette)
+                    .debug_selector(|| "fork-link-subscription".into())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.overlay.close_session_menu();
+                        this.run_setup_fix(FORK_PLANS.into(), Fix::open(PageId::Subscriptions), window, cx);
+                    })),
             )
             .into_any_element()
     }

@@ -19,8 +19,8 @@ fn read_org_a(workspace: &Entity<super::Workspace>, cx: &mut VisualTestContext) 
         workspace.archived_chats = Some(Ok(vec![]));
         workspace.free_start_max = Some(5.0);
         workspace.inbox = 3;
-        workspace.palette_searching = true;
-        workspace.had_account = true;
+        workspace.palette.searching = true;
+        workspace.org_scope.had_account = true;
     });
 }
 
@@ -53,7 +53,7 @@ fn forgot_org_a(workspace: &Entity<super::Workspace>, cx: &mut VisualTestContext
         assert!(workspace.archived_chats.is_none(), "org A's archived chats");
         assert_eq!(workspace.free_start_max, None, "org A's spend cap");
         assert_eq!(workspace.inbox, 0, "org A's inbox count");
-        assert!(!workspace.palette_searching, "a search for org A");
+        assert!(!workspace.palette.searching, "a search for org A");
     });
 }
 
@@ -69,7 +69,7 @@ fn a_sign_in_over_an_account_forgets_the_old_organization(cx: &mut TestAppContex
     read_org_a(&workspace, cx);
     deliver(&workspace, cx, &probe, a.side, Event::SignedIn);
     forgot_org_a(&workspace, cx);
-    assert!(workspace.read_with(cx, |workspace, _| workspace.account.is_none()));
+    assert!(workspace.read_with(cx, |workspace, _| workspace.org_scope.account.is_none()));
     assert!(probe.stops().contains(&(a.side, a.turn)), "org A's answer stops");
 }
 
@@ -130,7 +130,7 @@ fn an_account_of_another_organization_closes_the_old_chat(cx: &mut TestAppContex
         assert_eq!(workspace.free_start_max, None);
         assert!(workspace.archived_chats.is_none());
         assert_eq!(
-            workspace.account.as_ref().map(|account| account.org.as_str()),
+            workspace.org_scope.account.as_ref().map(|account| account.org.as_str()),
             Some("org-b")
         );
     });

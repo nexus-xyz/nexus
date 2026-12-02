@@ -1,4 +1,4 @@
-//! Read-only here: while the Nexus app runs the Code sessions (`owner.rs`), a setup line over the composer names who
+//! Read-only here: while the Nexus app runs the Code sessions (`services/owner.rs`), a setup line over the composer names who
 //! runs them and offers Take over, the same call as Settings' ownership banner (`Workspace::take_over`). The composer
 //! stays dimmed under it, keeping its text, and comes alive in place over `UI_LONG` once this window runs them.
 
