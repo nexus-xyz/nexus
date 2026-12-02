@@ -69,6 +69,7 @@ mod project_import_tests;
 mod project_import_view;
 mod project_ui;
 mod projects_mode;
+mod render_sync;
 mod setup_fix;
 mod share_ui;
 mod warm_chat;
@@ -721,8 +722,9 @@ pub struct Workspace {
     chat_list: transcript::ChatList,
     /// Find in the open chat (`find_bar.rs`).
     find: find_bar::Find,
-    /// The Workbench's open and maximized at the last frame: when they change, the transcript's width does.
-    side_layout: (bool, bool),
+    /// Whether `render` brings what it derives up to date this frame, and the Workbench's layout at the last frame
+    /// (`render_sync.rs`).
+    render_sync: render_sync::RenderSync,
     /// The chat column's width at the last frame (`chat_column.rs`).
     chat_column: chat_column::ChatColumn,
     focus: FocusHandle,
@@ -908,6 +910,8 @@ impl Workspace {
         drafts::init(cx);
         subscriptions.push(cx.observe_global::<drafts::ComposerDrafts>(|_, cx| cx.notify()));
         subscriptions.push(cx.observe_global::<stash::PromptStash>(|_, cx| cx.notify()));
+        // A notify on the Workspace is what makes `render` bring its derived state up to date (`render_sync.rs`).
+        subscriptions.push(cx.observe_self(|this, _| this.render_sync.changed()));
         let notices = notice_host::NoticeHost::mount(&mut subscriptions, panel, window, cx);
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
@@ -1269,7 +1273,7 @@ impl Workspace {
             scroll: ScrollHandle::new(),
             chat_list: transcript::ChatList::new(),
             find: Default::default(),
-            side_layout: (false, false),
+            render_sync: render_sync::RenderSync::new(),
             chat_column: Default::default(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -4155,23 +4159,37 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _timed = crate::measure::renders::workspace();
-        self.sync_model_rows();
-        // The transcript's pane is cached: a focus set while drawing draws it again on the next frame.
-        if self.sync_agent_focus() {
-            cx.notify();
+        // GPUI draws the Workspace on every frame where anything in the window changed. What it derives from its own
+        // state is brought up to date only when that state or the window changed (`render_sync.rs`).
+        let due = self.render_sync.due(window.is_refreshing());
+        if due {
+            crate::measure::renders::workspace_synced();
+            self.sync_model_rows();
+            // The transcript's pane is cached: a focus set while drawing draws it again on the next frame.
+            if self.sync_agent_focus() {
+                cx.notify();
+            }
         }
         let _span = crate::watchdog::span("Workspace::render");
-        self.sync_team_presence(window, cx);
+        if due {
+            self.sync_team_presence(window, cx);
+        }
+        // Also follows the composer's caret, which moves without notifying the Workspace.
         self.sync_chat_skills(cx);
-        self.cite_window_changed(window);
-        self.prepare_question_fields(window, cx);
-        self.focus_approval(window, cx);
-        self.settle_last_place(window, cx);
+        if due {
+            self.cite_window_changed(window);
+            self.prepare_question_fields(window, cx);
+            self.focus_approval(window, cx);
+            self.settle_last_place(window, cx);
+        }
+        // Also follows the plan book and its freshness, which change without notifying the Workspace.
         if matches!(self.view, View::Code(_) | View::NewCode) {
             self.probe_plans(cx);
         }
         if self.panel {
-            self.sync_chat_column(window, cx);
+            if due {
+                self.sync_chat_column(window, cx);
+            }
             return div()
                 .id("panel-text-menu")
                 .size_full()
@@ -4183,42 +4201,51 @@ impl Render for Workspace {
         }
         let palette = Palette::for_choice(self.theme, window.appearance());
         let look = crate::frost::Look::now(&palette);
+        // Every window sets it as it draws (the panel sets its own), so a page drawing after this reads this window's.
         cx.set_global(crate::pages::Theme(palette));
-        // The Assistant's page stays, and knows whether the person looks at it.
-        self.sync_assistant(cx);
-        // What the person looks at, so its session is not notified (`notify.rs`). A server's session goes by its
-        // machine too, as a server's notifications name it.
-        let on_screen = match &self.view {
-            View::Code(view) => Some(view.id.as_str()),
-            View::Pull(page) => Some(page.read(cx).thread_id()),
-            _ => None,
-        };
-        let on_screen = on_screen.map(|id| {
-            let machine = self.session_by_id(id).and_then(|session| session.machine.as_deref());
-            crate::notify::screen_key(machine, id)
-        });
-        crate::notify::viewing(
-            window.window_handle().window_id().as_u64(),
-            window.is_window_active(),
-            on_screen.as_deref(),
-        );
-        apply_kit_theme(Palette::is_dark(self.theme, window.appearance()), window, cx);
-        // The composer holds the draft of what is on screen (`drafts.rs`).
-        self.sync_browser_return(window, cx);
-        self.sync_files_return(window, cx);
-        self.sync_commands_return(window, cx);
-        self.sync_draft(window, cx);
-        self.sync_placeholder(window, cx);
+        if due {
+            // The Assistant's page stays, and knows whether the person looks at it.
+            self.sync_assistant(cx);
+            // What the person looks at, so its session is not notified (`notify.rs`). A server's session goes by its
+            // machine too, as a server's notifications name it.
+            let on_screen = match &self.view {
+                View::Code(view) => Some(view.id.as_str()),
+                View::Pull(page) => Some(page.read(cx).thread_id()),
+                _ => None,
+            };
+            let on_screen = on_screen.map(|id| {
+                let machine = self.session_by_id(id).and_then(|session| session.machine.as_deref());
+                crate::notify::screen_key(machine, id)
+            });
+            crate::notify::viewing(
+                window.window_handle().window_id().as_u64(),
+                window.is_window_active(),
+                on_screen.as_deref(),
+            );
+            apply_kit_theme(Palette::is_dark(self.theme, window.appearance()), window, cx);
+            self.sync_browser_return(window, cx);
+            self.sync_files_return(window, cx);
+            self.sync_commands_return(window, cx);
+            // The composer holds the draft of what is on screen (`drafts.rs`). Typing syncs it as it types.
+            self.sync_draft(window, cx);
+            self.sync_placeholder(window, cx);
+        }
+        // Also follows registries and parked pages outside the Workspace, which change without notifying it.
         self.sync_side(window, cx);
-        self.sync_auto_preview(window, cx);
+        if due {
+            self.sync_auto_preview(window, cx);
+        }
+        // Also follows the shared terminals' registry, which changes without notifying the Workspace.
         self.sync_workbench_navigation(window, cx);
-        self.sync_chat_column(window, cx);
-        self.sync_title_fit(window);
+        if due {
+            self.sync_chat_column(window, cx);
+            self.sync_title_fit(window);
+        }
         // The Workbench opening, closing or giving back the room changes the transcript's width, and so its height: one
         // read to its end stays at its end.
         let side_layout = (self.side.open, self.side.maximized);
-        if side_layout != self.side_layout {
-            self.side_layout = side_layout;
+        if side_layout != self.render_sync.side_layout {
+            self.render_sync.side_layout = side_layout;
             if transcript::near_bottom(&self.scroll) {
                 self.scroll.scroll_to_bottom();
             }
@@ -4229,8 +4256,10 @@ impl Render for Workspace {
         }
         let focused = self.composer.text.focus_handle(cx).is_focused(window);
         self.composer.focused = focused;
-        self.settle_new_session(window, cx);
-        self.sync_backdrop_motion(palette, window, cx);
+        if due {
+            self.settle_new_session(window, cx);
+            self.sync_backdrop_motion(palette, window, cx);
+        }
         // The motion runs on a screen without a Workbench too, so a pane closed there has settled when the person
         // leaves, and does not slide out then.
         let side_frame = self.sync_side_motion(cx).filter(|_| !self.workbench_hidden());
