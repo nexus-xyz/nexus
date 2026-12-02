@@ -14,7 +14,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct History {
     pub folds: HashMap<Key, bool>,
-    pub all_folds: HashSet<isize>,
+    pub all_folds: HashSet<i64>,
     pub(super) open: HashSet<String>,
     pub(super) all_output: HashSet<String>,
     /// The turn (its end's seq) and the message under the pointer: their actions show.
@@ -90,7 +90,9 @@ impl HistoryList {
                 .splice(prefix + in_place..old_end, new_end - prefix - in_place);
             let old: Vec<Place> = self.places.iter().map(|row| row.place.clone()).collect();
             let new: Vec<Place> = places.iter().map(|row| row.place.clone()).collect();
-            self.moving.note(&old, &new, 0);
+            let old_keys: Vec<i64> = (0..old.len() as i64).collect();
+            let new_keys: Vec<i64> = (0..new.len() as i64).collect();
+            self.moving.note(&old_keys, &old, &new_keys, &new);
             self.blocks = blocks.to_vec();
             self.places = places;
         }
@@ -109,7 +111,8 @@ impl SideChat {
             let lines = editing.input.read(cx).value().lines().count();
             (editing.seq, lines + usize::from(editing.error.is_some()))
         });
-        let places = code_folds::layout(&self.blocks, &self.history.folds, &self.history.all_folds, 0)
+        let keys: Vec<i64> = (0..self.blocks.len() as i64).collect();
+        let places = code_folds::layout(&self.blocks, &keys, &self.history.folds, &self.history.all_folds)
             .into_iter()
             .enumerate()
             .map(|(ix, place)| Row {
@@ -262,7 +265,7 @@ impl SideChat {
         let lead = self.history_lead(place, p, cx);
         let lead = (!lead.is_empty()).then(|| v_flex().w_full().pt(px(if ix == 0 { 0. } else { 14. })).children(lead));
         // A row in a card or fold eases open and closed, as the session's do (`code_view.rs`).
-        let moving = self.scroll.moving.depth(ix, 0);
+        let moving = self.scroll.moving.depth(ix as i64);
         let in_fold = place.hidden || place.depth > 0 || moving.is_some();
         let fold_id = ("side-fold-row", ix);
         if place.hidden && moving.is_none() {
@@ -335,7 +338,7 @@ impl SideChat {
                 v_flex()
                     .w_full()
                     .child(
-                        code_folds::thought_head("side-thought", ix, *ms, open, p).on_click(cx.listener(
+                        code_folds::thought_head("side-thought", ix as u64, *ms, open, p).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 if !this.history.open.remove(&key) {
                                     this.history.open.insert(key.clone());

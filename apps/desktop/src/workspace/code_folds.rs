@@ -25,12 +25,12 @@ use crate::palette::Palette;
 /// Cards and nested folds can start on the same block, but keep separate disclosure states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Key {
-    Card(isize),
-    Fold(isize),
+    Card(i64),
+    Fold(i64),
 }
 
 impl Key {
-    pub(super) fn anchor(self) -> isize {
+    pub(super) fn anchor(self) -> i64 {
         match self {
             Self::Card(anchor) | Self::Fold(anchor) => anchor,
         }
@@ -40,7 +40,7 @@ impl Key {
 /// A card's header or a fold's row, drawn on its first block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Head {
-    /// Its open state's key: its first block, counted from the session's first block read.
+    /// Its open state's key: its first block's originating event seq.
     pub key: Key,
     pub label: String,
     /// "6 steps · 1 failed" on a fold; "1 failed" on a card.
@@ -53,7 +53,7 @@ pub struct Head {
 pub struct Place {
     pub header: Option<Head>,
     /// "Show N earlier steps": the card's key and the steps it hides.
-    pub earlier: Option<(isize, usize)>,
+    pub earlier: Option<(i64, usize)>,
     pub fold: Option<Head>,
     /// The block's own row is hidden: its card or its fold is closed, or it is among the earlier steps.
     pub hidden: bool,
@@ -80,11 +80,11 @@ fn step_of(block: &Block, running: bool) -> Step {
     }
 }
 
-/// Each block's place. `open`: the cards and folds the person opened or closed, by key; `all`: the cards whose
-/// earlier steps they asked to see. `shifted`: how many blocks older pages put above the first ones read.
-pub fn layout(blocks: &[Block], open: &HashMap<Key, bool>, all: &HashSet<isize>, shifted: usize) -> Vec<Place> {
+/// Each block's place. `keys`: each block's stable key (its originating event seq, `CodeView::starts`); `open`: the
+/// cards and folds the person opened or closed, by key; `all`: the cards whose earlier steps they asked to see.
+pub fn layout(blocks: &[Block], keys: &[i64], open: &HashMap<Key, bool>, all: &HashSet<i64>) -> Vec<Place> {
     let mut places = vec![Place::default(); blocks.len()];
-    let key = |ix: usize| ix as isize - shifted as isize;
+    let key = |ix: usize| keys.get(ix).copied().unwrap_or(ix as i64);
     // The last block of the agent's work: a run that reaches it is the turn's work in progress.
     let tail = crate::code::work_tail(blocks);
     let mut ix = 0;
@@ -182,47 +182,88 @@ pub fn layout(blocks: &[Block], open: &HashMap<Key, bool>, all: &HashSet<isize>,
     places
 }
 
+/// Indices in `new` whose block's [`Place`] changed relative to `old`, matching each block by its stable key.
+/// Mid-list insertions (such as a running subagent adding steps above a card) shift indices without marking
+/// unchanged cards for remeasurement.
+pub(super) fn changed_indices(old_keys: &[i64], old: &[Place], new_keys: &[i64], new: &[Place]) -> Vec<usize> {
+    let previous: HashMap<i64, &Place> = old_keys
+        .iter()
+        .zip(old)
+        .filter(|&(&key, _)| key != i64::MAX)
+        .map(|(&key, place)| (key, place))
+        .collect();
+    let default = Place::default();
+    new_keys
+        .iter()
+        .zip(new)
+        .enumerate()
+        .filter_map(|(ix, (&key, place))| {
+            let was = if key == i64::MAX {
+                &default
+            } else {
+                previous.get(&key).copied().unwrap_or(&default)
+            };
+            (was != place).then_some(ix)
+        })
+        .collect()
+}
+
 impl CodeView {
     /// Lay the runs out again, and have the list measure the blocks whose place changed.
     pub fn relayout(&mut self) {
-        let places = layout(&self.blocks, &self.fold_open, &self.fold_all, self.shifted);
-        self.fold_moving.note(&self.folds, &places, self.shifted);
-        for (ix, place) in places.iter().enumerate() {
-            if self.folds.get(ix) != Some(place) {
-                self.list.remeasure_items(ix..ix + 1);
-            }
+        let old_starts = self.starts.clone();
+        self.relayout_from(&old_starts);
+    }
+
+    /// Lay the runs out again after `self.blocks` and `self.starts` changed from `old_starts`.
+    pub fn relayout_from(&mut self, old_starts: &[i64]) {
+        let places = layout(&self.blocks, &self.starts, &self.fold_open, &self.fold_all);
+        self.fold_moving.note(old_starts, &self.folds, &self.starts, &places);
+        for ix in changed_indices(old_starts, &self.folds, &self.starts, &places) {
+            self.list.remeasure_items(ix..ix + 1);
         }
         self.folds = places;
     }
 
-    /// Row `ix`'s rail depth while its card or fold eases it in or out; `None` at rest.
-    pub fn fold_motion(&self, ix: usize) -> Option<u8> {
-        self.fold_moving.depth(ix, self.shifted)
+    /// Block `key`'s rail depth while its card or fold eases it in or out; `None` at rest.
+    pub fn fold_motion(&self, key: i64) -> Option<u8> {
+        self.fold_moving.depth(key)
     }
 }
 
 /// The rows a card or fold just showed or hid, by key: when, and the rail depth they draw at while they ease
 /// (`motion::reveal`). A row closed at rest builds nothing; one that just closed draws until it has folded away.
 #[derive(Default)]
-pub struct Moving(HashMap<isize, (Instant, u8)>);
+pub struct Moving(HashMap<i64, (Instant, u8)>);
 
 impl Moving {
-    /// Note the rows whose hidden state changed from `old` to `new`, at the deeper of their two rail depths.
-    pub fn note(&mut self, old: &[Place], new: &[Place], shifted: usize) {
+    /// Note the blocks whose hidden state changed from `old` to `new`, matched by stable key, at the deeper of their
+    /// two rail depths. Unseen keys start at rest rather than animating in.
+    pub fn note(&mut self, old_keys: &[i64], old: &[Place], new_keys: &[i64], new: &[Place]) {
         let now = Instant::now();
         self.0.retain(|_, (at, _)| now.duration_since(*at) < MOVING);
-        for (ix, (old, new)) in old.iter().zip(new).enumerate() {
-            if old.hidden != new.hidden {
-                self.0
-                    .insert(ix as isize - shifted as isize, (now, old.depth.max(new.depth)));
+        let previous: HashMap<i64, &Place> = old_keys
+            .iter()
+            .zip(old)
+            .filter(|&(&key, _)| key != i64::MAX)
+            .map(|(&key, place)| (key, place))
+            .collect();
+        for (&key, place) in new_keys.iter().zip(new) {
+            if key == i64::MAX {
+                continue;
+            }
+            if let Some(was) = previous.get(&key)
+                && was.hidden != place.hidden
+            {
+                self.0.insert(key, (now, was.depth.max(place.depth)));
             }
         }
     }
 
-    /// Row `ix`'s rail depth while it eases in or out; `None` at rest.
-    pub fn depth(&self, ix: usize, shifted: usize) -> Option<u8> {
+    /// Block `key`'s rail depth while it eases in or out; `None` at rest.
+    pub fn depth(&self, key: i64) -> Option<u8> {
         self.0
-            .get(&(ix as isize - shifted as isize))
+            .get(&key)
             .filter(|(at, _)| at.elapsed() < MOVING)
             .map(|(_, depth)| *depth)
     }
@@ -241,7 +282,7 @@ impl Workspace {
         }
     }
 
-    fn show_earlier(&mut self, key: isize, cx: &mut Context<Self>) {
+    fn show_earlier(&mut self, key: i64, cx: &mut Context<Self>) {
         if let View::Code(view) = &mut self.view {
             view.fold_all.insert(key);
             view.relayout();
@@ -249,9 +290,8 @@ impl Workspace {
         }
     }
 
-    fn toggle_thought(&mut self, ix: usize, cx: &mut Context<Self>) {
+    fn toggle_thought(&mut self, ix: usize, key: i64, cx: &mut Context<Self>) {
         if let View::Code(view) = &mut self.view {
-            let key = ix as isize - view.shifted as isize;
             if !view.thoughts_open.remove(&key) {
                 view.thoughts_open.insert(key);
             }
@@ -295,9 +335,11 @@ impl Workspace {
     }
 
     /// A thought (`ThinkingRow`): "Thought for 14 s", opening to its text.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn thought_row(
         &self,
         ix: usize,
+        key: i64,
         text: &str,
         ms: Option<u64>,
         open: bool,
@@ -307,12 +349,12 @@ impl Workspace {
         gpui_kit::component::v_flex()
             .w_full()
             .child(
-                thought_head("thought", ix, ms, open, palette)
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_thought(ix, cx))),
+                thought_head("thought", key as u64, ms, open, palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_thought(ix, key, cx))),
             )
             // The text unfolds and folds over `COLLAPSE`, as the chevron turns (`motion/reveal.rs`).
             .child(crate::motion::reveal(
-                ("thought-body", ix),
+                ("thought-body", key as u64),
                 open,
                 Some(thought_body(text, palette).into_any_element()),
             ))
@@ -326,7 +368,7 @@ pub(super) fn head_row(kind: &'static str, head: &Head, depth: u8, palette: Pale
     let anchor = head.key.anchor();
     let group: SharedString = format!("{kind}-head-{anchor}").into();
     h_flex()
-        .id((kind, anchor as usize))
+        .id((kind, anchor as u64))
         .group(group.clone())
         .w_full()
         .min_h(px(28.))
@@ -354,9 +396,9 @@ pub(super) fn head_row(kind: &'static str, head: &Head, depth: u8, palette: Pale
 }
 
 /// "Show N earlier steps", in an open card.
-pub(super) fn earlier_row(kind: &'static str, key: isize, steps: usize, palette: Palette) -> Stateful<Div> {
+pub(super) fn earlier_row(kind: &'static str, key: i64, steps: usize, palette: Palette) -> Stateful<Div> {
     div()
-        .id((kind, key as usize))
+        .id((kind, key as u64))
         .pl(px(INDENT))
         .py(px(4.))
         .text_size(px(13.))
@@ -369,14 +411,14 @@ pub(super) fn earlier_row(kind: &'static str, key: isize, steps: usize, palette:
 /// A thought's row (`ThinkingRow`): its chevron and "Thought for 14 s". Its owner opens it.
 pub(super) fn thought_head(
     kind: &'static str,
-    ix: usize,
+    key: u64,
     ms: Option<u64>,
     open: bool,
     palette: Palette,
 ) -> Stateful<Div> {
-    let group: SharedString = format!("{kind}-{ix}").into();
+    let group: SharedString = format!("{kind}-{key}").into();
     h_flex()
-        .id((kind, ix))
+        .id((kind, key))
         .group(group.clone())
         .w_full()
         .min_h(px(28.))
@@ -441,8 +483,12 @@ mod tests {
         }
     }
 
-    fn no() -> (HashMap<Key, bool>, HashSet<isize>) {
+    fn no() -> (HashMap<Key, bool>, HashSet<i64>) {
         (HashMap::new(), HashSet::new())
+    }
+
+    fn seqs(len: usize) -> Vec<i64> {
+        (0..len as i64).collect()
     }
 
     #[test]
@@ -465,12 +511,13 @@ mod tests {
             Block::Text("Done".into()),
             turn(),
         ];
+        let keys = seqs(blocks.len());
         let (mut open, all) = no();
-        let places = layout(&blocks, &open, &all, 0);
+        let places = layout(&blocks, &keys, &open, &all);
         assert!(!places[0].header.as_ref().expect("screenshot card").open);
         assert!(places[..5].iter().all(|place| place.hidden));
         open.insert(Key::Card(0), true);
-        let places = layout(&blocks, &open, &all, 0);
+        let places = layout(&blocks, &keys, &open, &all);
         assert!(places[0].header.as_ref().expect("screenshot card").open);
         assert!(
             !places[0].hidden,
@@ -492,8 +539,9 @@ mod tests {
             Block::Text("Done".into()),
             turn(),
         ];
+        let keys = seqs(blocks.len());
         let (open, all) = no();
-        let places = layout(&blocks, &open, &all, 0);
+        let places = layout(&blocks, &keys, &open, &all);
         let head = places[0].header.as_ref().expect("a header");
         assert_eq!(head.label, "Explored a file, ran a command");
         assert!(!head.open);
@@ -505,21 +553,29 @@ mod tests {
     fn the_run_still_working_starts_closed_and_preserves_the_persons_choice() {
         let mut blocks = vec![tool("Read"), tool("Bash")];
         let (mut open, all) = no();
-        let places = layout(&blocks, &open, &all, 0);
+        let places = layout(&blocks, &seqs(blocks.len()), &open, &all);
         assert!(!places[0].header.as_ref().expect("a header").open);
         assert!(places.iter().all(|place| place.hidden));
 
         open.insert(Key::Card(0), true);
         blocks.push(tool("Bash"));
-        let places = layout(&blocks, &open, &all, 0);
+        let places = layout(&blocks, &seqs(blocks.len()), &open, &all);
         assert!(places[0].header.as_ref().expect("a header").open);
         assert!(places.iter().all(|place| !place.hidden && place.depth == 1));
 
         open.insert(Key::Card(0), false);
         blocks.push(tool("Bash"));
-        assert!(layout(&blocks, &open, &all, 0).iter().all(|place| place.hidden));
+        assert!(
+            layout(&blocks, &seqs(blocks.len()), &open, &all)
+                .iter()
+                .all(|place| place.hidden)
+        );
         blocks.push(turn());
-        assert!(layout(&blocks, &open, &all, 0)[..4].iter().all(|place| place.hidden));
+        assert!(
+            layout(&blocks, &seqs(blocks.len()), &open, &all)[..4]
+                .iter()
+                .all(|place| place.hidden)
+        );
     }
 
     #[test]
@@ -532,12 +588,13 @@ mod tests {
             tool("Edit"),
             turn(),
         ];
+        let keys = seqs(blocks.len());
         let (mut open, all) = no();
-        let places = layout(&blocks, &open, &all, 0);
+        let places = layout(&blocks, &keys, &open, &all);
         assert!(!places[0].header.as_ref().expect("a header").open);
         assert!(places[..5].iter().all(|place| place.hidden));
         open.insert(Key::Card(0), true);
-        let places = layout(&blocks, &open, &all, 0);
+        let places = layout(&blocks, &keys, &open, &all);
         assert!(places[0].header.as_ref().expect("a header").open);
         let fold = places[0].fold.as_ref().expect("a fold");
         assert_eq!(fold.label, "Explored 4 files");
@@ -546,42 +603,103 @@ mod tests {
         assert!(!places[4].hidden);
 
         open.insert(Key::Fold(0), true);
-        assert!(layout(&blocks, &open, &all, 0)[..5].iter().all(|place| !place.hidden));
+        assert!(
+            layout(&blocks, &keys, &open, &all)[..5]
+                .iter()
+                .all(|place| !place.hidden)
+        );
         open.insert(Key::Card(0), false);
-        assert!(layout(&blocks, &open, &all, 0)[..5].iter().all(|place| place.hidden));
+        assert!(
+            layout(&blocks, &keys, &open, &all)[..5]
+                .iter()
+                .all(|place| place.hidden)
+        );
         open.insert(Key::Card(0), true);
-        assert!(layout(&blocks, &open, &all, 0)[..5].iter().all(|place| !place.hidden));
+        assert!(
+            layout(&blocks, &keys, &open, &all)[..5]
+                .iter()
+                .all(|place| !place.hidden)
+        );
     }
 
     #[test]
     fn what_the_person_opened_stays_open_by_its_key() {
         let blocks = [tool("Read"), tool("Bash"), turn()];
+        let keys = [10, 11, 12];
         let (mut open, all) = no();
-        open.insert(Key::Card(0), true);
+        open.insert(Key::Card(10), true);
         assert!(
-            layout(&blocks, &open, &all, 0)
+            layout(&blocks, &keys, &open, &all)
                 .iter()
                 .take(2)
                 .all(|place| !place.hidden)
         );
-        // An older page put two blocks above: the same card is now at 2, with the same key.
+        // An older page put two blocks above: the same card is now at 2, with the same event seq key.
         let older = [Block::Text("a".into()), turn(), tool("Read"), tool("Bash"), turn()];
-        assert!(!layout(&older, &open, &all, 2)[2].hidden);
+        let older_keys = [1, 2, 10, 11, 12];
+        assert!(!layout(&older, &older_keys, &open, &all)[2].hidden);
     }
 
     #[test]
     fn a_closing_card_keeps_its_rows_drawing_on_the_rail_while_they_fold() {
         let blocks = [tool("Read"), tool("Bash"), Block::Text("Done".into()), turn()];
+        let keys = [10, 11, 12, 13];
         let (mut open, all) = no();
-        open.insert(Key::Card(0), true);
-        let opened = layout(&blocks, &open, &all, 0);
-        open.insert(Key::Card(0), false);
-        let closed = layout(&blocks, &open, &all, 0);
+        open.insert(Key::Card(10), true);
+        let opened = layout(&blocks, &keys, &open, &all);
+        open.insert(Key::Card(10), false);
+        let closed = layout(&blocks, &keys, &open, &all);
         let mut moving = super::Moving::default();
-        moving.note(&opened, &closed, 0);
-        assert_eq!(moving.depth(0, 0), Some(1), "a step folds away at its rail depth");
-        assert_eq!(moving.depth(1, 0), Some(1));
-        assert_eq!(moving.depth(2, 0), None, "the answer under the card never moved");
+        moving.note(&keys, &opened, &keys, &closed);
+        assert_eq!(moving.depth(10), Some(1), "a step folds away at its rail depth");
+        assert_eq!(moving.depth(11), Some(1));
+        assert_eq!(moving.depth(12), None, "the answer under the card never moved");
+    }
+
+    #[test]
+    fn subagent_steps_inserted_above_a_card_trigger_no_fold_motion_or_remeasure() {
+        let nested = |n: i64| Block::Inside {
+            path: vec!["agent".into()],
+            block: Box::new(tool(&format!("Read-{n}"))),
+        };
+        let before = [
+            nested(1),
+            tool("Read"),
+            tool("Grep"),
+            Block::Text("Answer".into()),
+            turn(),
+        ];
+        let before_keys = [2, 10, 11, 12, 13];
+        let after = [
+            nested(1),
+            nested(2),
+            tool("Read"),
+            tool("Grep"),
+            Block::Text("Answer".into()),
+            turn(),
+        ];
+        let after_keys = [2, 20, 10, 11, 12, 13];
+
+        for is_open in [false, true] {
+            let (mut open, all) = no();
+            if is_open {
+                open.insert(Key::Card(10), true);
+            }
+            let old = layout(&before, &before_keys, &open, &all);
+            let new = layout(&after, &after_keys, &open, &all);
+            assert_eq!(new[2].header.as_ref().unwrap().open, is_open);
+            assert_eq!(new[2].hidden, !is_open);
+
+            let mut moving = super::Moving::default();
+            moving.note(&before_keys, &old, &after_keys, &new);
+            for key in after_keys {
+                assert_eq!(moving.depth(key), None, "key {key} must not animate on mid-list insert");
+            }
+            assert!(
+                super::changed_indices(&before_keys, &old, &after_keys, &new).is_empty(),
+                "no existing block changed its fold place"
+            );
+        }
     }
 
     #[test]
@@ -593,9 +711,10 @@ mod tests {
             tool("Read"),
             turn(),
         ];
+        let keys = seqs(blocks.len());
         let (open, all) = no();
         assert!(
-            layout(&blocks, &open, &all, 0)
+            layout(&blocks, &keys, &open, &all)
                 .iter()
                 .all(|place| *place == Place::default())
         );
@@ -605,13 +724,14 @@ mod tests {
     fn a_long_card_offers_its_earlier_steps() {
         let mut blocks: Vec<Block> = (0..45).map(|_| tool("Edit")).collect();
         blocks.push(turn());
+        let keys = seqs(blocks.len());
         let (mut open, mut all) = no();
         open.insert(Key::Card(0), true);
-        let places = layout(&blocks, &open, &all, 0);
+        let places = layout(&blocks, &keys, &open, &all);
         assert_eq!(places[0].earlier, Some((0, 5)));
         assert!(places[..5].iter().all(|place| place.hidden));
         all.insert(0);
-        assert!(layout(&blocks, &open, &all, 0).iter().all(|place| !place.hidden));
+        assert!(layout(&blocks, &keys, &open, &all).iter().all(|place| !place.hidden));
     }
     #[test]
     fn nested_agent_work_keeps_its_own_visibility_outside_routine_cards() {
@@ -620,8 +740,9 @@ mod tests {
             block: Box::new(tool("Read")),
         };
         let blocks = [tool("Read"), tool("Bash"), nested, tool("Read"), tool("Bash"), turn()];
+        let keys = seqs(blocks.len());
         let (open, all) = no();
-        let places = layout(&blocks, &open, &all, 0);
+        let places = layout(&blocks, &keys, &open, &all);
         assert!(places[0].header.is_some());
         assert!(places[0].hidden && places[1].hidden);
         assert_eq!(places[2], Place::default(), "agent rows use their own fold state");
@@ -643,6 +764,9 @@ mod tests {
         let working = [tool("Read"), tool("Bash")];
         let sent = [tool("Read"), tool("Bash"), message];
         let (open, all) = no();
-        assert_eq!(layout(&sent, &open, &all, 0)[..2], layout(&working, &open, &all, 0)[..]);
+        assert_eq!(
+            layout(&sent, &seqs(sent.len()), &open, &all)[..2],
+            layout(&working, &seqs(working.len()), &open, &all)[..2]
+        );
     }
 }

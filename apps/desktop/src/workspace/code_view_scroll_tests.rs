@@ -36,6 +36,22 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
     });
     workspace.update_in(cx, |_, window, _| window.activate_window());
     cx.run_until_parked();
+    // Register the session after activation's empty overview read so render_code_framed draws the transcript list.
+    workspace.update(cx, |workspace, _| {
+        let mut session = crate::workspace::session_keys::tests::session(SESSION);
+        session.project_id = "proj".into();
+        workspace.projects = vec![crate::code::CodeProject {
+            id: "proj".into(),
+            name: "proj".into(),
+            branch: None,
+            pinned: false,
+            remotes: Vec::new(),
+            sessions: vec![session],
+            machine: None,
+            added_at: 0,
+            empty_workspace: false,
+        }];
+    });
     (workspace, cx)
 }
 
@@ -265,4 +281,230 @@ fn nested_agent_rows_open_independently_and_a_closed_parent_hides_the_subtree(cx
             "closing the parent preserves the child's choice"
         );
     });
+}
+
+/// Two collapsed background Explore subagents with a middle answer between them, a closed work-fold card (2+ tools)
+/// below them, and a > 4 KiB Markdown answer after the card (past gpui-base's sync-parse cap).
+fn two_explore_agents_session(steps_a: usize, steps_b: usize, finished: bool) -> Transcript {
+    let mut events = vec![
+        WbEvent::User {
+            text: "Explore the codebase in parallel".into(),
+            images: Vec::new(),
+            from: None,
+        },
+        WbEvent::TurnStart { turn_id: "turn".into() },
+        WbEvent::Tool {
+            id: "explore-1".into(),
+            name: "Agent".into(),
+            input: json!({
+                "description": "Explore desktop",
+                "subagent_type": "Explore",
+                "prompt": "Explore apps/desktop",
+                "run_in_background": true
+            }),
+            parent: None,
+        },
+        WbEvent::ToolResult {
+            id: "explore-1".into(),
+            output: "Async agent launched".into(),
+            images: Vec::new(),
+            is_error: false,
+            truncated: false,
+            parent: None,
+        },
+    ];
+    for answer in 0..4 {
+        events.push(WbEvent::Tool {
+            id: format!("mid-read-{answer}"),
+            name: "Read".into(),
+            input: json!({"file_path": format!("src/mid_{answer}.rs")}),
+            parent: None,
+        });
+        events.push(WbEvent::Text {
+            id: format!("mid-{answer}"),
+            text: format!(
+                "Middle {answer}.\n\n{}",
+                "A paragraph between the two subagents. ".repeat(30)
+            ),
+            parent: None,
+        });
+    }
+    events.push(WbEvent::Tool {
+        id: "explore-2".into(),
+        name: "Agent".into(),
+        input: json!({
+            "description": "Explore workbench",
+            "subagent_type": "Explore",
+            "prompt": "Explore crates/nexus-workbench",
+            "run_in_background": true
+        }),
+        parent: None,
+    });
+    events.push(WbEvent::ToolResult {
+        id: "explore-2".into(),
+        output: "Async agent launched".into(),
+        images: Vec::new(),
+        is_error: false,
+        truncated: false,
+        parent: None,
+    });
+    // A closed work-fold card (two consecutive tools) followed by a > 4 KiB Markdown answer.
+    events.push(WbEvent::Tool {
+        id: "lead-read".into(),
+        name: "Read".into(),
+        input: json!({"file_path": "apps/desktop/src/workspace/code_view.rs"}),
+        parent: None,
+    });
+    events.push(WbEvent::Tool {
+        id: "lead-grep".into(),
+        name: "Grep".into(),
+        input: json!({"pattern": "render_agent"}),
+        parent: None,
+    });
+    events.push(WbEvent::Text {
+        id: "long-answer".into(),
+        text: format!(
+            "Long answer.\n\n{}",
+            "This paragraph repeats until the Markdown block exceeds 4096 bytes for async parsing. ".repeat(70)
+        ),
+        parent: None,
+    });
+    for step in 0..steps_a {
+        events.push(WbEvent::Tool {
+            id: format!("explore-1-step-{step}"),
+            name: "Grep".into(),
+            input: json!({"pattern": format!("pattern_{step}")}),
+            parent: Some("explore-1".into()),
+        });
+    }
+    for step in 0..steps_b {
+        events.push(WbEvent::Tool {
+            id: format!("explore-2-step-{step}"),
+            name: "Read".into(),
+            input: json!({"file_path": format!("crates/nexus-workbench/src/f{step}.rs")}),
+            parent: Some("explore-2".into()),
+        });
+    }
+    if finished {
+        for (task_id, call_id, count) in [
+            ("task-1", "explore-1", steps_a as u64),
+            ("task-2", "explore-2", steps_b as u64),
+        ] {
+            events.push(WbEvent::Task {
+                task_id: task_id.into(),
+                tool_use_id: Some(call_id.into()),
+                task_type: Some("local_agent".into()),
+                agent_type: Some("Explore".into()),
+                status: TaskStatus::Completed,
+                description: "Done".into(),
+                tool_count: Some(count),
+                total_tokens: None,
+                duration_ms: Some(1200),
+                detail: None,
+            });
+        }
+    }
+    Transcript::of(
+        events
+            .into_iter()
+            .enumerate()
+            .map(|(ix, event)| (ix as i64 + 1, ix as i64 + 1, event))
+            .collect(),
+    )
+}
+
+#[gpui_kit::test]
+fn two_background_subagents_above_cards_and_long_markdown_keep_transcript_steady(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    show(&workspace, cx, two_explore_agents_session(1, 1, false));
+    // Let the initial > 4 KiB background markdown parse finish and paint.
+    cx.run_until_parked();
+    draw(cx);
+
+    let (long_entity, long_bounds, observers_before) = workspace.update(cx, |workspace, _| {
+        let view = view(workspace);
+        assert!(view.list.is_following_tail());
+        let ix = (0..view.blocks.len())
+            .find(|ix| answer_at(view, *ix).as_deref() == Some("Long answer."))
+            .expect("long answer present");
+        let entity = view.texts[ix].as_ref().expect("long answer parsed").entity_id();
+        let bounds = view.list.bounds_for_item(ix).expect("long answer visible at tail");
+        assert!(bounds.size.height > px(100.), "long answer has real height: {bounds:?}");
+        (entity, bounds, view.cite.observers.len())
+    });
+
+    for (steps_a, steps_b, finished) in [(2, 1, false), (3, 3, false), (4, 5, false), (4, 5, true)] {
+        show(&workspace, cx, two_explore_agents_session(steps_a, steps_b, finished));
+        workspace.update(cx, |workspace, _| {
+            let view = view(workspace);
+            let ix = (0..view.blocks.len())
+                .find(|ix| answer_at(view, *ix).as_deref() == Some("Long answer."))
+                .expect("long answer present");
+            let entity = view.texts[ix].as_ref().expect("long answer retained").entity_id();
+            assert_eq!(entity, long_entity, "TextViewState must survive subagent steps");
+            assert_eq!(
+                view.cite.observers.len(),
+                observers_before,
+                "cite observers must not leak across subagent steps"
+            );
+            for &seq in &view.starts {
+                if seq != i64::MAX {
+                    assert_eq!(
+                        view.fold_motion(seq),
+                        None,
+                        "subagent progress must not trigger phantom fold animations (seq {seq})"
+                    );
+                }
+            }
+            let bounds = view.list.bounds_for_item(ix).expect("long answer still visible");
+            assert_eq!(
+                bounds, long_bounds,
+                "long answer must not collapse or shift on step ({steps_a}, {steps_b}, {finished})"
+            );
+            assert!(view.list.is_following_tail());
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn scroll_anchor_between_two_updating_subagents_stays_pinned(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    show(&workspace, cx, two_explore_agents_session(1, 1, false));
+    cx.run_until_parked();
+    draw(cx);
+
+    let reading = workspace.update(cx, |workspace, cx| {
+        cx.notify();
+        let view = view(workspace);
+        let reading = (0..view.blocks.len())
+            .find(|ix| answer_at(view, *ix).as_deref() == Some("Middle 2."))
+            .expect("middle answer present");
+        let a1 = view.agents["explore-1"].row;
+        let a2 = view.agents["explore-2"].row;
+        assert!(a1 < reading && reading < a2, "reading sits between both subagents");
+        view.list.scroll_to(ListOffset {
+            item_ix: reading,
+            offset_in_item: px(32.),
+        });
+        reading
+    });
+    draw(cx);
+    let before = workspace.update(cx, |workspace, _| view(workspace).list.logical_scroll_top());
+    assert_eq!(before.item_ix, reading);
+    assert_eq!(before.offset_in_item, px(32.));
+
+    // Both explore-1 and explore-2 add steps in the same CodeView::set call.
+    for (steps_a, steps_b) in [(2, 2), (4, 3), (5, 5)] {
+        show(&workspace, cx, two_explore_agents_session(steps_a, steps_b, false));
+        workspace.update(cx, |workspace, _| {
+            let view = view(workspace);
+            let top = view.list.logical_scroll_top();
+            assert_eq!(
+                answer_at(view, top.item_ix).as_deref(),
+                Some("Middle 2."),
+                "scroll anchor between explore-1 and explore-2 drifted to {top:?}"
+            );
+            assert_eq!(top.offset_in_item, px(32.));
+        });
+    }
 }
