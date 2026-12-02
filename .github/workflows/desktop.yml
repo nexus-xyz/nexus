@@ -4,10 +4,10 @@ name: desktop
 
 on:
   pull_request:
-    paths: ["apps/desktop/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml"]
+    paths: ["apps/desktop/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml"]
   push:
     branches: [main]
-    paths: ["apps/desktop/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml"]
+    paths: ["apps/desktop/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml"]
 
 permissions:
   contents: read

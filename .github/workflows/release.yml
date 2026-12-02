@@ -439,6 +439,8 @@ jobs:
           rustup toolchain install 1.94 --profile minimal --no-self-update \
             --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
           rustup default 1.94
+          # Wins over rust-toolchain.toml (1.97), so the host keeps building on 1.94.
+          echo "RUSTUP_TOOLCHAIN=1.94" >> "$GITHUB_ENV"
           python3 -m pip install --quiet ziglang==0.15.2 cargo-zigbuild==0.24.0
       - name: Build, check and compress
         run: |
