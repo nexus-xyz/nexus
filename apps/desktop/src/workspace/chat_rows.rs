@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use super::code_dock::menu_box;
 use super::sidebar::{ROW, ROW_TEXT, small_button, state_slot, status_mark, thread_row};
+use super::sidebar::{Sidebar, SidebarEvent};
 use super::{View, Workspace, glyph};
 use crate::code::{self, Status};
 use crate::gateway::Verb;
@@ -38,6 +39,7 @@ impl Workspace {
     /// `session_row`: no age, no state word).
     pub(super) fn render_chat_row(
         &self,
+        sb: &Sidebar,
         session: &SessionSummary,
         archived: bool,
         // Rows carry no age now (the canon's); callers still pass the time they read.
@@ -110,7 +112,7 @@ impl Workspace {
         } else {
             Status::Idle
         };
-        let actions_open = menu_open || self.sidebar.hovered_chat.as_deref() == Some(session.id.as_str());
+        let actions_open = menu_open || sb.hovered_chat.as_deref() == Some(session.id.as_str());
         // A chat at rest is done: no mark, as the canon's finished rows.
         let tail = h_flex().flex_none().h_full().items_center().child(if actions_open {
             more.into_any_element()
@@ -132,12 +134,13 @@ impl Workspace {
         )
         .on_hover({
             let id = session.id.clone();
-            cx.listener(move |this, hovered: &bool, _, cx| {
+            sb.on(move |sb, hovered: &bool, _, cx| {
                 if *hovered {
-                    this.sidebar.hovered_chat = Some(id.clone());
-                    this.preload_chat(&id);
-                } else if this.sidebar.hovered_chat.as_ref() == Some(&id) {
-                    this.sidebar.hovered_chat = None;
+                    sb.hovered_chat = Some(id.clone());
+                    // Reading the chat ahead is the window's work (`preload_chat`).
+                    cx.emit(SidebarEvent::PreloadChat(id.clone()));
+                } else if sb.hovered_chat.as_ref() == Some(&id) {
+                    sb.hovered_chat = None;
                 }
                 cx.notify();
             })
@@ -146,7 +149,7 @@ impl Workspace {
         // In the archive group the indent sits inside the row, so its pill runs the full width.
         .when(archived, |row| row.pl(px(super::sidebar::SESSION_INDENT)))
         .child(tail)
-        .on_click(cx.listener(move |this, _, window, cx| this.open(&clicked, window, cx)))
+        .on_click(sb.ask(SidebarEvent::OpenChat(clicked)))
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -312,26 +315,26 @@ impl Workspace {
     /// The folded "Archived" group at the sidebar's foot: archived chats, then archived Code sessions.
     pub(super) fn render_archived(
         &self,
+        sb: &Sidebar,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let now = code::now_ms();
-        let open = self.sidebar.archived_open;
+        let open = sb.archived_open;
         let head = self
-            .history_head("Archived", Lucide::Archive, None, open, palette, cx)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.sidebar.archived_open = !this.sidebar.archived_open;
-                if this.sidebar.archived_open {
-                    this.load_archived(cx);
+            .history_head(sb, "Archived", Lucide::Archive, None, open, palette)
+            .on_click(sb.on(|sb, _, _, cx| {
+                sb.archived_open = !sb.archived_open;
+                if sb.archived_open {
+                    cx.emit(SidebarEvent::LoadArchived);
                 }
                 // The same fold as a project's sessions (`render_projects`).
-                this.sidebar
-                    .archived_fold_motion
-                    .retarget(if this.sidebar.archived_open { 1. } else { 0. }, motion::UI_LONG);
+                sb.archived_fold_motion
+                    .retarget(if sb.archived_open { 1. } else { 0. }, motion::UI_LONG);
                 cx.notify();
             }));
-        let expansion = self.sidebar.archived_fold_motion;
+        let expansion = sb.archived_fold_motion;
         let mut rows: Vec<AnyElement> = Vec::new();
         // While it folds shut, it keeps its rows until the motion ends. Their moving marks fold and fade with them
         // (`sidebar_marks::in_place_while`).
@@ -343,12 +346,21 @@ impl Workspace {
                     Some(Ok(chats)) => rows.extend(
                         chats
                             .iter()
-                            .map(|session| self.render_chat_row(session, true, now, palette, cx)),
+                            .map(|session| self.render_chat_row(sb, session, true, now, palette, cx)),
                     ),
                 }
                 rows.extend(self.archived_code.iter().map(|session| {
-                    let row = self.render_session_row(session, None, now, palette, window, cx);
-                    self.drag_row(row, session, super::session_drag::Place::Archived, 0, None, palette, cx)
+                    let row = self.render_session_row(sb, session, None, now, palette, window, cx);
+                    self.drag_row(
+                        sb,
+                        row,
+                        session,
+                        super::session_drag::Place::Archived,
+                        0,
+                        None,
+                        palette,
+                        cx,
+                    )
                 }));
             });
             rows.extend(
@@ -366,7 +378,7 @@ impl Workspace {
         let height = if expansion.visible() {
             let chat_height = rows.len().saturating_sub(self.archived_code.len()) as f32 * ROW;
             chat_height
-                + self.sidebar.row_exits.height(
+                + sb.row_exits.height(
                     self.archived_code
                         .iter()
                         .map(|session| (session.id.as_str(), super::session_tree::row_height(session))),
@@ -389,6 +401,7 @@ impl Workspace {
         // A session dropped on the group, its head or its rows, is archived, with the same Undo as the menu's Archive.
         let place = super::session_drag::Place::Archived;
         self.drop_zone(
+            sb,
             v_flex().child(head).child(body).into_any_element(),
             format!("{place:?}"),
             super::session_drag::Target::Group(place),

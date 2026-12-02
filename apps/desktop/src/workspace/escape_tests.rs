@@ -69,14 +69,7 @@ fn a_pick_whose_session_is_gone_does_not_take_the_esc(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         // A session was picked (Ctrl-click, Cmd on a Mac), then deleted, or the organization changed: no bar shows.
         assert!(workspace.pick_click("gone", gpui_kit::Modifiers::secondary_key(cx), cx));
-        assert!(
-            workspace
-                .render_bulk_bar(
-                    crate::palette::Palette::for_choice(workspace.theme, window.appearance()),
-                    cx
-                )
-                .is_none()
-        );
+        assert_eq!(workspace.picked_count(workspace.sidebar.state(cx)), 0, "no bar shows");
         workspace.chat_turns.asking = Some(7);
         workspace.on_keystroke(&escape(), window, cx);
         assert_eq!(workspace.chat_turns.asking, None, "Esc stops the answer the first time");
