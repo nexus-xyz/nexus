@@ -68,10 +68,8 @@ pub(super) struct SettingsState {
     pub notifications: ChannelPreferences,
     /// "Monthly usage report", under Usage and billing in "Email and phone".
     pub month_report: MonthReportPreference,
-    /// This computer's notification settings (`notify_rules`), as `settings.json` last said, and why a change did
-    /// not save (`notifications_view.rs`).
-    pub notify: nexus_desktop_core::settings::Settings,
-    pub notify_note: Option<SharedString>,
+    /// This computer's notification settings and why a change did not save (`notifications_view.rs`).
+    pub this_computer: notifications_view::ThisComputer,
     pub tokens: Option<Result<Vec<ApiToken>, SharedString>>,
     pub token_label: Entity<InputState>,
     /// The key just made, shown once until the person leaves the section.
@@ -114,8 +112,7 @@ impl SettingsState {
         SettingsState {
             notifications: ChannelPreferences::default(),
             month_report: MonthReportPreference::default(),
-            notify: Default::default(),
-            notify_note: None,
+            this_computer: Default::default(),
             tokens: None,
             token_label,
             new_token: None,
@@ -793,7 +790,7 @@ impl Workspace {
                     .w(px(COMPUTER_CELL))
                     .flex_none()
                     .justify_center()
-                    .child(self.this_computer_cell(group, push_off, palette, cx)),
+                    .child(self.settings.this_computer.cell(group, push_off, palette, cx)),
             );
             if ix > 0 {
                 card = card.child(ui::card_rule(palette));
@@ -839,13 +836,15 @@ impl Workspace {
     }
 
     pub(super) fn render_notifications(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let this_computer = &self.settings.this_computer;
+        let tag = |anchor: &'static str| self.row_status_tag(anchor, palette);
         v_flex()
             .w_full()
             .min_w(px(0.))
             .child(ui::lead("Choose what reaches you, and where.", palette).mb(px(0.)))
-            .child(self.render_this_computer(palette, cx))
+            .child(this_computer.render(&tag, palette, cx))
             .child(self.render_channels(palette, cx))
-            .children(self.render_muted(!crate::desktop_settings::writable(), palette, cx))
+            .children(this_computer.render_muted(!crate::desktop_settings::writable(), palette, cx))
     }
 
     pub(super) fn render_account(
