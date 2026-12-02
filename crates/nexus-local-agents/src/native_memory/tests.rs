@@ -298,12 +298,22 @@ fn scoped_exchange_uses_global_agent_files_for_shared_notes() -> io::Result<()> 
 }
 
 #[test]
-fn scoped_claude_exchange_uses_only_the_selected_checkout() -> io::Result<()> {
+fn scoped_claude_import_merges_worktrees_and_export_uses_the_main_checkout() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let checkout = repository(temp.path(), "first")?.canonicalize()?;
     let worktree = temp.path().canonicalize()?.join("second");
-    git(&checkout, &["worktree", "add", "--detach", worktree.to_str().unwrap()]);
-    let repo = Repository::discover(&checkout).unwrap();
+    git(
+        &checkout,
+        &["worktree", "add", "--detach", worktree.to_str().expect("worktree path")],
+    );
+    let other_clone = repository(temp.path(), "other-clone")?.canonicalize()?;
+    for clone in [&checkout, &other_clone] {
+        git(
+            clone,
+            &["remote", "add", "origin", "https://github.com/o/repository.git"],
+        );
+    }
+    let repo = Repository::discover(&checkout).expect("fixture repository");
     let store = Store::new(temp.path().join("store"));
     store.set_enabled(true)?;
     store.remember(Scope::Personal, Source::Person, "Shared fixture note")?;
@@ -319,33 +329,48 @@ fn scoped_claude_exchange_uses_only_the_selected_checkout() -> io::Result<()> {
     let selected = memory_dir(&worktree);
     fs::create_dir_all(&original)?;
     fs::create_dir_all(&selected)?;
+    let other = memory_dir(&other_clone);
+    fs::create_dir_all(&other)?;
+    fs::write(other.join("MEMORY.md"), "Other clone")?;
     fs::write(profile.join("CLAUDE.md"), "Global note")?;
     fs::write(original.join("MEMORY.md"), "First checkout")?;
     fs::write(selected.join("MEMORY.md"), "Second checkout")?;
 
     let scope = ExchangeScope::Checkout(&worktree);
-    assert_eq!(import_scoped(&store, Agent::Claude, &[&profile], scope)?, 1);
+    assert_eq!(import_scoped(&store, Agent::Claude, &[&profile], scope)?, 2);
     let entries = store.entries_in_scope(&repo.scope())?;
+    assert!(entries.iter().any(|entry| entry.text == "First checkout"));
     assert!(entries.iter().any(|entry| entry.text == "Second checkout"));
     assert!(
         !entries
             .iter()
-            .any(|entry| entry.text == "First checkout" || entry.text == "Global note")
+            .any(|entry| entry.text == "Other clone" || entry.text == "Global note")
     );
     assert_eq!(export_scoped(&store, Agent::Claude, &profile, scope)?, 1);
-    assert!(fs::read_to_string(selected.join("MEMORY.md"))?.contains("Repository fixture note"));
-    assert_eq!(fs::read_to_string(original.join("MEMORY.md"))?, "First checkout");
+    assert!(fs::read_to_string(original.join("MEMORY.md"))?.contains("Repository fixture note"));
+    assert_eq!(fs::read_to_string(selected.join("MEMORY.md"))?, "Second checkout");
+    assert_eq!(fs::read_to_string(other.join("MEMORY.md"))?, "Other clone");
     assert_eq!(fs::read_to_string(profile.join("CLAUDE.md"))?, "Global note");
     Ok(())
 }
 
 #[test]
-fn scoped_codex_exchange_uses_only_ignored_notes_in_the_selected_checkout() -> io::Result<()> {
+fn scoped_codex_import_merges_worktrees_and_export_uses_the_main_checkout() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let checkout = repository(temp.path(), "first")?.canonicalize()?;
     let worktree = temp.path().canonicalize()?.join("second");
-    git(&checkout, &["worktree", "add", "--detach", worktree.to_str().unwrap()]);
-    let repo = Repository::discover(&checkout).unwrap();
+    git(
+        &checkout,
+        &["worktree", "add", "--detach", worktree.to_str().expect("worktree path")],
+    );
+    let other_clone = repository(temp.path(), "other-clone")?.canonicalize()?;
+    for clone in [&checkout, &other_clone] {
+        git(
+            clone,
+            &["remote", "add", "origin", "https://github.com/o/repository.git"],
+        );
+    }
+    let repo = Repository::discover(&checkout).expect("fixture repository");
     let store = Store::new(temp.path().join("store"));
     store.set_enabled(true)?;
     store.remember(Scope::Personal, Source::Person, "Shared fixture note")?;
@@ -353,7 +378,11 @@ fn scoped_codex_exchange_uses_only_ignored_notes_in_the_selected_checkout() -> i
     let profile = temp.path().join("codex");
     fs::create_dir(&profile)?;
     fs::write(profile.join("AGENTS.md"), "Global note")?;
-    for (path, text) in [(&checkout, "First checkout"), (&worktree, "Second checkout")] {
+    for (path, text) in [
+        (&checkout, "First checkout"),
+        (&worktree, "Second checkout"),
+        (&other_clone, "Other clone"),
+    ] {
         let memory_dir = path.join(".codex/memory/project");
         fs::create_dir_all(&memory_dir)?;
         fs::write(memory_dir.join(".gitignore"), "native.md\n")?;
@@ -361,22 +390,24 @@ fn scoped_codex_exchange_uses_only_ignored_notes_in_the_selected_checkout() -> i
     }
 
     let scope = ExchangeScope::Checkout(&worktree);
-    assert_eq!(import_scoped(&store, Agent::Codex, &[&profile], scope)?, 1);
+    assert_eq!(import_scoped(&store, Agent::Codex, &[&profile], scope)?, 2);
     let entries = store.entries_in_scope(&repo.scope())?;
+    assert!(entries.iter().any(|entry| entry.text == "First checkout"));
     assert!(entries.iter().any(|entry| entry.text == "Second checkout"));
     assert!(
         !entries
             .iter()
-            .any(|entry| entry.text == "First checkout" || entry.text == "Global note")
+            .any(|entry| entry.text == "Other clone" || entry.text == "Global note")
     );
     assert_eq!(export_scoped(&store, Agent::Codex, &profile, scope)?, 1);
     let file = ".codex/memory/project/nexus-shared-memory.md";
-    let exported = fs::read_to_string(worktree.join(file))?;
+    let exported = fs::read_to_string(checkout.join(file))?;
     assert!(exported.contains("Repository fixture note"));
     assert!(!exported.contains("Shared fixture note"));
-    assert!(!checkout.join(file).exists());
+    assert!(!worktree.join(file).exists());
+    assert!(!other_clone.join(file).exists());
     assert_eq!(fs::read_to_string(profile.join("AGENTS.md"))?, "Global note");
-    git(&worktree, &["check-ignore", "-q", "--", file]);
+    git(&checkout, &["check-ignore", "-q", "--", file]);
     assert_eq!(import_scoped(&store, Agent::Codex, &[&profile], scope)?, 0);
 
     export_scoped(&store, Agent::Codex, &profile, ExchangeScope::Shared)?;

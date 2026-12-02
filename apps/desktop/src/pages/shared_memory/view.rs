@@ -168,9 +168,12 @@ impl SharedMemory {
             }
             Filter::All | Filter::Personal => None,
         };
-        v_flex().child(row).when_some(covers, |column, covers| {
-            column.child(ui::footnote(covers, palette).mb(px(8.)))
-        })
+        v_flex()
+            .child(row)
+            .child(self.exchange_scope_line(palette, cx))
+            .when_some(covers, |column, covers| {
+                column.child(ui::footnote(covers, palette).mb(px(8.)))
+            })
     }
 
     fn entry_controls(&self, palette: Palette, cx: &mut Context<Self>) -> Div {

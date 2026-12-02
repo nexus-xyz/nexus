@@ -6,7 +6,7 @@ use nexus_agent_memory::Scope;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn git_checkout(parent: &Path, name: &str) -> PathBuf {
+pub(super) fn git_checkout(parent: &Path, name: &str) -> PathBuf {
     let checkout = parent.join(name);
     std::fs::create_dir(&checkout).expect("checkout directory");
     assert!(
@@ -18,6 +18,16 @@ fn git_checkout(parent: &Path, name: &str) -> PathBuf {
             .success()
     );
     Repository::checkout(&checkout).expect("checkout root")
+}
+
+pub(super) fn git(checkout: &Path, args: &[&str]) {
+    let result = Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .current_dir(checkout)
+        .output()
+        .expect("run fixture Git command");
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
 }
 
 fn shown(page: &SharedMemory) -> Vec<String> {
@@ -66,7 +76,7 @@ fn shared_memory_restores_the_chosen_folder_across_app_restarts(cx: &mut TestApp
     });
 }
 
-fn scope_key(scope: &Scope) -> String {
+pub(super) fn scope_key(scope: &Scope) -> String {
     match scope {
         Scope::Repository(key) => key.clone(),
         Scope::Personal => unreachable!("a repository scope"),
@@ -199,29 +209,118 @@ impl Render for SettingsFixture {
 }
 
 #[gpui_kit::test]
-fn choosing_another_folder_is_available_beside_a_known_checkout(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().expect("fixture directory");
-    let checkout = git_checkout(temp.path(), "checkout");
+fn change_lists_clones_and_closes_on_escape_outside_click_or_selection(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let first = git_checkout(temp.path(), "first");
+    let second = git_checkout(temp.path(), "second");
+    let third = git_checkout(temp.path(), "third");
+    for checkout in [&first, &second, &third] {
+        git(
+            checkout,
+            &["remote", "add", "origin", "https://github.com/o/repository.git"],
+        );
+    }
+    git(&first, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let worktree = temp.path().join("linked");
+    git(&first, &["worktree", "add", "--detach", worktree.to_str().unwrap()]);
     let store = Store::new(temp.path().join("memory"));
-    store.set_enabled(true).expect("enable");
+    store.set_enabled(true).unwrap();
     let (fixture, cx) = cx.add_window_view(|_, cx| {
         gpui_kit::init(cx);
         cx.set_global(Theme(Palette::for_choice(ThemeChoice::Dark, WindowAppearance::Dark)));
         SettingsFixture(build_view(Ok(store), None, cx))
     });
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        fixture
-            .read(cx)
-            .0
-            .clone()
-            .update(cx, |page, cx| page.select_repository(checkout, cx))
+    let page = fixture.read_with(cx, |fixture, _| fixture.0.clone());
+    page.update_in(cx, |page, _, cx| page.select_repository(worktree, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let scope = cx.debug_bounds("memory-exchange-scope").expect("exchange scope");
+    let filter = cx.debug_bounds("memory-filter-all").expect("filter pills");
+    let choose = cx.debug_bounds("memory-repository").expect("Choose folder");
+    assert!(scope.top() >= filter.bottom());
+    assert_eq!(scope.center().y, choose.center().y);
+    assert!(cx.debug_bounds("memory-change-checkout").is_none());
+
+    cx.simulate_click(choose.center(), Modifiers::default());
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files && !options.multiple);
+        Some(vec![second.clone()])
     });
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    let checkout = cx.debug_bounds("memory-checkout-0").expect("known checkout");
-    let choose = cx.debug_bounds("memory-repository").expect("Choose folder");
-    assert_eq!(checkout.center().y, choose.center().y);
+
+    let change = cx.debug_bounds("memory-change-checkout").expect("Change");
+    cx.simulate_click(change.center(), Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("memory-checkout-0").is_some());
+    assert!(cx.debug_bounds("memory-checkout-1").is_some());
+    assert!(cx.debug_bounds("memory-checkout-2").is_none());
+    assert!(cx.debug_bounds("memory-checkout-folder").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("memory-checkout-menu").is_none());
+
+    cx.simulate_click(change.center(), Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("memory-checkout-menu").is_some());
+    let title = cx.debug_bounds("shared-memory-switch").expect("page switch");
+    cx.simulate_click(point(title.left() - px(40.), title.center().y), Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("memory-checkout-menu").is_none());
+
+    cx.simulate_click(change.center(), Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let option = cx.debug_bounds("memory-checkout-0").expect("first clone");
+    cx.simulate_click(option.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("memory-checkout-menu").is_none());
+    page.read_with(cx, |page, _| {
+        assert_eq!(
+            page.snapshot.checkouts.exchange_checkout(&page.snapshot.selection),
+            Some(first.as_path())
+        );
+    });
+
+    let change = cx.debug_bounds("memory-change-checkout").expect("Change");
+    cx.simulate_click(change.center(), Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let folder = cx
+        .debug_bounds("memory-checkout-folder")
+        .expect("Choose folder in menu");
+    cx.simulate_click(folder.center(), Modifiers::default());
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![third.clone()]));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("memory-checkout-menu").is_none());
+    page.read_with(cx, |page, _| {
+        assert_eq!(
+            page.snapshot.checkouts.exchange_checkout(&page.snapshot.selection),
+            Some(third.as_path())
+        );
+    });
+
+    for id in ["memory-filter-personal", "memory-filter-all"] {
+        let pill = cx.debug_bounds(id).expect("shared notes filter");
+        cx.simulate_click(pill.center(), Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("memory-exchange-scope").is_some());
+        assert!(cx.debug_bounds("memory-change-checkout").is_none());
+    }
+
+    let repository = cx.debug_bounds("memory-filter-0").expect("repository filter");
+    cx.simulate_click(repository.center(), Modifiers::default());
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        assert_eq!(
+            page.snapshot.checkouts.exchange_checkout(&page.snapshot.selection),
+            Some(third.as_path())
+        );
+    });
 }
 
 #[gpui_kit::test]

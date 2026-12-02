@@ -51,18 +51,22 @@ fn profile_override(home: &Path) -> io::Result<Option<PathBuf>> {
 
 pub(crate) fn read(home: &Path, cwd: &Path) -> io::Result<Vec<NativeEntry>> {
     let repo = Repository::discover(cwd).ok_or_else(no_repo)?;
-    let mut folders: BTreeSet<_> = Repository::worktrees(cwd)
-        .iter()
-        .map(|checkout| folder(home, checkout))
-        .collect();
+    let mut folders = worktree_folders(home, cwd);
     if let Some(custom) = profile_override(home)? {
         folders.insert(custom);
     }
     read_folders(home, &repo, folders)
 }
 
-pub(super) fn read_checkout(home: &Path, checkout: &Path, repo: &Repository) -> io::Result<Vec<NativeEntry>> {
-    read_folders(home, repo, [folder(home, checkout)])
+fn worktree_folders(home: &Path, checkout: &Path) -> BTreeSet<PathBuf> {
+    Repository::worktrees(checkout)
+        .iter()
+        .map(|checkout| folder(home, checkout))
+        .collect()
+}
+
+pub(super) fn read_worktrees(home: &Path, checkout: &Path, repo: &Repository) -> io::Result<Vec<NativeEntry>> {
+    read_folders(home, repo, worktree_folders(home, checkout))
 }
 
 pub(super) fn read_global(home: &Path) -> io::Result<Vec<NativeEntry>> {

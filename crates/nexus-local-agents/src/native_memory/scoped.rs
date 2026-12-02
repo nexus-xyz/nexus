@@ -36,7 +36,7 @@ pub fn import_scoped(
     }
     let repository = repository(scope)?;
     if let (Agent::Codex, ExchangeScope::Checkout(path), Some(repository)) = (agent, scope, &repository) {
-        let notes = codex_project::read_checkout(path, repository)?;
+        let notes = codex_project::read_worktrees(path, repository)?;
         return store.import(Some(repository), agent.as_str(), notes);
     }
 
@@ -46,7 +46,7 @@ pub fn import_scoped(
         let entries: Vec<NativeEntry> = match (agent, scope) {
             (Agent::Claude, ExchangeScope::Shared) => claude::read_global(profile)?,
             (Agent::Claude, ExchangeScope::Checkout(path)) => {
-                claude::read_checkout(profile, path, repository.as_ref().expect("checkout repository"))?
+                claude::read_worktrees(profile, path, repository.as_ref().expect("checkout repository"))?
             }
             (Agent::Codex, ExchangeScope::Shared) => codex::read(profile, Path::new(""))?,
             _ => return unsupported(),
@@ -68,6 +68,15 @@ pub fn export_scoped(store: &Store, agent: Agent, profile: &Path, scope: Exchang
     };
     entries
         .retain(|entry| !matches!(&entry.source, Source::Native { agent: imported, .. } if imported == agent.as_str()));
+    let primary;
+    let scope = match scope {
+        ExchangeScope::Checkout(path) => {
+            primary = Repository::primary_checkout(path)
+                .ok_or_else(|| io::Error::other("Choose a clone with a main checkout."))?;
+            ExchangeScope::Checkout(&primary)
+        }
+        ExchangeScope::Shared => ExchangeScope::Shared,
+    };
     match (agent, scope) {
         (Agent::Claude, ExchangeScope::Shared) => claude::write_global(profile, &entries)?,
         (Agent::Claude, ExchangeScope::Checkout(path)) => claude::write_checkout(profile, path, &entries)?,

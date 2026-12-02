@@ -1,14 +1,16 @@
-use gpui_kit::component::{h_flex, v_flex};
+use std::path::{Path, PathBuf};
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{h_flex, tooltip::Tooltip};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_agent_memory::{Scope, scope_label};
 use nexus_workbench::event::SessionAgent;
 
 use super::SharedMemory;
 use super::filter::Filter;
-use super::view::pill;
 use crate::pages::ui;
 use crate::palette::Palette;
+use crate::workspace::{MenuTrigger, menu_box, menu_row};
 
 impl SharedMemory {
     pub(super) fn exchange_controls(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -37,19 +39,12 @@ impl SharedMemory {
                 }
             }))
         };
-        let detail = match selected {
-            Some(key) => format!(
-                "Imports into and exports {}.",
-                scope_label(&Scope::Repository(key.clone())).title
-            ),
-            None => "Imports and exports your shared notes.".into(),
-        };
-        let controls = ui::group(
+        ui::group(
             [
                 Some(
                     ui::setting_row(
                         "Import from",
-                        detail,
+                        "",
                         h_flex()
                             .gap_2()
                             .child(native(SessionAgent::Claude, true, cx))
@@ -79,38 +74,133 @@ impl SharedMemory {
                 ),
             ],
             palette,
-        );
-        v_flex().gap_2().child(controls).when_some(selected, |view, key| {
-            let paths = self.snapshot.checkouts.for_repo(key);
-            let multiple = paths.len() > 1;
-            let mut choices = h_flex().gap_2().flex_wrap();
-            for (index, path) in paths.into_iter().enumerate() {
-                let id = format!("memory-checkout-{index}");
-                choices = choices.child(
-                    pill(
-                        SharedString::from(id.clone()),
-                        path.display().to_string(),
-                        checkout == Some(path.as_path()),
-                        palette,
-                    )
-                    .debug_selector(move || id.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_checkout(path.clone(), cx))),
-                );
-            }
-            view.when(multiple, |view| {
-                view.child(ui::footnote("Choose a checkout for Claude Code or Codex.", palette))
-            })
-            .child(choices.child(self.choose_folder_button(palette, cx)))
+        )
+    }
+
+    pub(super) fn exchange_scope_line(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let row = h_flex()
+            .id("memory-exchange-scope")
+            .debug_selector(|| "memory-exchange-scope".into())
+            .relative()
+            .gap_1()
+            .items_center()
+            .mb(px(8.));
+        let Filter::Repository(key) = &self.filter else {
+            return row.child(ui::setting_detail("Imports and exports your shared notes.", palette));
+        };
+        let checkout = self.snapshot.checkouts.exchange_checkout(&self.snapshot.selection);
+        let detail = match checkout {
+            Some(path) => format!("Imports into and exports {}", display_checkout(path)),
+            None => "Choose a folder to import or export project notes.".into(),
+        };
+        let clones = self.snapshot.checkouts.for_repo(key);
+        row.child(
+            ui::setting_detail(detail.clone(), palette)
+                .id("memory-checkout-path")
+                .truncate()
+                .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx)),
+        )
+        .when(clones.len() < 2, |row| {
+            row.child(self.choose_folder_button(palette, cx))
+        })
+        .when(clones.len() > 1, |row| {
+            let open = self.checkout_menu_open;
+            row.child(ui::setting_detail("·", palette))
+                .child(
+                    ui::ghost_button("memory-change-checkout", "Change", palette)
+                        .debug_selector(|| "memory-change-checkout".into())
+                        .gap_1()
+                        .child(ui::icon(IconName::ChevronDown, palette.icon).size(px(14.)))
+                        .menu_trigger(open, cx, |this| this.checkout_menu_open, Self::toggle_checkout_menu)
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                this.toggle_checkout_menu(window, cx);
+                                cx.stop_propagation();
+                            }
+                        })),
+                )
+                .when(open, |row| row.child(self.checkout_menu(clones, checkout, palette, cx)))
         })
     }
 
+    fn toggle_checkout_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.checkout_menu_open = !self.checkout_menu_open;
+        if self.checkout_menu_open {
+            self.checkout_menu_focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn close_checkout_menu(&mut self, cx: &mut Context<Self>) {
+        self.checkout_menu_open = false;
+        cx.notify();
+    }
+
+    fn checkout_menu(
+        &self,
+        clones: &[PathBuf],
+        checkout: Option<&Path>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let menu = menu_box("memory-checkout-menu", 320., palette)
+            .debug_selector(|| "memory-checkout-menu".into())
+            .track_focus(&self.checkout_menu_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_checkout_menu(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.close_checkout_menu(cx);
+            }))
+            .children(clones.iter().cloned().enumerate().map(|(index, path)| {
+                let id = SharedString::from(format!("memory-checkout-{index}"));
+                menu_row(
+                    id.clone(),
+                    display_checkout(&path).into(),
+                    None,
+                    checkout == Some(path.as_path()),
+                    palette,
+                )
+                .debug_selector(move || id.to_string())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_checkout_menu(cx);
+                    this.pick_checkout(path.clone(), cx);
+                }))
+            }))
+            .child(
+                menu_row("memory-checkout-folder", "Choose folder…".into(), None, false, palette)
+                    .debug_selector(|| "memory-checkout-folder".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_checkout_menu(cx);
+                        if !this.busy {
+                            this.browse(cx);
+                        }
+                    })),
+            );
+        deferred(div().absolute().top(px(ui::CONTROL_HEIGHT)).left_0().child(menu))
+    }
+
     pub(super) fn choose_folder_button(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        ui::ghost_button("memory-repository", "Choose folder", palette)
+        ui::ghost_button("memory-repository", "Choose folder…", palette)
             .debug_selector(|| "memory-repository".into())
             .on_click(cx.listener(|this, _, _, cx| {
                 if !this.busy {
                     this.browse(cx);
                 }
             }))
+    }
+}
+
+fn display_checkout(path: &Path) -> String {
+    match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok()) {
+        Some(relative) if relative.as_os_str().is_empty() => "~".into(),
+        Some(relative) => Path::new("~").join(relative).display().to_string(),
+        None => path.display().to_string(),
     }
 }

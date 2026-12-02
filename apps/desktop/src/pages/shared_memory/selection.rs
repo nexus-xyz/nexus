@@ -11,7 +11,8 @@ use super::filter::Filter;
 pub(super) struct Selection {
     pub filter: Filter,
     added: BTreeMap<String, BTreeSet<PathBuf>>,
-    active: BTreeMap<String, PathBuf>,
+    #[serde(alias = "active")]
+    remembered: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -25,24 +26,34 @@ impl Selection {
         let Ok(bytes) = std::fs::read(file) else {
             return Self::default();
         };
-        if let Ok(saved) = serde_json::from_slice(&bytes) {
-            return saved;
-        }
-        if let Ok(SavedFolder { filter, folders }) = serde_json::from_slice(&bytes) {
-            return Self {
+        let mut saved = if let Ok(saved) = serde_json::from_slice(&bytes) {
+            saved
+        } else if let Ok(SavedFolder { filter, folders }) = serde_json::from_slice(&bytes) {
+            Self {
                 filter,
                 added: folders
                     .iter()
                     .map(|(key, path)| (key.clone(), BTreeSet::from([path.clone()])))
                     .collect(),
-                active: folders,
-            };
+                remembered: folders,
+            }
+        } else {
+            let mut selection = Self::default();
+            if let Ok(folder) = serde_json::from_slice::<PathBuf>(&bytes) {
+                let _ = selection.choose_folder(&folder);
+            }
+            return selection;
+        };
+
+        // Older selections can point to linked worktrees.
+        let main = |path: PathBuf| Repository::primary_checkout(&path).unwrap_or(path);
+        for path in saved.remembered.values_mut() {
+            *path = main(std::mem::take(path));
         }
-        let mut selection = Self::default();
-        if let Ok(folder) = serde_json::from_slice::<PathBuf>(&bytes) {
-            let _ = selection.choose_folder(&folder);
+        for paths in saved.added.values_mut() {
+            *paths = std::mem::take(paths).into_iter().map(main).collect();
         }
-        selection
+        saved
     }
 
     pub fn write(&mut self, file: &Path) -> io::Result<()> {
@@ -51,7 +62,7 @@ impl Selection {
             folders.retain(|folder| present(folder));
             !folders.is_empty()
         });
-        self.active.retain(|_, folder| present(folder));
+        self.remembered.retain(|_, folder| present(folder));
         if let Some(folder) = file.parent() {
             std::fs::create_dir_all(folder)?;
         }
@@ -77,83 +88,78 @@ impl Selection {
             return Err(io::Error::other("Choose a checkout of the selected repository."));
         }
         self.filter = Filter::Repository(key.clone());
-        self.active.insert(key.clone(), checkout.clone());
+        self.remembered.insert(key.clone(), checkout.clone());
         Ok((key, checkout))
     }
 
     pub fn known(&self, project_folders: Vec<PathBuf>) -> Checkouts {
         let mut checkouts = Checkouts::default();
+        // Sidebar projects supply the default when the person has not picked a clone.
         for folder in project_folders {
-            checkouts.add_worktrees(&folder);
+            if let Some((key, checkout)) = identify(&folder) {
+                checkouts.add(key, checkout);
+            }
         }
         for (key, folders) in &self.added {
             for folder in folders {
-                if identify(folder).is_some_and(|(found, _)| found == *key) {
-                    checkouts.add_worktrees(folder);
-                }
+                checkouts.add_if_same_repository(key, folder);
             }
+        }
+        for (key, folder) in &self.remembered {
+            checkouts.add_if_same_repository(key, folder);
         }
         if let Filter::Repository(key) = &self.filter
             && let Some(folder) = key.strip_prefix("git:").and_then(|git| Path::new(git).parent())
         {
-            checkouts.add_worktrees(folder);
+            checkouts.add_if_same_repository(key, folder);
         }
         checkouts
-    }
-
-    fn picked(&self, checkouts: &Checkouts) -> Option<&Path> {
-        let Filter::Repository(key) = &self.filter else {
-            return None;
-        };
-        self.active
-            .get(key)
-            .filter(|path| checkouts.0.get(key).is_some_and(|known| known.contains(*path)))
-            .map(PathBuf::as_path)
     }
 }
 
 #[derive(Default)]
-pub(super) struct Checkouts(BTreeMap<String, BTreeSet<PathBuf>>);
+pub(super) struct Checkouts(BTreeMap<String, Vec<PathBuf>>);
 
 impl Checkouts {
-    fn add_worktrees(&mut self, folder: &Path) {
-        let Some((key, checkout)) = identify(folder) else {
-            return;
-        };
-        let known = self.0.entry(key).or_default();
-        if known.contains(&checkout) {
-            return;
+    fn add(&mut self, key: String, checkout: PathBuf) {
+        let clones = self.0.entry(key).or_default();
+        if !clones.contains(&checkout) {
+            clones.push(checkout);
         }
-        known.extend(
-            Repository::worktrees(&checkout)
-                .into_iter()
-                .filter(|path| path.is_dir()),
-        );
-        known.insert(checkout);
+    }
+
+    fn add_if_same_repository(&mut self, key: &str, folder: &Path) {
+        if let Some((found, checkout)) = identify(folder)
+            && found == key
+        {
+            self.add(found, checkout);
+        }
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
     }
 
-    pub fn for_repo(&self, key: &str) -> BTreeSet<PathBuf> {
-        self.0.get(key).cloned().unwrap_or_default()
+    pub fn for_repo(&self, key: &str) -> &[PathBuf] {
+        self.0.get(key).map(Vec::as_slice).unwrap_or_default()
     }
 
-    pub fn exchange_checkout<'a>(&'a self, selection: &'a Selection) -> Option<&'a Path> {
+    pub fn exchange_checkout<'a>(&'a self, selection: &Selection) -> Option<&'a Path> {
         let Filter::Repository(key) = &selection.filter else {
             return None;
         };
-        let paths = self.0.get(key)?;
-        if paths.len() == 1 {
-            return paths.first().map(PathBuf::as_path);
-        }
-        selection.picked(self)
+        let clones = self.for_repo(key);
+        selection
+            .remembered
+            .get(key)
+            .and_then(|remembered| clones.iter().find(|checkout| *checkout == remembered))
+            .or_else(|| clones.first())
+            .map(PathBuf::as_path)
     }
 }
 
 fn identify(folder: &Path) -> Option<(String, PathBuf)> {
-    let checkout = Repository::checkout(folder)?;
+    let checkout = Repository::primary_checkout(folder)?;
     let Scope::Repository(key) = Repository::discover(&checkout)?.scope() else {
         return None;
     };
@@ -163,8 +169,9 @@ fn identify(folder: &Path) -> Option<(String, PathBuf)> {
 pub(super) fn local_project_folders() -> Vec<PathBuf> {
     #[cfg(not(test))]
     if let Ok(Some(store)) = crate::local_store::open()
-        && let Ok(projects) = store.projects()
+        && let Ok(mut projects) = store.projects()
     {
+        projects.sort_by_key(|project| project.archived);
         return projects
             .into_iter()
             .map(|project| PathBuf::from(project.path))
@@ -174,103 +181,5 @@ pub(super) fn local_project_folders() -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn multiple_checkouts_require_a_choice_and_the_choice_survives_reopening() {
-        let temp = tempfile::tempdir().unwrap();
-        let folders: Vec<_> = ["first", "second"]
-            .map(|name| {
-                let path = temp.path().join(name);
-                std::fs::create_dir(&path).unwrap();
-                for args in [
-                    &["init", "-q"][..],
-                    &["remote", "add", "origin", "https://github.com/o/repository.git"],
-                ] {
-                    assert!(
-                        std::process::Command::new("git")
-                            .args(args)
-                            .current_dir(&path)
-                            .status()
-                            .unwrap()
-                            .success()
-                    );
-                }
-                Repository::checkout(&path).unwrap()
-            })
-            .into();
-        let key = "remote:github.com/o/repository";
-        let mut selection = Selection {
-            filter: Filter::Repository(key.into()),
-            ..Selection::default()
-        };
-
-        let checkouts = selection.known(folders.clone());
-        assert_eq!(checkouts.for_repo(key).len(), 2);
-        assert!(checkouts.exchange_checkout(&selection).is_none());
-
-        selection.choose_folder(&folders[0]).unwrap();
-        selection.choose_folder(&folders[1]).unwrap();
-        selection.pick_checkout(&folders[0]).unwrap();
-        let file = temp.path().join("selection.json");
-        selection.write(&file).unwrap();
-        let mut saved = Selection::read(&file);
-        let checkouts = saved.known(Vec::new());
-        assert_eq!(checkouts.for_repo(key), BTreeSet::from_iter(folders.iter().cloned()));
-        assert_eq!(checkouts.exchange_checkout(&saved), Some(folders[0].as_path()));
-
-        saved.filter = Filter::Personal;
-        assert!(checkouts.exchange_checkout(&saved).is_none());
-    }
-
-    #[test]
-    fn writing_selection_drops_deleted_folders_and_keeps_existing_ones() {
-        let temp = tempfile::tempdir().unwrap();
-        let existing = temp.path().join("existing");
-        let deleted = temp.path().join("deleted");
-        std::fs::create_dir(&existing).unwrap();
-        std::fs::create_dir(&deleted).unwrap();
-        let mut selection = Selection {
-            added: BTreeMap::from([
-                ("one".into(), BTreeSet::from([existing.clone(), deleted.clone()])),
-                ("two".into(), BTreeSet::from([deleted.clone()])),
-            ]),
-            active: BTreeMap::from([("one".into(), deleted.clone()), ("two".into(), deleted.clone())]),
-            ..Selection::default()
-        };
-
-        std::fs::remove_dir(&deleted).unwrap();
-        let file = temp.path().join("selection.json");
-        selection.write(&file).unwrap();
-
-        let saved = Selection::read(&file);
-        assert_eq!(
-            saved.added,
-            BTreeMap::from([("one".into(), BTreeSet::from([existing]))])
-        );
-        assert!(saved.active.is_empty());
-    }
-
-    #[test]
-    fn a_saved_folder_from_an_earlier_version_selects_its_repository() {
-        let temp = tempfile::tempdir().unwrap();
-        assert!(
-            std::process::Command::new("git")
-                .args(["init", "-q"])
-                .current_dir(temp.path())
-                .status()
-                .unwrap()
-                .success()
-        );
-        let file = temp.path().join("selection.json");
-        std::fs::write(&file, serde_json::to_vec(temp.path()).unwrap()).unwrap();
-        let selection = Selection::read(&file);
-        let known = selection.known(Vec::new());
-        assert_eq!(
-            known.exchange_checkout(&selection),
-            Repository::checkout(temp.path()).as_deref()
-        );
-        assert!(matches!(selection.filter, Filter::Repository(_)));
-    }
-}
+#[path = "selection_tests.rs"]
+mod tests;

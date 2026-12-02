@@ -18,7 +18,7 @@ pub(super) fn read_worktrees(cwd: &Path, repository: &Repository) -> io::Result<
     Ok(entries)
 }
 
-pub(super) fn read_checkout(checkout: &Path, repository: &Repository) -> io::Result<Vec<(String, NativeEntry)>> {
+fn read_checkout(checkout: &Path, repository: &Repository) -> io::Result<Vec<(String, NativeEntry)>> {
     if !checkout.join(DIRECTORY).is_dir() {
         return Ok(Vec::new());
     }

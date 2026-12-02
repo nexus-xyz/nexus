@@ -38,6 +38,8 @@ fn build_view(store: Result<Store, String>, selection_file: Option<PathBuf>, cx:
             filter: Filter::All,
             visible: Vec::new(),
             busy: false,
+            checkout_menu_open: false,
+            checkout_menu_focus: cx.focus_handle(),
             confirming_off: false,
             confirming_forget: None,
             entries_scroll: UniformListScrollHandle::new(),
@@ -131,6 +133,8 @@ struct SharedMemory {
     filter: Filter,
     visible: Vec<usize>,
     busy: bool,
+    checkout_menu_open: bool,
+    checkout_menu_focus: FocusHandle,
     confirming_off: bool,
     confirming_forget: Option<ForgetConfirmation>,
     entries_scroll: UniformListScrollHandle,
@@ -153,6 +157,7 @@ impl SharedMemory {
             .map(|(index, _)| index)
             .collect();
         self.confirming_forget = None;
+        self.checkout_menu_open = false;
         cx.notify();
     }
 
