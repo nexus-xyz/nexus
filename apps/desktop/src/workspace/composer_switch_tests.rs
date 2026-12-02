@@ -136,7 +136,7 @@ fn a_session_switch_keeps_the_measured_pane_so_nothing_is_clamped_on_the_first_f
     };
     // Nothing measured yet: nothing is limited by a guess either.
     let (unmeasured, _) = workspace.read_with(cx, limits);
-    assert!(unmeasured > 2_000., "an unmeasured pane limits nothing ({unmeasured})");
+    assert!(unmeasured > 2_000., "an unmeasured pane limits nothing");
 
     // The session area measured 700px tall.
     workspace.update(cx, |workspace, _| workspace.code_pane.set(700.));
