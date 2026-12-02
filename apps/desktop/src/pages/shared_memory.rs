@@ -1,3 +1,4 @@
+mod bulk;
 mod exchange_view;
 mod filter;
 mod moving;
@@ -7,6 +8,7 @@ mod selection;
 mod tests;
 mod view;
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -63,6 +65,7 @@ fn build_view_with(
             snapshot: Snapshot::default(),
             filter: Filter::All,
             visible: Vec::new(),
+            selected_notes: BTreeSet::new(),
             busy: false,
             checkout_menu_open: false,
             checkout_menu_focus: cx.focus_handle(),
@@ -154,6 +157,7 @@ impl Snapshot {
 #[derive(Clone, PartialEq, Eq)]
 enum ForgetConfirmation {
     Entry(Uuid),
+    Selected,
     All,
     /// Every note of a repository whose folder is gone.
     Repository(String),
@@ -164,12 +168,13 @@ struct SharedMemory {
     selection_file: Option<PathBuf>,
     read_projects: ReadProjects,
     save_project: Option<SaveProjectSharing>,
-    /// The note whose Move to… is open.
+    /// The open move or copy panel.
     moving: Option<moving::Moving>,
     snapshot: Snapshot,
     /// The picked pill, and the indexes of the notes it shows.
     filter: Filter,
     visible: Vec<usize>,
+    selected_notes: BTreeSet<Uuid>,
     busy: bool,
     checkout_menu_open: bool,
     checkout_menu_focus: FocusHandle,
@@ -188,12 +193,24 @@ impl SharedMemory {
             Filter::Repository(key) => self.snapshot.repositories.iter().any(|pill| &pill.key == key),
             Filter::All | Filter::AllProjects => true,
         };
-        self.filter = if known { filter } else { Filter::All };
+        let filter = if known { filter } else { Filter::All };
+        if self.filter != filter {
+            self.selected_notes.clear();
+            self.moving = None;
+        }
+        self.filter = filter;
         self.snapshot.selection.filter = self.filter.clone();
         self.visible = (self.snapshot.entries.iter().enumerate())
             .filter(|(_, row)| self.filter.shows(&row.entry.scope))
             .map(|(index, _)| index)
             .collect();
+        if !self.selected_notes.is_empty() {
+            let visible: BTreeSet<_> = self.visible_note_ids().collect();
+            self.selected_notes.retain(|id| visible.contains(id));
+        }
+        if self.selected_notes.is_empty() && self.moving.as_ref().is_some_and(moving::Moving::is_bulk) {
+            self.moving = None;
+        }
         self.confirming_forget = None;
         self.checkout_menu_open = false;
         cx.notify();

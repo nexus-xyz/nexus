@@ -210,6 +210,7 @@ impl SharedMemory {
                 list.child(ui::footnote(filter::empty_text(&self.filter), palette))
             });
         if count > 0 {
+            list = list.child(self.bulk_controls(palette, cx));
             let overflow = count > VISIBLE_ROWS;
             let entries = uniform_list(
                 "memory-entries",
@@ -269,7 +270,7 @@ impl SharedMemory {
                         ),
                 );
         }
-        if let Some(panel) = self.moving_panel(palette, cx) {
+        if let Some(panel) = self.moving_panel(false, palette, cx) {
             list = list.child(panel);
         }
         list
@@ -348,6 +349,7 @@ impl SharedMemory {
         ui::row(palette)
             .h(px(ROW_HEIGHT))
             .w_full()
+            .child(self.note_checkbox(id, &row.preview, palette, cx))
             .child(ui::two_lines(row.preview.clone(), row.detail.clone(), palette).flex_1())
             .when(!confirming, |row| {
                 row.child(

@@ -1,3 +1,6 @@
+#[path = "bulk_tests.rs"]
+mod bulk;
+
 use super::{Filter, Repository, SharedMemory, Source, Store, TestAppContext, build_view};
 use crate::pages::Theme;
 use crate::palette::{Palette, ThemeChoice};
