@@ -128,7 +128,7 @@ mod tests {
     fn an_off_project_refuses_memory_in_a_hand_configured_codex_server() {
         let temp = std::env::temp_dir().join(format!("nexus-codex-off-{}", uuid::Uuid::new_v4()));
         let profile = temp.join("profile");
-        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::create_dir_all(&profile).expect("create Codex fixture profile");
         std::fs::write(
             profile.join("config.toml"),
             r#"
@@ -140,7 +140,7 @@ mod tests {
             url = "https://example.test/mcp"
             "#,
         )
-        .unwrap();
+        .expect("write Codex fixture configuration");
         let agent_env = HashMap::from([
             ("CODEX_HOME".into(), profile.display().to_string()),
             ("NEXUS_TEAM".into(), "fixture".into()),
@@ -148,8 +148,10 @@ mod tests {
         ]);
         let mut args = vec!["app-server".into()];
         configure(&mut args, &agent_env);
-        let names = args[1].strip_prefix("mcp_servers.nexus.env_vars=").unwrap();
-        let names: Vec<String> = serde_json::from_str(names).unwrap();
+        let names = args[1]
+            .strip_prefix("mcp_servers.nexus.env_vars=")
+            .expect("MCP environment override");
+        let names: Vec<String> = serde_json::from_str(names).expect("parse MCP environment names");
         let server_env: HashMap<_, _> = names
             .iter()
             .filter_map(|name| Some((name.as_str(), agent_env.get(name)?.as_str())))
@@ -159,20 +161,21 @@ mod tests {
         assert_eq!(args[2], "app-server");
 
         let store = Store::new(temp.join("memory"));
-        store.set_enabled(true).unwrap();
+        store.set_enabled(true).expect("enable fixture memory");
         store
             .remember(Scope::Personal, Source::Person, "Existing note")
-            .unwrap();
-        assert_eq!(store.all_entries().unwrap().entries.len(), 1);
+            .expect("save fixture note");
+        assert_eq!(store.all_entries().expect("read fixture notes").entries.len(), 1);
         let session =
-            tools::Session::with_store(store.clone(), &temp, None, None, server_env.get(SHARING_ENV).copied()).unwrap();
+            tools::Session::with_store(store.clone(), &temp, None, None, server_env.get(SHARING_ENV).copied())
+                .expect("open MCP tool session");
         for tool in tools::NAMES {
             assert_eq!(
                 session.call(tool, &json!({"text": "New note"})),
                 Err(tools::PROJECT_OFF.into())
             );
         }
-        assert_eq!(store.all_entries().unwrap().entries.len(), 1);
-        std::fs::remove_dir_all(temp).unwrap();
+        assert_eq!(store.all_entries().expect("read fixture notes").entries.len(), 1);
+        std::fs::remove_dir_all(temp).expect("remove Codex fixture");
     }
 }
