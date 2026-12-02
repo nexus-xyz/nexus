@@ -83,10 +83,10 @@ mod ui;
 // Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
 #[rustfmt::skip]
 pub(crate) use services::{app_id, canon_keys, channel, computer_name, connectivity, connector_gap, docs, frame_prefetch, github_cli, http, internal_access, keychain, layout_dump, links, live_fields, local_providers_opt_in, local_store, managed, microphones, outbox, owner, redact, secret_request, stream, ui_thread, update_recovery, vault_device, wakeups, watchdog};
-#[allow(unused_imports)]
-pub(crate) use services::touch_id;
 #[cfg(unix)]
 pub(crate) use services::stdio;
+#[allow(unused_imports)]
+pub(crate) use services::touch_id;
 #[rustfmt::skip]
 pub(crate) use ui::{appearance, chat_width, crew_route, external_link, i18n, machine_view, os_motion, panel_motion, snooze, title_bar, tokens, zoom};
 
