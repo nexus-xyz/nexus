@@ -1425,8 +1425,8 @@ pub fn pull_request_template(dir: &Path, max: usize) -> Option<String> {
 pub const NO_IDENTITY: &str = "Git needs your name and email before it can commit.";
 
 /// Commits everything in `dir` that changed, as the person's own git identity (their hooks run). False: nothing to commit.
-/// `marked`: in a nexus-xyz repository the commit names Nexus as a co-author, as a session's own commits do
-/// ([`crate::Host::marks_commits`]). With no name or email for git, it stages nothing and fails with [`NO_IDENTITY`].
+/// `marked`: the commit names Nexus as a co-author, as a session's own commits do ([`crate::Host::marks_commits`]).
+/// With no name or email for git, it stages nothing and fails with [`NO_IDENTITY`].
 pub fn commit_all(dir: &Path, message: &str, marked: bool) -> Result<bool, String> {
     use nexus_client::commit_trailer::{Surface, VARIABLE, parameters};
     let trailer = marked.then(|| parameters(std::env::var(VARIABLE).ok().as_deref(), Surface::Desktop));

@@ -308,8 +308,9 @@ pub trait Host: Send + Sync + 'static {
     fn plans(&self) -> BoxFuture<'static, Vec<PlanUsage>> {
         Box::pin(async { Vec::new() })
     }
-    /// Whether a commit the person makes from the workbench names Nexus as a co-author, as a session's own commits do
-    ///. Desktop includes every Nexus organization member, regardless of role or email. False by default.
+    /// Whether a commit the person makes from the workbench names Nexus as a co-author, as a session's own commits do.
+    /// The desktop hosts answer yes for every signed-in person who left it on
+    /// ([`nexus_client::commit_trailer::enabled`]). False by default.
     fn marks_commits(&self) -> BoxFuture<'static, bool> {
         Box::pin(async { false })
     }

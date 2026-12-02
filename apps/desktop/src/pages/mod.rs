@@ -26,6 +26,7 @@ mod api_explorer;
 mod audit;
 mod billing;
 mod cloud;
+mod co_author;
 mod connectors;
 mod design_systems;
 /// Settings › App, and the panel's Settings (`workspace/panel_view.rs`).

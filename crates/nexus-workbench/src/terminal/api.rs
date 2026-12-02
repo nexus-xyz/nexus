@@ -45,18 +45,10 @@ impl Workbench {
     }
 
     /// Whether a command started here carries the commit trailer hook ([`crate::Host::marks_commits`]). Agents run
-    /// `git commit` in these terminals, not in their own process, so the hook their launch set must be here too.
-    async fn terminal_marks_commits(&self, scope: &str) -> bool {
-        let terminals = &self.inner.terminals;
-        if terminals.marks_commits() {
-            return true;
-        }
-        let identity = self.inner.host.session_choice_identity();
-        let marked = self.inner.host.marks_commits().await;
-        if marked {
-            terminals.keep_marks_commits(scope, &identity);
-        }
-        marked
+    /// `git commit` in these terminals, not in their own process, so the hook their launch set must be here too. Asked
+    /// for each command, so the person's switch applies to the next one.
+    async fn terminal_marks_commits(&self) -> bool {
+        self.inner.host.marks_commits().await
     }
 
     async fn terminal_call(
@@ -162,7 +154,7 @@ impl Workbench {
                 entry.persist(&state, "authorized")?;
             }
             if !matches!(op, "request_user" | "stage_shell") && (human || mode.allows_unasked()) {
-                let marked = self.terminal_marks_commits(&scope).await;
+                let marked = self.terminal_marks_commits().await;
                 if !valid() {
                     return Err("terminal_not_found".into());
                 }
@@ -261,7 +253,7 @@ impl Workbench {
                 entry.state().info.private = true;
             }
             entry.state().info.decision_source = Some("person".into());
-            let marked = self.terminal_marks_commits(&scope).await;
+            let marked = self.terminal_marks_commits().await;
             if !valid() {
                 return Err("terminal_not_found".into());
             }

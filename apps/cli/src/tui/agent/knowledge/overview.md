@@ -44,6 +44,7 @@ The phone app for iPhone and Android is not released yet.
 | Skills | `skills` |
 | Routines and the inbox | `slack-and-inbox` |
 | The assistant's errands, and errands in projects | `errands` |
+| The Nexus co-author line on commits, and turning it off | `commits` |
 | The desktop app and its Code sessions | `desktop` |
 | Code sessions from a script or another agent | `desktop-sessions` |
 | The terminal session and its keys | `session` |
