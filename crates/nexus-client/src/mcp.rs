@@ -187,9 +187,16 @@ pub fn tools() -> Vec<Tool> {
         .collect()
 }
 
+impl Tool {
+    /// Whether this tool only reads: a `GET` or a read-only `POST` (`x-nexus-read-only`).
+    pub fn is_read_only(&self) -> bool {
+        self.method == Method::GET || self.read_only
+    }
+}
+
 /// What the agent is told: a `GET` or a read-only POST reads, and a `PUT` or `DELETE` may be repeated.
 fn annotations(tool: &Tool) -> Value {
-    if tool.method == Method::GET || tool.read_only {
+    if tool.is_read_only() {
         json!({ "readOnlyHint": true })
     } else {
         json!({ "readOnlyHint": false, "idempotentHint": tool.method == Method::PUT || tool.method == Method::DELETE })
