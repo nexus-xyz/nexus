@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::page_canvas::{self, Ask, Kind, Message};
+use super::page_comments::{self as comments_rail, PageCommentsRail, RailEvent};
 use super::page_loading::{self, PageLoading};
 use super::side_pane::Tool;
 use super::{Place, Workspace, transcript};
@@ -67,6 +68,9 @@ pub(super) struct PagePanel {
     source: Option<PageSource>,
     /// The page failed once and loaded again on its own: the next failure says so instead.
     retried: bool,
+    /// The page's comments (`page_comments.rs`), for a page Gateway named; and whether the rail shows.
+    comments: Option<(Entity<PageCommentsRail>, Subscription)>,
+    comments_shown: bool,
     _title: Option<Subscription>,
 }
 
@@ -132,6 +136,11 @@ fn page_host(url: &str) -> Option<String> {
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte)))
         .then_some(host)
     })
+}
+
+/// The version Gateway's `page@version` key names, for a new comment's version.
+fn shown_version(key: Option<&str>) -> Option<u32> {
+    key?.rsplit_once('@')?.1.parse().ok()
 }
 
 /// Whether the document's own `<title>` becomes the header's: only when Gateway named none, and never the blank
@@ -256,6 +265,10 @@ impl Workspace {
         }
         self.page_opening_auto = false;
         self.library_opening = None;
+        // The version is as it was; its comments may not be.
+        if let Some((rail, _)) = &panel.comments {
+            rail.update(cx, |rail, cx| rail.reload(cx));
+        }
         self.page = Some(panel);
         self.find_page_item();
         self.side.page_replaced();
@@ -301,6 +314,9 @@ impl Workspace {
         };
         let (view, loading, title) = self.page_view(&source, window, cx);
         let link = (!frame.path.is_empty()).then(|| format!("{}{}", self.gateway.site_url(), frame.path));
+        let comments = page_id
+            .clone()
+            .and_then(|page| self.page_comments_rail(page, shown_version(frame.version_key.as_deref()), window, cx));
         self.keep_shown_page(cx);
         let named = frame.title.as_deref().is_some_and(|title| !title.trim().is_empty());
         self.page = Some(PagePanel {
@@ -321,6 +337,8 @@ impl Workspace {
             page_shown: false,
             source: Some(source),
             retried: false,
+            comments,
+            comments_shown: false,
             _title: Some(title),
         });
         self.find_page_item();
@@ -614,10 +632,59 @@ impl Workspace {
             page_shown: true,
             source: None,
             retried: false,
+            comments: None,
+            comments_shown: false,
             _title: None,
         });
         self.find_page_item();
         self.side.page_replaced();
+        cx.notify();
+    }
+
+    /// The comments rail for the page `page_id`, shown at `version`, and what the Workspace hears from it. None when
+    /// signed out.
+    fn page_comments_rail(
+        &mut self,
+        page_id: String,
+        version: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<PageCommentsRail>, Subscription)> {
+        let gateway = self.account_gateway()?;
+        let rail = cx.new(|cx| PageCommentsRail::new(gateway, page_id, version, window, cx));
+        let heard = cx.subscribe(&rail, |this, rail, event: &RailEvent, cx| {
+            let Some(panel) = this
+                .page
+                .as_mut()
+                .filter(|panel| panel.comments.as_ref().is_some_and(|(shown, _)| *shown == rail))
+            else {
+                return;
+            };
+            if matches!(event, RailEvent::Close) || !rail.read(cx).available() {
+                panel.comments_shown = false;
+            }
+            cx.notify();
+        });
+        Some((rail, heard))
+    }
+
+    /// The open page's comments: whether the header shows the Comments button, how many threads are open, and
+    /// whether the rail shows. None for a page without comments for you.
+    pub(super) fn page_comments_state(&self, cx: &App) -> Option<(Option<usize>, bool)> {
+        let panel = self.page.as_ref()?;
+        let (rail, _) = panel.comments.as_ref()?;
+        let rail = rail.read(cx);
+        rail.available().then(|| (rail.open_count(), panel.comments_shown))
+    }
+
+    /// Show the open page's comments, or hide them.
+    pub(super) fn toggle_page_comments(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.page else { return };
+        let Some((rail, _)) = &panel.comments else { return };
+        panel.comments_shown = !panel.comments_shown;
+        if panel.comments_shown {
+            rail.update(cx, |rail, cx| rail.reload(cx));
+        }
         cx.notify();
     }
 
@@ -819,16 +886,61 @@ impl Workspace {
         )
     }
 
-    /// The open page under its header (`page_header.rs`), `header` tall; `narrow` when the Workbench is too narrow for
-    /// Share's label. On Artifacts the header's Full view replaces the Workbench's maximize.
+    /// The page and, while shown, its comments: a rail beside it, or a drawer over it when the Workbench is narrower
+    /// than [`comments_rail::DRAWER_BELOW`], so the page keeps its width.
+    fn with_comments(&self, panel: &PagePanel, pane_width: f32, page: AnyElement, palette: Palette) -> AnyElement {
+        let Some((rail, _)) = panel.comments.as_ref().filter(|_| panel.comments_shown) else {
+            return page;
+        };
+        if pane_width >= comments_rail::DRAWER_BELOW {
+            return h_flex()
+                .flex_1()
+                .min_h(px(0.))
+                .items_stretch()
+                .child(div().flex_1().min_w(px(0.)).flex().flex_col().child(page))
+                .child(
+                    div()
+                        .w(px(comments_rail::RAIL_WIDTH))
+                        .flex_none()
+                        .border_l_1()
+                        .border_color(palette.border)
+                        .child(rail.clone()),
+                )
+                .into_any_element();
+        }
+        div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .child(page)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(comments_rail::DRAWER_WIDTH.min(pane_width)))
+                    .border_l_1()
+                    .border_color(palette.border)
+                    .shadow_lg()
+                    .child(rail.clone()),
+            )
+            .into_any_element()
+    }
+
+    /// The open page under its header (`page_header.rs`), `header` tall, in a Workbench `pane_width` wide. On
+    /// Artifacts the header's Full view replaces the Workbench's maximize.
     pub(super) fn render_page(
         &self,
         palette: Palette,
         header: f32,
-        narrow: bool,
+        pane_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let panel = self.page.as_ref()?;
+        let narrow = pane_width < super::page_header::SHARE_LABEL_MIN_WIDTH;
         let header = self.render_page_header(panel.title.clone(), header, narrow, palette, cx);
         let board_bar = self.render_board_bar(panel, palette, cx);
         Some(
@@ -836,59 +948,64 @@ impl Workspace {
                 .size_full()
                 .child(header)
                 .children(board_bar)
-                .child(match &panel.content {
-                    // The outline lies under the see-through page while it opens, and over it while it fades out.
-                    Content::Web(view) => {
-                        let (under, over) = loading_layers(panel.loading.as_ref(), panel.page_shown);
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_h(px(0.))
-                            .bg(palette.background)
-                            .children(under)
-                            .child(view.clone())
-                            .children(over)
-                            .into_any_element()
-                    }
-                    Content::Pending => div()
-                        .relative()
-                        .flex_1()
-                        .min_h(px(0.))
-                        .bg(palette.background)
-                        .children(panel.loading.clone())
-                        .into_any_element(),
-                    Content::Failed => {
-                        let host = panel.source.as_ref().and_then(|source| source.host.as_deref());
-                        let retry = ui::primary_button("page-retry", "Try again", palette)
-                            .debug_selector(|| "page-retry".into())
-                            .on_click(cx.listener(|this, _, window, cx| this.retry_page(window, cx)));
-                        div()
-                            .flex_1()
-                            .min_h(px(0.))
-                            .child(page_loading::failed(host, palette, retry))
-                            .into_any_element()
-                    }
-                    Content::Text(text, scroll) => div()
-                        .id("page-text")
-                        .flex_1()
-                        .min_h(px(0.))
-                        .overflow_y_scroll()
-                        .track_scroll(scroll)
-                        .child(
-                            div()
-                                .px(px(20.))
-                                .py(px(16.))
-                                .text_size(px(14.))
-                                .line_height(px(22.))
-                                .child(transcript::prose(
-                                    crate::external_link::text_view(text).selectable(true),
-                                    palette,
-                                )),
-                        )
-                        .into_any_element(),
-                })
+                .child(self.with_comments(panel, pane_width, self.render_page_content(panel, palette, cx), palette))
                 .into_any_element(),
         )
+    }
+
+    /// The page itself, by what it shows.
+    fn render_page_content(&self, panel: &PagePanel, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        match &panel.content {
+            // The outline lies under the see-through page while it opens, and over it while it fades out.
+            Content::Web(view) => {
+                let (under, over) = loading_layers(panel.loading.as_ref(), panel.page_shown);
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .bg(palette.background)
+                    .children(under)
+                    .child(view.clone())
+                    .children(over)
+                    .into_any_element()
+            }
+            Content::Pending => div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .bg(palette.background)
+                .children(panel.loading.clone())
+                .into_any_element(),
+            Content::Failed => {
+                let host = panel.source.as_ref().and_then(|source| source.host.as_deref());
+                let retry = ui::primary_button("page-retry", "Try again", palette)
+                    .debug_selector(|| "page-retry".into())
+                    .on_click(cx.listener(|this, _, window, cx| this.retry_page(window, cx)));
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(page_loading::failed(host, palette, retry))
+                    .into_any_element()
+            }
+            Content::Text(text, scroll) => div()
+                .id("page-text")
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .child(
+                    div()
+                        .px(px(20.))
+                        .py(px(16.))
+                        .text_size(px(14.))
+                        .line_height(px(22.))
+                        .child(transcript::prose(
+                            crate::external_link::text_view(text).selectable(true),
+                            palette,
+                        )),
+                )
+                .into_any_element(),
+        }
     }
 }
 

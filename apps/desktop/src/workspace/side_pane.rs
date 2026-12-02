@@ -2551,9 +2551,7 @@ impl Workspace {
                 }
                 Tool::Terminal => self.side.terminal().cloned().map(|view| view.into_any_element()),
                 Tool::Browser => Some(self.render_browser_body(palette, cx)),
-                Tool::Artifacts => {
-                    self.render_page(palette, 44., pane_width < super::page_header::SHARE_LABEL_MIN_WIDTH, cx)
-                }
+                Tool::Artifacts => self.render_page(palette, 44., pane_width, cx),
                 Tool::Agents => Some(self.render_agents_tool(palette, pane_width, window, cx)),
             }
             .unwrap_or_else(|| div().into_any_element())
