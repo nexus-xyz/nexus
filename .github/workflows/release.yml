@@ -102,8 +102,9 @@ jobs:
       folder: ${{ steps.plan.outputs.folder || steps.request.outputs.folder }}
       publish: ${{ steps.plan.outputs.publish || steps.request.outputs.publish }}
       pubkey: ${{ steps.plan.outputs.pubkey || steps.request.outputs.pubkey }}
-      # A request's commit. Empty on a tag: the jobs then check out the tag itself.
-      sha: ${{ steps.request.outputs.sha }}
+      # A request's commit. Empty on a tag: the jobs then check out the tag itself. "Check the request" sets it only
+      # after it found the commit on main with a green `desktop` run, so the jobs below build no other code.
+      candidate: ${{ steps.request.outputs.candidate }}
       # The environment that holds the run's secrets: `release` on a tag, `release-internal` for an internal build,
       # none for a request that publishes nothing.
       environment: ${{ github.event_name == 'push' && 'release' || steps.request.outputs.environment }}
@@ -292,7 +293,7 @@ jobs:
             echo "folder=$folder"
             echo "publish=$publish"
             echo "pubkey=$keys"
-            echo "sha=$sha"
+            echo "candidate=$sha"
             echo "environment=$environment"
             echo "build=$build"
           } >> "$GITHUB_OUTPUT"
@@ -337,7 +338,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ needs.plan.outputs.candidate }}
           persist-credentials: false
       # The toolchain of desktop.yml, which tests the app. The vendored GPUI does not compile on 1.94
       # (`std::hint::cold_path`), so the app builds with what its checks build with. The host builds on 1.94.
@@ -431,7 +432,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ needs.plan.outputs.candidate }}
           persist-credentials: false
       - name: Install Rust, zig and cargo-zigbuild
         run: |
@@ -494,11 +495,11 @@ jobs:
       CHANNEL: ${{ needs.plan.outputs.channel }}
       FOLDER: ${{ needs.plan.outputs.folder }}
       # The commit the files were built from: a request's commit, or the tag's.
-      COMMIT: ${{ needs.plan.outputs.sha || github.sha }}
+      COMMIT: ${{ needs.plan.outputs.candidate || github.sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ needs.plan.outputs.candidate }}
           persist-credentials: false
       # OUT holds exactly the files a release publishes. KEYCHAIN is this run's own, deleted when the job ends. KEYS
       # holds the updater key, its password and the public keys its signatures must verify with.
