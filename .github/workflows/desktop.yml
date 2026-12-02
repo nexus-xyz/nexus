@@ -23,11 +23,22 @@ env:
 
 jobs:
   desktop:
+    # Keeps the check names desktop (ubuntu-latest), desktop (macos-latest) and desktop (windows-latest).
+    name: desktop (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          - os: ubuntu-latest
+            # Boat (RUNNER_OPEN_L) for a push to main, or a pull request whose author and whoever started the run are both
+            # in NEXUS_DEV_LOGINS. Everything else, and either variable unset: ubuntu-latest. This picks a machine; it is not a
+            # security boundary.
+            runner: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+          - os: macos-latest
+            runner: macos-latest
+          - os: windows-latest
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
