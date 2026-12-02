@@ -488,7 +488,7 @@ impl Render for GatewaysPage {
     }
 }
 
-/// Whether the organization locked the Gateway on this computer (`services/managed.rs`).
+/// Whether the organization locked the Gateway on this computer (`managed.rs`).
 fn locked() -> bool {
     locked_by(crate::managed::policy())
 }

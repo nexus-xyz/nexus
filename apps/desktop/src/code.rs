@@ -728,7 +728,7 @@ impl CodeStore {
     }
 
     /// Session `thread_id` as it is stored, when it is in this scope, with the live fields the workbench last pushed
-    /// (`services/live_fields.rs`). One indexed row, so it may run on the UI thread.
+    /// (`live_fields.rs`). One indexed row, so it may run on the UI thread.
     pub fn summary(&self, thread_id: &str) -> Result<Option<nexus_workbench::event::ThreadSummary>, String> {
         Ok(self
             .store
@@ -789,7 +789,7 @@ impl CodeStore {
     }
 }
 
-/// A stored summary with the live fields the workbench last pushed for it (`services/live_fields.rs`).
+/// A stored summary with the live fields the workbench last pushed for it (`live_fields.rs`).
 fn live(mut thread: nexus_workbench::event::ThreadSummary) -> nexus_workbench::event::ThreadSummary {
     crate::live_fields::apply(&mut thread);
     thread

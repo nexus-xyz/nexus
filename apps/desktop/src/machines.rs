@@ -52,7 +52,7 @@ pub fn host_source() -> Source {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changed {
     pub machine: String,
-    /// Only a session's streamed answer moved (`services/stream.rs`): the open view draws again, nothing is read.
+    /// Only a session's streamed answer moved (`stream.rs`): the open view draws again, nothing is read.
     pub streamed: bool,
 }
 

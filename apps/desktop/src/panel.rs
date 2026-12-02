@@ -348,7 +348,7 @@ pub fn show(cx: &mut App) {
 }
 
 /// Close the panel, if it is open, and keep its size when the person changed it. On macOS it fades out first
-/// (`ui/panel_motion.rs`); a second close while it fades does nothing.
+/// (`panel_motion.rs`); a second close while it fades does nothing.
 pub fn hide(cx: &mut App) {
     let Some((window, _)) = crate::windows::panel(cx) else {
         return;

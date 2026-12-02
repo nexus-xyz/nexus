@@ -7,7 +7,7 @@
 //!
 //! On Windows and Linux the panel opens with motion: the surface fades in and drops 6px in 160ms on
 //! `--nx-ease-out`, and the chips follow 40ms apart. It closes at once. On macOS the window itself fades and drops
-//! instead (`ui/panel_motion.rs`), and the surface stays still.
+//! instead (`panel_motion.rs`), and the surface stays still.
 //!
 //! Settings (⋮, Ctrl+, or the tray's Settings) shows the choices both apps share and the updates, from Settings › App
 //! (`pages/desktop_app.rs`), then the Gateway, the organization, what the organization manages and the version, and

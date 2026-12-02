@@ -425,7 +425,7 @@ struct Inner {
     device_attempt: Mutex<Option<DeviceAttempt>>,
     /// Order durable credential changes without holding the UI's cancellation lock across keychain I/O.
     credential_writes: tokio::sync::Mutex<()>,
-    /// Page addresses asked for before the click (`services/frame_prefetch.rs`).
+    /// Page addresses asked for before the click (`frame_prefetch.rs`).
     frames: Mutex<crate::frame_prefetch::Prefetched>,
     /// Every window's side, for the events all of them take (signed in, signed out) and for stopping every answer at a
     /// Gateway switch. A closed window's side drops out.
@@ -1759,7 +1759,7 @@ impl Gateway {
         }
     }
 
-    /// An internal build keeps a saved sign-in only for a verified employee (`services/internal_access.rs`). A refusal signs
+    /// An internal build keeps a saved sign-in only for a verified employee (`internal_access.rs`). A refusal signs
     /// out every window and forgets the token; an unknown answer keeps the session and asks again later.
     fn verify_saved(&self) {
         if !crate::internal_access::applies(crate::internal_access::gated(), &self.inner.url) {
@@ -3571,7 +3571,7 @@ fn saved_token(gateway: &str) -> Option<String> {
     })
 }
 
-/// `gateway`'s sign-in, as this run holds it (`services/keychain.rs`): the keychain is read once per launch. A sign-in the
+/// `gateway`'s sign-in, as this run holds it (`keychain.rs`): the keychain is read once per launch. A sign-in the
 /// keychain would not give reads as none; the sign-in screen says why (`keychain::sign_in_notice`).
 pub fn keychain_token(gateway: &str) -> Option<String> {
     crate::keychain::token(gateway)

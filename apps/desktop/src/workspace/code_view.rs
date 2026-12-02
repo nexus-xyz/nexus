@@ -177,7 +177,7 @@ pub(super) struct CodeView {
     pub focus: Option<String>,
     /// Each sub-agent in the blocks, by call: where its row and its end are, and whether it runs.
     pub agents: HashMap<String, AgentAt>,
-    /// What each running sub-agent is still writing (`services/stream.rs`), by call: drawn at the end of its open body.
+    /// What each running sub-agent is still writing (`stream.rs`), by call: drawn at the end of its open body.
     pub agent_drafts: Vec<(String, String)>,
     /// Tool rows opened to what they did (`tool_body.rs`), by call.
     pub open_tools: HashSet<String>,
@@ -189,7 +189,7 @@ pub(super) struct CodeView {
     pub moving: HashSet<String>,
     /// The last row action that failed (Move to background, open in the editor): its call id and why.
     pub row_error: Option<(String, String)>,
-    /// The answer the agent is still writing (`services/stream.rs`), drawn after the transcript until its text event lands.
+    /// The answer the agent is still writing (`stream.rs`), drawn after the transcript until its text event lands.
     pub streamed: Option<(String, Entity<TextViewState>)>,
     /// Opens the pages the session writes, as it writes them (`code_pages.rs`).
     pub auto_page: AutoPage,
@@ -333,7 +333,7 @@ impl CodeView {
         self.pending.is_some() && self.id.starts_with("draft-")
     }
 
-    /// Take what the agent is still writing (`services/stream.rs`): None once its text landed. True when it changed.
+    /// Take what the agent is still writing (`stream.rs`): None once its text landed. True when it changed.
     pub fn stream(&mut self, text: Option<String>, cx: &mut App) -> bool {
         let changed = self.take_stream(text, cx);
         if changed {
