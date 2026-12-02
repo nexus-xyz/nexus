@@ -113,6 +113,8 @@ mod menu_side;
 mod message_actions;
 pub(crate) mod message_text;
 mod mic;
+mod mic_actions;
+mod mic_view;
 mod minimap;
 mod missing_agents;
 mod model_menu;

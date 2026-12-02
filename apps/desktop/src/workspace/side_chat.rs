@@ -4,6 +4,7 @@ mod commands;
 mod composer;
 mod controls;
 mod creation;
+mod dictation;
 mod dock;
 mod echo;
 mod edit;
@@ -41,6 +42,8 @@ pub(super) enum SideEvent {
     Slash(super::slash::Action),
     /// Open the draft's images full size at `index`, in the window's image viewer.
     OpenImages(Vec<crate::attachments::Attachment>, usize),
+    /// The composer's message left: its dictation ends, as the session composer's does on send (`mic_actions.rs`).
+    EndDictation,
 }
 impl EventEmitter<SideEvent> for SideChat {}
 

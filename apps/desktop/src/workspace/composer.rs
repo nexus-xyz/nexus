@@ -391,8 +391,7 @@ impl Workspace {
         let focused = self.composer_focused || dragging;
         // Focused, or with files dragged over the window, the ring turns from the hairline to a neutral ink.
         let note = self
-            .mic_note
-            .clone()
+            .composer_mic_note()
             .or_else(|| self.composer_note.clone())
             .or_else(|| self.draft_problem(cx));
         // A Code session's agent and model are the session's own: no attach or chat model chip, but the session's own

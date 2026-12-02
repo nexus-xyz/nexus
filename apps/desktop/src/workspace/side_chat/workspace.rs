@@ -121,8 +121,13 @@ impl Workspace {
             chat.bind_workspace(workspace);
         });
         let closing = side_id.clone();
-        let subscription = cx.subscribe_in(&chat, window, move |this, _, event: &SideEvent, window, cx| {
+        let subscription = cx.subscribe_in(&chat, window, move |this, chat, event: &SideEvent, window, cx| {
+            // A side chat that closes takes its dictation with it.
+            if matches!(event, SideEvent::EndDictation | SideEvent::Closed(_)) {
+                this.end_side_dictation(chat.entity_id(), cx);
+            }
             let deleted = match event {
+                SideEvent::EndDictation => return,
                 SideEvent::Closed(deleted) => deleted,
                 SideEvent::Slash(action) => {
                     this.run_slash_action(*action, window, cx);
