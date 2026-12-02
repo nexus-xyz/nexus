@@ -10,15 +10,23 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 ## Where things are
 
 - `src/workspace/`: the window. `Workspace` (`workspace/mod.rs`) is the root view.
+  Feature state lives in structs next to the code that uses it, such as `ChatTurns` (`workspace/live_chat.rs`),
+  `ChatEdits` (`workspace/chat_rewind.rs`) and `ChatOpening` (`workspace/warm_chat.rs`).
+  `NoticeHost` (`workspace/notice_host.rs`) is the first one that is its own entity.
 - `src/workspace/overlay.rs`: the one `Option<Overlay>` for menus and dialogs.
+- `src/workspace/org_scope.rs`: what resets when the organization changes.
 - `src/pages/`: native Settings and account pages.
 - `src/side/`: the side pane tools (browser, terminals, files, changes).
 - `src/web/`: the embedded browser (CEF).
+- `src/services/`: code with no views. Config, HTTP, keychain, OS integrations.
+  `services/config.rs` reads every `NEXUS_*` setting.
+  `services/wakeups.rs` paces polling. `services/watchdog.rs` logs UI stalls.
+- `src/ui/`: widgets, tokens, appearance and other view helpers. It never calls Gateway.
 - `src/gateway.rs` and `src/backend.rs`: Gateway calls and the events they send back.
+- `crates/nexus-client`: the typed Gateway client. Every `/v1/` path is named here.
 - `src/code.rs` and `src/code_run.rs`: Code sessions.
 - `src/motion.rs` and `src/motion/`: animation helpers.
-- `src/services/wakeups.rs`: poll pacing. `src/services/watchdog.rs`: the UI stall log.
-- `crates/`: shared crates such as `nexus-client`, `nexus-workbench` and `nexus-host`.
+- `crates/`: the other shared crates, such as `nexus-workbench` and `nexus-host`.
   The `nexus` CLI uses them too.
 
 ## Where new code goes
@@ -30,8 +38,17 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - Reuse `motion::` helpers before you write an animation.
 - Reuse `MenuTrigger::menu_trigger` (`workspace/code_dock.rs`) for a menu trigger.
 - Search before you add a formatter. `usd` and `compact` already exist in several places.
-- Name a Gateway path once, in the client. Do not write a new `"/v1/` literal in a view.
-- Read a `NEXUS_*` setting in one place. Do not add a new `std::env::var("NEXUS_...")` call in a view.
+- Name a Gateway path once, as a fn in `crates/nexus-client`. Do not write a new `"/v1/` literal in the app.
+- Read a `NEXUS_*` setting in one place. Add an accessor in `src/services/config.rs`.
+  Do not call `std::env::var("NEXUS_...")` anywhere else.
+
+## My feature needs state
+
+1. Write a struct for it in the feature's own module, for example `ChatTurns` in `workspace/live_chat.rs`.
+2. Hold it in `Workspace` as one field. Never add a loose field to `Workspace`.
+3. Add it to the reset in `leave_org` if it is scoped to an organization.
+4. When it changes often or has its own view, make it an `Entity` that sends typed events.
+   `NoticeHost` is the example.
 
 ## State and data flow
 
@@ -67,6 +84,10 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - In tests, use GPUI timers, not `smol::Timer`. `run_until_parked` cannot see other timers.
 
 ## Check your work
+
+Run `python3 apps/desktop/scripts/architecture_check.py` before you push. It takes about a second.
+When a count grows, it prints what is new and where it should go. The `architecture` CI job runs the same check.
+If the growth is needed, raise the baseline in your PR (`--update`) and say why in the PR body.
 
 Run these from the repository root.
 Set `CARGO_PROFILE_DEV_DEBUG=0` to keep debug info off. It fills disks fast.

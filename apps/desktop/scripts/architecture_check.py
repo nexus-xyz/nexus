@@ -9,22 +9,31 @@ Counts, taken from the `.rs` files under `apps/desktop/src` (comments are stripp
   workspace_fields         fields of `pub struct Workspace` in src/workspace/mod.rs
   impl_workspace_files     files with an `impl Workspace` block
   v1_path_literals         `"/v1/` string literals (HTTP paths spelled out in place)
-  nexus_env_names          distinct `NEXUS_*` names anywhere in the code (read, set or listed)
+  nexus_env_names          distinct `NEXUS_*` names outside src/services/config.rs and test-only files
+                           (so moving a read into config lowers it)
   sync_calls               `self.sync_*(` calls
   direct_view_assignments  `self.view = ` assignments
   top_level_modules        `.rs` files directly in src/
 
 A count above its baseline fails the check. A count below it only prints a note: the ratchet blocks growth, never
 cleanup. Layer rules apply to the folders that exist (`src/ui`, `src/services`, `src/models`) and print `path:line`.
-Standard library only.
+
+When a count grows, the check also lists what is new, with `path:line` and where the code should go. It compares
+against the merge base with origin/main (`git merge-base HEAD origin/main`, else `HEAD~1`). With no git history it
+prints only the counts. Standard library only.
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
+import shutil
+import subprocess
 import sys
+import tarfile
+import tempfile
 from pathlib import Path
 
 DESKTOP = Path(__file__).resolve().parent.parent
@@ -35,10 +44,22 @@ ADVICE = {
     "workspace_fields": "Add state to its own model or view, not to Workspace. See apps/desktop/ARCHITECTURE.md.",
     "impl_workspace_files": "Put the behavior on the model or view that owns it, not in another `impl Workspace` file. See apps/desktop/ARCHITECTURE.md.",
     "v1_path_literals": "Keep HTTP paths in the backend client, not spelled out at the call site. See apps/desktop/ARCHITECTURE.md.",
-    "nexus_env_names": "Read environment settings in one place (the settings module) and pass values in. See apps/desktop/ARCHITECTURE.md.",
+    "nexus_env_names": "Read `NEXUS_*` settings in one place, src/services/config.rs, and call its accessors. See apps/desktop/ARCHITECTURE.md.",
     "sync_calls": "Let the model that owns the data update its views itself, rather than Workspace calling sync_*. See apps/desktop/ARCHITECTURE.md.",
     "direct_view_assignments": "Change the view through the model or view that owns it, not by assigning `self.view`. See apps/desktop/ARCHITECTURE.md.",
     "top_level_modules": "Put new code in the folder of the feature it belongs to, not next to main.rs. See apps/desktop/ARCHITECTURE.md.",
+}
+
+# One line per new item: what to do about it. `{name}` is the item's name.
+FIX = {
+    "workspace_fields": "new field `{name}` in Workspace: put it in the feature's own state struct, "
+    "e.g. ChatTurns in workspace/live_chat.rs, and hold that struct as one field.",
+    "impl_workspace_files": "new `impl Workspace` file: put the behavior on the feature's own state struct or view.",
+    "v1_path_literals": 'new "{name}" literal: add a typed fn in crates/nexus-client and call it.',
+    "nexus_env_names": "new {name} read: add an accessor in src/services/config.rs and call that.",
+    "sync_calls": "new `self.{name}(` call: let the owner of the data update its views itself.",
+    "direct_view_assignments": "new `self.view =`: go through `set_view`.",
+    "top_level_modules": "new file src/{name}: put it in the folder of its feature (src/services, src/ui or a feature folder).",
 }
 
 # folder under src/ -> `crate::` paths its files must not reach into.
@@ -74,24 +95,26 @@ def rust_files(src: Path) -> list[Path]:
     return sorted(p for p in src.rglob("*.rs") if "target" not in p.relative_to(src).parts)
 
 
-def workspace_fields(lines: list[str]) -> int:
-    """Count field starts at brace depth 1 inside `pub struct Workspace { ... }`; attributes and wrapped types are skipped."""
+def workspace_fields(lines: list[str]) -> list[tuple[str, int]]:
+    """Field starts at brace depth 1 inside `pub struct Workspace { ... }` as (name, line); attributes and wrapped types are skipped."""
     text = "\n".join(lines)
     m = re.search(r"\bpub\s+struct\s+Workspace\b[^{;]*\{", text)
     if not m:
-        return 0
+        return []
     depth, i, body = 1, m.end(), []
     while i < len(text) and depth:
         depth += {"{": 1, "}": -1}.get(text[i], 0)
         body.append(text[i])
         i += 1
-    body = re.sub(r"#\[[^\]]*\]", "", "".join(body)[:-1])
-    count, nest = 0, 0
-    for line in body.splitlines():
-        if nest == 0 and re.match(r"\s*(pub(\([^)]*\))?\s+)?[A-Za-z_]\w*\s*:(?!:)", line):
-            count += 1
+    first = text.count("\n", 0, m.end()) + 1
+    body = re.sub(r"#\[[^\]]*\]", lambda a: "\n" * a.group(0).count("\n"), "".join(body)[:-1])
+    found, nest = [], 0
+    for n, line in enumerate(body.splitlines()):
+        f = re.match(r"\s*(?:pub(?:\([^)]*\))?\s+)?([A-Za-z_]\w*)\s*:(?!:)", line)
+        if nest == 0 and f:
+            found.append((f.group(1), first + n))
         nest += sum(line.count(c) for c in "({[") - sum(line.count(c) for c in ")}]")
-    return count
+    return found
 
 
 def layer_violations(src: Path, files: list[Path]) -> list[str]:
@@ -108,29 +131,106 @@ def layer_violations(src: Path, files: list[Path]) -> list[str]:
     return found
 
 
-def count(desktop: Path) -> tuple[dict[str, int], list[str]]:
+def is_test_file(rel: Path) -> bool:
+    return rel.name == "tests.rs" or rel.stem.endswith("_tests") or "tests" in rel.parts[:-1]
+
+
+Item = tuple[str, str, int]  # (name, path relative to the repository root, line)
+
+
+def find_items(desktop: Path) -> tuple[dict[str, list[Item]], list[str]]:
+    """Every occurrence behind each count, and the layer violations."""
     src = desktop / "src"
     files = rust_files(src)
     lines = {p: code_lines(p) for p in files}
-    every = [(p, line) for p in files for line in lines[p]]
+    shown = lambda p: "apps/desktop/src/" + p.relative_to(src).as_posix()
+    items: dict[str, list[Item]] = {k: [] for k in ADVICE}
     mod = src / "workspace" / "mod.rs"
-    counts = {
-        "workspace_fields": workspace_fields(lines.get(mod, [])),
-        "impl_workspace_files": sum(any(re.search(r"\bimpl\s+Workspace\b", l) for l in ls) for ls in lines.values()),
-        "v1_path_literals": sum(l.count('"/v1/') for _, l in every),
-        "nexus_env_names": len({n for _, l in every for n in re.findall(r"\bNEXUS_[A-Z0-9_]+", l)}),
-        "sync_calls": sum(len(re.findall(r"\bself\.sync_[a-z_]+\(", l)) for _, l in every),
-        "direct_view_assignments": sum(len(re.findall(r"\bself\.view\s*=(?!=)", l)) for _, l in every),
-        "top_level_modules": sum(1 for p in files if p.parent == src),
-    }
-    return counts, layer_violations(src, files)
+    items["workspace_fields"] = [(n, shown(mod), ln) for n, ln in workspace_fields(lines.get(mod, []))]
+    seen_env: set[str] = set()
+    for p in files:
+        rel = p.relative_to(src)
+        if p.parent == src:
+            items["top_level_modules"].append((rel.name, shown(p), 1))
+        for n, line in enumerate(lines[p], 1):
+            if re.search(r"\bimpl\s+Workspace\b", line) and not any(i[1] == shown(p) for i in items["impl_workspace_files"]):
+                items["impl_workspace_files"].append((rel.name, shown(p), n))
+            for lit in re.findall(r'"(/v1/[^"]*)', line) or ['/v1/'] * line.count('"/v1/'):
+                items["v1_path_literals"].append((lit, shown(p), n))
+            if rel.as_posix() != "services/config.rs" and not is_test_file(rel):
+                for name in re.findall(r"\bNEXUS_[A-Z0-9_]+", line):
+                    if name not in seen_env:
+                        seen_env.add(name)
+                        items["nexus_env_names"].append((name, shown(p), n))
+            for name in re.findall(r"\bself\.(sync_[a-z_]+)\(", line):
+                items["sync_calls"].append((name, shown(p), n))
+            for _ in re.findall(r"\bself\.view\s*=(?!=)", line):
+                items["direct_view_assignments"].append(("view", shown(p), n))
+    return items, layer_violations(src, files)
+
+
+def count(desktop: Path) -> tuple[dict[str, int], list[str]]:
+    items, violations = find_items(desktop)
+    return {k: len(v) for k, v in items.items()}, violations
+
+
+def git(*args: str, cwd: Path) -> bytes | None:
+    try:
+        r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def base_items(desktop: Path) -> dict[str, list[Item]] | None:
+    """Items at the merge base with origin/main (else HEAD~1), or None when git cannot say."""
+    head = git("rev-parse", "HEAD", cwd=desktop)
+    if head is None:
+        return None
+    base = git("merge-base", "HEAD", "origin/main", cwd=desktop)
+    if base is None or base.strip() == head.strip():  # no origin/main, or we are on it: compare with the parent
+        base = git("rev-parse", "HEAD~1", cwd=desktop)
+    if base is None:
+        return None
+    root = git("rev-parse", "--show-toplevel", cwd=desktop)
+    tar = git("archive", base.decode().strip(), "apps/desktop/src", cwd=Path(root.decode().strip())) if root else None
+    if not tar:
+        return None
+    tmp = Path(tempfile.mkdtemp(prefix="arch-base-"))
+    try:
+        with tarfile.open(fileobj=io.BytesIO(tar)) as t:
+            t.extractall(tmp, filter="data") if hasattr(tarfile, "data_filter") else t.extractall(tmp)
+        return find_items(tmp / "apps" / "desktop")[0]
+    except (tarfile.TarError, OSError):
+        return None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def new_items(name: str, now: list[Item], before: dict[str, list[Item]] | None) -> list[Item]:
+    """Items in `now` that the base does not have. Lines are ignored, so code that only moved is not new."""
+    if before is None:
+        return []
+    have: dict[tuple[str, str], int] = {}
+    for n, path, _ in before.get(name, []):
+        key = (n, path if name != "nexus_env_names" else "")
+        have[key] = have.get(key, 0) + 1
+    fresh = []
+    for item in now:
+        key = (item[0], item[1] if name != "nexus_env_names" else "")
+        if have.get(key, 0) > 0:
+            have[key] -= 1
+        else:
+            fresh.append(item)
+    return fresh
 
 
 def main(argv: list[str] | None = None, desktop: Path = DESKTOP, baseline_path: Path = BASELINE) -> int:
     parser = argparse.ArgumentParser(description="Architecture ratchet for apps/desktop.")
     parser.add_argument("--update", action="store_true", help="rewrite the baseline with today's counts")
     args = parser.parse_args(argv)
-    counts, violations = count(desktop)
+    items, violations = find_items(desktop)
+    counts = {k: len(v) for k, v in items.items()}
 
     if args.update:
         baseline_path.write_text(json.dumps(counts, indent=2) + "\n")
@@ -145,11 +245,16 @@ def main(argv: list[str] | None = None, desktop: Path = DESKTOP, baseline_path: 
         print(f"{name:<{width}}  {now:>3}  {baseline.get(name, 0):>8}")
 
     failed = False
+    before = None
     for name, now in counts.items():
         base = baseline.get(name, 0)
         if now > base:
             failed = True
             print(f"\nFAIL {name}: {now}, baseline {base}. {ADVICE[name]}")
+            if before is None:
+                before = base_items(desktop) or {}
+            for n, path, line in new_items(name, items[name], before or None)[:20]:
+                print(f"  {path}:{line}: {FIX[name].format(name=n)}")
             print("  If the growth is truly needed, raise the baseline in this PR and say why in the PR body.")
         elif now < base:
             print(
