@@ -1,5 +1,5 @@
 //! Dictation in the side chat's composer, as the session composer's: the same mic, microphone menu, listening pill
-//! and note (`mic_view.rs`). The words go into this composer; the workspace keeps the one dictation (`mic_actions.rs`).
+//! and note (`mic_view.rs`). The words go into this composer; the workspace keeps the one dictation (`workspace.rs`).
 use super::*;
 use crate::palette::Palette;
 use crate::workspace::mic_actions::side_actions;

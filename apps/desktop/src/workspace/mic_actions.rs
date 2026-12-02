@@ -1,6 +1,6 @@
-//! Where each composer's mic presses go (`mic_view.rs`), and dictation into a side chat's composer. The window has one
-//! dictation (`mic.rs`): a side chat that dictates owns it until its pill folds away, and only its composer shows the
-//! pill, the microphone menu and the note.
+//! Where each composer's mic presses go (`mic_view.rs`). The window has one dictation (`mic.rs`): a side chat that
+//! dictates owns it until its pill folds away, and only its composer shows the pill, the microphone menu and the note.
+//! The workspace's side of a side chat's dictation is in `side_chat/workspace.rs`.
 
 use std::rc::Rc;
 
@@ -8,7 +8,6 @@ use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
 
 use super::Workspace;
-use super::mic::NoteLink;
 use super::mic_view::{Act, MicActions};
 use super::side_chat::SideChat;
 
@@ -62,88 +61,4 @@ pub(super) fn side_actions(
     let open = act(&workspace, move |this, _, cx| this.open_side_mic_menu(chat.clone(), cx));
     let close = act(&workspace, |this, _, cx| this.close_side_mic_menu(cx));
     shared(&workspace, toggle, open, Some(close))
-}
-
-impl Workspace {
-    /// Draw the side chat that dictates again: its pill, timer and note follow the dictation.
-    pub(super) fn notify_dictating_side(&self, cx: &mut Context<Self>) {
-        if let Some(chat) = self.dictation.side.as_ref().and_then(WeakEntity::upgrade) {
-            chat.update(cx, |_, cx| cx.notify());
-        }
-    }
-
-    /// Dictation's note for the session composer: none while a side chat dictates, as it shows there.
-    pub(super) fn composer_mic_note(&self) -> Option<SharedString> {
-        self.mic_note.clone().filter(|_| self.dictation.owned_by(None))
-    }
-
-    /// Dictation's note and its link for the side chat `chat`, while the dictation is its.
-    pub(super) fn side_mic_note(&self, chat: EntityId) -> Option<(SharedString, Option<NoteLink>)> {
-        let note = self.mic_note.clone().filter(|_| self.dictation.owned_by(Some(chat)))?;
-        Some((note, self.dictation.link))
-    }
-
-    /// The side chat's mic: stop its dictation, or start one into its composer (another composer's ends first).
-    pub(super) fn toggle_side_dictation(
-        &mut self,
-        chat: WeakEntity<SideChat>,
-        input: Entity<TextareaState>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.dictation.busy() && self.dictation.owned_by(Some(chat.entity_id())) {
-            self.stop_dictation(cx);
-            return;
-        }
-        self.close_side_mic_menu(cx);
-        self.start_dictation_into(Some(input), window, cx);
-        self.dictation.side = Some(chat);
-        self.notify_dictating_side(cx);
-    }
-
-    /// The side chat `chat` sent or closed: its dictation ends, keeping what is already in its composer.
-    pub(super) fn end_side_dictation(&mut self, chat: EntityId, cx: &mut Context<Self>) {
-        if self.dictation.side_menu_open(chat) {
-            self.close_side_mic_menu(cx);
-        }
-        if !self.dictation.owned_by(Some(chat)) {
-            return;
-        }
-        if let Some(mut handle) = self.dictation.handle.take() {
-            handle.cancel();
-        }
-        if self.dictation.busy() {
-            self.dictation.mic = super::mic::Mic::Idle;
-        }
-        self.mic_note = None;
-        self.notify_dictating_side(cx);
-        self.dictation.side = None;
-        self.dictation.target = None;
-        cx.notify();
-    }
-
-    /// Open the side chat `chat`'s microphone menu, and read the microphones for it.
-    pub(super) fn open_side_mic_menu(&mut self, chat: WeakEntity<SideChat>, cx: &mut Context<Self>) {
-        if self.dictation.busy() {
-            return;
-        }
-        self.close_mic_menu();
-        self.close_side_mic_menu(cx);
-        if let Some(entity) = chat.upgrade() {
-            entity.update(cx, |_, cx| cx.notify());
-        }
-        self.dictation.side_menu = Some(chat);
-        self.list_microphones(cx);
-        cx.notify();
-    }
-
-    pub(super) fn close_side_mic_menu(&mut self, cx: &mut Context<Self>) {
-        let Some(chat) = self.dictation.side_menu.take() else {
-            return;
-        };
-        self.dictation._listing = None;
-        if let Some(chat) = chat.upgrade() {
-            chat.update(cx, |_, cx| cx.notify());
-        }
-    }
 }
