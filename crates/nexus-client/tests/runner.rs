@@ -94,37 +94,20 @@ async fn a_missing_or_unrunnable_script_says_what_to_fix() {
 }
 
 #[tokio::test]
-async fn the_script_sees_the_job_inputs_and_nothing_else() {
+async fn the_script_inherits_the_runners_environment_and_the_job_inputs_win() {
     let (finished, _) = run_script("env", &job(JobKind::Start), Limits::default()).await;
-    let seen: Vec<&str> = finished
-        .log
-        .lines()
-        .filter_map(|line| line.split_once('=').map(|(name, _)| name))
-        .collect();
-    let allowed = [
-        "PATH",
-        "HOME",
-        "NEXUS_CONTRACT",
-        "NEXUS_JOB",
-        "NEXUS_JOB_ID",
-        "NEXUS_MACHINE_ID",
-        "NEXUS_MACHINE_SIZE",
-        "NEXUS_IMAGE_VERSION",
-        "NEXUS_BOOTSTRAP_TOKEN",
-        "NEXUS_URL",
-        // What the shell adds by itself.
-        "PWD",
-        "SHLVL",
-        "_",
-        "OLDPWD",
-    ];
-    for name in &seen {
-        assert!(allowed.contains(name), "{name} leaked into the script");
-    }
-    assert!(seen.contains(&"NEXUS_JOB_ID") && seen.contains(&"NEXUS_BOOTSTRAP_TOKEN"));
-    assert!(!seen.contains(&"NEXUS_SNAPSHOT_ID"));
+    let seen: Vec<(&str, &str)> = finished.log.lines().filter_map(|line| line.split_once('=')).collect();
+    let get = |name: &str| seen.iter().find(|(have, _)| *have == name).map(|(_, value)| *value);
+    // Cargo sets this for the test process, so the runner has it, and the script gets it.
+    assert!(get("CARGO_MANIFEST_DIR").is_some());
+    assert!(get("PATH").is_some() && get("HOME").is_some());
+    assert_eq!(get("NEXUS_JOB"), Some("start"));
+    assert_eq!(get("NEXUS_JOB_ID"), Some("job-1"));
+    assert_eq!(get("NEXUS_MACHINE_SIZE"), Some("small"));
+    assert_eq!(get("NEXUS_SNAPSHOT_ID"), None);
+    assert_eq!(get("NEXUS_RUNNER_TOKEN"), None);
     // The scrub also covered the token's own line.
-    assert!(finished.log.contains("NEXUS_BOOTSTRAP_TOKEN=[redacted]"));
+    assert_eq!(get("NEXUS_BOOTSTRAP_TOKEN"), Some("[redacted]"));
 }
 
 #[tokio::test]
@@ -401,4 +384,48 @@ async fn a_job_that_ends_while_the_line_is_down_is_reported_after_the_reconnect(
     assert_eq!(done["exitCode"], 0);
     stop_tx.send(true).expect("ok");
     runner.await.expect("ok").expect("ok");
+}
+
+#[tokio::test]
+async fn a_job_over_the_concurrency_is_rejected_at_once_and_not_run() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut socket = tokio_tungstenite::accept_async(tcp).await.expect("handshake");
+        next_json(&mut socket).await;
+        for id in ["a", "b", "c"] {
+            let job = json!({ "type": "job", "jobId": id, "job": "delete", "machineId": "cm_1", "attempt": 1 });
+            socket.send(Message::text(job.to_string())).await.expect("send");
+        }
+        let mut got = Vec::new();
+        let mut done = 0;
+        while done < 2 {
+            let message = next_json(&mut socket).await;
+            if message["type"] == "done" {
+                done += 1;
+            }
+            got.push(message);
+        }
+        got
+    });
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let mut config = config(
+        format!("http://{address}"),
+        script("busy", "sleep 1"),
+        "nxr_test",
+        Arc::default(),
+    );
+    config.concurrency = 2;
+    let runner = tokio::spawn(run(config, stop_rx));
+    let got = server.await.expect("server");
+    let rejected: Vec<&Value> = got.iter().filter(|m| m["type"] == "rejected").collect();
+    assert_eq!(
+        rejected,
+        [&json!({ "type": "rejected", "jobId": "c", "attempt": 1, "reason": "at_capacity" })]
+    );
+    assert!(got.iter().all(|m| m["jobId"] != "c" || m["type"] == "rejected"));
+    assert_eq!(got.iter().filter(|m| m["type"] == "accepted").count(), 2);
+    stop_tx.send(true).expect("stop");
+    runner.await.expect("runner").expect("clean stop");
 }

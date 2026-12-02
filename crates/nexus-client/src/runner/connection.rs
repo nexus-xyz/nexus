@@ -20,7 +20,8 @@ use tokio_tungstenite::tungstenite::Message;
 use super::dial::{DialError, Socket, dial, ws_url};
 use super::exec::{Limits, run_job};
 use super::protocol::{
-    CONNECT_PATH, CONTRACT, EXIT_UNSUPPORTED, FromGateway, FromRunner, Job, JobKind, Running, Stream,
+    CONNECT_PATH, CONTRACT, EXIT_UNSUPPORTED, FromGateway, FromRunner, Job, JobKind, REJECT_AT_CAPACITY, Running,
+    Stream,
 };
 
 /// A ping goes out this often (Cloudflare closes a connection idle for 100 seconds).
@@ -198,7 +199,12 @@ impl Shared {
             }
             if running.len() >= self.concurrency {
                 drop(running);
-                // Not accepted: Gateway gives it to another runner after 10 seconds.
+                // Not accepted: say so at once, so Gateway gives it to another runner without waiting.
+                let _ = self.out.send(FromRunner::Rejected {
+                    job_id: job.job_id.clone(),
+                    attempt: job.attempt,
+                    reason: REJECT_AT_CAPACITY.to_string(),
+                });
                 self.ignore(&job, "all slots are busy");
                 return;
             }

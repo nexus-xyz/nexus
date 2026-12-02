@@ -23,6 +23,9 @@ pub const EXIT_UNSUPPORTED: i32 = 64;
 /// How much of a job's output Gateway gets: the last 64 KB.
 pub const LOG_TAIL_BYTES: usize = 64 * 1024;
 
+/// `rejected.reason`: every slot is busy. Gateway gives the job to another runner at once.
+pub const REJECT_AT_CAPACITY: &str = "at_capacity";
+
 /// What replaces the bootstrap token in anything sent or logged.
 pub const REDACTED: &str = "[redacted]";
 
@@ -176,6 +179,14 @@ pub enum FromRunner {
     /// The runner took the job. Sent within 10 seconds, or Gateway gives the job to another runner.
     #[serde(rename_all = "camelCase")]
     Accepted { job_id: String, attempt: u32 },
+    /// The runner did not take the job and did not run it. Gateway sends it to another runner.
+    #[serde(rename_all = "camelCase")]
+    Rejected {
+        job_id: String,
+        attempt: u32,
+        /// Why: [`REJECT_AT_CAPACITY`]. Kept as text: a later contract adds reasons.
+        reason: String,
+    },
     /// One line of the script's output, with the bootstrap token removed. At most [`LOG_TAIL_BYTES`] per job; `done` has the tail.
     #[serde(rename_all = "camelCase")]
     Log {
@@ -285,6 +296,19 @@ mod tests {
             serde_json::to_value(&hello).expect("ok"),
             json!({ "type": "hello", "contract": 1, "version": "1.2.3", "name": "box", "concurrency": 8,
                     "running": [{ "jobId": "j9", "attempt": 1 }] })
+        );
+    }
+
+    #[test]
+    fn a_rejection_has_this_shape() {
+        let rejected = FromRunner::Rejected {
+            job_id: "j1".into(),
+            attempt: 1,
+            reason: REJECT_AT_CAPACITY.into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&rejected).expect("json"),
+            json!({ "type": "rejected", "jobId": "j1", "attempt": 1, "reason": "at_capacity" })
         );
     }
 

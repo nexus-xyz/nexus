@@ -138,11 +138,7 @@ pub async fn run_job(
     mut on_line: impl FnMut(Stream, &str, bool),
 ) -> Finished {
     let limit = limits.timeout.unwrap_or_else(|| time_limit(job));
-    let env = job_env(
-        job,
-        std::env::var("PATH").ok().as_deref(),
-        std::env::var("HOME").ok().as_deref(),
-    );
+    let env = job_env(job, std::env::vars());
     let mut collector = Collector::new(secret);
     let mut streamed = 0usize;
     let mut emit = |collector: &mut Collector, stream: Stream, raw: &[u8], cut: bool| {
