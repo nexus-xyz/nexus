@@ -3200,7 +3200,8 @@ mod shared_memory_launch_tests {
             (Agent::Codex, "codex"),
             (Agent::Codex, "codex.cmd"),
         ] {
-            let (prompt, memory) = launch_instructions(agent, Path::new(bin), false, &fixture, &environment).unwrap();
+            let (prompt, memory) = launch_instructions(agent, Path::new(bin), false, &fixture, &environment)
+                .expect("build launch instructions for the Off project");
             assert_eq!(prompt, session_instructions(false));
             assert!(memory.is_none());
         }
@@ -3215,7 +3216,8 @@ mod shared_memory_launch_tests {
             }
         };
         for (agent, bin) in [(Agent::Claude, "claude"), (Agent::Codex, "codex.cmd")] {
-            let (prompt, memory) = launch_instructions(agent, Path::new(bin), false, &fixture, &inherited).unwrap();
+            let (prompt, memory) = launch_instructions(agent, Path::new(bin), false, &fixture, &inherited)
+                .expect("build launch instructions with Off in the environment");
             assert_eq!(prompt, session_instructions(false));
             assert!(memory.is_none());
         }
