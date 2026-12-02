@@ -43,6 +43,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
             sessions: vec![session("keys")],
             machine: None,
             added_at: 0,
+            empty_workspace: false,
         }];
         let runs = Runs::deferred(
             "test-machine",
