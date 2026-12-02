@@ -11,7 +11,8 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 
 - `src/workspace/`: the window. `Workspace` (`workspace/mod.rs`) is the root view.
   Feature state lives in structs next to the code that uses it, such as `ChatTurns` (`workspace/live_chat.rs`),
-  `ChatEdits` (`workspace/chat_rewind.rs`) and `ChatOpening` (`workspace/warm_chat.rs`).
+  `ChatEdits` (`workspace/chat_rewind.rs`), `ChatOpening` (`workspace/warm_chat.rs`),
+  `SidebarState` (`workspace/sidebar.rs`, field `sidebar`) and `OrgScope` (`workspace/org_scope.rs`, field `org_scope`).
   `NoticeHost` (`workspace/notice_host.rs`) is the first one that is its own entity.
 - `src/workspace/overlay.rs`: the one `Option<Overlay>` for menus and dialogs.
 - `src/workspace/org_scope.rs`: what resets when the organization changes.
