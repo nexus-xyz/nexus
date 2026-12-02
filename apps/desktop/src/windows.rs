@@ -138,7 +138,7 @@ impl<W: Copy + PartialEq> Registry<W> {
 struct Open {
     window: AnyWindowHandle,
     workspace: Entity<Workspace>,
-    /// Where a later launch's links go (`links.rs`).
+    /// Where a later launch's links go (`services/links.rs`).
     arrive: UnboundedSender<Arrival>,
 }
 

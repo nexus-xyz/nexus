@@ -95,7 +95,7 @@ impl ThemeChoice {
 
 impl Palette {
     /// The palette the first window will most likely draw with, before it opens: the saved choice, and for System the
-    /// appearance the app saw last (`appearance.rs`).
+    /// appearance the app saw last (`ui/appearance.rs`).
     pub fn expected_at_launch() -> Palette {
         let appearance = match crate::paths::last_appearance_dark() {
             Some(true) => WindowAppearance::Dark,

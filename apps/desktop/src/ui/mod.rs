@@ -2,8 +2,10 @@
 
 pub(crate) mod appearance;
 pub(crate) mod chat_width;
+pub(crate) mod crew_route;
 pub(crate) mod external_link;
 pub(crate) mod i18n;
+pub(crate) mod machine_view;
 pub(crate) mod os_motion;
 pub(crate) mod panel_motion;
 pub(crate) mod snooze;

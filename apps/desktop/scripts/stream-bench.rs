@@ -8,7 +8,7 @@
 
 extern crate self as nexus_workbench;
 
-// Only the event shapes consumed by stream.rs. The measured reducer is the production source below.
+// Only the event shapes consumed by services/stream.rs. The measured reducer is the production source below.
 pub mod event {
     #[derive(Clone)]
     pub struct Delta {

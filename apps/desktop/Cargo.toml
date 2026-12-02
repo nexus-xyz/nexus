@@ -114,14 +114,14 @@ anyhow = "=1.0.104"
 # The app's log lines (`src/logging.rs`): the facade GPUI and most crates under it already log through, at the
 # lockfile's version. The small logger is the app's own, so no new crate comes with it.
 log = { version = "=0.4.35", features = ["std"] }
-# A crash report's text, redacted before it leaves the computer (`src/redact.rs`): the Gateway's pin.
+# A crash report's text, redacted before it leaves the computer (`src/services/redact.rs`): the Gateway's pin.
 regex = "=1.13.1"
 # Skills promotion name warnings use the web's NFKC rule; same pin as nexus-client's workspace.
 unicode-normalization = "=0.1.26"
 # Voice mode reads an answer's Markdown as sentences to say (`src/voice/spoken.rs`): the parser GPUI Kit's Markdown
 # view already uses, the version the lockfile has.
 markdown = "=1.0.0"
-# Prompt links (`links.rs`): `nexus://new?…` and repository URLs.
+# Prompt links (`services/links.rs`): `nexus://new?…` and repository URLs.
 url = "=2.5.9"
 # Guest chat's Turnstile token, read from the challenge page's handoff address (`src/guest.rs`).
 percent-encoding = "=2.3.2"
@@ -164,10 +164,10 @@ objc2 = "0.6.3"
 # `NSSpeechSynthesizer`: voice mode's voice, the system's (`src/voice/speaker.rs`).
 objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSSound", "NSSpeechSynthesizer", "NSWorkspace"] }
 objc2-foundation = "0.3.2"
-# Touch ID on the grant sheet and before a secret is shown (`src/touch_id.rs`): LocalAuthentication's `LAContext`.
+# Touch ID on the grant sheet and before a secret is shown (`src/services/touch_id.rs`): LocalAuthentication's `LAContext`.
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 block2 = "0.6.1"
-# The panel window's fade and drop (`src/panel_motion.rs`): the timing curve, and the window
+# The panel window's fade and drop (`src/ui/panel_motion.rs`): the timing curve, and the window
 # handle that leads to its NSWindow. Both are already in the lockfile (objc2-app-kit's and GPUI's).
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CAMediaTimingFunction"] }
 # `NEXUS_WEB_SELFTEST=surface` (`src/web/selftest.rs`): an IOSurface-backed BGRA pixel buffer GPUI draws as a surface.
@@ -189,7 +189,7 @@ gpui-apple = { package = "gpui-pre-apple", version = "=0.3.11", features = ["fon
 gtk = "=0.18.2"
 ash = "0.38"
 gpui-wgpu = { package = "gpui-pre-wgpu", version = "=0.3.11", default-features = false }
-# The last light or dark the app saw, for windows that open before the desktop portal answers (`src/appearance.rs`,
+# The last light or dark the app saw, for windows that open before the desktop portal answers (`src/ui/appearance.rs`,
 # the patched copy in `vendor/`).
 gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features = false }
 # The panel stays on top on X11 (`src/panel.rs`, `x11`): GPUI's X11 windows have no such option.

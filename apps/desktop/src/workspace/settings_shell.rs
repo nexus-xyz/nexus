@@ -953,7 +953,7 @@ impl Workspace {
     }
 
     /// Computer's banner while the Nexus app owns the shared store: its local settings are read-only here. Take over
-    /// waits for the Nexus app to quit and never takes the lock from it (`owner.rs`). Gateway settings stay usable.
+    /// waits for the Nexus app to quit and never takes the lock from it (`services/owner.rs`). Gateway settings stay usable.
     fn render_ownership_banner(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let note = self.owner.note()?;
         let taking_over = self.owner.polling();

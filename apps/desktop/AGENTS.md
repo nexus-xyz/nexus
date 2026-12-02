@@ -17,7 +17,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - `src/gateway.rs` and `src/backend.rs`: Gateway calls and the events they send back.
 - `src/code.rs` and `src/code_run.rs`: Code sessions.
 - `src/motion.rs` and `src/motion/`: animation helpers.
-- `src/wakeups.rs`: poll pacing. `src/watchdog.rs`: the UI stall log.
+- `src/services/wakeups.rs`: poll pacing. `src/services/watchdog.rs`: the UI stall log.
 - `crates/`: shared crates such as `nexus-client`, `nexus-workbench` and `nexus-host`.
   The `nexus` CLI uses them too.
 

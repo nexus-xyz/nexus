@@ -1197,7 +1197,7 @@ impl Render for AgentPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         let busy = self.pane.busy();
-        // The conversation's width, as the chat column's text in this window (`chat_width.rs`).
+        // The conversation's width, as the chat column's text in this window (`ui/chat_width.rs`).
         let widths = crate::chat_width::of(window.window_handle().window_id());
         let scrolled = f32::from(self.scroll.offset().y);
         let condensed = scrolled < -CONDENSE_AT;

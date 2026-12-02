@@ -3,7 +3,7 @@
 //!
 //! Only one process may own the store. [`CodeRunner::start`] takes its lock (`run/workbench.lock`). When the Nexus app
 //! or its background service holds it, the lock is refused and this build stays read-only (`code.rs` still reads the
-//! store) until the person takes over (`owner.rs`). The lock goes with the runner, and the operating system releases
+//! store) until the person takes over (`services/owner.rs`). The lock goes with the runner, and the operating system releases
 //! it after a crash too.
 //!
 //! The [`Host`] here is our own, not nexus-host's `HeadlessHost`: nexus-host needs Unix sockets and `nix`, so it does
@@ -83,7 +83,7 @@ struct Loops {
     sweep_every: Duration,
     /// The settings saved now: read at start, and again before each sweep for its rules.
     settings: Arc<dyn Fn() -> Settings + Send + Sync>,
-    /// Where `request_secret` writes its files (`secret_request.rs`).
+    /// Where `request_secret` writes its files (`services/secret_request.rs`).
     secret_files: PathBuf,
     /// Where outside access listens (`outside.rs`).
     outside_socket: Option<PathBuf>,
@@ -159,7 +159,7 @@ pub enum CodeEvent {
         attachments: crate::attachments::Draft,
         error: String,
     },
-    /// A session's answer streamed further (`stream.rs`): only the open view draws again.
+    /// A session's answer streamed further (`services/stream.rs`): only the open view draws again.
     Streamed,
     /// Session `thread_id`'s turn ended: a Keep updated share of it is shared again (`session_share.rs`).
     TurnEnded(String),
@@ -462,7 +462,7 @@ pub struct CodeRunner {
     sweeps: tokio::task::AbortHandle,
     /// The sweeps' state, shared with Settings' Clean up now.
     swept: Arc<Sweeps>,
-    /// The open `request_secret` cards (`secret_request.rs`).
+    /// The open `request_secret` cards (`services/secret_request.rs`).
     secrets: GpuiSecrets,
     /// The built-in server's socket (`app_socket.rs`); None when it could not bind.
     app_socket: Option<Arc<AppSocket>>,
@@ -485,7 +485,7 @@ pub struct CodeRunner {
     service_status: Option<Arc<Mutex<nexus_remote::machine::Status>>>,
     /// The store's lock, while this build holds it. None while the service holds it.
     _owner: Option<StoreOwner>,
-    /// The readers' way to the store when it is in memory (`local_store.rs`), dropped with the runner.
+    /// The readers' way to the store when it is in memory (`services/local_store.rs`), dropped with the runner.
     _kept: Option<crate::local_store::Kept>,
     /// Whether this runner started the pull request watch (`Loops::pull_watch`): only then does its drop stop it.
     pull_watch: bool,
@@ -1296,7 +1296,7 @@ impl CodeRunner {
     }
 
     /// Reads every session from its owner, this build's workbench or the background service, and keeps their live
-    /// fields (`live_fields.rs`).
+    /// fields (`services/live_fields.rs`).
     fn seed_live_fields(&self) {
         match self.api.remote().cloned() {
             Some(remote) => seed_live_fields(service_threads(remote), &self.host, &self.runtime),
@@ -2865,7 +2865,7 @@ impl Host for GpuiHost {
     fn emit(&self, emit: Emit) {
         self.notify(&emit);
         match &emit {
-            // Streamed text is not stored: the open view draws it until the turn's text event lands (`stream.rs`).
+            // Streamed text is not stored: the open view draws it until the turn's text event lands (`services/stream.rs`).
             Emit::Delta(delta) => {
                 if crate::stream::delta(delta) {
                     let _ = self.events().unbounded_send(CodeEvent::Streamed);

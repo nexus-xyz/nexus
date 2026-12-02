@@ -8,7 +8,7 @@
 //!   is signed in to the same organization as the same person.
 //! - The protocol is `nexus_desktop_mcp::app_socket`'s: one JSON line in, `{"token", "tools", "message"}`, and the
 //!   JSON-RPC answer out. `tools` says where the call goes: `pull_request` to the pull request watch (`pr_watch.rs`),
-//!   `secret` to the run's `request_secret` (`secret_request.rs`), and none to the session's browser: the agent's
+//!   `secret` to the run's `request_secret` (`services/secret_request.rs`), and none to the session's browser: the agent's
 //!   `nexus_browser` server (`nexus_desktop_mcp::browser`), which the windows answer (`side/browser/agent.rs`).
 
 use std::io::Write;

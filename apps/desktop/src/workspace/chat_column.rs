@@ -1,5 +1,5 @@
 //! The chat column's width in this window: a share of the room beside the sidebar, the side pane and the
-//! page panel, as Settings › Appearance chose (`chat_width.rs`). `render` measures it once a frame from the window's
+//! page panel, as Settings › Appearance chose (`ui/chat_width.rs`). `render` measures it once a frame from the window's
 //! size and the choice, both cheap to read; the chat, a Code session, the new session form and the composer draw with
 //! it. Settings' row for the choice is here too: the presets, Custom's two sliders and a preview at this window's size.
 

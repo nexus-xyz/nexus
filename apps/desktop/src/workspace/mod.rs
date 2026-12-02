@@ -538,7 +538,7 @@ pub struct Workspace {
     _relay: Task<()>,
     /// Hears the servers change, and reads them again.
     _machines: Task<()>,
-    /// Who owns the Code sessions store (`owner.rs`), and the scope its lock was last tried for.
+    /// Who owns the Code sessions store (`services/owner.rs`), and the scope its lock was last tried for.
     owner: Owner,
     code_scope: Option<String>,
     /// Tries the store's lock while the person takes over from the Nexus app.
@@ -779,7 +779,7 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
     _events: Task<()>,
     _arrivals: Task<()>,
-    /// Prompt links waiting for the account (`links.rs`), oldest first.
+    /// Prompt links waiting for the account (`services/links.rs`), oldest first.
     pending_links: Vec<String>,
     /// A tray row asked of a window still signing in: done once it is ready (`shell.rs`).
     tray_pending: Option<shell::TrayPlace>,
@@ -849,7 +849,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let machines = source.machines;
-        // The system's light or dark, kept for the next launch's first frame (`appearance.rs`).
+        // The system's light or dark, kept for the next launch's first frame (`ui/appearance.rs`).
         crate::appearance::seen(window.appearance());
         // The saved choice, not the system's appearance, from the first frame: a text view lays out with the kit's colours.
         apply_kit_theme(
@@ -965,7 +965,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| this.on_keystroke(&event.keystroke, window, cx));
         }));
         let events_task = Self::listen(events, window, cx);
-        // A later launch, with or without prompt links (`links.rs`).
+        // A later launch, with or without prompt links (`services/links.rs`).
         let arrivals_task = cx.spawn_in(window, async move |this, cx| {
             let mut arrivals = arrivals;
             while let Some(arrival) = arrivals.next().await {
@@ -2450,7 +2450,7 @@ impl Workspace {
     }
 
     /// "Take over": the person quits the Nexus app, and this build tries the lock until it is free or the wait ends.
-    /// The Nexus app is never stopped from here (`owner.rs`).
+    /// The Nexus app is never stopped from here (`services/owner.rs`).
     pub(super) fn take_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.owner = self.owner.take_over(std::time::Instant::now());
         if !self.owner.polling() {
@@ -2481,7 +2481,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The open session's answer streamed further (`stream.rs`): draw it, keeping the end in view when it was.
+    /// The open session's answer streamed further (`services/stream.rs`): draw it, keeping the end in view when it was.
     pub(super) fn sync_stream(&mut self, cx: &mut Context<Self>) {
         if let Some(chat) = self.open_side_chat() {
             chat.update(cx, |chat, cx| chat.sync_stream(cx));
@@ -2756,7 +2756,7 @@ impl Workspace {
     /// What this build's Code sessions report: read the store again, open a new session, or show a problem.
     pub(crate) fn on_code_events(&mut self, events: Vec<CodeEvent>, window: &mut Window, cx: &mut Context<Self>) {
         let _span = crate::watchdog::span("Workspace::on_code_events");
-        // Streamed text alone: the open view draws it, and nothing is read again (`stream.rs`).
+        // Streamed text alone: the open view draws it, and nothing is read again (`services/stream.rs`).
         if events.iter().all(|event| matches!(event, CodeEvent::Streamed)) {
             self.sync_stream(cx);
             return;
@@ -4225,7 +4225,7 @@ impl Workspace {
                     .w(px(0.))
                     .min_w(px(0.))
                     .flex_grow(1.)
-                    // A double click follows the desktop's setting (`title_bar.rs`), before GPUI Kit's bar maximizes.
+                    // A double click follows the desktop's setting (`ui/title_bar.rs`), before GPUI Kit's bar maximizes.
                     // Controls and the title's rename stop the click first.
                     .when(crate::title_bar::HANDLED_HERE, |bar| {
                         bar.on_click(cx.listener(|_, event: &ClickEvent, window, cx| {

@@ -8,7 +8,7 @@
 //! it breathes while the browser opens and the code waits, and eases to rest when that stops. A state change rises its
 //! column in again. Less motion shows each state at once, still. On a first run, onboarding's progress sits at the top.
 //!
-//! The Gateway and the version sit in one quiet line at the foot. Internal builds (`channel.rs`) change the Gateway
+//! The Gateway and the version sit in one quiet line at the foot. Internal builds (`services/channel.rs`) change the Gateway
 //! from there; an organization's managed Gateway locks it.
 
 use std::time::{Duration, Instant};

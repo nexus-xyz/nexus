@@ -303,7 +303,7 @@ pub fn save_sidebar_width(width: f32) {
     });
 }
 
-/// The system's last light or dark the app saw (`lastAppearance`: `dark` or `light`), for `appearance.rs`.
+/// The system's last light or dark the app saw (`lastAppearance`: `dark` or `light`), for `ui/appearance.rs`.
 pub fn last_appearance_dark() -> Option<bool> {
     match stored_setting("lastAppearance")?.as_str()? {
         "dark" => Some(true),

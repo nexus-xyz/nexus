@@ -2,7 +2,7 @@
 //! "You're offline. " plus one sentence.
 //! It looks like the limit banner: a raised box with a ring in the waiting colour.
 //!
-//! Whether to show it is `connectivity.rs` (Gateway calls kept failing). Which sentence it says follows where the open
+//! Whether to show it is `services/connectivity.rs` (Gateway calls kept failing). Which sentence it says follows where the open
 //! session runs: this computer, a paired computer, or a cloud machine. A screen that knows better passes its own
 //! sentence with [`OfflineStrip::say`].
 
@@ -57,7 +57,7 @@ pub struct OfflineStrip {
 }
 
 impl OfflineStrip {
-    /// Watches `connectivity.rs`; a quick panel window has no strip.
+    /// Watches `services/connectivity.rs`; a quick panel window has no strip.
     pub(super) fn new(panel: bool, cx: &mut Context<Workspace>) -> Self {
         if panel || !enabled() {
             return Self::default();

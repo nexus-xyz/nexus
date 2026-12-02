@@ -390,7 +390,7 @@ impl std::ops::Deref for Ctx {
     }
 }
 
-/// What a page may do with the Code sessions store (`owner.rs`).
+/// What a page may do with the Code sessions store (`services/owner.rs`).
 #[derive(Clone, Default)]
 pub struct CodeAccess {
     /// The store's scope (`<gateway>|<org>`); None before the organization is known.
