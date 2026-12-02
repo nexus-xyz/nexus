@@ -139,7 +139,7 @@ impl Render for Pane {
             match region {
                 Region::Sidebar => {
                     // The marks the sidebar shows now replace the ones it showed when it last drew.
-                    workspace.sidebar_marks.clear();
+                    workspace.sidebar.marks.clear();
                     workspace.render_sidebar_panel(palette, window, cx).into_any_element()
                 }
                 // A row the size of the pane, so a view that grows with `flex_1` fills it.

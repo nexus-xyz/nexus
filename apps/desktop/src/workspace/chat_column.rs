@@ -64,7 +64,7 @@ impl Workspace {
         if self.panel {
             return room;
         }
-        if self.sidebar_open {
+        if self.sidebar.open {
             room -= self.sidebar_room();
         }
         room - self.side_room(window)
@@ -257,7 +257,7 @@ impl Workspace {
         } else {
             0.
         };
-        let sidebar = if self.sidebar_open {
+        let sidebar = if self.sidebar.open {
             self.sidebar_room() * scale
         } else {
             0.

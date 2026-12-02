@@ -135,7 +135,7 @@ impl Workspace {
             return None;
         }
         let mut room = f32::from(window.viewport_size().width);
-        if self.sidebar_open {
+        if self.sidebar.open {
             room -= self.sidebar_room();
         }
         let layout = layout(room, self.chat_widths().column)?;

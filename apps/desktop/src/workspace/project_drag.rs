@@ -183,9 +183,9 @@ impl Workspace {
                 let begun = workspace.update(cx, |this, cx| {
                     this.peek.dismiss();
                     // A session drag GPUI let go of outside every target left its state: end it.
-                    this.session_drag.stop_assists();
+                    this.sidebar.session_drag.stop_assists();
                     this.drag_step(super::session_drag::Event::Cancel, cx);
-                    this.project_drag.lift(drag.key.clone(), drag.pinned);
+                    this.sidebar.project_drag.lift(drag.key.clone(), drag.pinned);
                     cx.notify();
                 });
                 if let Err(error) = begun {
@@ -206,8 +206,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = slot.key.clone();
-        let line = self.project_drag.line(&key, cx);
-        let dragged = self.project_drag.dragging(cx) == Some(key.as_str());
+        let line = self.sidebar.project_drag.line(&key, cx);
+        let dragged = self.sidebar.project_drag.dragging(cx) == Some(key.as_str());
         let dropped = slot.clone();
         let selector = format!("project-drop-{key}");
         let frame = div()
@@ -220,19 +220,24 @@ impl Workspace {
                 let position = event.event.position;
                 // Above the project only from its head's upper half: below it anywhere else, as a session's family.
                 let after = position.y > event.bounds.top() + px(ROW / 2.);
-                if this.project_drag.moved(&slot, event.bounds.contains(&position), after) {
+                if this
+                    .sidebar
+                    .project_drag
+                    .moved(&slot, event.bounds.contains(&position), after)
+                {
                     cx.notify();
                 }
             }))
             .on_drop(cx.listener(move |this, _: &ProjectDrag, _, cx| {
-                if let Some(order) = this.project_drag.dropped(&dropped) {
+                if let Some(order) = this.sidebar.project_drag.dropped(&dropped) {
                     this.groups.groups.set_project_order(order);
                     this.save_groups();
                 }
                 cx.notify();
             }));
         if dragged {
-            self.project_drag
+            self.sidebar
+                .project_drag
                 .lift
                 .draw(div().child(frame), format!("project-lifted-{key}"), |frame, value| {
                     frame.opacity(1. - (1. - LIFTED) * value)
@@ -244,18 +249,18 @@ impl Workspace {
 
     /// Esc during a project drag: GPUI lets go of it, and nothing lands. False when no drag goes on.
     pub(super) fn cancel_project_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.project_drag.dragging(cx).is_none() {
+        if self.sidebar.project_drag.dragging(cx).is_none() {
             return false;
         }
         cx.stop_active_drag(window);
-        self.project_drag.cancel();
+        self.sidebar.project_drag.cancel();
         cx.notify();
         true
     }
 
     /// A session row was lifted: a project drag GPUI let go of outside every project ends.
     pub(super) fn end_project_drag(&mut self) {
-        self.project_drag.cancel();
+        self.sidebar.project_drag.cancel();
     }
 }
 

@@ -150,7 +150,7 @@ fn a_project_dragged_below_another_lands_there_and_keeps_its_place(cx: &mut Test
     drag(cx, from, to);
     workspace.update_in(cx, |workspace, _, _| {
         assert_eq!(
-            workspace.project_drag.over,
+            workspace.sidebar.project_drag.over,
             Some(Spot {
                 key: "code:p2".into(),
                 after: true
@@ -162,9 +162,9 @@ fn a_project_dragged_below_another_lands_there_and_keeps_its_place(cx: &mut Test
     cx.run_until_parked();
     workspace.update_in(cx, |workspace, _, _| {
         assert_eq!(workspace.groups.groups.project_order(), ["code:p2", "code:p1"]);
-        assert!(workspace.project_drag.lifted.is_none(), "the drag is over");
+        assert!(workspace.sidebar.project_drag.lifted.is_none(), "the drag is over");
         assert!(
-            !workspace.folded_projects.contains("p1"),
+            !workspace.sidebar.folded_projects.contains("p1"),
             "a drag never folds the project it moved"
         );
     });
@@ -183,7 +183,7 @@ fn esc_cancels_a_project_drag_and_nothing_lands(cx: &mut TestAppContext) {
     let to = point(p2.center().x, p2.bottom() - px(4.));
     drag(cx, from, to);
     workspace.update_in(cx, |workspace, window, cx| {
-        assert!(workspace.project_drag.over.is_some());
+        assert!(workspace.sidebar.project_drag.over.is_some());
         assert!(workspace.cancel_project_drag(window, cx), "a drag went on");
         assert!(!cx.has_active_drag(), "GPUI let go of it too");
         assert!(!workspace.cancel_project_drag(window, cx), "nothing left to cancel");

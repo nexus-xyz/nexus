@@ -46,7 +46,7 @@ impl Workspace {
         let reveal = if open {
             Transition::settled(1.)
         } else {
-            self.history_hover_motion.get(key).copied().unwrap_or_default()
+            self.sidebar.history_hover_motion.get(key).copied().unwrap_or_default()
         };
         let mark = reveal.draw(
             div().relative().size(px(16.)).flex_none(),
@@ -84,7 +84,8 @@ impl Workspace {
         h_flex()
             .id(SharedString::from(format!("history-{key}")))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                this.history_hover_motion
+                this.sidebar
+                    .history_hover_motion
                     .entry(key)
                     .or_default()
                     .retarget(if *hovered { 1. } else { 0. }, motion::HOVER);

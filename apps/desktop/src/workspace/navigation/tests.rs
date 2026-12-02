@@ -451,7 +451,7 @@ fn local_workspace_uses_the_normal_sidebar_and_settings_without_gateway_calls(cx
         assert!(workspace.is_local());
         assert_eq!(workspace.code_scope.as_deref(), Some("|"));
         assert!(matches!(workspace.view, View::NewCode));
-        workspace.sidebar_open = true;
+        workspace.sidebar.open = true;
         cx.notify();
     });
     cx.run_until_parked();

@@ -67,6 +67,55 @@ pub(super) fn recent_rows<'a>(
     rows
 }
 
+/// What only the sidebar holds: its open or shut card, its folds, hovers, drags, filter and scroll. `Workspace` has one,
+/// `sidebar`, so a sidebar change reads `self.sidebar.<field>` and no sidebar field sits in `Workspace`. The session
+/// lists the rows show (`sessions`, `archived_chats`) stay on `Workspace`: the chat uses them too.
+pub(super) struct SidebarState {
+    /// The session filter and the list's scroll ([`super::sidebar_filter`]).
+    pub(super) filter: super::sidebar_filter::SidebarFilter,
+    /// Where the sidebar's pane put its moving marks, which the Workspace animates over it (`sidebar_marks.rs`).
+    pub(super) marks: super::sidebar_marks::Marks,
+    /// The cue on the list's edge to a waiting session out of its sight (`sidebar_edge_cue.rs`).
+    pub(super) edge_cue: Entity<super::sidebar_edge_cue::EdgeCue>,
+    /// The sidebar's session rows, held while the pointer is on the card, and their glides (`sidebar_hold.rs`).
+    pub(super) hold: super::sidebar_hold::SidebarHold,
+    /// Whether the card is open.
+    pub(super) open: bool,
+    pub(super) size: super::sidebar_resize::SidebarSize,
+    /// How often the sidebar was toggled: its animation's id, so each toggle plays once and launch plays none.
+    pub(super) toggles: usize,
+    /// The chat row under the pointer: its "…" shows beside its state.
+    pub(super) hovered_chat: Option<String>,
+    /// The servers whose Retry was pressed and whose new attempt has not ended (`sidebar_machines.rs`).
+    pub(super) server_retries: std::collections::HashMap<String, super::sidebar_machines::ServerRetry>,
+    /// Projects the person folded in the sidebar.
+    pub(super) folded_projects: std::collections::HashSet<String>,
+    /// Projects whose session list is expanded past the default five rows.
+    pub(super) project_show_all: std::collections::HashSet<String>,
+    pub(super) project_hover_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
+    pub(super) project_fold_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
+    /// Deleted sessions' rows leaving the sidebar, or coming back when the delete failed (`row_exit.rs`).
+    pub(super) row_exits: super::row_exit::RowExits,
+    /// A session row being dragged in the sidebar, and where it would land (`session_drag.rs`).
+    pub(super) session_drag: super::session_drag::DragState,
+    /// A project being dragged in the sidebar, and where it would land (`project_drag.rs`).
+    pub(super) project_drag: super::project_drag::ProjectDragState,
+    /// Whether the "Archived" group is open.
+    pub(super) archived_open: bool,
+    /// The "Archived" group's fold, drawn as a project's (`project_fold_motion`).
+    pub(super) archived_fold_motion: super::folder_motion::Transition,
+    /// The "Snoozed" and "Settled" groups the person unfolded.
+    pub(super) open_aside: std::collections::HashSet<crate::code::Aside>,
+    /// Each "Snoozed" and "Settled" group's fold, drawn as a project's (`project_fold_motion`).
+    pub(super) aside_fold_motion: std::collections::HashMap<crate::code::Aside, super::folder_motion::Transition>,
+    /// Each history head's icon-to-chevron reveal under the pointer (`sidebar_history.rs`), keyed by the group.
+    pub(super) history_hover_motion: std::collections::HashMap<&'static str, super::folder_motion::Transition>,
+    /// How far the Sessions group is opened: 12, Show more's 50, or all (`sessions_list.rs`).
+    pub(super) sessions_step: super::sessions_list::Step,
+    /// The Sessions group is folded to its newest four (`recentFolded`, kept on this computer).
+    pub(super) recent_folded: bool,
+}
+
 /// Rows: 32px high, 13.5px text (`.nav-link`, `.wb-thread`).
 pub(super) const ROW: f32 = 32.;
 pub(super) const ROW_TEXT: f32 = 13.5;
@@ -91,7 +140,7 @@ pub(super) const NEW_ERRAND_HINT: &str = if cfg!(target_os = "macos") {
 
 impl Workspace {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.sidebar_open;
+        let open = self.sidebar.open;
         let sidebar_width = self.sidebar_width();
         // The panel keeps its width inside and is clipped by its frame, so the text does not rewrap while it moves.
         // It is a cached view (`pane.rs`): a page's frame does not lay it out again. It lies on the card
@@ -115,17 +164,17 @@ impl Workspace {
             .when(self.panes.is_some(), |frame| {
                 // Over the marks: the cue to a waiting session out of the list's sight (`sidebar_edge_cue.rs`).
                 frame
-                    .child(self.sidebar_marks.overlay())
-                    .child(self.sidebar_edge_cue.clone())
+                    .child(self.sidebar.marks.overlay())
+                    .child(self.sidebar.edge_cue.clone())
             })
             .when(open, |frame| frame.child(self.render_sidebar_resize(cx)));
         let width = move |delta: f32| (sidebar_width + crate::frost::GUTTER) * if open { delta } else { 1. - delta };
-        if self.sidebar_toggles == 0 {
+        if self.sidebar.toggles == 0 {
             frame.w(px(width(1.))).into_any_element()
         } else {
             frame
                 .with_animation(
-                    ("sidebar", self.sidebar_toggles),
+                    ("sidebar", self.sidebar.toggles),
                     Animation::new(motion::PANEL).with_easing(motion::ease_out),
                     move |frame, delta| frame.w(px(width(delta))),
                 )
@@ -138,11 +187,11 @@ impl Workspace {
     pub(super) fn render_sidebar_card(&self, look: crate::frost::Look) -> Option<AnyElement> {
         use crate::frost::INSET;
         if !(self.workspace_open() || matches!(self.auth, super::Auth::Restoring))
-            || (!self.sidebar_open && self.sidebar_toggles == 0)
+            || (!self.sidebar.open && self.sidebar.toggles == 0)
         {
             return None;
         }
-        let open = self.sidebar_open;
+        let open = self.sidebar.open;
         let sidebar_width = self.sidebar_width();
         let card = div()
             .absolute()
@@ -151,12 +200,12 @@ impl Workspace {
             .left(px(INSET))
             .child(super::backdrop::card_glass())
             .child(crate::frost::panel(look));
-        if self.sidebar_toggles == 0 {
+        if self.sidebar.toggles == 0 {
             return Some(card.w(px(sidebar_width)).into_any_element());
         }
         Some(
             card.with_animation(
-                ("sidebar-card", self.sidebar_toggles),
+                ("sidebar-card", self.sidebar.toggles),
                 Animation::new(motion::PANEL).with_easing(motion::ease_out),
                 move |card, delta| {
                     let shown = if open { delta } else { 1. - delta };
@@ -177,11 +226,11 @@ impl Workspace {
         }
         let veil = look.veil;
         if !matches!(self.auth, super::Auth::SignedIn | super::Auth::Restoring)
-            || (!self.sidebar_open && self.sidebar_toggles == 0)
+            || (!self.sidebar.open && self.sidebar.toggles == 0)
         {
             return Some(div().absolute().inset_0().bg(veil).into_any_element());
         }
-        let open = self.sidebar_open;
+        let open = self.sidebar.open;
         let sidebar_width = self.sidebar_width();
         let around = div()
             .absolute()
@@ -189,13 +238,13 @@ impl Workspace {
             .bottom(px(INSET))
             .left(px(INSET))
             .child(crate::frost::around_panel(veil));
-        if self.sidebar_toggles == 0 {
+        if self.sidebar.toggles == 0 {
             return Some(around.w(px(sidebar_width)).into_any_element());
         }
         Some(
             around
                 .with_animation(
-                    ("pane-ground", self.sidebar_toggles),
+                    ("pane-ground", self.sidebar.toggles),
                     Animation::new(motion::PANEL).with_easing(motion::ease_out),
                     move |around, delta| around.w(px(sidebar_width * if open { delta } else { 1. - delta })),
                 )
@@ -216,7 +265,7 @@ impl Workspace {
         let chat_selected =
             (matches!(self.view, View::Chat) && self.current.is_none()) || matches!(self.view, View::NewCode);
         let library_selected = matches!(self.view, View::Library);
-        let scrolled = self.sidebar_filter.scroll.offset().y < px(0.);
+        let scrolled = self.sidebar.filter.scroll.offset().y < px(0.);
         v_flex()
             .w(px(self.sidebar_width()))
             .h_full()
@@ -298,7 +347,7 @@ impl Workspace {
                 v_flex()
                     .id("sidebar-groups")
                     .debug_selector(|| "sidebar-groups".into())
-                    .track_scroll(&self.sidebar_filter.scroll)
+                    .track_scroll(&self.sidebar.filter.scroll)
                     // A dragged session near the list's edge scrolls it (`session_drag_edge.rs`).
                     .on_drag_move(cx.listener(
                         |this, event: &DragMoveEvent<super::session_drag::SessionDrag>, _, cx| {
@@ -315,7 +364,7 @@ impl Workspace {
                     .px(px(8.))
                     .pb(px(8.))
                     // Its moving marks are drawn over the sidebar, not in this list (`sidebar_marks.rs`).
-                    .children(self.sidebar_marks.clone().collect(|| {
+                    .children(self.sidebar.marks.clone().collect(|| {
                         let mut groups = Vec::new();
                         // The Assistant's projects first, as on the web (A14·a): each with its errands.
                         if self.assistant_available() && !self.filtering() {
@@ -372,7 +421,7 @@ impl Workspace {
             .child(self.render_person(palette, cx))
             // The pointer on the card holds the session rows (`sidebar_hold.rs`).
             .relative()
-            .child(self.sidebar_hold.watch(cx.entity().downgrade()))
+            .child(self.sidebar.hold.watch(cx.entity().downgrade()))
             .into_any_element()
     }
 
@@ -541,8 +590,9 @@ impl Workspace {
         let ready = self.sessions_loaded && (self.sessions_error.is_none() || !self.sessions.is_empty());
         // The head folds only when folding hides a session; with four or fewer it is a plain title.
         let foldable = ready && !filtering && sessions_list::foldable(total);
-        let folded = self.recent_folded && foldable;
-        let (shown, link) = sessions_list::shown(total, filtering, self.recent_folded, self.sessions_step);
+        let folded = self.sidebar.recent_folded && foldable;
+        let (shown, link) =
+            sessions_list::shown(total, filtering, self.sidebar.recent_folded, self.sidebar.sessions_step);
         let open = |row: &RecentRow| match row {
             RecentRow::Chat(chat) => {
                 matches!(self.view, View::Chat) && self.current.as_deref() == Some(chat.id.as_str())
@@ -559,8 +609,8 @@ impl Workspace {
             head.cursor_pointer()
                 .hover(|style| style.text_color(palette.foreground))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.recent_folded = !this.recent_folded;
-                    crate::paths::save_recent_folded(this.recent_folded);
+                    this.sidebar.recent_folded = !this.sidebar.recent_folded;
+                    crate::paths::save_recent_folded(this.sidebar.recent_folded);
                     cx.notify();
                 }))
                 .child(super::disclosure("recent-disclosure", !folded, palette.faint))
@@ -595,7 +645,7 @@ impl Workspace {
             return None;
         }
         let listed = matches.iter().take(shown).copied().chain(kept_open);
-        let headed = sessions_list::headed(total, filtering, self.recent_folded);
+        let headed = sessions_list::headed(total, filtering, self.sidebar.recent_folded);
         let mut last_age = None;
         let mut rows: Vec<AnyElement> = Vec::new();
         for entry in listed {
@@ -627,7 +677,7 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|style| style.text_color(palette.foreground))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sessions_step = match link {
+                        this.sidebar.sessions_step = match link {
                             Link::ShowMore => Step::More,
                             Link::AllSessions => Step::All,
                         };
@@ -790,7 +840,7 @@ impl Workspace {
                 lead: project.id.clone(),
                 members: members.clone(),
             };
-            let folded = !filtering && self.folded_projects.contains(&project.id);
+            let folded = !filtering && self.sidebar.folded_projects.contains(&project.id);
             let filed: Vec<_> = if filtering {
                 Vec::new()
             } else {
@@ -808,11 +858,17 @@ impl Workspace {
             };
             let total = live + filed.len() + waiting.len();
             let menu_open = self.overlay.project_menu().map(String::as_str) == Some(project.id.as_str());
-            let reveal = self.project_hover_motion.get(&project.id).copied().unwrap_or_default();
+            let reveal = self
+                .sidebar
+                .project_hover_motion
+                .get(&project.id)
+                .copied()
+                .unwrap_or_default();
             let expansion = if filtering {
                 super::folder_motion::Transition::settled(1.)
             } else {
-                self.project_fold_motion
+                self.sidebar
+                    .project_fold_motion
                     .get(&project.id)
                     .copied()
                     .unwrap_or_else(|| super::folder_motion::Transition::settled(if folded { 0. } else { 1. }))
@@ -874,7 +930,8 @@ impl Workspace {
                 .on_hover({
                     let id = project.id.clone();
                     cx.listener(move |this, hovered: &bool, _, cx| {
-                        this.project_hover_motion
+                        this.sidebar
+                            .project_hover_motion
                             .entry(id.clone())
                             .or_default()
                             .retarget(if *hovered { 1. } else { 0. }, motion::UI);
@@ -891,7 +948,7 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let folded = this.folded_projects.contains(&id);
+                    let folded = this.sidebar.folded_projects.contains(&id);
                     this.fold_project(&id, !folded, cx);
                 }))
                 .on_mouse_down(MouseButton::Right, {
@@ -950,7 +1007,7 @@ impl Workspace {
             // Linked sessions hang under the session that started them (`session-tree.ts`). Five top rows show, each
             // with its linked ones, then "Show N more"; one that needs the person, runs, is open or is pinned always shows.
             let full_tree = super::session_tree::tree(&active);
-            let expanded = self.project_show_all.contains(&project.id);
+            let expanded = self.sidebar.project_show_all.contains(&project.id);
             let (shown, hidden) = {
                 let mut keep: Vec<bool> = Vec::new();
                 for (session, depth) in &full_tree {
@@ -976,7 +1033,7 @@ impl Workspace {
                 })
                 .map(|(_, row)| row)
                 .collect();
-            let gliding = self.sidebar_hold.moving(&project.id, moment);
+            let gliding = self.sidebar.hold.moving(&project.id, moment);
             let (rows, waiting, chats) = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
                 let crews = super::session_tree::in_crew(&tree);
                 let at: Vec<(&str, usize)> = tree
@@ -1006,7 +1063,7 @@ impl Workspace {
                             pinned: pinned.get(top).copied().unwrap_or(session.pinned),
                         });
                         let row = self.drag_row(row, session, place.clone(), *depth, slot, palette, cx);
-                        let row = self.sidebar_hold.draw(&project.id, &session.id, row, moment, window);
+                        let row = self.sidebar.hold.draw(&project.id, &session.id, row, moment, window);
                         (row, *depth)
                     })
                     .collect();
@@ -1041,19 +1098,19 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|style| style.text_color(palette.foreground))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.project_show_all.insert(project_id.clone());
+                        this.sidebar.project_show_all.insert(project_id.clone());
                         cx.notify();
                     }))
                     .child(div().underline().child(super::sessions_list::show_more_label(hidden)))
             });
             let empty = total == 0 && !filtering;
             // Only the rows the limit shows count, so a folding project with "Show N more" folds from its real height.
-            let sessions_height = self.row_exits.height(
+            let sessions_height = self.sidebar.row_exits.height(
                 tree.iter()
                     .map(|(session, _)| (session.id.as_str(), super::session_tree::row_height(session))),
                 std::time::Instant::now(),
                 cx.reduce_motion(),
-            ) - self.sidebar_hold.shortfall(&project.id, moment);
+            ) - self.sidebar.hold.shortfall(&project.id, moment);
             let height = if empty {
                 ROW
             } else {
@@ -1114,18 +1171,19 @@ impl Workspace {
     /// edge cue (`sidebar_edge_cue.rs`) both fold it here.
     pub(super) fn fold_project(&mut self, id: &str, folded: bool, cx: &mut Context<Self>) {
         let changed = if folded {
-            self.folded_projects.insert(id.to_string())
+            self.sidebar.folded_projects.insert(id.to_string())
         } else {
-            self.folded_projects.remove(id)
+            self.sidebar.folded_projects.remove(id)
         };
         if !changed {
             return;
         }
         if folded {
-            self.project_show_all.remove(id);
+            self.sidebar.project_show_all.remove(id);
         }
         let open = !folded;
-        self.project_fold_motion
+        self.sidebar
+            .project_fold_motion
             .entry(id.to_string())
             .or_insert_with(|| super::folder_motion::Transition::settled(if open { 0. } else { 1. }))
             .retarget(if open { 1. } else { 0. }, motion::UI_LONG);

@@ -54,7 +54,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
             ],
             empty_workspace: false,
         }];
-        workspace.folded_projects.insert("p".into());
+        workspace.sidebar.folded_projects.insert("p".into());
     });
     (workspace, cx)
 }
@@ -64,7 +64,7 @@ fn project_search_stays_local_and_escape_restores_focus_and_expansion(cx: &mut T
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.sidebar_filter.scroll.set_offset(point(px(0.), px(-64.)));
+        workspace.sidebar.filter.scroll.set_offset(point(px(0.), px(-64.)));
         workspace.toggle_project_filter(window, cx);
         assert!(workspace.project_filter_open());
         assert!(
@@ -75,7 +75,7 @@ fn project_search_stays_local_and_escape_restores_focus_and_expansion(cx: &mut T
                 ))
                 .is_none()
         );
-        let input = workspace.sidebar_filter.input.clone().unwrap();
+        let input = workspace.sidebar.filter.input.clone().unwrap();
         assert!(input.focus_handle(cx).is_focused(window));
         workspace.filter_typed("retries".into(), cx);
         assert!(workspace.filter_kept().chats.is_empty());
@@ -91,26 +91,27 @@ fn project_search_stays_local_and_escape_restores_focus_and_expansion(cx: &mut T
         );
         assert_eq!(workspace.sessions[0].title, "Gateway release");
         assert!(
-            workspace.sidebar_filter.pause.is_none(),
+            workspace.sidebar.filter.pause.is_none(),
             "project search must not start message search"
         );
         assert!(workspace.filter_hits().is_empty());
-        assert!(workspace.folded_projects.contains("p"));
+        assert!(workspace.sidebar.folded_projects.contains("p"));
         assert!(workspace.filter_key("escape", window, cx));
         assert!(workspace.project_filter_open());
         assert!(!workspace.filtering());
         assert!(workspace.filter_key("escape", window, cx));
-        assert!(!workspace.sidebar_filter.open);
+        assert!(!workspace.sidebar.filter.open);
         assert!(
             workspace
-                .sidebar_filter
+                .sidebar
+                .filter
                 .project_trigger
                 .as_ref()
                 .unwrap()
                 .is_focused(window)
         );
-        assert_eq!(workspace.sidebar_filter.scroll.offset(), point(px(0.), px(-64.)));
-        assert!(workspace.folded_projects.contains("p"));
+        assert_eq!(workspace.sidebar.filter.scroll.offset(), point(px(0.), px(-64.)));
+        assert!(workspace.sidebar.folded_projects.contains("p"));
     });
 }
 
@@ -121,10 +122,10 @@ fn project_search_matches_parent_branch_and_titles_and_rejects_stale_broad_hits(
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_filter(window, cx);
         workspace.filter_typed("Gateway".into(), cx);
-        let stale = workspace.sidebar_filter.seq | super::SEQ_BIT;
+        let stale = workspace.sidebar.filter.seq | super::SEQ_BIT;
         assert_eq!(workspace.filter_kept().chats.len(), 1);
         workspace.toggle_project_filter(window, cx);
-        assert!(workspace.sidebar_filter.query.is_empty());
+        assert!(workspace.sidebar.filter.query.is_empty());
         workspace.filter_searched(stale, Ok(vec![]), cx);
         assert!(workspace.filter_hits().is_empty());
         workspace.filter_typed("GATEWAY main".into(), cx);
@@ -141,7 +142,7 @@ fn project_search_matches_parent_branch_and_titles_and_rejects_stale_broad_hits(
         assert_eq!(workspace.filter_kept().projects[0].1.len(), 2);
         workspace.open_filter(window, cx);
         assert!(!workspace.project_filter_open());
-        assert!(workspace.sidebar_filter.query.is_empty());
+        assert!(workspace.sidebar.filter.query.is_empty());
         assert_eq!(workspace.filter_kept().chats.len(), 1);
     });
 }

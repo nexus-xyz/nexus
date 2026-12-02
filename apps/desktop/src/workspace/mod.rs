@@ -488,8 +488,8 @@ pub struct Workspace {
     /// A Code session's pull request form (`pr_form.rs`). Not an overlay: it holds a typed title and description and
     /// a create in flight, so a popup opened over it leaves it. Opening a top bar panel replaces it.
     pr_form: Option<code_title::PrForm>,
-    /// The sidebar's session filter ([`sidebar_filter`]).
-    sidebar_filter: sidebar_filter::SidebarFilter,
+    /// The sidebar's own state: what is folded, hovered, dragged or filtered in it (`sidebar.rs`).
+    sidebar: sidebar::SidebarState,
     /// The panel's Settings, while open: the App choices (`pages/desktop_app.rs`, compact), or none signed out.
     panel_settings: Option<panel_view::PanelSettings>,
     /// The panel's Move here: the chat the app window shows, and the watch on the app windows that keeps it current.
@@ -510,8 +510,6 @@ pub struct Workspace {
     working_times: working_times::WorkingTimes,
     /// The Code session row under the pointer: its actions, and its card once the pointer rests.
     peek: session_peek::Peek,
-    /// The chat row under the pointer: its "…" shows beside its state.
-    hovered_chat: Option<String>,
     code_error: Option<SharedString>,
     code_overview_loaded: bool,
     /// New session opened before the projects were read: it picks Code or a chat again once they are
@@ -525,8 +523,6 @@ pub struct Workspace {
     /// The servers and the cloud machines (`machines.rs`), as the sidebar groups them.
     machine_source: Arc<crate::machines::Machines>,
     servers: Vec<crate::machines::ServerView>,
-    /// The servers whose Retry was pressed and whose new attempt has not ended (`sidebar_machines.rs`).
-    server_retries: HashMap<String, sidebar_machines::ServerRetry>,
     cloud_machines: Vec<crate::machines::CloudView>,
     /// Cloud on the Code screen: the new session's choice, its setup and repository, a machine's end (`cloud_view.rs`).
     cloud_ui: cloud_view::CloudUi,
@@ -556,25 +552,11 @@ pub struct Workspace {
     notices: Entity<notice_host::NoticeHost>,
     /// The other prompts over the window's content (`notice_host.rs`).
     prompts: notice_host::Prompts,
-    /// Projects the person folded in the sidebar.
-    folded_projects: HashSet<String>,
-    /// Projects whose session list is expanded past the default five rows (`sidebar.rs`).
-    project_show_all: HashSet<String>,
     /// The person's own projects and where each chat is filed (`sidebar_groups.rs`).
     groups: sidebar_groups::GroupsState,
-    project_hover_motion: HashMap<String, folder_motion::Transition>,
-    project_fold_motion: HashMap<String, folder_motion::Transition>,
     /// Where a closed Code session menu returns the focus, and its custom snooze field.
     session_anchor: Option<session_menu::SessionAnchor>,
     custom_snooze: Option<session_menu::CustomSnooze>,
-    /// Deleted sessions' rows leaving the sidebar, or coming back when the delete failed (`row_exit.rs`).
-    row_exits: row_exit::RowExits,
-    /// A session row being dragged in the sidebar, and where it would land (`session_drag.rs`).
-    session_drag: session_drag::DragState,
-    /// A project being dragged in the sidebar, and where it would land (`project_drag.rs`).
-    project_drag: project_drag::ProjectDragState,
-    /// The sidebar's session rows, held while the pointer is on the card, and their glides (`sidebar_hold.rs`).
-    sidebar_hold: sidebar_hold::SidebarHold,
     /// The open chat's share sheet, its title being edited in the top bar, and whether it is archived.
     chat_share: Option<Entity<chat_share::ChatShare>>,
     session_share: Option<session_share::SessionShare>,
@@ -582,10 +564,7 @@ pub struct Workspace {
     followed_shares: HashMap<String, session_share::Followed>,
     chat_rename: Option<(Entity<InputState>, Subscription)>,
     chat_archived: bool,
-    /// The sidebar's "Archived" group: whether it is open, and what it holds.
-    archived_open: bool,
-    /// The "Archived" group's fold, drawn as a project's (`project_fold_motion`).
-    archived_fold_motion: folder_motion::Transition,
+    /// What the sidebar's "Archived" group holds.
     archived_chats: Option<Result<Vec<SessionSummary>, String>>,
     archived_code: Vec<crate::code::CodeSession>,
     /// This computer's archived projects, each with Unarchive in the "Archived" group.
@@ -595,12 +574,6 @@ pub struct Workspace {
     fork_points: Option<fork_points::ForkPoints>,
     /// The fork being made: one at a time.
     forking: Option<fork_points::Forking>,
-    /// The sidebar's "Snoozed" and "Settled" groups the person unfolded.
-    open_aside: HashSet<crate::code::Aside>,
-    /// Each "Snoozed" and "Settled" group's fold, drawn as a project's (`project_fold_motion`).
-    aside_fold_motion: HashMap<crate::code::Aside, folder_motion::Transition>,
-    /// Each history head's icon-to-chevron reveal under the pointer (`sidebar_history.rs`), keyed by the group.
-    history_hover_motion: HashMap<&'static str, folder_motion::Transition>,
     /// The sidebar's Add a project popover (Open a folder, Clone a repository), when open.
     clone_form: Option<clone_form::CloneForm>,
     project_dialog: Option<project_dialog::ProjectDialog>,
@@ -612,10 +585,6 @@ pub struct Workspace {
     backdrop: backdrop::Choice,
     /// The moving background's clock and latest frame (`backdrop.rs`).
     backdrop_motion: backdrop::Motion,
-    /// How far the Sessions group is opened: 12, Show more's 50, or all (`sessions_list.rs`).
-    sessions_step: sessions_list::Step,
-    /// The Sessions group is folded to its newest four (`recentFolded`, kept on this computer).
-    recent_folded: bool,
     sessions: Vec<SessionSummary>,
     /// Whether the list came back once; until then the sidebar shows placeholders.
     sessions_loaded: bool,
@@ -701,10 +670,6 @@ pub struct Workspace {
     pull_card: pull_card::PullCard,
     /// The sidebar and the main area as cached views (`pane.rs`).
     panes: Option<(Entity<pane::Pane>, Entity<pane::Pane>)>,
-    /// Where the sidebar's pane put its moving marks, which the Workspace animates over it (`sidebar_marks.rs`).
-    sidebar_marks: sidebar_marks::Marks,
-    /// The cue on the list's edge to a waiting session out of its sight (`sidebar_edge_cue.rs`).
-    sidebar_edge_cue: Entity<sidebar_edge_cue::EdgeCue>,
     /// The chat's and a Code session's transcripts as cached views, so a caret blink does not draw them (`pane.rs`).
     transcripts: pane::Transcripts,
     library: library_view::LibraryState,
@@ -738,10 +703,6 @@ pub struct Workspace {
     navigation_scroll: Option<navigation::ScrollRestore>,
     #[cfg(test)]
     navigation_place_sink: Option<std::rc::Rc<std::cell::RefCell<Vec<crate::paths::LastPlace>>>>,
-    sidebar_open: bool,
-    sidebar_size: sidebar_resize::SidebarSize,
-    /// How often the sidebar was toggled: its animation's id, so each toggle plays once and launch plays none.
-    sidebar_toggles: usize,
     /// The sidebar collapsing onto the sign-in card, by its run (`startup.rs`); None once signed in.
     sign_in_collapse: Option<usize>,
     sign_in_collapses: usize,
@@ -1131,6 +1092,31 @@ impl Workspace {
         let sidebar_filter = sidebar_filter::SidebarFilter::default();
         let sidebar_marks = sidebar_marks::Marks::new(&sidebar_filter.scroll, cx);
         let sidebar_edge_cue = sidebar_edge_cue::EdgeCue::new(&this, &sidebar_marks, &sidebar_filter.scroll, cx);
+        let sidebar = sidebar::SidebarState {
+            filter: sidebar_filter,
+            marks: sidebar_marks,
+            edge_cue: sidebar_edge_cue,
+            hold: Default::default(),
+            open: !panel,
+            size: sidebar_resize::SidebarSize::new(cx),
+            toggles: 0,
+            hovered_chat: None,
+            server_retries: HashMap::new(),
+            folded_projects: HashSet::new(),
+            project_show_all: HashSet::new(),
+            project_hover_motion: HashMap::new(),
+            project_fold_motion: HashMap::new(),
+            row_exits: Default::default(),
+            session_drag: Default::default(),
+            project_drag: Default::default(),
+            archived_open: false,
+            archived_fold_motion: folder_motion::Transition::settled(0.),
+            open_aside: HashSet::new(),
+            aside_fold_motion: HashMap::new(),
+            history_hover_motion: HashMap::new(),
+            sessions_step: Default::default(),
+            recent_folded: crate::paths::recent_folded(),
+        };
         let transcripts = pane::Transcripts::new(&this, &center_pane, cx);
         let mut workspace = Workspace {
             #[cfg(test)]
@@ -1177,7 +1163,6 @@ impl Workspace {
             projects: Vec::new(),
             working_times: working_times::WorkingTimes::default(),
             peek: session_peek::Peek::default(),
-            hovered_chat: None,
             code_error: None,
             code_overview_loaded: false,
             new_session_unsettled: false,
@@ -1186,7 +1171,6 @@ impl Workspace {
             run_fixtures: HashMap::new(),
             machine_source: machines.clone(),
             servers: machines.servers(),
-            server_retries: HashMap::new(),
             cloud_machines: machines.cloud(),
             cloud_ui: cloud_view::CloudUi::new(window, cx),
             relay,
@@ -1205,41 +1189,26 @@ impl Workspace {
             dock_height: Default::default(),
             notices,
             prompts: notice_host::Prompts::new(update_toast, revoked_notice, offline_strip),
-            folded_projects: HashSet::new(),
-            project_show_all: HashSet::new(),
             groups: Default::default(),
-            project_hover_motion: HashMap::new(),
-            project_fold_motion: HashMap::new(),
             session_anchor: None,
             custom_snooze: None,
-            row_exits: Default::default(),
-            session_drag: Default::default(),
-            project_drag: Default::default(),
-            sidebar_hold: Default::default(),
             chat_share: None,
             session_share: None,
             followed_shares: HashMap::new(),
             chat_rename: None,
             chat_archived: false,
-            archived_open: false,
-            archived_fold_motion: folder_motion::Transition::settled(0.),
             archived_chats: None,
             archived_code: Vec::new(),
             archived_projects: Vec::new(),
             renaming: None,
             fork_points: None,
             forking: None,
-            open_aside: HashSet::new(),
-            aside_fold_motion: HashMap::new(),
-            history_hover_motion: HashMap::new(),
             clone_form: None,
             project_dialog: None,
             artifact_picker: None,
             menu_side: Default::default(),
             backdrop: backdrop::Choice::load(),
             backdrop_motion: Default::default(),
-            sessions_step: Default::default(),
-            recent_folded: crate::paths::recent_folded(),
             sessions: Vec::new(),
             sessions_loaded: false,
             sessions_error: None,
@@ -1287,7 +1256,7 @@ impl Workspace {
             who_pays_open: None,
             model_visible_rows: Vec::new(),
             model_scroll: ScrollHandle::new(),
-            sidebar_filter,
+            sidebar,
             palette: search::PaletteState {
                 input: palette_input,
                 query: String::new(),
@@ -1304,8 +1273,6 @@ impl Workspace {
             file_picker: file_picker::PickerState::default(),
             pull_card: pull_card::PullCard::new(cx),
             panes: Some((sidebar_pane, center_pane)),
-            sidebar_marks,
-            sidebar_edge_cue,
             transcripts,
             library: library_view::LibraryState::new(),
             settings: settings_view::SettingsState::new(window, cx),
@@ -1332,9 +1299,6 @@ impl Workspace {
             navigation_scroll: None,
             #[cfg(test)]
             navigation_place_sink: None,
-            sidebar_open: !panel,
-            sidebar_size: sidebar_resize::SidebarSize::new(cx),
-            sidebar_toggles: 0,
             sign_in_collapse: None,
             sign_in_collapses: 0,
             copied: None,
@@ -2500,7 +2464,7 @@ impl Workspace {
     fn machines_changed(&mut self, cx: &mut Context<Self>) {
         let machines = self.machine_source.clone();
         self.servers = machines.servers();
-        sidebar_machines::settle_retries(&mut self.server_retries, &self.servers);
+        sidebar_machines::settle_retries(&mut self.sidebar.server_retries, &self.servers);
         self.cloud_machines = machines.cloud();
         self.settle_wakes();
         self.cloud_panel_follow(cx);
@@ -2636,7 +2600,8 @@ impl Workspace {
                     .chain(&this.archived_code)
                     .map(|session| session.id.clone())
                     .collect();
-                this.row_exits
+                this.sidebar
+                    .row_exits
                     .forget(|id| listed.contains(id), std::time::Instant::now(), cx.reduce_motion());
                 this.note_seen(cx);
                 this.note_inbox_completion_seen(cx);
@@ -3582,8 +3547,8 @@ impl Workspace {
         if self.onboarding.active() {
             return;
         }
-        self.sidebar_open = !self.sidebar_open;
-        self.sidebar_toggles += 1;
+        self.sidebar.open = !self.sidebar.open;
+        self.sidebar.toggles += 1;
         cx.notify();
     }
 
@@ -4076,7 +4041,7 @@ impl Workspace {
         // GPUI Kit's bar pads its content for the window controls (80 on macOS, 12 elsewhere); the head reaches back
         // over that padding and sets its own: the traffic-light slot on macOS, the sidebar's icon column elsewhere.
         let kit_inset = if cfg!(target_os = "macos") { 80. } else { 12. };
-        let open = self.sidebar_open;
+        let open = self.sidebar.open;
         // Inside the sidebar card, the head starts and ends `frost::INSET` further in.
         let card = if open && show_navigation {
             crate::frost::INSET
@@ -4509,7 +4474,7 @@ impl Workspace {
             View::Issues => self.render_issues(palette, cx).into_any_element(),
             View::TeamSessions => self.render_team_sessions(palette, cx),
             View::Library => {
-                let sidebar = if self.sidebar_open { self.sidebar_room() } else { 0. };
+                let sidebar = if self.sidebar.open { self.sidebar_room() } else { 0. };
                 // The Workbench beside it takes its own width; as a drawer it floats over the library instead.
                 let side = self.side_room(window);
                 let width = f32::from(window.viewport_size().width) - sidebar - side;

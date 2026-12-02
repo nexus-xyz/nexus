@@ -110,7 +110,7 @@ impl Workspace {
         } else {
             Status::Idle
         };
-        let actions_open = menu_open || self.hovered_chat.as_deref() == Some(session.id.as_str());
+        let actions_open = menu_open || self.sidebar.hovered_chat.as_deref() == Some(session.id.as_str());
         // A chat at rest is done: no mark, as the canon's finished rows.
         let tail = h_flex().flex_none().h_full().items_center().child(if actions_open {
             more.into_any_element()
@@ -134,10 +134,10 @@ impl Workspace {
             let id = session.id.clone();
             cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered {
-                    this.hovered_chat = Some(id.clone());
+                    this.sidebar.hovered_chat = Some(id.clone());
                     this.preload_chat(&id);
-                } else if this.hovered_chat.as_ref() == Some(&id) {
-                    this.hovered_chat = None;
+                } else if this.sidebar.hovered_chat.as_ref() == Some(&id) {
+                    this.sidebar.hovered_chat = None;
                 }
                 cx.notify();
             })
@@ -317,20 +317,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let now = code::now_ms();
-        let open = self.archived_open;
+        let open = self.sidebar.archived_open;
         let head = self
             .history_head("Archived", Lucide::Archive, None, open, palette, cx)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.archived_open = !this.archived_open;
-                if this.archived_open {
+                this.sidebar.archived_open = !this.sidebar.archived_open;
+                if this.sidebar.archived_open {
                     this.load_archived(cx);
                 }
                 // The same fold as a project's sessions (`render_projects`).
-                this.archived_fold_motion
-                    .retarget(if this.archived_open { 1. } else { 0. }, motion::UI_LONG);
+                this.sidebar
+                    .archived_fold_motion
+                    .retarget(if this.sidebar.archived_open { 1. } else { 0. }, motion::UI_LONG);
                 cx.notify();
             }));
-        let expansion = self.archived_fold_motion;
+        let expansion = self.sidebar.archived_fold_motion;
         let mut rows: Vec<AnyElement> = Vec::new();
         // While it folds shut, it keeps its rows until the motion ends. Their moving marks fold and fade with them
         // (`sidebar_marks::in_place_while`).
@@ -365,7 +366,7 @@ impl Workspace {
         let height = if expansion.visible() {
             let chat_height = rows.len().saturating_sub(self.archived_code.len()) as f32 * ROW;
             chat_height
-                + self.row_exits.height(
+                + self.sidebar.row_exits.height(
                     self.archived_code
                         .iter()
                         .map(|session| (session.id.as_str(), super::session_tree::row_height(session))),

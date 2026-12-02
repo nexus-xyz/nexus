@@ -19,6 +19,7 @@ impl Workspace {
     pub(super) fn render_snooze_drops(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let place = super::session_drag::Place::Aside(crate::code::Aside::Snoozed);
         let presets = self
+            .sidebar
             .session_drag
             .presets
             .clone()

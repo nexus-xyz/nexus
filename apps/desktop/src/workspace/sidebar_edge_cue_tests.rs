@@ -175,9 +175,9 @@ fn fixture(cx: &mut TestAppContext, fold: bool) -> (Entity<Workspace>, &mut Visu
             empty_workspace: false,
         }];
         // A project lists five sessions until "Show N more"; expand it so a far row sits below the scroll.
-        workspace.project_show_all.insert("p".into());
+        workspace.sidebar.project_show_all.insert("p".into());
         if fold {
-            workspace.folded_projects.insert("p".into());
+            workspace.sidebar.folded_projects.insert("p".into());
         }
         cx.notify();
     });
@@ -195,7 +195,7 @@ fn settle(cx: &mut VisualTestContext) {
 }
 
 fn shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Cue> {
-    let cue = workspace.read_with(cx, |workspace, _| workspace.sidebar_edge_cue.clone());
+    let cue = workspace.read_with(cx, |workspace, _| workspace.sidebar.edge_cue.clone());
     cue.read_with(cx, |cue, _| cue.shown().cloned())
 }
 
@@ -226,9 +226,9 @@ fn a_waiting_session_below_the_view_shows_the_cue_and_a_press_opens_it_in_view(c
 
     // A search narrows the list: no cue.
     let hidden = workspace.read_with(cx, |workspace, cx| {
-        let list = workspace.sidebar_filter.scroll.bounds();
+        let list = workspace.sidebar.filter.scroll.bounds();
         let snapshot = Snapshot {
-            marks: workspace.sidebar_marks.waiting(),
+            marks: workspace.sidebar.marks.waiting(),
             list,
             frame: list,
             filtering: true,
@@ -243,7 +243,7 @@ fn a_waiting_session_below_the_view_shows_the_cue_and_a_press_opens_it_in_view(c
         Some("s79"),
         "the press opens it"
     );
-    let scroll = workspace.read_with(cx, |workspace, _| workspace.sidebar_filter.scroll.offset());
+    let scroll = workspace.read_with(cx, |workspace, _| workspace.sidebar.filter.scroll.offset());
     assert!(scroll.y < px(0.), "the list scrolled down to it: {scroll:?}");
     assert_eq!(shown(&workspace, cx), None, "open, it no longer waits: the cue leaves");
 }
@@ -259,7 +259,7 @@ fn a_waiting_session_in_a_folded_project_unfolds_it_and_opens(cx: &mut TestAppCo
 
     press(cx);
     assert!(
-        workspace.read_with(cx, |workspace, _| !workspace.folded_projects.contains("p")),
+        workspace.read_with(cx, |workspace, _| !workspace.sidebar.folded_projects.contains("p")),
         "the project unfolds"
     );
     assert_eq!(
@@ -276,8 +276,8 @@ fn the_cue_hides_once_the_waiting_row_scrolls_into_view(cx: &mut TestAppContext)
     let (workspace, cx) = fixture(cx, false);
     assert!(shown(&workspace, cx).is_some());
     workspace.update(cx, |workspace, cx| {
-        let max = workspace.sidebar_filter.scroll.max_offset();
-        workspace.sidebar_filter.scroll.set_offset(point(px(0.), -max.y));
+        let max = workspace.sidebar.filter.scroll.max_offset();
+        workspace.sidebar.filter.scroll.set_offset(point(px(0.), -max.y));
         cx.notify();
     });
     settle(cx);

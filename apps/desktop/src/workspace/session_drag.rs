@@ -232,10 +232,11 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         // The dragged row and the picked ones it carries dim in their places.
         let dragged = self
+            .sidebar
             .session_drag
             .drag(cx)
             .is_some_and(|drag| drag.all().any(|one| one.id == id));
-        let line = match (self.session_drag.over(cx), &slot) {
+        let line = match (self.sidebar.session_drag.over(cx), &slot) {
             (Some(Target::Row(spot)), Some(slot)) => slot.line(&id, spot),
             _ => None,
         };
@@ -290,7 +291,7 @@ impl Workspace {
             }
             None => frame,
         };
-        let frame = match &self.session_drag.landed {
+        let frame = match &self.sidebar.session_drag.landed {
             Some((landed, fill)) if *landed == id => fill.draw(
                 div().rounded(px(8.)).child(frame),
                 format!("session-landed-{id}"),
@@ -299,7 +300,8 @@ impl Workspace {
             _ => frame.into_any_element(),
         };
         if dragged {
-            self.session_drag
+            self.sidebar
+                .session_drag
                 .lift
                 .draw(div().child(frame), format!("session-lifted-{id}"), |frame, value| {
                     frame.opacity(1. - (1. - LIFTED) * value)
@@ -319,10 +321,16 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let lit = match (self.session_drag.drag(cx), target.place()) {
-            (Some(_), Some(place)) => self.session_drag.lit.get(&place).copied().unwrap_or_default(),
+        let lit = match (self.sidebar.session_drag.drag(cx), target.place()) {
+            (Some(_), Some(place)) => self.sidebar.session_drag.lit.get(&place).copied().unwrap_or_default(),
             // A target of no group (a snooze preset) lights while the pointer is on it.
-            (Some(_), None) if self.session_drag.phase_over().is_some_and(|(over, _)| over == key) => {
+            (Some(_), None)
+                if self
+                    .sidebar
+                    .session_drag
+                    .phase_over()
+                    .is_some_and(|(over, _)| over == key) =>
+            {
                 Transition::settled(1.)
             }
             _ => Transition::settled(0.),
@@ -361,7 +369,8 @@ impl Workspace {
 
     /// Whether a drag going on now would land in `place`'s group: an empty one opens as a target only then.
     pub(super) fn drag_could_land(&self, place: &Place, cx: &App) -> bool {
-        self.session_drag
+        self.sidebar
+            .session_drag
             .drag(cx)
             .is_some_and(|drag| super::session_drop::plan(drag, &Target::Group(place.clone())).is_some())
     }
@@ -369,14 +378,14 @@ impl Workspace {
     /// Moves the drag's machine on by `event`, and does what its step asks. A step that changes the target may arm the
     /// spring of a folded group (`session_drag_edge.rs`).
     pub(super) fn drag_step(&mut self, event: Event, cx: &mut Context<Self>) {
-        match self.session_drag.step(event) {
+        match self.sidebar.session_drag.step(event) {
             Step::Same => {}
             Step::Changed => {
                 self.arm_spring(cx);
                 cx.notify();
             }
             Step::Land(landing) => {
-                self.session_drag.stop_assists();
+                self.sidebar.session_drag.stop_assists();
                 self.land_session(&landing.drag, &landing.target, &landing.plan, cx);
                 cx.notify();
             }
@@ -385,11 +394,11 @@ impl Workspace {
 
     /// Esc during a session drag: GPUI lets go of it, and nothing lands. False when no drag goes on.
     pub(super) fn cancel_session_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.session_drag.drag(cx).is_none() {
+        if self.sidebar.session_drag.drag(cx).is_none() {
             return false;
         }
         cx.stop_active_drag(window);
-        self.session_drag.stop_assists();
+        self.sidebar.session_drag.stop_assists();
         self.drag_step(Event::Cancel, cx);
         true
     }
@@ -397,7 +406,7 @@ impl Workspace {
     /// The other picked sessions a drag of `id` carries: none unless `id` is picked with others. In the
     /// sidebar's order, then the picked ones it does not draw (put aside, archived).
     fn carried_with(&self, id: &str) -> Vec<Facts> {
-        let picked = &self.sidebar_filter.picked;
+        let picked = &self.sidebar.filter.picked;
         if !picked.has(id) || self.picked_count() < 2 {
             return Vec::new();
         }
@@ -433,7 +442,7 @@ impl Workspace {
     fn land_session(&mut self, drag: &Facts, target: &Target, plan: &Plan, cx: &mut Context<Self>) {
         let count = drag.all().count();
         if count > 1 {
-            self.sidebar_filter.picked.clear();
+            self.sidebar.filter.picked.clear();
         }
         let title = self
             .session_by_id(&drag.id)

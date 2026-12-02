@@ -2222,7 +2222,7 @@ impl Workspace {
     /// The pane's width in this window: as the person left it, between its least and the most the session spares.
     fn side_maximum(&self, window: &Window) -> f32 {
         let width = f32::from(window.viewport_size().width);
-        let room = width - if self.sidebar_open { self.sidebar_room() } else { 0. };
+        let room = width - if self.sidebar.open { self.sidebar_room() } else { 0. };
         nexus_desktop_core::pane_resize::maximum(room, width)
     }
 
@@ -2320,10 +2320,10 @@ impl Workspace {
         };
         let drawer = rest_kind == Kind::Drawer;
         let drawer_layout = frame.kind == Kind::Drawer && !growing;
-        let full = f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_room() } else { 0. };
+        let full = f32::from(window.viewport_size().width) - if self.sidebar.open { self.sidebar_room() } else { 0. };
         let width = if drawer {
             let room =
-                f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_room() } else { 0. };
+                f32::from(window.viewport_size().width) - if self.sidebar.open { self.sidebar_room() } else { 0. };
             let content = match self.side.tool {
                 Tool::Terminal => nexus_desktop_core::pane_layout::Content::Terminal,
                 Tool::Artifacts => nexus_desktop_core::pane_layout::Content::Artifact,

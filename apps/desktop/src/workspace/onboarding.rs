@@ -268,10 +268,10 @@ impl Workspace {
             return;
         };
         self.onboarding.note = None;
-        if self.sidebar_open {
+        if self.sidebar.open {
             // The sidebar's own open animation (`render_sidebar`, `render_sidebar_card`), from no width to its width.
             // A step opened from the checklist hid the sidebar too, so it comes back the same way.
-            self.sidebar_toggles += 1;
+            self.sidebar.toggles += 1;
         }
         self.onboarding.runs += 1;
         self.onboarding.landing = Some(self.onboarding.runs);

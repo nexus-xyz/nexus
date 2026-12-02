@@ -162,7 +162,7 @@ pub(super) struct Kept<'a> {
 
 impl Workspace {
     pub(super) fn project_filter_open(&self) -> bool {
-        self.sidebar_filter.open && self.sidebar_filter.scope == Scope::Projects
+        self.sidebar.filter.open && self.sidebar.filter.scope == Scope::Projects
     }
 
     /// The Projects head no longer has a search button (the window head's search finds projects); the tests still drive the scope.
@@ -176,23 +176,23 @@ impl Workspace {
     }
 
     pub(super) fn filtering(&self) -> bool {
-        self.sidebar_filter.active()
+        self.sidebar.filter.active()
     }
 
     /// Chats and projects narrowed by the query. A project stays when its own name or branch matches (with all its
     /// sessions that match), or when a session does; one with no sessions stays when its name matches.
     pub(super) fn filter_kept(&self) -> Kept<'_> {
-        let query = self.sidebar_filter.query.as_str();
+        let query = self.sidebar.filter.query.as_str();
         let chats = self
             .sessions
             .iter()
-            .filter(|chat| self.sidebar_filter.scope == Scope::Sidebar && matches(query, &[&chat.title]))
+            .filter(|chat| self.sidebar.filter.scope == Scope::Sidebar && matches(query, &[&chat.title]))
             .collect();
         // A session with no project is found as a chat is, by its own words: the workspace's name is not its project.
         let loose = self
             .projects
             .iter()
-            .filter(|project| project.empty_workspace && self.sidebar_filter.scope == Scope::Sidebar)
+            .filter(|project| project.empty_workspace && self.sidebar.filter.scope == Scope::Sidebar)
             .flat_map(|project| project.sessions.iter())
             .filter(|session| matches(query, &[&session.title, session.branch.as_deref().unwrap_or("")]))
             .collect();
@@ -233,14 +233,14 @@ impl Workspace {
 
     /// The message hits to show: the answers of the current words,
     pub(super) fn filter_hits(&self) -> Vec<&MessageHit> {
-        if self.sidebar_filter.scope == Scope::Projects || !searches_messages(&self.sidebar_filter.query) {
+        if self.sidebar.filter.scope == Scope::Projects || !searches_messages(&self.sidebar.filter.query) {
             return Vec::new();
         }
-        self.sidebar_filter.hits.iter().collect()
+        self.sidebar.filter.hits.iter().collect()
     }
 
     pub(super) fn filter_cursor(&self) -> Option<&(Open, bool)> {
-        self.sidebar_filter.cursor.as_ref()
+        self.sidebar.filter.cursor.as_ref()
     }
 
     /// Opens the field with focus in it (its text selected when it was open already).
@@ -249,46 +249,46 @@ impl Workspace {
     }
 
     fn open_filter_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.sidebar_filter.open {
-            self.sidebar_filter.saved_scroll = Some(self.sidebar_filter.scroll.offset());
+        if !self.sidebar.filter.open {
+            self.sidebar.filter.saved_scroll = Some(self.sidebar.filter.scroll.offset());
         }
-        if self.sidebar_filter.scope != scope {
-            self.sidebar_filter.query.clear();
-            self.sidebar_filter.hits.clear();
-            self.sidebar_filter.cursor = None;
-            self.sidebar_filter.pause = None;
-            self.sidebar_filter.seq += 1;
-            if let Some(input) = self.sidebar_filter.input.clone() {
+        if self.sidebar.filter.scope != scope {
+            self.sidebar.filter.query.clear();
+            self.sidebar.filter.hits.clear();
+            self.sidebar.filter.cursor = None;
+            self.sidebar.filter.pause = None;
+            self.sidebar.filter.seq += 1;
+            if let Some(input) = self.sidebar.filter.input.clone() {
                 input.update(cx, |state, cx| state.set_value("", window, cx));
             }
         }
-        self.sidebar_filter.scope = scope;
-        if scope == Scope::Projects && self.sidebar_filter.project_trigger.is_none() {
-            self.sidebar_filter.project_trigger = Some(cx.focus_handle());
+        self.sidebar.filter.scope = scope;
+        if scope == Scope::Projects && self.sidebar.filter.project_trigger.is_none() {
+            self.sidebar.filter.project_trigger = Some(cx.focus_handle());
         }
-        if !self.sidebar_open {
+        if !self.sidebar.open {
             self.toggle_sidebar(cx);
         }
-        let input = match self.sidebar_filter.input.clone() {
+        let input = match self.sidebar.filter.input.clone() {
             Some(input) => input,
             None => {
                 let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search sessions")));
-                self.sidebar_filter._subscription =
+                self.sidebar.filter._subscription =
                     Some(
                         cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| {
                             if let InputEvent::Change = event {
                                 let query = state.read(cx).value().to_string();
-                                if query != this.sidebar_filter.query {
+                                if query != this.sidebar.filter.query {
                                     this.filter_typed(query, cx);
                                 }
                             }
                         }),
                     );
-                self.sidebar_filter.input = Some(input.clone());
+                self.sidebar.filter.input = Some(input.clone());
                 input
             }
         };
-        self.sidebar_filter.open = true;
+        self.sidebar.filter.open = true;
         input.update(cx, |state, cx| {
             state.set_placeholder(
                 if scope == Scope::Projects {
@@ -306,20 +306,20 @@ impl Workspace {
 
     /// Clears search and restores focus to its trigger, or the composer for sidebar-wide search.
     pub(super) fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_filter.open = false;
-        self.sidebar_filter.query.clear();
-        self.sidebar_filter.hits.clear();
-        self.sidebar_filter.cursor = None;
-        self.sidebar_filter.pause = None;
-        self.sidebar_filter.seq += 1;
-        if let Some(input) = self.sidebar_filter.input.clone() {
+        self.sidebar.filter.open = false;
+        self.sidebar.filter.query.clear();
+        self.sidebar.filter.hits.clear();
+        self.sidebar.filter.cursor = None;
+        self.sidebar.filter.pause = None;
+        self.sidebar.filter.seq += 1;
+        if let Some(input) = self.sidebar.filter.input.clone() {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
-        if let Some(offset) = self.sidebar_filter.saved_scroll.take() {
-            self.sidebar_filter.scroll.set_offset(offset);
+        if let Some(offset) = self.sidebar.filter.saved_scroll.take() {
+            self.sidebar.filter.scroll.set_offset(offset);
         }
-        if self.sidebar_filter.scope == Scope::Projects {
-            if let Some(focus) = &self.sidebar_filter.project_trigger {
+        if self.sidebar.filter.scope == Scope::Projects {
+            if let Some(focus) = &self.sidebar.filter.project_trigger {
                 focus.focus(window, cx);
             }
         } else {
@@ -329,7 +329,7 @@ impl Workspace {
     }
 
     pub(super) fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(input) = self.sidebar_filter.input.clone() {
+        if let Some(input) = self.sidebar.filter.input.clone() {
             input.update(cx, |state, cx| {
                 state.set_value("", window, cx);
                 state.focus(window, cx);
@@ -340,20 +340,20 @@ impl Workspace {
 
     /// The query changed: rows narrow at once, messages are searched once typing pauses.
     fn filter_typed(&mut self, query: String, cx: &mut Context<Self>) {
-        self.sidebar_filter.query = query;
-        self.sidebar_filter.cursor = None;
-        self.sidebar_filter.seq += 1;
-        let seq = self.sidebar_filter.seq;
-        let typed = self.sidebar_filter.query.trim().to_string();
+        self.sidebar.filter.query = query;
+        self.sidebar.filter.cursor = None;
+        self.sidebar.filter.seq += 1;
+        let seq = self.sidebar.filter.seq;
+        let typed = self.sidebar.filter.query.trim().to_string();
         if self.account_gateway().is_none()
-            || self.sidebar_filter.scope == Scope::Projects
+            || self.sidebar.filter.scope == Scope::Projects
             || !searches_messages(&typed)
         {
-            self.sidebar_filter.hits.clear();
-            self.sidebar_filter.pause = None;
+            self.sidebar.filter.hits.clear();
+            self.sidebar.filter.pause = None;
         } else {
             let reader = self.code.as_ref().map(CodeStore::reader);
-            self.sidebar_filter.pause = Some(cx.spawn(async move |this, cx| {
+            self.sidebar.filter.pause = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PAUSE).await;
                 // The full-text search scans the whole history: run it on the background executor.
                 let query = typed.clone();
@@ -363,7 +363,7 @@ impl Workspace {
                     .await
                     .unwrap_or_default();
                 let _ = this.update(cx, |this, cx| {
-                    if this.sidebar_filter.seq != seq {
+                    if this.sidebar.filter.seq != seq {
                         return;
                     }
                     // Code sessions are in the local store, chats are Gateway's: they land one after the other.
@@ -380,7 +380,7 @@ impl Workspace {
                             })
                         })
                         .collect();
-                    this.sidebar_filter.hits = hits;
+                    this.sidebar.filter.hits = hits;
                     if let Some(account) = this.account_gateway() {
                         account.search(seq | SEQ_BIT, typed);
                     }
@@ -398,7 +398,7 @@ impl Workspace {
         results: Result<Vec<SearchHit>, String>,
         cx: &mut Context<Self>,
     ) {
-        if self.sidebar_filter.scope != Scope::Sidebar || seq & !SEQ_BIT != self.sidebar_filter.seq {
+        if self.sidebar.filter.scope != Scope::Sidebar || seq & !SEQ_BIT != self.sidebar.filter.seq {
             return;
         }
         let Ok(hits) = results else {
@@ -417,8 +417,8 @@ impl Workspace {
                 seq: None,
             })
             .collect();
-        self.sidebar_filter.hits.retain(|hit| !hit.chat);
-        self.sidebar_filter.hits.extend(chats);
+        self.sidebar.filter.hits.retain(|hit| !hit.chat);
+        self.sidebar.filter.hits.extend(chats);
         cx.notify();
     }
 
@@ -427,7 +427,7 @@ impl Workspace {
         match target {
             Open::Chat(id) => {
                 let chat = self.sessions.iter().find(|chat| &chat.id == id).cloned().or_else(|| {
-                    let hit = self.sidebar_filter.hits.iter().find(|hit| hit.chat && &hit.id == id)?;
+                    let hit = self.sidebar.filter.hits.iter().find(|hit| hit.chat && &hit.id == id)?;
                     Some(SessionSummary {
                         id: id.clone(),
                         title: hit.title.clone(),
@@ -449,7 +449,7 @@ impl Workspace {
     pub(super) fn filter_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match key {
             "escape" => {
-                if self.sidebar_filter.query.is_empty() {
+                if self.sidebar.filter.query.is_empty() {
                     self.close_filter(window, cx);
                 } else {
                     self.clear_filter(window, cx);
@@ -462,7 +462,8 @@ impl Workspace {
                     return true;
                 }
                 let at = self
-                    .sidebar_filter
+                    .sidebar
+                    .filter
                     .cursor
                     .as_ref()
                     .and_then(|cursor| targets.iter().position(|target| target == cursor));
@@ -472,13 +473,13 @@ impl Workspace {
                     (_, None) | (_, Some(0)) => targets.len() - 1,
                     (_, Some(at)) => at - 1,
                 };
-                self.sidebar_filter.cursor = Some(targets[next].clone());
+                self.sidebar.filter.cursor = Some(targets[next].clone());
                 cx.notify();
                 true
             }
             "enter" => {
                 let targets = self.filter_targets();
-                let target = self.sidebar_filter.cursor.clone().or_else(|| targets.first().cloned());
+                let target = self.sidebar.filter.cursor.clone().or_else(|| targets.first().cloned());
                 if let Some((open, _)) = target {
                     self.filter_open_row(&open, window, cx);
                 }
@@ -516,11 +517,12 @@ impl Workspace {
             }
         }
         let focused = self
-            .sidebar_filter
+            .sidebar
+            .filter
             .input
             .as_ref()
             .is_some_and(|input| input.focus_handle(cx).is_focused(window));
-        self.sidebar_filter.open
+        self.sidebar.filter.open
             && focused
             && !keystroke.modifiers.modified()
             && self.filter_key(keystroke.key.as_str(), window, cx)
@@ -542,10 +544,11 @@ impl Workspace {
     /// The field: a search glyph and the input on a filled 28px bar, with no border.
     pub(super) fn render_filter_field(&self, palette: Palette) -> Option<AnyElement> {
         let input = self
-            .sidebar_filter
+            .sidebar
+            .filter
             .input
             .as_ref()
-            .filter(|_| self.sidebar_filter.open && self.sidebar_filter.scope == Scope::Sidebar)?;
+            .filter(|_| self.sidebar.filter.open && self.sidebar.filter.scope == Scope::Sidebar)?;
         Some(
             h_flex()
                 .h(px(28.))
@@ -565,7 +568,8 @@ impl Workspace {
     /// The Projects title's slot becomes the input; the outer close button never moves.
     pub(super) fn render_project_filter_input(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let Some(input) = self
-            .sidebar_filter
+            .sidebar
+            .filter
             .input
             .as_ref()
             .filter(|_| self.project_filter_open())
@@ -584,7 +588,7 @@ impl Workspace {
             .border_color(palette.muted)
             .child(glyph(Lucide::Search, palette.muted).size(px(13.)))
             .child(div().flex_1().min_w(px(0.)).child(Input::new(input).appearance(false)))
-            .when(!self.sidebar_filter.query.is_empty(), |field| {
+            .when(!self.sidebar.filter.query.is_empty(), |field| {
                 field.child(
                     super::sidebar::small_button("clear-project-search", Lucide::X, palette)
                         .focusable()

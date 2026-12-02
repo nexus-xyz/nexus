@@ -425,7 +425,7 @@ impl Workspace {
         for (id, bounds) in marks {
             let folded = id
                 .strip_prefix(PROJECT_MARK)
-                .filter(|project| self.folded_projects.contains(*project));
+                .filter(|project| self.sidebar.folded_projects.contains(*project));
             if let Some(project) = folded {
                 let name = self.project_name(project);
                 for session in self.repo_sessions(project).filter(|session| waiting(session)) {
