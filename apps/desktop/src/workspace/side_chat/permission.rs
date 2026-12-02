@@ -61,7 +61,7 @@ impl SideChat {
         let busy = self.sending;
         let enabled = self.can_command();
         let rules = code_dock::describe_all(suggestions);
-        let mut row = v_flex()
+        let row = v_flex()
             .w_full()
             .gap(px(6.))
             .child(queue::request_head(request_id, tool, summary, None, true, busy, p))
