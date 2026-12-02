@@ -26,7 +26,9 @@
   <a href="https://nexus.inc/download">Download</a> &nbsp;·&nbsp;
   <a href="https://nexus.inc">Website</a> &nbsp;·&nbsp;
   <a href="https://nexus.inc/docs">Docs</a> &nbsp;·&nbsp;
-  <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="CONTRIBUTING.md">Contribute</a> &nbsp;·&nbsp;
+  <a href="https://github.com/nexus-xyz/nexus/discussions">Discussions</a> &nbsp;·&nbsp;
+  <a href="https://x.com/nexusinc">X</a>
 </h3>
 
 Nexus is one place for all your coding agents. Run Claude Code, Codex, Cursor, OpenCode and Antigravity side by side,
@@ -203,6 +205,7 @@ To bump a pin, change the sha to a newer `kit-*` release and run `npm install`.
 
 We welcome bug reports, fixes and features. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 All participants follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+For help, see [SUPPORT.md](SUPPORT.md). To find release notes, see [CHANGELOG.md](CHANGELOG.md).
 To report a security problem, follow [SECURITY.md](SECURITY.md).
 What the app sends over the network, and how to turn usage data off, is in [PRIVACY.md](PRIVACY.md).
 Project decisions are described in [GOVERNANCE.md](GOVERNANCE.md).
