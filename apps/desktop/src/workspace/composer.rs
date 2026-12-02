@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, Textarea};
+use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, OutdentInline, Textarea};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -151,6 +151,23 @@ pub(super) fn activity_of(
         activity(ActivityKind::Working, "Answering", None)
     } else {
         None
+    }
+}
+
+/// The composer's activity in a sub-agent's view: the agent's own state, as its pill says it.
+pub(super) fn agent_activity(status: nexus_workbench::crew_fold::AgentStatus) -> Option<Activity> {
+    use nexus_workbench::crew_fold::AgentStatus;
+    let activity = |kind, label| {
+        Some(Activity {
+            kind,
+            label,
+            since: None,
+        })
+    };
+    match status {
+        AgentStatus::Needs => activity(ActivityKind::Waiting, "Waiting for you"),
+        status if status.is_live() => activity(ActivityKind::Working, "Working"),
+        _ => None,
     }
 }
 
@@ -369,7 +386,9 @@ pub(super) fn composer_note_line(note: SharedString, link: Option<impl IntoEleme
 
 impl Workspace {
     pub(super) fn render_composer(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.composer_focused || self.file_drag;
+        // Dragged files go to the side chat while it shows: its composer draws the outline then (`show_file_drag`).
+        let dragging = self.file_drag && !self.side_chat_takes_drop();
+        let focused = self.composer_focused || dragging;
         // Focused, or with files dragged over the window, the ring turns from the hairline to a neutral ink.
         let note = self
             .mic_note
@@ -411,7 +430,12 @@ impl Workspace {
                 cx.notify();
             });
         });
-        let busy = self.asking.is_some() || self.code_running();
+        // In a sub-agent's view, Stop is that agent's: it shows while the agent may be stopped from here.
+        let agent_view = self.focused_agent().is_some();
+        let busy = match agent_view {
+            true => self.focused_agent_stop().is_some(),
+            false => self.asking.is_some() || self.code_running(),
+        };
         let activity = self.composer_activity();
         let home = matches!(self.view, View::NewCode);
         // A session just started trades the home's toolbar chips for its own on the start's clock (`launch_motion.rs`):
@@ -556,7 +580,20 @@ impl Workspace {
                     .when(!code, |bar| bar.child(self.render_model_chip(palette, cx)))
                     .when(!code, |bar| bar.children(self.render_chat_team_chip(palette, cx)))
                     .when(session && !trading, |bar| {
-                        bar.child(arriving(self.render_code_chips(palette, cx).into_any_element()))
+                        let chips = self.render_code_chips(palette, cx).into_any_element();
+                        // In a sub-agent's view they are the lead's: shown, not changed from here.
+                        let chips = match agent_view {
+                            true => div()
+                                .id("lead-code-chips")
+                                .relative()
+                                .opacity(0.6)
+                                .tooltip(|window, cx| Tooltip::new(tr("The lead's model and effort")).build(window, cx))
+                                .child(chips)
+                                .child(div().absolute().inset_0().occlude())
+                                .into_any_element(),
+                            false => chips,
+                        };
+                        bar.child(arriving(chips))
                     })
                     // The plan's 5-hour limit, after the effort (`new_code.rs`).
                     .when(code, |bar| bar.children(self.render_usage_donut(palette, cx)))
@@ -572,7 +609,11 @@ impl Workspace {
                     // mic open and close in width (`motion::reveal_width`): Stop slides in as Send slides out.
                     .child({
                         let pill = activity.filter(|activity| {
-                            !trading && (!matches!(self.view, View::Code(_)) || activity.kind == ActivityKind::Waiting)
+                            // A sub-agent's view has no working line: its pill says it works.
+                            !trading
+                                && (!matches!(self.view, View::Code(_))
+                                    || agent_view
+                                    || activity.kind == ActivityKind::Waiting)
                         });
                         let shown = pill.is_some();
                         let pill = motion::presence_of("composer-activity", pill, cx)
@@ -670,11 +711,19 @@ impl Workspace {
                     cx.stop_propagation();
                 }
             }))
+            // Tab takes a menu's pick first; otherwise it nests a list item, and Shift+Tab lifts one.
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                 if this.chat_skill_complete(window, cx)
                     || this.slash_complete_active(false, window, cx)
                     || this.mention_pick_active(window, cx)
+                    || this.indent_list_item(false, window, cx)
                 {
+                    cx.stop_propagation();
+                }
+            }))
+            // Shift+Tab lifts a list item; at the start of a Code prompt it cycles the permission mode (`code_dock.rs`).
+            .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+                if this.indent_list_item(true, window, cx) || this.cycle_mode_at_prompt(cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -686,27 +735,15 @@ impl Workspace {
             .children(self.render_chat_skills(palette, cx))
             .children(slash)
             .children(mention)
-            .when(self.file_drag, |frame| {
-                // `.composer-drop`: what a drop does, over the box while files are dragged over the window.
-                frame.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(RADIUS))
-                        .border_1()
-                        .border_color(palette.foreground)
-                        .bg(palette.raised.opacity(0.92))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(13.5))
-                        .text_color(palette.foreground)
-                        .child(if matches!(self.view, View::Chat) {
-                            tr("Drop images or files to attach them")
-                        } else {
-                            tr("Drop files to attach them")
-                        }),
-                )
+            .when(dragging, |frame| {
+                frame.child(drop_overlay(
+                    if matches!(self.view, View::Chat) {
+                        tr("Drop images or files to attach them")
+                    } else {
+                        tr("Drop files to attach them")
+                    },
+                    palette,
+                ))
             });
         // Chat only, above the box: whether Nexus can pay the next call. A Code session runs on its agent's
         // own plan.
@@ -729,6 +766,10 @@ impl Workspace {
     /// What the composer's session is doing now (`activity_of`): the open Code session's state and its pending
     /// approval, or the open chat's answer.
     pub(super) fn composer_activity(&self) -> Option<Activity> {
+        // In a sub-agent's view, that agent's state, not the lead's.
+        if let Some(node) = self.focused_agent() {
+            return agent_activity(node.status);
+        }
         match &self.view {
             View::Code(view) => activity_of(
                 code::pending_approval(&view.blocks).is_some(),
@@ -1149,10 +1190,13 @@ impl Workspace {
     /// turn runs, a 1.5px arc in the activity's color turns on the ring itself (`assets::STOP_ARC`), so the one button
     /// that ends the work also shows it is under way. It holds still where the pill's dot does: less motion, a wait.
     fn render_stop(&self, activity: Option<Activity>, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let title: SharedString = self
-            .code_session()
-            .map(|session| super::code_dock::interrupt_title(session.agent).into())
-            .unwrap_or_else(|| tr("Stop (Esc)"));
+        let title: SharedString = match self.focused_agent() {
+            Some(_) => tr("Stop this agent"),
+            None => self
+                .code_session()
+                .map(|session| super::code_dock::interrupt_title(session.agent).into())
+                .unwrap_or_else(|| tr("Stop (Esc)")),
+        };
         // The arc wears the activity's color and holds still when the pill's dot does (`activity_still`).
         let (tone, still) = match activity {
             Some(activity) => (activity.kind.tone(palette), self.activity_still(activity, cx)),
@@ -1163,6 +1207,24 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)))
             .into_any_element()
     }
+}
+
+/// `.composer-drop`: what a drop does, over a composer's box while files are dragged over the window. The session's
+/// and the side chat's composers draw the same one.
+pub(super) fn drop_overlay(label: impl Into<SharedString>, palette: Palette) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(palette.foreground)
+        .bg(palette.raised.opacity(0.92))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.5))
+        .text_color(palette.foreground)
+        .child(label.into())
 }
 
 /// A row over the composer's text (a note, the queue, the attachments): it opens and closes in height

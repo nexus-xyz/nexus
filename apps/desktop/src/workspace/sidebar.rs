@@ -1,11 +1,12 @@
 //! The sidebar, as the Nexus app draws it (Nexus UI's `shell.tsx` with the desktop's `DesktopSidebar`, v5 tokens in
 //! `ui/src/app/app/v5/shell.css`): the organization, the places (the Assistant first with an agent API, then New
-//! session, Inbox and Artifacts), the Sessions and Projects groups (`sidebar_groups.rs`), and the person at the foot.
+//! session, Search, Inbox and Artifacts), the projects and Recents (`sidebar_groups.rs`), and the person at the foot.
 //! It is a card on the window's ground, 8 px in from the window's edges (Frost, `frost.rs`), with no border, and slides
 //! shut and open (Cmd+B, or Ctrl+B). A hairline sets the groups off from the places only while the groups are
 //! scrolled, as Finder and Notes do, so no row is cut against "Artifacts".
 
 use crate::workspace::MenuTrigger;
+use crate::workspace::glass::FloatingGround;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 
@@ -17,6 +18,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::code_dock::menu_box;
+use super::projects_mode;
 use super::{SettingsSection, ThemeChoice, View, Workspace, glyph, initials};
 use crate::code::{self, Status};
 use crate::i18n::tr;
@@ -30,9 +32,16 @@ mod session_name_tests;
 /// Rows: 32px high, 13.5px text (`.nav-link`, `.wb-thread`).
 pub(super) const ROW: f32 = 32.;
 pub(super) const ROW_TEXT: f32 = 13.5;
+/// Where a project's session titles start, inside the row: under the project's name. Rows have no icon before
+/// the title, so the title takes the place the state mark had.
+pub(super) const SESSION_INDENT: f32 = 32.;
+/// A linked session's row, inside its parent's line (`session_tree::nest`, 18px in): its title 16px past its parent's.
+pub(super) const CHILD_INDENT: f32 = 30.;
 
 /// The new-chat shortcut as this platform writes it.
 const NEW_HINT: &str = if cfg!(target_os = "macos") { "⌘ N" } else { "Ctrl N" };
+/// The search palette's shortcut as this platform writes it (`FindChat`).
+const SEARCH_HINT: &str = if cfg!(target_os = "macos") { "⌘ K" } else { "Ctrl K" };
 /// The Assistant's shortcut as this platform writes it (`main.rs` binds it to `OpenAssistant`).
 pub(super) const ASSISTANT_HINT: &str = if cfg!(target_os = "macos") { "⌘ J" } else { "Ctrl J" };
 /// A new errand's shortcut (`main.rs` binds it to `NewErrand`).
@@ -208,9 +217,21 @@ impl Workspace {
                         // Online teammates take the hint's place, as the web's home row puts them in its `meta`.
                         .map(|row| match self.render_online_stack(palette, cx) {
                             Some(stack) => row.child(stack),
-                            None => row.child(super::search::keycaps(NEW_HINT, false, palette)),
+                            None => row.child(shortcut_hint(NEW_HINT, palette)),
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.start_new_session(window, cx))),
+                    )
+                    // Search, third among the places; the same palette the head's icon opens.
+                    .child(
+                        place_row(
+                            "search",
+                            Lucide::Search,
+                            tr("Search"),
+                            self.overlay.palette().is_some(),
+                            palette,
+                        )
+                        .child(shortcut_hint(SEARCH_HINT, palette))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
                     )
                     .children(self.account_gateway().is_some().then(|| {
                         place_row(
@@ -265,12 +286,12 @@ impl Workspace {
                                     .map(IntoElement::into_any_element),
                             );
                         }
-                        // Sessions next, as on the web: the chats sit right under the places, the projects' runs
-                        // below.
-                        if self.account_gateway().is_some() {
-                            groups.push(self.render_recent(palette, cx).into_any_element());
-                        }
+                        // Then the sidebar's order: one group per project, and Recents (the chats in no project) under
+                        // them, shown only when it has rows.
                         groups.push(self.render_projects(palette, window, cx).into_any_element());
+                        if self.account_gateway().is_some() {
+                            groups.extend(self.render_recent(palette, cx));
+                        }
                         // The sessions put aside close the projects they come from; the servers start a section of
                         // their own under a hairline (`sidebar_history.rs`, `sidebar_machines.rs`).
                         if !self.filtering() {
@@ -309,6 +330,7 @@ impl Workspace {
                     .then(|| self.render_setup_checklist(palette, cx))
                     .flatten(),
             )
+            .children(self.render_sidebar_awake(palette, cx))
             .child(self.render_person(palette, cx))
             // The pointer on the card holds the session rows (`sidebar_hold.rs`).
             .relative()
@@ -360,11 +382,12 @@ impl Workspace {
     }
 
     /// The organization's switcher (`OrgSwitcher` in Nexus UI's `shell.tsx`). With a logo it shows it, the name and
-    /// "by NEXUS" under it (`OrgBrand`); without one, the initials.
+    /// "by NEXUS" under it (`OrgBrand`); without one, the initials. A build without the wordmark (`WORDMARK_HELD`) shows
+    /// the name alone.
     fn render_org(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let (name, mark) = self.org_mark(palette);
         let has_logo = self.account.as_ref().is_some_and(|account| account.org_logo.is_some());
-        let label = if has_logo {
+        let label = if has_logo && !crate::assets::WORDMARK_HELD {
             v_flex()
                 .flex_1()
                 .min_w(px(0.))
@@ -412,7 +435,7 @@ impl Workspace {
                     .h(px(36.))
                     .px(px(8.))
                     .gap(px(8.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::tokens::radius::CONTROL))
                     .text_size(px(ROW_TEXT))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
@@ -433,9 +456,10 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Sessions: the chats in no project, newest first, drawn as the web draws them (`sessions_list.rs`). Agent runs,
-    /// cloud ones too, are in their projects, not here. A search shows every matching chat here, filed or not.
-    fn render_recent(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Recents: the chats in no project, newest first (`sessions_list.rs`), under the projects. Agent runs, cloud ones
+    /// too, are in their projects, not here. A search shows every matching chat here, filed or not. As the canon's
+    /// Recents, the group shows only when it has rows, or an error to show.
+    fn render_recent(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         use super::sessions_list::{self, Link, Step};
         let now = code::now_ms();
         let filtering = self.filtering() && !self.project_filter_open();
@@ -459,7 +483,7 @@ impl Workspace {
             .then(|| matches.iter().skip(shown).find(|session| open(&session.id)).copied())
             .flatten();
         let hidden = total - shown - usize::from(kept_open.is_some());
-        let head = group_head(tr("Sessions"), palette).id("recent-head").gap(px(4.));
+        let head = group_head(tr("Recents"), palette).id("recent-head").gap(px(4.));
         let head = if foldable {
             head.cursor_pointer()
                 .hover(|style| style.text_color(palette.foreground))
@@ -478,23 +502,26 @@ impl Workspace {
             head.into_any_element()
         };
         let group = v_flex().child(head);
-        if !self.sessions_loaded {
-            return group.child(render_skeleton(palette, 4));
-        }
         if let Some(error) = self.sessions_error.clone()
             && self.sessions.is_empty()
         {
-            return group.child(note(error, palette.destructive));
+            // The Gateway's own words stay on hover; the line says what failed and offers the retry.
+            let retry = div()
+                .id("sessions-retry")
+                .cursor_pointer()
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(error.clone()).build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(account) = this.account_gateway() {
+                        account.list_sessions();
+                    }
+                    cx.notify();
+                }))
+                .child(note(tr("Couldn't load your sessions. Try again"), palette.destructive));
+            return Some(group.child(retry).into_any_element());
         }
-        if matches.is_empty() {
-            let text = if filtering {
-                tr("No matches")
-            } else if self.sessions.is_empty() {
-                tr("No sessions yet")
-            } else {
-                tr("Sessions in no project show here")
-            };
-            return group.child(note(text, palette.faint));
+        // Loading, or nothing in no project: no head, as the projects' own groups carry the list.
+        if !self.sessions_loaded || matches.is_empty() {
+            return None;
         }
         let listed = matches.iter().take(shown).copied().chain(kept_open);
         let headed = sessions_list::headed(total, filtering, self.recent_folded);
@@ -511,13 +538,13 @@ impl Workspace {
             let row = self.render_chat_row(session, false, now, palette, cx);
             rows.push(self.filter_cursor_mark(row, &super::sidebar_filter::Open::Chat(session.id.clone()), palette));
         }
-        group.children(rows).when_some(link, |group, link| {
+        let group = group.children(rows).when_some(link, |group, link| {
             group.child(
                 h_flex()
                     .id("all-sessions")
                     .h(px(28.))
                     .px(px(8.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::tokens::radius::CONTROL))
                     .text_xs()
                     .text_color(palette.faint)
                     .cursor_pointer()
@@ -531,7 +558,8 @@ impl Workspace {
                     }))
                     .child(link.label()),
             )
-        })
+        });
+        Some(group.into_any_element())
     }
 
     /// Code projects and their sessions (`WorkbenchSidebar`).
@@ -549,14 +577,14 @@ impl Workspace {
                 .text_color(palette.faint)
                 .gap(px(4.))
                 .child(self.render_project_filter_input(palette, cx))
-                // Local mode's ⋯ (Import), left of the + so the + keeps its place (`project_import_view.rs`).
+                // Local mode's ⋯ (Import), left of the + so the + keeps its place (`sidebar_groups.rs`).
                 .children(self.render_local_projects_more(palette, cx))
                 .child(self.render_add_project(palette, cx)),
         );
         // Gateway mode: the saved list while the Gateway can't be reached says so, and skeleton rows wait for the first.
-        let group = group.children(self.render_offline_line(palette));
-        if self.gateway_projects_loading() && !self.filtering() {
-            return group.child(self.render_gateway_loading(palette));
+        let group = group.children(super::gateway_rows::offline_line(self.projects_mode.read(cx), palette));
+        if self.projects_mode.read(cx).loading() && !self.filtering() {
+            return group.child(super::gateway_rows::loading(palette));
         }
         if let Some(error) = self.code_error.clone() {
             return group.child(note(error, palette.faint)).child(
@@ -577,7 +605,7 @@ impl Workspace {
         if self.projects.is_empty()
             && self.groups.groups.projects.is_empty()
             && new_field.is_none()
-            && self.shown_gateway_projects().is_empty()
+            && self.gateway_view(cx).is_none_or(|gateway| gateway.shown().is_empty())
         {
             if !cloud.is_empty() {
                 return group.children(cloud);
@@ -630,10 +658,11 @@ impl Workspace {
         }
         // Gateway mode: each Gateway project is a group first, its folders and cloud sessions in it; the rest stays under
         // "On this computer" (`gateway_groups.rs`). Local mode has no Gateway groups.
-        let gateway_mode = self.gateway_projects().is_some();
-        let leads = if gateway_mode { self.gateway_leads() } else { Vec::new() };
-        let (gateway_entries, listed) = if gateway_mode {
-            let (groups, rest) = self.gateway_groups(&leads, listed);
+        let gateway_view = self.gateway_view(cx);
+        let gateway_mode = gateway_view.is_some();
+        let leads = gateway_view.as_ref().map(|gateway| gateway.leads()).unwrap_or_default();
+        let (gateway_entries, listed) = if let Some(gateway) = &gateway_view {
+            let (groups, rest) = gateway.groups(&leads, listed);
             let entries: Vec<_> = groups
                 .into_iter()
                 .filter(|group| !filtering || !group.sessions.is_empty())
@@ -642,7 +671,7 @@ impl Workspace {
             let entries = if filtering {
                 entries
             } else {
-                super::project_list::arrange(entries, &self.gateway_project_order())
+                super::project_list::arrange(entries, &gateway.project_order())
             };
             (entries, rest)
         } else {
@@ -658,9 +687,9 @@ impl Workspace {
         } else {
             super::project_list::arrange(merged, self.groups.groups.project_order())
         };
-        // Dragging stays on internal builds until the production switch (`channel.rs`); stable keeps the merged order.
+        // Every build drags projects. A search turns dragging off: its partial list can't give a whole order.
         // Gateway projects move among themselves, and this computer's among theirs.
-        let draggable = !filtering && crate::channel::internal();
+        let draggable = !filtering;
         let gateway_keys: Option<std::rc::Rc<[String]>> =
             draggable.then(|| gateway_entries.iter().map(|entry| entry.key()).collect());
         let keys: Option<std::rc::Rc<[String]>> = draggable.then(|| merged.iter().map(|entry| entry.key()).collect());
@@ -702,7 +731,9 @@ impl Workspace {
             let gateway = repo.gateway;
             // A Gateway group's folders, as its first quiet rows (`gateway_groups.rs`).
             let folders = if gateway && !filtering {
-                self.linked_folders(&repo)
+                self.gateway_view(cx)
+                    .map(|view| view.linked_folders(&repo))
+                    .unwrap_or_default()
             } else {
                 Vec::new()
             };
@@ -711,7 +742,10 @@ impl Workspace {
             let active = if filtering {
                 repo.sessions
             } else if gateway {
-                let order = self.gateway_session_order(&repo);
+                let order = self
+                    .gateway_view(cx)
+                    .map(|view| view.session_order(&repo))
+                    .unwrap_or_default();
                 super::session_order::arrange(repo.sessions, &order)
             } else {
                 super::session_order::arrange(repo.sessions, self.groups.groups.session_order(&project.id))
@@ -750,11 +784,11 @@ impl Workspace {
                     .remotes
                     .iter()
                     .filter_map(|remote| super::repo_groups::repo_key(std::slice::from_ref(remote)))
-                    .flat_map(|key| self.unread_cloud_machines_in(Some(&key)))
+                    .flat_map(|key| self.unread_cloud_machines_in(Some(&key), cx))
                     .collect()
             } else {
                 super::repo_groups::repo_key(&project.remotes)
-                    .map(|key| self.unread_cloud_machines_in(Some(&key)))
+                    .map(|key| self.unread_cloud_machines_in(Some(&key), cx))
                     .unwrap_or_default()
             };
             let total = live + filed.len() + waiting.len();
@@ -782,7 +816,7 @@ impl Workspace {
                         .iter()
                         .any(|member| &member.id == id && member.machine.is_none())
                 });
-                let off = self.projects_offline() || (ready.is_none() && project.remotes.is_empty());
+                let off = self.projects_offline(cx) || (ready.is_none() && project.remotes.is_empty());
                 let tip: SharedString = if here {
                     tr("New session in {project}, on this computer")
                 } else {
@@ -858,7 +892,10 @@ impl Workspace {
                             let id = id.clone();
                             move |this| this.overlay.project_menu().map(String::as_str) == Some(id.as_str())
                         },
-                        move |this, _, cx| this.toggle_project_menu(&id, cx),
+                        {
+                            let members = members.clone();
+                            move |this, _, cx| this.toggle_project_menu(&id, &members, cx)
+                        },
                     )
                 });
             let head = h_flex()
@@ -878,26 +915,27 @@ impl Workspace {
                 .h(px(ROW))
                 .px(px(8.))
                 .gap(px(8.))
-                .rounded(px(8.))
+                .rounded(px(crate::tokens::radius::CONTROL))
                 .text_size(px(ROW_TEXT))
                 .text_color(palette.secondary)
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
                 // A project just made or imported is the one picked, until the next click on the sidebar.
-                .when(self.made_project.as_deref() == Some(project.id.as_str()), |row| {
+                .when(self.projects_mode.read(cx).made() == Some(project.id.as_str()), |row| {
                     row.bg(palette.selected).text_color(palette.foreground)
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.made_project = None;
+                    this.projects_mode.update(cx, |mode, _| mode.set_made(None));
                     let folded = this.folded_projects.contains(&id);
                     this.fold_project(&id, !folded, cx);
                 }))
                 .on_mouse_down(MouseButton::Right, {
                     let id = project.id.clone();
+                    let members = members.clone();
                     cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         this.open_overlay(Overlay::ProjectMenu(id.clone()));
-                        cx.notify();
+                        this.read_project_menu_trust(&members, cx);
                     })
                 })
                 // The actions slide in on hover, so a press can land where "+" is going before its hitbox is there.
@@ -918,7 +956,7 @@ impl Workspace {
                     self.project_place_icon(&places, folded, palette)
                 })
                 .child(if gateway {
-                    self.render_gateway_name(project)
+                    super::gateway_rows::name(project, self.project_renaming.as_ref())
                 } else {
                     div()
                         .flex_1()
@@ -928,7 +966,7 @@ impl Workspace {
                         .into_any_element()
                 })
                 // The project's cloud status chip (`projects_mode.rs`): its slot, greyed while projects are off.
-                .children(self.render_project_status_slot(&project.id, palette))
+                .children(projects_mode::status_slot(self.project_cloud(cx), &project.id, palette))
                 // Status and count keep their place in the row while the actions make room on their right.
                 .when_some(hidden_state, |row, state| {
                     row.child(status_mark(&format!("project-{}", project.id), state, palette))
@@ -959,16 +997,42 @@ impl Workspace {
                 })
                 .when(menu_open, |head| {
                     if gateway {
-                        head.child(self.render_gateway_project_actions(project, palette, cx))
+                        head.child(self.render_gateway_menu(project, palette, cx))
                     } else {
-                        head.child(self.render_project_actions(project, &ids, palette, cx))
+                        head.child(self.render_project_actions(project, &ids, palette, window, cx))
                     }
                 });
-            // While the group folds, its rows' moving marks fold and fade with it (`sidebar_marks::in_place_while`).
+            // Linked sessions hang under the session that started them (`session-tree.ts`). Five top rows show, each
+            // with its linked ones, then "Show N more"; one that needs the person, runs, is open or is pinned always shows.
+            let full_tree = super::session_tree::tree(&active);
+            let expanded = self.project_show_all.contains(&project.id);
+            let (shown, hidden) = {
+                let mut keep: Vec<bool> = Vec::new();
+                for (session, depth) in &full_tree {
+                    if *depth == 0 || keep.is_empty() {
+                        keep.push(false);
+                    }
+                    let open = matches!(&self.view, View::Code(view) if view.id == session.id);
+                    let loud = matches!(self.session_mark(session, cx), Status::NeedsYou | Status::Running);
+                    *keep.last_mut().expect("a top row") |= open || loud || session.pinned;
+                }
+                super::sessions_list::limited(&keep, filtering || expanded)
+            };
+            let mut top = 0;
+            let tree: Vec<_> = full_tree
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(at, (_, depth))| {
+                    if *depth == 0 && *at > 0 {
+                        top += 1;
+                    }
+                    shown[top]
+                })
+                .map(|(_, row)| row)
+                .collect();
             let gliding = self.sidebar_hold.moving(&project.id, moment);
             let (rows, waiting, chats) = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
-                // Linked sessions hang under the session that started them (`session-tree.ts`).
-                let tree = super::session_tree::tree(&active);
                 let crews = super::session_tree::in_crew(&tree);
                 let at: Vec<(&str, usize)> = tree
                     .iter()
@@ -1024,12 +1088,27 @@ impl Workspace {
                 };
                 (rows, waiting, chats)
             });
+            let show_more = (hidden > 0 && expansion.visible()).then(|| {
+                let project_id = project.id.clone();
+                h_flex()
+                    .id(SharedString::from(format!("project-show-more-{}", project_id)))
+                    .h(px(ROW))
+                    .pl(px(SESSION_INDENT))
+                    .text_size(px(12.5))
+                    .text_color(palette.muted)
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(palette.foreground))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.project_show_all.insert(project_id.clone());
+                        cx.notify();
+                    }))
+                    .child(div().underline().child(super::sessions_list::show_more_label(hidden)))
+            });
             let empty = total == 0 && !filtering;
-            // A deleted session's row folds as it leaves, and the group folds with it (`row_exit.rs`).
+            // Only the rows the limit shows count, so a folding project with "Show N more" folds from its real height.
             let sessions_height = self.row_exits.height(
-                active
-                    .iter()
-                    .map(|session| (session.id.as_str(), super::session_tree::row_height(session))),
+                tree.iter()
+                    .map(|(session, _)| (session.id.as_str(), super::session_tree::row_height(session))),
                 std::time::Instant::now(),
                 cx.reduce_motion(),
             ) - self.sidebar_hold.shortfall(&project.id, moment);
@@ -1037,20 +1116,24 @@ impl Workspace {
                 + if empty {
                     ROW
                 } else {
-                    (filed.len() + waiting.len()) as f32 * ROW + sessions_height
+                    (filed.len() + waiting.len() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
                 };
             let folders: Vec<AnyElement> = folders
                 .into_iter()
-                .map(|(local, path)| self.render_linked_folder(&local, path, palette))
+                .map(|(local, path)| super::gateway_rows::linked_folder(&local, path, palette))
                 .collect();
             // Under its sessions, the project's foot takes a session dropped there, as its head does.
             let foot = v_flex()
                 .flex_none()
+                .children(show_more)
                 .children(waiting)
                 .children(chats)
                 .when(empty, |column| {
-                    // In line with the session titles above it (56px from the sidebar's edge).
-                    column.child(div().pl(px(40.)).child(note(tr("No sessions yet"), palette.faint)))
+                    column.child(
+                        div()
+                            .pl(px(SESSION_INDENT - 8.))
+                            .child(note(tr("No sessions yet. + starts one here."), palette.faint)),
+                    )
                 });
             let foot = self.drop_zone(
                 foot.into_any_element(),
@@ -1079,19 +1162,35 @@ impl Workspace {
                 cx,
             );
             // A Gateway project's write that was refused: one line under its head, outside the fold.
-            let error = if gateway {
-                // A refused rename, else a made project's steps that did not save, with Retry.
-                self.render_gateway_error(project, palette, cx)
-                    .or_else(|| self.render_gap_line(project, palette, cx))
-            } else {
-                None
-            };
+            // A refused rename, else a made project's steps that did not save, with Retry.
+            let error = super::gateway_groups::gateway_id(&project.id)
+                .filter(|_| gateway)
+                .and_then(|id| Some((id, self.projects_mode.read(cx).error_of(id)?)))
+                .map(|(id, error)| {
+                    let (lead, name) = (project.id.clone(), project.name.clone());
+                    let on_rename = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.begin_project_rename(&lead, &name, window, cx)
+                    });
+                    super::gateway_rows::error_line(id, error, on_rename, palette)
+                })
+                .or_else(|| self.render_gap_line(project, gateway, palette, cx));
+            // Each project is a group: its header 32px high, 10px under the group above (canon `.nx-part-group`).
             // The head lifts the project, and the whole block takes a project dropped on it (`project_drag.rs`).
             let Some(slot) = slot else {
-                return v_flex().child(head).children(error).child(sessions).into_any_element();
+                return v_flex()
+                    .mt(px(10.))
+                    .child(head)
+                    .children(error)
+                    .child(sessions)
+                    .into_any_element();
             };
             let head = self.project_drag_source(head, &slot, &project.name, palette, cx);
-            let block = v_flex().child(head).children(error).child(sessions).into_any_element();
+            let block = v_flex()
+                .mt(px(10.))
+                .child(head)
+                .children(error)
+                .child(sessions)
+                .into_any_element();
             self.project_drop_target(block, slot, palette, cx)
         });
         let mut projects: Vec<AnyElement> = projects.collect();
@@ -1099,7 +1198,7 @@ impl Workspace {
         if let Some(at) = local_head {
             projects.insert(at, self.render_local_head(palette, cx));
         }
-        // Local mode: the import offer at the foot, under every row (`project_import_view.rs`).
+        // Local mode: the import offer at the foot, under every row (`sidebar_groups.rs`).
         let offer = if filtering {
             None
         } else {
@@ -1112,7 +1211,7 @@ impl Workspace {
     /// edge cue (`sidebar_edge_cue.rs`) both fold it here.
     pub(super) fn fold_project(&mut self, id: &str, folded: bool, cx: &mut Context<Self>) {
         // The next action on the sidebar clears a refused write's line.
-        self.project_store.clear_errors();
+        self.projects_mode.update(cx, |mode, _| mode.clear_errors());
         let changed = if folded {
             self.folded_projects.insert(id.to_string())
         } else {
@@ -1120,6 +1219,9 @@ impl Workspace {
         };
         if !changed {
             return;
+        }
+        if folded {
+            self.project_show_all.remove(id);
         }
         let open = !folded;
         self.project_fold_motion
@@ -1129,23 +1231,24 @@ impl Workspace {
         cx.notify();
     }
 
-    fn toggle_project_menu(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.project_store.clear_errors();
-        if self.overlay.project_menu().map(String::as_str) == Some(id) {
+    pub(super) fn toggle_project_menu(&mut self, id: &str, ids: &[String], cx: &mut Context<Self>) {
+        self.projects_mode.update(cx, |mode, _| mode.clear_errors());
+        if self.overlay.project_menu().is_some_and(|open| open == id) {
             self.overlay.close_project_menu();
+            cx.notify();
         } else {
             self.open_overlay(Overlay::ProjectMenu(id.to_string()));
+            self.read_project_menu_trust(ids, cx);
         }
-        cx.notify();
     }
 
-    /// A project's menu (`ProjectMenu`): Pin or Unpin, and Archive. Both act on every copy of its repository (`ids`).
-    /// Under them, the project's cloud parts (`projects_mode.rs`).
+    /// The actions for a Code project. Under them, the project's cloud parts (`projects_mode.rs`).
     fn render_project_actions(
         &self,
         project: &code::CodeProject,
         ids: &[String],
         palette: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (pin_icon, pin_label) = if project.pinned {
@@ -1164,14 +1267,14 @@ impl Workspace {
         };
         let archive = {
             let ids = ids.to_vec();
-            menu_row("project-archive", Lucide::Archive, tr("Archive project"), palette).on_click(cx.listener(
-                move |this, _, _, cx| {
+            menu_row("project-archive", Lucide::Archive, tr("Archive project"), palette)
+                .debug_selector(|| "project-archive".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     for id in &ids {
                         this.update_project(id.clone(), None, Some(true), cx);
                     }
-                },
-            ))
+                }))
         };
         div().absolute().right_0().top(px(ROW)).child(
             deferred(
@@ -1180,19 +1283,28 @@ impl Workspace {
                     .offset(point(px(0.), px(2.)))
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        menu_box(
-                            SharedString::from(format!("project-menu-{}", project.id)),
-                            200.,
-                            palette,
-                        )
-                        .text_size(px(ROW_TEXT))
-                        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                            this.overlay.close_project_menu();
-                            cx.notify();
-                        }))
-                        .child(pin)
-                        .child(archive)
-                        .children(self.render_project_cloud_parts(palette)),
+                        // Reserve the full height for window snapping. Late reads must leave Archive in place.
+                        // A minimum, so the cloud parts under the actions still count toward the height.
+                        div().min_h(px(3. * MENU_ROW_HEIGHT + 12.)).child(
+                            menu_box(
+                                SharedString::from(format!("project-menu-{}", project.id)),
+                                200.,
+                                palette,
+                            )
+                            .text_size(px(ROW_TEXT))
+                            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                this.overlay.close_project_menu();
+                                cx.notify();
+                            }))
+                            .child(pin)
+                            .child(archive)
+                            .children(self.render_project_trust(&project.id, ids, palette, window, cx))
+                            .children(projects_mode::cloud_parts(
+                                self.project_cloud(cx),
+                                self.projects_offline(cx),
+                                palette,
+                            )),
+                        ),
                     ),
             )
             .with_priority(1),
@@ -1245,7 +1357,7 @@ impl Workspace {
                             .h(px(36.))
                             .px(px(6.))
                             .gap(px(8.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::tokens::radius::CONTROL))
                             .cursor_pointer()
                             .when(self.overlay.person_menu(), |row| row.bg(palette.hover))
                             .hover(|style| style.bg(palette.hover))
@@ -1333,7 +1445,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(6.))
+                .rounded(px(crate::tokens::radius::INLINE))
                 .text_xs()
                 .cursor_pointer()
                 .when(picked, |segment| {
@@ -1355,12 +1467,12 @@ impl Workspace {
             .w(px(self.sidebar_width() - 16.))
             .p(px(4.))
             .gap(px(1.))
-            .rounded(px(14.))
-            .bg(palette.pop)
+            .rounded(px(crate::tokens::radius::CARD))
+            .floating_ground(crate::tokens::radius::CARD, palette.pop, true, &palette)
             .border_1()
             .border_color(palette.border)
             .shadow_lg()
-            .text_size(px(ROW_TEXT))
+            .text_size(px(13.))
             .text_color(palette.foreground)
             .when(!email.is_empty(), |menu| {
                 menu.child(
@@ -1387,10 +1499,10 @@ impl Workspace {
             )
             .child(
                 h_flex()
-                    .m(px(4.))
+                    .my(px(4.))
                     .p(px(2.))
                     .gap(px(2.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::tokens::radius::CONTROL))
                     .bg(palette.selected)
                     .child(theme(ThemeChoice::System, "System", tr("System")))
                     .child(theme(ThemeChoice::Light, "Light", tr("Light")))
@@ -1460,7 +1572,7 @@ pub(super) fn assistant_state(row: crate::pages::agent::RowState, paused: bool, 
             .child(tr("Needs you"))
             .into_any_element(),
         Trailing::Unread(unread) => count(unread as usize, palette).into_any_element(),
-        Trailing::Hint => super::search::keycaps(ASSISTANT_HINT, false, palette).into_any_element(),
+        Trailing::Hint => shortcut_hint(ASSISTANT_HINT, palette).into_any_element(),
     }
 }
 
@@ -1497,7 +1609,7 @@ fn place_row_with(
         .h(px(ROW))
         .px(px(8.))
         .gap(px(8.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .text_size(px(ROW_TEXT))
         .cursor_pointer()
         .relative()
@@ -1515,7 +1627,9 @@ fn place_row_with(
         .child(div().flex_1().child(label))
 }
 
-/// A session row: its state mark (Code sessions), its title and how long ago it moved. With `title_tooltip`, hovering
+/// A session row: a leading state mark (the Agents tab's side chats), its title and how long ago it moved. The sidebar's
+/// rows pass no mark and no age: canon rows start with the title and end with the state ([`state_slot`]), which the
+/// caller adds after the row's text. With `title_tooltip`, hovering
 /// a cut title shows the whole of it; a Code session's row shows its card instead (`session_peek.rs`). `retitled`:
 /// when the title last changed on screen, so the new one rises into place (`motion::retitle`).
 #[allow(clippy::too_many_arguments)]
@@ -1546,7 +1660,7 @@ pub(super) fn thread_row(
     )
 }
 
-/// [`thread_row`] with its mark drawn by the caller: a cloud session's row shows a cloud in place of the idle ring.
+/// [`thread_row`] with its leading mark (if any) drawn by the caller.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn thread_row_marked(
     id: SharedString,
@@ -1576,7 +1690,7 @@ pub(super) fn thread_row_marked(
         .h(px(ROW))
         .px(px(8.))
         .gap(px(8.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .text_size(px(ROW_TEXT))
         .cursor_pointer()
         .relative()
@@ -1641,7 +1755,7 @@ pub(super) fn row_tip(title: &SharedString, name: Option<&str>) -> SharedString 
 }
 
 /// A picked row's mark: a filled primary dot with a check, in the state mark's 16px box.
-fn picked_mark(palette: Palette) -> AnyElement {
+pub(super) fn picked_mark(palette: Palette) -> AnyElement {
     div()
         .size(px(16.))
         .flex_none()
@@ -1664,11 +1778,11 @@ fn picked_mark(palette: Palette) -> AnyElement {
 /// The box a session's mark is drawn in.
 const MARK: f32 = 16.;
 
-/// A Code session's state as a shape in a 16px box (`sidebar-mark.tsx`): a spinning ring while it runs, a filled
-/// dot when it needs the person, a red cross when it failed, a hollow ring at rest. Running and needing the person
-/// wear their own colors (`Palette::working`, `Palette::waiting`), so they stand out from the grey rows at rest: the
-/// spinner turns on a faint track, and the waiting dot breathes a soft ring around it.
-/// The moving shapes are `sidebar_marks::moving`.
+/// A Code session's state as a shape in a 16px box (canon "Every row state, by shape"): a blue dot when it needs the
+/// person or holds a reply they have not read (`--nx-status-info`, the same dot on every surface), a turning arc while
+/// it runs, a grey dot at rest, a red cross when it failed. Waiting is a still dot: nothing moves while the app waits on
+/// the person. A finished session has no mark ([`row_mark`]). Work left in the background keeps the app's ring with a
+/// dot going round it, which the canon does not draw. The moving shapes are `sidebar_marks::moving`.
 pub(super) fn status_mark(id: &str, status: Status, palette: Palette) -> AnyElement {
     let frame = div()
         .relative()
@@ -1677,27 +1791,19 @@ pub(super) fn status_mark(id: &str, status: Status, palette: Palette) -> AnyElem
         .flex()
         .items_center()
         .justify_center();
+    let dot = |color: Hsla| div().size(px(DOT)).flex_none().rounded_full().bg(color);
     match status {
         // In the sidebar's list, a moving shape is drawn over the list rather than in it (`sidebar_marks.rs`).
         Status::Running => frame
-            .child(
-                div()
-                    .absolute()
-                    .size(px(12.))
-                    .rounded_full()
-                    .border(px(1.5))
-                    .border_color(palette.working().opacity(0.25)),
-            )
             .child(
                 super::sidebar_marks::still(id, status, palette)
                     .unwrap_or_else(|| super::sidebar_marks::moving(id, status, palette)),
             )
             .into_any_element(),
-        // The breathing ring and its dot, one shape (`sidebar_marks::moving`), centred in the frame.
         Status::NeedsYou => frame
             .child(
                 super::sidebar_marks::still(id, status, palette)
-                    .unwrap_or_else(|| super::sidebar_marks::moving(id, status, palette)),
+                    .unwrap_or_else(|| dot(palette.status_info).into_any_element()),
             )
             .into_any_element(),
         // A faint ring in the working colour with a dot going round it; an unread reply adds a dot in its middle. The
@@ -1738,18 +1844,28 @@ pub(super) fn status_mark(id: &str, status: Status, palette: Palette) -> AnyElem
                 .into_any_element()
         }
         Status::Failed => frame
-            .child(glyph(Lucide::X, palette.destructive).size(px(12.)))
+            .child(glyph(Lucide::X, palette.status_failed).size(px(12.)))
             .into_any_element(),
-        Status::Idle => frame
-            .child(
-                div()
-                    .size(px(8.))
-                    .rounded_full()
-                    .border(px(1.5))
-                    .border_color(palette.faint),
-            )
-            .into_any_element(),
+        Status::Idle => frame.child(dot(palette.icon)).into_any_element(),
     }
+}
+
+/// The state dots' size (canon `.nx-part-dot`).
+const DOT: f32 = 7.;
+
+/// The mark a session row ends with, by its state: none once it is done (an idle session whose pull request merged),
+/// as the canon's "no mark done"; else its state.
+pub(super) fn row_mark(status: Status, done: bool) -> Option<Status> {
+    match status {
+        Status::Idle if done => None,
+        status => Some(status),
+    }
+}
+
+/// A row's state slot (canon `.nx-part-right`'s 16px box): its mark, or nothing in the same width, so titles end in
+/// one column whatever the state.
+pub(super) fn state_slot(mark: Option<AnyElement>) -> AnyElement {
+    mark.unwrap_or_else(|| div().size(px(MARK)).flex_none().into_any_element())
 }
 
 /// An age heading in the Sessions list (Today, This week, Older): the web's `.wb-age`, smaller than a group's title.
@@ -1763,26 +1879,29 @@ fn age_heading(label: &'static str, palette: Palette) -> impl IntoElement {
         .child(label)
 }
 
+/// A section's head, as Pinned and Recents (canon `head()`): 32px high, 10px under what is above it, the row's text
+/// size at medium weight.
 pub(super) fn group_head(title: impl Into<SharedString>, palette: Palette) -> Div {
     let title: SharedString = title.into();
     h_flex()
-        .h(px(28.))
-        .mt(px(16.))
+        .h(px(ROW))
+        .mt(px(10.))
         .pl(px(8.))
         .pr(px(4.))
-        .text_xs()
-        .text_color(palette.faint)
+        .text_size(px(ROW_TEXT))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(palette.foreground)
         .child(title)
 }
 
-/// What a row says in place of its age while its session works or waits on the person: the age tells nothing then,
-/// and the word reads at a glance down a long list. None at rest or failed, where the age stays.
+/// The word for a session's state while it works or waits on the person: the hover card and the Agents tab's side
+/// chats say it. None at rest or failed. The sidebar's rows show only the mark (canon: no state word, no age).
 pub(super) fn state_word(status: Status, palette: Palette) -> Option<AnyElement> {
     session_state_word(status, 0, palette)
 }
 
 /// [`state_word`] for a Code session whose agent left `background` things running: "In background · 2". The hover
-/// card says it; the session's row in the list does not ([`row_state_word`]).
+/// card says it; the session's row in the list says no word at all, only its mark.
 pub(super) fn session_state_word(status: Status, background: usize, palette: Palette) -> Option<AnyElement> {
     Some(
         div()
@@ -1793,21 +1912,6 @@ pub(super) fn session_state_word(status: Status, background: usize, palette: Pal
             .child(state_text(status, background)?)
             .into_any_element(),
     )
-}
-
-/// What a session's row in the sidebar says in place of its age. Work left in the background, or a wake-up, says
-/// nothing there: the row keeps its age, its status mark shows it, and the hover card (`session_peek.rs`) tells more.
-pub(super) fn row_state_word(status: Status, palette: Palette) -> Option<AnyElement> {
-    row_state_text(status)?;
-    state_word(status, palette)
-}
-
-/// The words of [`row_state_word`].
-pub(super) fn row_state_text(status: Status) -> Option<SharedString> {
-    match status {
-        Status::Background | Status::BackgroundUnread | Status::Scheduled | Status::ScheduledUnread => None,
-        status => state_text(status, 0),
-    }
 }
 
 /// The words of [`session_state_word`].
@@ -1845,6 +1949,29 @@ pub(super) fn loudest(statuses: impl IntoIterator<Item = Status>) -> Option<Stat
             Status::ScheduledUnread => Status::Scheduled,
             status => status,
         })
+}
+
+/// A place's shortcut at its row's end (canon `.nx-navrow .end`): one run of mono text, 12px, faint, with no space
+/// between the keys ("⌘J"; "Ctrl+J" off the Mac).
+pub(super) fn shortcut_hint(keys: &str, palette: Palette) -> impl IntoElement {
+    div()
+        .flex_none()
+        .font_family("monospace")
+        .text_size(px(12.))
+        .text_color(palette.faint)
+        .child(compact_keys(keys))
+}
+
+/// A shortcut written key by key ("⌘ J", "Ctrl Shift J"), as one run: the Mac's symbols touch ("⌘J", "⇧⌘J"), and
+/// named keys join with "+" ("Ctrl+J").
+pub(super) fn compact_keys(keys: &str) -> String {
+    let named = keys
+        .split(' ')
+        .any(|key| key.chars().count() > 1 && key.chars().all(char::is_alphanumeric));
+    keys.split(' ')
+        .filter(|key| !key.is_empty())
+        .collect::<Vec<_>>()
+        .join(if named { "+" } else { "" })
 }
 
 /// Ages and shortcut hints: mono, 11px, faint.
@@ -1917,12 +2044,14 @@ fn icon_button(id: &'static str, icon: Lucide, palette: Palette) -> Stateful<Div
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .cursor_pointer()
         .hover(|style| style.bg(palette.hover))
         .active(|style| style.opacity(0.8))
         .child(glyph(icon, palette.icon).size(px(16.)))
 }
+
+const MENU_ROW_HEIGHT: f32 = 30.;
 
 pub(super) fn menu_row(
     id: &'static str,
@@ -1943,13 +2072,22 @@ pub(super) fn menu_row_still(
     palette: Palette,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
+    menu_row_with_icon_color(id, icon, label, palette.icon)
+}
+
+pub(super) fn menu_row_with_icon_color(
+    id: &'static str,
+    icon: Lucide,
+    label: impl IntoElement,
+    icon_color: Hsla,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
-        .h(px(30.))
+        .h(px(MENU_ROW_HEIGHT))
         .px(px(8.))
         .gap(px(8.))
-        .rounded(px(8.))
-        .child(glyph(icon, palette.icon).size(px(16.)))
+        .rounded(px(crate::tokens::radius::CONTROL))
+        .child(glyph(icon, icon_color).size(px(16.)))
         .child(label)
 }
 
@@ -1978,7 +2116,7 @@ pub(super) fn render_skeleton(palette: Palette, rows: usize) -> impl IntoElement
 
 #[cfg(test)]
 mod tests {
-    use super::{loudest, row_state_text, state_text};
+    use super::{compact_keys, loudest, row_mark, state_text};
     use crate::code::Status;
 
     #[test]
@@ -1999,17 +2137,33 @@ mod tests {
     }
 
     #[test]
-    fn a_session_row_keeps_its_age_while_work_runs_in_the_background() {
+    fn a_done_session_has_no_mark_and_every_other_state_keeps_its_own() {
         use Status::*;
-        // The status mark shows the work and the hover card counts it: the row says nothing about it.
-        assert_eq!(row_state_text(Background), None);
-        assert_eq!(row_state_text(BackgroundUnread), None);
-        // A wake-up too: the hover card says when.
-        assert_eq!(row_state_text(Scheduled), None);
-        assert_eq!(row_state_text(ScheduledUnread), None);
-        assert_eq!(row_state_text(Running).as_deref(), Some("Working"));
-        assert_eq!(row_state_text(NeedsYou).as_deref(), Some("Needs you"));
-        assert_eq!(row_state_text(Idle), None);
+        assert_eq!(row_mark(Idle, true), None);
+        assert_eq!(row_mark(Idle, false), Some(Idle));
+        // A merged pull request does not hide a wait, a turn at work or a failure.
+        for status in [
+            NeedsYou,
+            Running,
+            Failed,
+            Background,
+            BackgroundUnread,
+            Scheduled,
+            ScheduledUnread,
+        ] {
+            assert_eq!(row_mark(status, true), Some(status));
+        }
+    }
+
+    #[test]
+    fn shortcut_hints_have_no_space_between_keys() {
+        assert_eq!(compact_keys("⌘ J"), "⌘J");
+        assert_eq!(compact_keys("⌘ N"), "⌘N");
+        assert_eq!(compact_keys("⌘ K"), "⌘K");
+        assert_eq!(compact_keys("Ctrl K"), "Ctrl+K");
+        assert_eq!(compact_keys("⇧ ⌘ J"), "⇧⌘J");
+        assert_eq!(compact_keys("Ctrl J"), "Ctrl+J");
+        assert_eq!(compact_keys("Ctrl Shift J"), "Ctrl+Shift+J");
     }
 
     #[test]

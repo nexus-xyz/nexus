@@ -185,7 +185,7 @@ pub const REBINDABLE: [Rebindable; 30] = [
     },
     Rebindable {
         id: "tool-agents",
-        label: "Background tasks",
+        label: "Overview",
         group: "Workbench",
         bind: |keys, context| KeyBinding::new(keys, SideTool6, Some(context)),
     },
@@ -1064,7 +1064,7 @@ mod tests {
                     assert_eq!(theirs.label, "Expand the workbench, or show the conversation again");
                 }
                 "tool-agents" => {
-                    assert_eq!(shortcut.label, "Background tasks");
+                    assert_eq!(shortcut.label, "Overview");
                     assert_eq!(theirs.label, "Agents");
                 }
                 _ => assert_eq!(theirs.label, shortcut.label),

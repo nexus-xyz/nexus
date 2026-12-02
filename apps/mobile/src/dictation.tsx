@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Keyboard, Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, Keyboard, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { haptic } from "@/haptics";
 import { requestRecordingPermissionsAsync, setAudioModeAsync, useAudioStream, type AudioStreamBuffer } from "expo-audio";
 import Reanimated, {
@@ -18,7 +18,6 @@ import {
   clock,
   compose,
   createDictation,
-  NOTICE_TEXT,
   PROBLEM_TEXT,
   resample,
   spoken,
@@ -28,9 +27,10 @@ import {
   type DictationState,
 } from "@nexus/kit/dictation";
 import { useCore } from "@/auth";
+import { agreeToDictation, DICTATION_CONSENT, DICTATION_CONSENT_TEXT, keptAt } from "@/dictation-consent";
 import { Icon } from "@/icon";
 import { DURATION, EASE_PRESS, FOLLOW, PULSE, SPIN } from "@/motion";
-import { load, save } from "@/store";
+import { load, removeNow, save } from "@/store";
 import { font, mono, text, type Theme } from "@/theme";
 
 /**
@@ -38,12 +38,27 @@ import { font, mono, text, type Theme } from "@/theme";
  * runs it (the Gateway's token, AssemblyAI's socket, the words); this file gives it the phone's microphone, through
  * expo-audio's PCM stream, and draws the button. Idle, a quiet mic. Listening, a capsule in place of the chips: a red
  * dot, the voice as bars, the time and a stop circle. Finishing, a turning ring. Refused, a slashed mic and one line.
+ * The first press asks before any audio goes to AssemblyAI (`dictation-consent.ts`).
  */
 
-/** The device showed the notice to a dictation that began (a `pref:` key: it stays on sign-out). */
-const NOTICE_KEY = "pref:dictation-notice";
-/** How long the notice stays after dictation ends. */
-const NOTICE_LINGER_MS = 6_000;
+/** The person's Allow to send their voice to AssemblyAI, kept on the device. Privacy withdraws it. */
+export const keptDictationConsent = keptAt(DICTATION_CONSENT, { load, save, removeNow });
+
+/** The question before the first dictation. Only Allow starts the microphone. */
+function askDictation(): Promise<boolean> {
+  return new Promise((answer) =>
+    Alert.alert(
+      DICTATION_CONSENT_TEXT.title,
+      DICTATION_CONSENT_TEXT.message,
+      [
+        { text: "Not now", style: "cancel", onPress: () => answer(false) },
+        { text: "Allow", onPress: () => answer(true) },
+      ],
+      { cancelable: true, onDismiss: () => answer(false) },
+    ),
+  );
+}
+
 /** The mic's circle, which the capsule grows from and shrinks back to. */
 const MIC = 34;
 /** How many bars the capsule shows, and how often a new one comes in: about a tenth of a second each. */
@@ -57,9 +72,7 @@ export interface DictationView {
   /** The last levels, 0 to 1, oldest first. */
   bars: number[];
   problem: DictationProblem | undefined;
-  /** The one-line notice of the first press on this phone. */
-  notice: boolean;
-  /** Starts with the box's text and selection, or stops when it listens. */
+  /** Starts, after the first press's question, with the box's text and selection, or stops when it listens. */
   toggle: (value: string, selection: { start: number; end: number }) => void;
   /** Stops now and gives the box's text with every word said so far, or `undefined` when it was not dictating. */
   finish: () => string | undefined;
@@ -78,7 +91,9 @@ export function useDictation(onText: (text: string, caret: number) => void): Dic
   const [seconds, setSeconds] = useState(0);
   const [bars, setBars] = useState<number[]>(() => Array<number>(BARS).fill(0));
   const [problem, setProblem] = useState<DictationProblem>();
-  const [notice, setNotice] = useState(false);
+  // The question is open: another press does nothing until it is answered.
+  const asking = useRef(false);
+  const mounted = useRef(true);
   const latest = useRef({ core, onText });
   useEffect(() => {
     latest.current = { core, onText };
@@ -157,16 +172,21 @@ export function useDictation(onText: (text: string, caret: number) => void): Dic
         void dictation.stop();
         return;
       }
-      if (state === "finishing") return;
+      if (state === "finishing" || asking.current) return;
       const from = Math.min(selection.start, value.length);
       const to = Math.min(Math.max(selection.end, from), value.length);
-      around.current = { before: value.slice(0, from), after: value.slice(to) };
-      last.current = undefined;
-      setProblem(undefined);
-      if (!load<boolean>(NOTICE_KEY)) setNotice(true);
-      // The words are the input now: the keyboard steps aside so the chat shows.
-      Keyboard.dismiss();
-      void dictation.start();
+      asking.current = true;
+      // Nothing is recorded or sent until the person allows it; Not now leaves the box as it was.
+      void agreeToDictation(keptDictationConsent, askDictation).then((allow) => {
+        asking.current = false;
+        if (!allow || !mounted.current) return;
+        around.current = { before: value.slice(0, from), after: value.slice(to) };
+        last.current = undefined;
+        setProblem(undefined);
+        // The words are the input now: the keyboard steps aside so the chat shows.
+        Keyboard.dismiss();
+        void dictation.start();
+      });
     },
     [make, state],
   );
@@ -177,26 +197,22 @@ export function useDictation(onText: (text: string, caret: number) => void): Dic
     return last.current;
   }, [state]);
 
-  // The phone remembers the notice only once a dictation has really begun.
-  useEffect(() => {
-    if (notice && state === "listening") save(NOTICE_KEY, true);
-  }, [notice, state]);
-  // The notice stays while it dictates, and a few seconds after.
-  useEffect(() => {
-    if (!notice || state !== "idle") return;
-    const gone = setTimeout(() => setNotice(false), NOTICE_LINGER_MS);
-    return () => clearTimeout(gone);
-  }, [notice, state]);
   // One tick a second while it listens, for the "0:07" in the capsule.
   useEffect(() => {
     if (state !== "listening") return;
     const tick = setInterval(() => setSeconds((value) => value + 1), 1000);
     return () => clearInterval(tick);
   }, [state]);
-  // Leaving the chat stops the microphone.
-  useEffect(() => () => engine.current?.cancel(), []);
+  // Leaving the chat stops the microphone, and an Allow given after it starts nothing.
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      engine.current?.cancel();
+    };
+  }, []);
 
-  return { state, seconds, bars, problem, notice, toggle, finish };
+  return { state, seconds, bars, problem, toggle, finish };
 }
 
 /** Whether the capsule takes the chips' place. */
@@ -338,9 +354,9 @@ function Ring({ theme }: { theme: Theme }) {
   return <Reanimated.View style={[styles.ring, { borderColor: theme.border, borderTopColor: theme.foreground }, style]} />;
 }
 
-/** The one line above the chips: why it cannot dictate, or the first-press notice. */
+/** The one line above the chips: why it cannot dictate. The first press asks in an alert instead of a notice. */
 export function MicNote({ view, theme }: { view: DictationView; theme: Theme }) {
-  const line = view.problem ? PROBLEM_TEXT[view.problem] : view.notice ? NOTICE_TEXT : undefined;
+  const line = view.problem ? PROBLEM_TEXT[view.problem] : undefined;
   if (!line) return null;
   return (
     <Text style={[styles.note, { color: theme.muted }]} accessibilityRole="text" accessibilityLiveRegion="polite">

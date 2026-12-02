@@ -97,12 +97,13 @@ impl Workspace {
     /// Cloud machines whose projects were not read yet (the app just started, or it could not reach them), whose
     /// session clones the repository `key`. With no key, those whose repository has no project in the list: their
     /// rows wait in Recent.
-    pub(super) fn unread_cloud_machines_in(&self, key: Option<&str>) -> Vec<&CloudView> {
+    pub(super) fn unread_cloud_machines_in(&self, key: Option<&str>, cx: &App) -> Vec<&CloudView> {
         let listed: std::collections::HashSet<String> = self
             .projects
             .iter()
             .filter_map(|project| super::repo_groups::repo_key(&project.remotes))
             .collect();
+        let gateway = self.gateway_view(cx);
         self.cloud_machines
             .iter()
             .filter(|machine| {
@@ -116,17 +117,100 @@ impl Workspace {
                 match key {
                     Some(key) => repo.as_deref() == Some(key),
                     // In Gateway mode a repository a Gateway project lists files in that project's group.
-                    None => repo.is_none_or(|repo| !listed.contains(&repo) && !self.gateway_lists(&repo)),
+                    None => repo.is_none_or(|repo| {
+                        !listed.contains(&repo) && !gateway.as_ref().is_some_and(|gateway| gateway.lists(&repo))
+                    }),
                 }
             })
             .collect()
+    }
+
+    /// A Gateway group's cloud sessions not read yet (`gateway_groups.rs`): a skeleton row each while their machine
+    /// connects; one line with Retry when a machine could not be read. Asleep and connected ones show their rows as in
+    /// Local mode.
+    pub(super) fn render_waiting_gateway(
+        &self,
+        group: &str,
+        machines: Vec<&CloudView>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        use super::gateway_rows::{bar, quiet};
+        use nexus_remote::machine::Status;
+        let mut rows = Vec::new();
+        let mut failed: Vec<(String, bool)> = Vec::new();
+        for machine in machines {
+            let asleep = crate::cloud::words::is_asleep(&machine.info);
+            match &machine.status {
+                Status::Connecting { .. } if !asleep => rows.push(
+                    h_flex()
+                        .debug_selector(|| "cloud-skeleton".into())
+                        .h(px(ROW))
+                        .pl(px(48.))
+                        .pr(px(8.))
+                        .gap(px(8.))
+                        .child(bar(112., 8., palette))
+                        .child(div().flex_1())
+                        .child(bar(20., 8., palette))
+                        .into_any_element(),
+                ),
+                Status::Connected { .. } | Status::Connecting { .. } => {
+                    rows.push(self.cloud_row(machine, 24., palette, cx).into_any_element())
+                }
+                _ if asleep => rows.push(self.cloud_row(machine, 24., palette, cx).into_any_element()),
+                _ => failed.push((
+                    machine.id.clone(),
+                    machine.info.state == crate::cloud::CloudState::Failed,
+                )),
+            }
+        }
+        if !failed.is_empty() {
+            rows.push(
+                quiet(
+                    SharedString::from(format!("cloud-failed-{group}")),
+                    Lucide::X,
+                    palette.status_failed,
+                    palette,
+                )
+                .debug_selector(|| "cloud-failed".into())
+                .h(px(ROW))
+                .pl(px(40.))
+                // One row: the sentence gives way, Retry always shows.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(tr("Couldn't load cloud sessions.")),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .id(SharedString::from(format!("cloud-failed-retry-{group}")))
+                        .text_color(palette.foreground)
+                        .cursor_pointer()
+                        .child(tr("Retry"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            for (id, failed) in &failed {
+                                let _ = match crate::cloud::get() {
+                                    Some(cloud) if *failed => cloud.retry(id),
+                                    _ => crate::machines::get().reconnect(id),
+                                };
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            );
+        }
+        rows
     }
 
     /// Cloud projects: cloud sessions whose repository has no project in the list, one project per repository, named
     /// for it, with a cloud for its icon. Agent runs stay in projects, never among the chats. Sessions with no known
     /// repository share one project named "Cloud".
     pub(super) fn render_cloud_projects(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        cloud_projects(self.unread_cloud_machines_in(None))
+        cloud_projects(self.unread_cloud_machines_in(None, cx))
             .into_iter()
             .map(|project| self.render_cloud_project(project, palette, cx))
             .collect()
@@ -140,7 +224,7 @@ impl Workspace {
             .h(px(ROW))
             .px(px(8.))
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .text_size(px(super::sidebar::ROW_TEXT))
             .text_color(palette.secondary)
             .cursor_pointer()
@@ -358,7 +442,7 @@ impl Workspace {
                     .h_full()
                     .px(px(8.))
                     .gap(px(8.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::tokens::radius::CONTROL))
                     .text_size(px(super::sidebar::ROW_TEXT))
                     .text_color(palette.secondary)
                     .cursor_pointer()
@@ -442,7 +526,7 @@ impl Workspace {
             .pr(px(8.))
             .gap(px(8.))
             .when(selected, |row| row.bg(palette.selected))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .text_size(px(super::sidebar::ROW_TEXT))
             .text_color(palette.secondary)
             .cursor_pointer()

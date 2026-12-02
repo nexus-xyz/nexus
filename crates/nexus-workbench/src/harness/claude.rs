@@ -241,6 +241,10 @@ impl Harness for Claude {
         PermissionMode::Auto
     }
 
+    fn reads_plan_usage(&self) -> bool {
+        true
+    }
+
     fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
         match depth {
             PlanDepth::Limits => Some(Box::pin(plans::claude(

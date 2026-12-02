@@ -1,0 +1,9 @@
+{
+  "workspace_fields": 222,
+  "impl_workspace_files": 230,
+  "v1_path_literals": 536,
+  "nexus_env_names": 86,
+  "sync_calls": 92,
+  "direct_view_assignments": 5,
+  "top_level_modules": 72
+}

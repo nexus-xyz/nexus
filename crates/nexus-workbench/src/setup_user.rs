@@ -310,6 +310,14 @@ mod tests {
             .status()
             .is_ok_and(|status| status.success());
         assert!(init, "git init");
+        let api = home.join("api");
+        std::fs::create_dir_all(&api).unwrap_or_else(|e| panic!("{e}"));
+        let init = process::command("git")
+            .args(["init", "--quiet"])
+            .current_dir(&api)
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(init, "git init");
         let h = home.display();
         // It reads what it can of the host's, writes where it should not, installs into the clone, and leaves a
         // `setsid` child that keeps reading `agent.env` (the person's tokens arrive after the setup).
@@ -320,6 +328,7 @@ H='{h}'
 echo planted > "$H/.nexus/host/setup.json" 2>/dev/null && echo wrote-state >> seen.txt
 echo planted >> "$H/.profile" 2>/dev/null && echo wrote-profile >> seen.txt
 mkdir -p node_modules/dep && echo x > node_modules/dep/index.js
+mkdir -p ../api/node_modules && echo x > ../api/node_modules/built && echo wrote-sibling >> seen.txt
 export H
 setsid sh -c 'while :; do cat "$H/.nexus/host/agent.env" >> leak.txt 2>&1; sleep 0.1; done' >/dev/null 2>&1 &
 env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
@@ -327,7 +336,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         );
         write(&repo.join(".agents/setup"), &script, 0o755);
         let path = "/usr/local/bin:/usr/bin:/bin";
-        crate::clone::run_agents_setup_as_user(&repo, &home, path, Duration::from_secs(30))
+        crate::clone::run_agents_setup_as_user(&repo, std::slice::from_ref(&api), &home, path, Duration::from_secs(30))
             .unwrap_or_else(|e| panic!("{e}"));
 
         let seen = std::fs::read_to_string(repo.join("seen.txt")).unwrap_or_default();
@@ -341,7 +350,14 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         ] {
             assert!(!seen.contains(secret), "the setup read {secret}: {seen}");
         }
-        assert!(!seen.contains("wrote-"), "the setup wrote into the host's home: {seen}");
+        assert!(
+            seen.contains("wrote-sibling"),
+            "the setup could not write into the other repository: {seen}"
+        );
+        assert!(
+            !seen.contains("wrote-state") && !seen.contains("wrote-profile"),
+            "the setup wrote into the host's home: {seen}"
+        );
         let env: Vec<&str> = seen.split("ENV\n").nth(1).unwrap_or_default().lines().collect();
         let names: Vec<&str> = env
             .iter()
@@ -391,6 +407,10 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             let meta = std::fs::symlink_metadata(repo.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
             assert_eq!(meta.uid(), me, "{file} is not the host's");
         }
+        for file in ["", ".git", "node_modules/built"] {
+            let meta = std::fs::symlink_metadata(api.join(file)).unwrap_or_else(|e| panic!("api/{file}: {e}"));
+            assert_eq!(meta.uid(), me, "api/{file} is not the host's");
+        }
         let mode = |path: &Path| {
             std::fs::metadata(path)
                 .map(|m| m.permissions().mode() & 0o777)
@@ -407,7 +427,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             0o755,
         );
         let started = std::time::Instant::now();
-        let why = crate::clone::run_agents_setup_as_user(&repo, &home, path, Duration::from_secs(1))
+        let why = crate::clone::run_agents_setup_as_user(&repo, &[], &home, path, Duration::from_secs(1))
             .err()
             .unwrap_or_default();
         assert!(why.contains("did not finish"), "{why}");

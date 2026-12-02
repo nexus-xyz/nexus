@@ -12,6 +12,23 @@ impl Workspace {
             .map(|(chat, _)| chat.clone())
     }
 
+    /// Whether files dropped on the window go to the side chat: it shows, so its composer takes them.
+    pub(in crate::workspace) fn side_chat_takes_drop(&self) -> bool {
+        self.side.side_chat_visible && self.open_side_chat().is_some()
+    }
+
+    /// Files dragged over the window, or not: the drop outline goes on the composer that takes them.
+    pub(in crate::workspace) fn show_file_drag(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.file_drag != on {
+            self.file_drag = on;
+            cx.notify();
+        }
+        let side = on && self.side_chat_takes_drop();
+        if let Some(chat) = self.open_side_chat() {
+            chat.update(cx, |chat, cx| chat.show_file_drag(side, cx));
+        }
+    }
+
     pub(in crate::workspace) fn waiting_side_chat(&self) -> Option<&super::retention::RetainedChat> {
         let View::Code(view) = &self.view else { return None };
         self.side
@@ -29,12 +46,18 @@ impl Workspace {
             }
             _ => None,
         };
+        let palette = crate::palette::Palette::for_choice(self.theme, window.appearance());
+        let files = self.file_chips(palette, cx);
         for (id, (chat, _)) in &self.side.side_chats {
+            let files = files.clone().filter(|_| current == Some(id.as_str()));
             chat.update(cx, |chat, cx| {
+                chat.files = files;
                 chat.gateway_models(&self.models);
                 chat.active(current == Some(id.as_str()), window, cx)
             });
         }
+        // A side chat bound since the budget was read gets its line too (`budget.rs`).
+        self.push_side_budget(cx);
     }
 
     pub(in crate::workspace) fn show_side_chat(
@@ -103,6 +126,11 @@ impl Workspace {
                 SideEvent::Closed(deleted) => deleted,
                 SideEvent::Slash(action) => {
                     this.run_slash_action(*action, window, cx);
+                    return;
+                }
+                // The window's image viewer, as the session composer's chips open it (`image_viewer.rs`).
+                SideEvent::OpenImages(images, index) => {
+                    this.open_image(images, *index, cx);
                     return;
                 }
             };

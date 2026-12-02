@@ -11,7 +11,7 @@ use nexus_client::config::{ManagedConfig, load_managed_config, managed_config_pa
 use crate::chat_width::ChatWidth;
 use crate::policy::{self, Policy};
 use nexus_workbench::session_choice::Preference;
-use nexus_workbench::{Limits, Subsessions};
+use nexus_workbench::{Limits, Subsessions, WatchNoticeLimit};
 use serde::{Deserialize, Serialize};
 
 /// Where a fresh install points before anyone changes it: production Nexus Gateway.
@@ -113,6 +113,10 @@ pub struct Settings {
     /// The MCP servers every Code session gets (src/mcp.rs); their secrets' values are in the keychain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServer>,
+    /// The person's approval of each installed plugin, by id ([`crate::plugins::approval`]); plugins are off unless
+    /// `NEXUS_DESKTOP_PLUGINS=1`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub plugins: std::collections::BTreeMap<String, crate::plugins::Approval>,
     /// The person's hooks (Settings › Hooks, [`crate::hooks`]): a command run on a Code session event. Only this file
     /// sets them; an entry that does not read is dropped, not the whole file ([`crate::hooks::lenient`]).
     #[serde(
@@ -125,9 +129,25 @@ pub struct Settings {
     /// macOS and Linux; default false. Takes effect when the app starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_agents_running: Option<bool>,
-    /// Keep this computer and display awake during agent work in GPUI. Default true.
+    /// Keep this computer awake during agent work in GPUI. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_awake: Option<bool>,
+    /// Settings › Keep awake's other choices ([`crate::keep_awake::KeepAwake`]): which activities hold the computer,
+    /// for how long, and the display. None: the defaults. A block that does not read is no block.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_keep_awake"
+    )]
+    pub keep_awake_options: Option<crate::keep_awake::KeepAwake>,
+    /// Sessions with their own Keep awake choice, from the session's menu ([`crate::keep_awake::SessionAwake`]), by
+    /// session id. A map that does not read is no map.
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "lenient_keep_awake_sessions"
+    )]
+    pub keep_awake_sessions: std::collections::BTreeMap<String, crate::keep_awake::SessionAwake>,
     /// The Code workbench's remote machines (src/machines.rs): servers reached over SSH, and cloud machines the app
     /// started (src/cloud.rs). "This computer" is not listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -151,6 +171,16 @@ pub struct Settings {
         deserialize_with = "lenient_limits"
     )]
     pub orchestration: Option<OrchestrationLimits>,
+    /// How many watched commands can wake one session. A null value means Unlimited.
+    #[serde(
+        default,
+        skip_serializing_if = "default_watch_notice_limit",
+        deserialize_with = "read_watch_notice_limit"
+    )]
+    pub watch_notice_limit: WatchNoticeLimit,
+    /// The person accepted the warning for Unlimited watched command wake-ups on this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch_notice_unlimited_confirmed: bool,
     /// Whether new sessions, schedules' runs and starts from another device get subsessions: their agent may start
     /// other sessions through `nexus_app`. A session's own switch changes one session. Default true
     /// ([`Settings::subsessions_on`]).
@@ -159,10 +189,15 @@ pub struct Settings {
     /// The default first-start choice for projects without a saved preference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subsessions_first_start: Option<Preference>,
-    /// "Disable cross-agent subsessions": a subsession runs only its parent's agent, on every route. Off by default,
-    /// and written only when on.
+    /// The inverse of "Enable cross-agent subsessions" ([`Settings::cross_agent_subsessions_on`]): true, a subsession
+    /// runs only its parent's agent, on every route. False by default, and written only when true, so a saved choice
+    /// keeps its meaning.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disable_cross_agent_subsessions: bool,
+    /// "Enable cross-project subsessions": a subsession may run in another project open on this computer. Default true
+    /// ([`Settings::cross_project_subsessions_on`]); written only once the person changed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_project_subsessions: Option<bool>,
     /// The Gateways signed in to before, other than the current one (`gateway_url`, whose organization and kind are
     /// `org` and `kind`). Settings lists them to switch back without signing in again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -206,6 +241,16 @@ impl Settings {
     /// "Follow the agent's edits" (Settings › App): on unless the person turned it off.
     pub fn follows_edits(&self) -> bool {
         self.follow_edits.unwrap_or(true)
+    }
+
+    /// "Keep this computer awake while agents work" (Settings › Keep awake): on unless the person turned it off.
+    pub fn keeps_awake(&self) -> bool {
+        self.keep_awake.unwrap_or(true)
+    }
+
+    /// Settings › Keep awake's choices below its master switch, with the defaults for what the file does not say.
+    pub fn keep_awake_options(&self) -> crate::keep_awake::KeepAwake {
+        self.keep_awake_options.unwrap_or_default()
     }
 }
 
@@ -570,6 +615,20 @@ fn lenient_limits<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<O
     Ok(serde_json::from_value(value).ok().flatten())
 }
 
+fn lenient_keep_awake<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::keep_awake::KeepAwake>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok().flatten())
+}
+
+fn lenient_keep_awake_sessions<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<String, crate::keep_awake::SessionAwake>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 fn lenient_chat_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<ChatWidth>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok().flatten())
@@ -657,6 +716,15 @@ impl From<RawOrchestrationLimits> for OrchestrationLimits {
     }
 }
 
+fn default_watch_notice_limit(limit: &WatchNoticeLimit) -> bool {
+    *limit == WatchNoticeLimit::default()
+}
+
+fn read_watch_notice_limit<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<WatchNoticeLimit, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 impl Settings {
     /// The limits Nexus enforces: none unless the person turned limits on ([`OrchestrationLimits::limits`]).
     pub fn linked_limits(&self) -> Limits {
@@ -671,13 +739,35 @@ impl Settings {
         self.subsessions.unwrap_or(true)
     }
 
-    /// The switch and the limits, as the engine applies them (`Workbench::set_subsessions`).
+    /// "Enable cross-agent subsessions": on unless the person turned it off.
+    pub fn cross_agent_subsessions_on(&self) -> bool {
+        !self.disable_cross_agent_subsessions
+    }
+
+    /// The "Enable cross-agent subsessions" switch writes the stored setting, its inverse.
+    pub fn set_cross_agent_subsessions(&mut self, on: bool) {
+        self.disable_cross_agent_subsessions = !on;
+    }
+
+    /// Cross-project subsessions: on unless the person turned them off.
+    pub fn cross_project_subsessions_on(&self) -> bool {
+        self.cross_project_subsessions.unwrap_or(true)
+    }
+
+    /// The person's choice for "Enable cross-project subsessions", as the Subsessions page saves it.
+    pub fn set_cross_project_subsessions(&mut self, on: bool) {
+        self.cross_project_subsessions = Some(on);
+    }
+
+    /// The workbench settings for subsessions and watched command wake-ups.
     pub fn subsessions(&self) -> Subsessions {
         Subsessions {
             on: self.subsessions_on(),
             first_start: self.subsessions_first_start.unwrap_or_default(),
             limits: self.linked_limits(),
-            cross_agent_off: self.disable_cross_agent_subsessions,
+            watch_notice_limit: self.watch_notice_limit,
+            cross_agent_off: !self.cross_agent_subsessions_on(),
+            cross_project_on: self.cross_project_subsessions_on(),
         }
     }
 }
@@ -735,12 +825,15 @@ pub fn load(path: &Path) -> Settings {
     settings
 }
 
+/// Saves `settings` to `path`, only its owner may read it (0600). The new text replaces the file in one rename, so a
+/// reader that takes no lock (the app's own loads, the cloud sign-ins, the CLI) never reads it empty or half written,
+/// and a crash mid-write leaves the old file.
 pub fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         nexus_client::config::create_private_dir(dir)?;
     }
     let text = serde_json::to_string_pretty(settings).unwrap_or_default();
-    nexus_client::config::write_private(path, format!("{text}\n").as_bytes())
+    crate::atomic_file::write_atomic_private(path, format!("{text}\n").as_bytes())
 }
 
 /// This computer's policy: the OS's managed preferences merged with the managed JSON file (`NEXUS_MANAGED_CONFIG`,
@@ -1054,10 +1147,12 @@ mod tests {
         );
     }
 
-    /// "Disable cross-agent subsessions" is off in a file written before it, and reaches the engine when on.
+    /// "Enable cross-agent subsessions" is on in a file written before it, and turned off it reaches the engine. The
+    /// switch writes the stored setting's inverse, so a saved choice keeps its meaning.
     #[test]
     fn cross_agent_subsessions_are_allowed_unless_disabled() {
         let older: Settings = serde_json::from_str(r#"{"subsessions":true}"#).expect("a file without the switch reads");
+        assert!(Settings::default().cross_agent_subsessions_on() && older.cross_agent_subsessions_on());
         assert!(!older.subsessions().cross_agent_off);
         assert_eq!(
             serde_json::to_value(&older).expect("the settings serialize"),
@@ -1066,12 +1161,149 @@ mod tests {
         );
         let disabled: Settings =
             serde_json::from_str(r#"{"disableCrossAgentSubsessions":true}"#).expect("the setting reads");
+        assert!(!disabled.cross_agent_subsessions_on(), "the switch reads off");
         assert!(disabled.subsessions().cross_agent_off);
         assert!(disabled.subsessions().on, "the switch does not turn subsessions off");
         assert_eq!(
             serde_json::to_value(&disabled).expect("the settings serialize"),
             serde_json::json!({ "disableCrossAgentSubsessions": true })
         );
+        let mut toggled = Settings::default();
+        toggled.set_cross_agent_subsessions(false);
+        assert_eq!(
+            toggled, disabled,
+            "turning the switch off stores the old \"disable\" choice"
+        );
+        toggled.set_cross_agent_subsessions(true);
+        assert_eq!(toggled, Settings::default(), "turning it on writes nothing");
+    }
+
+    /// A reader that takes no lock, running beside many saves, never reads the file empty or half written: each read is
+    /// a whole saved file. The file stays readable by its owner only.
+    #[test]
+    fn a_save_replaces_the_file_whole_and_keeps_it_private() {
+        let dir = std::env::temp_dir().join(format!("nexus-settings-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join(FILE);
+        let saved = |n: usize| Settings {
+            org: Some(format!("org-{n}")),
+            mcp_servers: (0..50)
+                .map(|i| McpServer {
+                    name: format!("server-{i}"),
+                    enabled: true,
+                    command: Some("x".repeat(200)),
+                    args: Vec::new(),
+                    url: None,
+                    secrets: Vec::new(),
+                    tool_timeout_sec: None,
+                    plugin: None,
+                })
+                .collect(),
+            ..Settings::default()
+        };
+        save(&file, &saved(0)).expect("saved");
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader = {
+            let (file, done) = (file.clone(), done.clone());
+            std::thread::spawn(move || {
+                let mut reads = 0;
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    let text = std::fs::read_to_string(&file).expect("the file is always there");
+                    let read: Settings = serde_json::from_str(&text).unwrap_or_else(|e| panic!("a partial read: {e}"));
+                    assert!(read.org.is_some() && read.mcp_servers.len() == 50, "a whole file");
+                    reads += 1;
+                }
+                reads
+            })
+        };
+        for n in 1..200 {
+            save(&file, &saved(n)).expect("saved");
+        }
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(reader.join().expect("the reader") > 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file).expect("the file").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cross-project subsessions are on in a file written before the switch, reach the engine, and round-trip. Only a
+    /// choice the person made is written.
+    #[test]
+    fn cross_project_subsessions_are_on_unless_turned_off() {
+        let older: Settings = serde_json::from_str(r#"{"subsessions":true}"#).expect("a file without the switch reads");
+        assert!(older.cross_project_subsessions_on() && older.subsessions().cross_project_on);
+        assert_eq!(
+            serde_json::to_value(&older).expect("the settings serialize"),
+            serde_json::json!({ "subsessions": true }),
+            "nothing is written for the switch never touched"
+        );
+        for on in [false, true] {
+            let set = Settings {
+                cross_project_subsessions: Some(on),
+                ..Settings::default()
+            };
+            let saved = serde_json::to_value(&set).expect("the settings serialize");
+            assert_eq!(saved, serde_json::json!({ "crossProjectSubsessions": on }));
+            let again: Settings = serde_json::from_value(saved).expect("the setting reads");
+            assert_eq!(again, set, "it round-trips");
+            assert_eq!(again.subsessions().cross_project_on, on);
+            assert!(again.subsessions().on, "the switch does not turn subsessions off");
+        }
+    }
+
+    #[test]
+    fn watch_notice_limit_defaults_and_round_trips() {
+        use serde_json::json;
+
+        for (input, cap, saved) in [
+            (json!({}), Some(10), json!({})),
+            (
+                json!({"watchNoticeLimit": 25}),
+                Some(25),
+                json!({"watchNoticeLimit": 25}),
+            ),
+            (
+                json!({"watchNoticeLimit": null}),
+                None,
+                json!({"watchNoticeLimit": null}),
+            ),
+        ] {
+            let settings: Settings = serde_json::from_value(input).expect("read settings");
+            assert_eq!(settings.subsessions().watch_notice_limit.cap(), cap);
+            assert_eq!(serde_json::to_value(settings).expect("save settings"), saved);
+        }
+
+        for invalid in [json!(0), json!(-1), json!(1001), json!(1.5), json!("invalid")] {
+            let settings: Settings = serde_json::from_value(json!({"org": "acme", "watchNoticeLimit": invalid}))
+                .expect("read other settings");
+            assert_eq!(settings.org.as_deref(), Some("acme"));
+            assert_eq!(settings.watch_notice_limit.cap(), Some(10));
+        }
+    }
+
+    #[test]
+    fn watch_notice_confirmation_persists_across_settings_reloads() {
+        let dir = std::env::temp_dir().join(format!("watch-notice-settings-{}", uuid::Uuid::new_v4()));
+        let file = path(&dir);
+        let mut settings = Settings {
+            watch_notice_limit: WatchNoticeLimit::UNLIMITED,
+            watch_notice_unlimited_confirmed: true,
+            ..Settings::default()
+        };
+        save(&file, &settings).expect("save confirmation");
+        assert!(load(&file).watch_notice_unlimited_confirmed);
+        assert_eq!(load(&file).watch_notice_limit, WatchNoticeLimit::UNLIMITED);
+
+        settings.watch_notice_limit = WatchNoticeLimit::default();
+        save(&file, &settings).expect("save finite limit");
+        let restored = load(&file);
+        assert!(restored.watch_notice_unlimited_confirmed);
+        assert_eq!(restored.watch_notice_limit.cap(), Some(10));
+        std::fs::remove_dir_all(dir).expect("remove fixture");
     }
 
     /// Subsessions are on in a file written before the switch, and only a choice the person made is written.
@@ -1086,7 +1318,9 @@ mod tests {
                 on: true,
                 first_start: Preference::Ask,
                 limits: older.linked_limits(),
+                watch_notice_limit: WatchNoticeLimit::default(),
                 cross_agent_off: false,
+                cross_project_on: true,
             }
         );
         assert_eq!(

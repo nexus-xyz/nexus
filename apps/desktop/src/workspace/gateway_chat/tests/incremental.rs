@@ -106,8 +106,8 @@ fn a_changed_message_anywhere_in_the_run_reaches_its_entry(cx: &mut TestAppConte
     });
     // A historical answer replaced in the run, as any later change to an old message would be.
     workspace.update(cx, |workspace, cx| {
-        let binding = workspace.chat_execution.clone().expect("execution");
-        let key = workspace.chat_execution_at.expect("projected run");
+        let binding = workspace.chat_run.binding.clone().expect("execution");
+        let key = workspace.chat_run.at.expect("projected run");
         {
             let mut state = binding.state.borrow_mut();
             let message = &mut state.runs.get_mut(&key).expect("run").entries[1];

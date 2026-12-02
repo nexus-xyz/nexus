@@ -12,7 +12,9 @@ use super::super::{Auth, Workspace, machine_source::MachineSource};
 pub(super) use super::test_backend::{BackendFixture, Pending};
 use crate::code::CodeProject;
 use crate::gateway::Account;
-use crate::projects_mode::{Mode, PROBE_PATH};
+use crate::projects_mode::Mode;
+#[allow(unused_imports)]
+pub(super) use nexus_client::projects::{LINKED_REPOS, LIST as PROBE_PATH, ORG_MEMBERS, TEAMS, member, repo};
 
 pub(super) fn account(org: &str, person: &str) -> Account {
     let mut account = Account::from_json(&json!({
@@ -71,6 +73,11 @@ pub(super) fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<Backen
             Workspace::with_machine_source(gate, events, arrivals, false, MachineSource::isolated(), window, cx);
         workspace._code_poll = Task::ready(());
         workspace._subscriptions.clear();
+        // The window follows its projects model, as it does outside tests.
+        let projects_mode = workspace.projects_mode.clone();
+        workspace
+            ._subscriptions
+            .extend(Workspace::follow_projects(&projects_mode, cx));
         workspace.auth = Auth::SignedIn;
         workspace
     });
@@ -156,8 +163,10 @@ pub(super) fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> bool 
 }
 
 pub(super) fn names(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         workspace
+            .projects_mode
+            .read(cx)
             .gateway_projects()
             .map(|listed| listed.projects.iter().map(|project| project.name.clone()).collect())
             .unwrap_or_default()
@@ -174,7 +183,7 @@ pub(super) fn project_writes(backend: &BackendFixture) -> Vec<String> {
     backend
         .waiting()
         .into_iter()
-        .filter(|path| path.starts_with("/v1/projects"))
+        .filter(|path| path.starts_with(PROBE_PATH))
         .collect()
 }
 

@@ -105,12 +105,26 @@ export function withoutMissingImages(config: ExpoConfig, exists: (path: string) 
     android.adaptiveIcon = images(android.adaptiveIcon, ["foregroundImage", "backgroundImage", "monochromeImage"]);
   }
   const plugins = config.plugins?.map((plugin): NonNullable<ExpoConfig["plugins"]>[number] => {
+    // The notification's small icon on Android: without it, Android draws the app's icon as a white square.
+    if (Array.isArray(plugin) && plugin[0] === "expo-notifications") return [plugin[0], images<Record<string, unknown>>(plugin[1], ["icon"]) ?? {}];
     if (!Array.isArray(plugin) || plugin[0] !== "expo-splash-screen") return plugin;
     const options = images<Record<string, unknown>>(plugin[1], ["image"]) ?? {};
     const dark = options.dark ? images(options.dark as Record<string, unknown>, ["image"]) : undefined;
     return [plugin[0], { ...options, ...(dark && { dark }) }];
   });
   return { ...images(config, ["icon"])!, ios, android, plugins };
+}
+
+/**
+ * Push on Android needs the Firebase project's `google-services.json`, which names a store account, so the tree has
+ * none (B12). `NEXUS_MOBILE_GOOGLE_SERVICES_FILE` names it, from this folder; unset, or a file that is not there,
+ * leaves it out: the build works, and the phone asks for no push token. iOS needs no file: the push entitlement comes
+ * from the `expo-notifications` plugin and the App ID's Push Notifications capability.
+ */
+export function withPushCredentials(config: ExpoConfig, env: Env = process.env, exists: (path: string) => boolean = fileExists): ExpoConfig {
+  const file = env.NEXUS_MOBILE_GOOGLE_SERVICES_FILE?.trim();
+  if (!file || !exists(file) || !config.android) return config;
+  return { ...config, android: { ...config.android, googleServicesFile: file } };
 }
 
 function pick(env: Env): Env {
@@ -130,4 +144,4 @@ function fileExists(path: string): boolean {
 }
 
 export default ({ config }: ConfigContext): ExpoConfig =>
-  withHosts(withStoreIdentity(withoutMissingImages(config as ExpoConfig), storeEnv()));
+  withPushCredentials(withHosts(withStoreIdentity(withoutMissingImages(config as ExpoConfig), storeEnv())));

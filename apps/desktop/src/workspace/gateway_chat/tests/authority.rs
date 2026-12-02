@@ -172,7 +172,7 @@ fn retained_execution_rejects_fresh_primary_with_different_gateway_and_discards_
     });
     assert_eq!(probe.stops(), vec![(a.side, a.turn)]);
     fresh.read_with(cx, |workspace, _| {
-        assert!(workspace.chat_execution.is_none());
+        assert!(workspace.chat_run.binding.is_none());
         assert!(workspace.entries.is_empty());
     });
 }
@@ -213,7 +213,7 @@ fn queued_next_dispatch_straddling_credential_epoch_cannot_send_or_remain_busy(c
     assert_eq!(probe.asks().len(), 1);
     workspace.read_with(cx, |workspace, _| {
         assert!(workspace.asking.is_none());
-        let binding = workspace.chat_execution.as_ref().expect("sticky revoked binding");
+        let binding = workspace.chat_run.binding.as_ref().expect("sticky revoked binding");
         let state = binding.state.borrow();
         assert!(state.revoked);
         assert!(state.runs.is_empty());

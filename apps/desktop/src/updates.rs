@@ -144,7 +144,7 @@ pub fn start() {
 /// `?update=ready`: `NEXUS_GPUI_UPDATE=ready` shows 0.9.0 as ready and checks nothing.
 /// Restart says no update is ready, since there is nothing to install. A release build ignores it.
 fn standing_in() -> bool {
-    cfg!(debug_assertions) && std::env::var("NEXUS_GPUI_UPDATE").is_ok_and(|value| value == "ready")
+    cfg!(debug_assertions) && crate::services::config::gpui_update_is_ready()
 }
 
 fn stand_in(coordinator: &mut Coordinator) {

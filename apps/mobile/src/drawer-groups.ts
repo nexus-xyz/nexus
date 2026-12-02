@@ -4,6 +4,7 @@
  * is locked or still opening, sit in Recent. A session is in one place, never two. No React Native, so vitest runs it.
  */
 import { originLabel, type UnifiedSession } from "@nexus/kit/session-history";
+import type { CloudListRow } from "./cloud-sessions";
 import { agentName, type TitleState } from "./code-sessions";
 
 /**
@@ -150,6 +151,92 @@ export function groupDrawerSessions(
     }
   }
 }
+
+/**
+ * One row of the drawer and the full list: a Chat or computer session, or a cloud session (`cloud-sessions.ts`). Cloud
+ * and computer sessions sit in one list, with the same marks.
+ */
+export type DrawerEntry =
+  | { kind: "session"; key: string; updatedAt: string; state: RowState; session: UnifiedSession }
+  | { kind: "cloud"; key: string; updatedAt: string; state: RowState; cloud: CloudListRow };
+
+export interface EntryGroup {
+  key?: string;
+  name: string;
+  /** Needs you first, then newest first. */
+  entries: DrawerEntry[];
+}
+
+const sessionEntry = (session: UnifiedSession, titles: Record<string, TitleState>): DrawerEntry =>
+  ({ kind: "session", key: `${session.source}:${session.id}`, updatedAt: session.updatedAt, state: rowState(session, titles), session });
+const cloudEntry = (cloud: CloudListRow): DrawerEntry => ({ kind: "cloud", key: cloud.key, updatedAt: cloud.updatedAt, state: cloud.state, cloud });
+
+/**
+ * Sessions that need you come first, so a project's first rows always show them; the rest keep their
+ * order, newest first.
+ */
+export function needsYouFirst(entries: readonly DrawerEntry[]): DrawerEntry[] {
+  const newest = [...entries].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  return [...newest.filter((entry) => entry.state === "needsYou"), ...newest.filter((entry) => entry.state !== "needsYou")];
+}
+
+/**
+ * The drawer's groups with the cloud sessions in them (`groupDrawerSessions` for the rest). By folder, a cloud session
+ * joins its project's group by name, or starts one; one with no project sits in Recent. By machine, cloud sessions are
+ * one group, Cloud. By status, each joins its state's group.
+ */
+export function drawerEntries(
+  sessions: readonly UnifiedSession[],
+  titles: Record<string, TitleState>,
+  grouping: DrawerGrouping,
+  cloud: readonly CloudListRow[] = [],
+  recentRows = RECENT_ROWS,
+): { projects: EntryGroup[]; recent: DrawerEntry[]; more: boolean } {
+  const base = grouping === "folder" ? drawerGroups(sessions, titles, Number.MAX_SAFE_INTEGER) : groupDrawerSessions(sessions, titles, grouping);
+  const projects = base.projects.map((group): EntryGroup => ({ ...(group.key ? { key: group.key } : {}), name: group.name, entries: group.sessions.map((session) => sessionEntry(session, titles)) }));
+  const recent = base.recent.map((session) => sessionEntry(session, titles));
+  const groupNamed = (name: string, key?: string) => {
+    const found = projects.find((group) => key ? group.key === key : !group.key && group.name.toLowerCase() === name.toLowerCase());
+    if (found) return found;
+    const made: EntryGroup = { ...(key ? { key } : {}), name, entries: [] };
+    projects.push(made);
+    return made;
+  };
+  for (const row of cloud) {
+    const entry = cloudEntry(row);
+    if (grouping === "folder" && row.project) groupNamed(row.project).entries.push(entry);
+    else if (grouping === "machine") groupNamed("Cloud", "cloud").entries.push(entry);
+    else if (grouping === "status") groupNamed(row.state === "needsYou" ? "Waiting on you" : row.state === "working" ? "Working" : "Idle and done").entries.push(entry);
+    else recent.push(entry);
+  }
+  const ordered = needsYouFirst(recent);
+  const cut = grouping === "folder" ? recentRows : ordered.length;
+  return {
+    projects: projects.map((group) => ({ ...group, entries: needsYouFirst(group.entries) })),
+    recent: ordered.slice(0, cut),
+    more: base.more || ordered.length > cut,
+  };
+}
+
+/** The full Sessions list's sections, as `sessionSections` makes them, for computer, Chat and cloud sessions alike. */
+export function entrySections(entries: readonly DrawerEntry[], now = new Date()) {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+  const groups: Record<"Needs you" | "Running" | "Done today" | "Yesterday" | "Earlier", DrawerEntry[]> = {
+    "Needs you": [], Running: [], "Done today": [], Yesterday: [], Earlier: [],
+  };
+  for (const entry of [...entries].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))) {
+    const at = Date.parse(entry.updatedAt);
+    const title = entry.state === "needsYou" ? "Needs you" : entry.state === "working" ? "Running"
+      : at >= today ? "Done today" : at >= yesterday ? "Yesterday" : "Earlier";
+    groups[title].push(entry);
+  }
+  return Object.entries(groups).flatMap(([title, data]) => data.length ? [{ key: title, title, data }] : []);
+}
+
+/** Every session as an entry: computer and Chat sessions, then cloud ones. */
+export const allEntries = (sessions: readonly UnifiedSession[], titles: Record<string, TitleState>, cloud: readonly CloudListRow[] = []): DrawerEntry[] =>
+  [...sessions.map((session) => sessionEntry(session, titles)), ...cloud.map(cloudEntry)];
 
 const filterName = (name: string) => name.trim().toLowerCase().replace(/[ -]+/g, "-");
 const sessionAgent = (session: UnifiedSession) => session.source === "synced" ? (session.thread.agent ?? null) : "nexus";

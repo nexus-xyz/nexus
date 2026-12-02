@@ -1,5 +1,5 @@
-//! The window's project store against a scripted Backend, drawn: GPUI only checks a view's parts (one hover style per
-//! element, for one) when they draw.
+//! The window's Gateway projects (`models/gateway_projects.rs`) against a scripted Backend, drawn: GPUI only checks a
+//! view's parts (one hover style per element, for one) when they draw.
 #[path = "team_sessions/test_backend.rs"]
 mod test_backend;
 
@@ -7,15 +7,16 @@ use std::sync::Arc;
 
 use futures::channel::mpsc;
 use gpui_kit::{Entity, Task, TestAppContext, VisualTestContext};
+use nexus_client::projects::{LIST as PROBE_PATH, one};
 use serde_json::{Value, json};
 use test_backend::BackendFixture;
 
 use super::super::overlay::{Overlay, OverlaySlot as _};
 use super::super::{Auth, Workspace, machine_source::MachineSource};
-use super::{REFRESH, RETRY};
 use crate::code::CodeProject;
 use crate::gateway::{Account, Verb};
-use crate::projects_mode::{Mode, PROBE_PATH};
+use crate::models::gateway_projects::{REFRESH, RETRY, refresh_after};
+use crate::projects_mode::Mode;
 
 fn account(org: &str, person: &str) -> Account {
     let mut account = Account::from_json(&json!({
@@ -71,6 +72,11 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<BackendFixture>, 
             Workspace::with_machine_source(gate, events, arrivals, false, MachineSource::isolated(), window, cx);
         workspace._code_poll = Task::ready(());
         workspace._subscriptions.clear();
+        // The window follows its projects model, as it does outside tests.
+        let projects_mode = workspace.projects_mode.clone();
+        workspace
+            ._subscriptions
+            .extend(Workspace::follow_projects(&projects_mode, cx));
         workspace.auth = Auth::SignedIn;
         workspace
     });
@@ -103,16 +109,10 @@ fn status(code: u16) -> nexus_client::Result<Value> {
 }
 
 fn names(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
-    workspace.read_with(cx, |workspace, _| {
-        workspace
-            .gateway_projects()
-            .map(|listed| {
-                listed
-                    .projects
-                    .iter()
-                    .map(|project| workspace.project_store.name_of(project))
-                    .collect()
-            })
+    workspace.read_with(cx, |workspace, cx| {
+        let mode = workspace.projects_mode.read(cx);
+        mode.gateway_projects()
+            .map(|listed| listed.projects.iter().map(|project| mode.name_of(project)).collect())
             .unwrap_or_default()
     })
 }
@@ -150,14 +150,15 @@ fn the_saved_list_draws_at_once_then_the_read_replaces_it(cx: &mut TestAppContex
     assert!(drawn(cx, "project-gw:web"));
     answer(&backend, Ok(seeded()), cx);
     assert_eq!(names(&workspace, cx), ["Web App", "Payments API"]);
-    workspace.read_with(cx, |workspace, _| {
-        assert!(!workspace.projects_offline());
-        assert!(workspace.gateway_projects().unwrap().read_at_ms > 1_000);
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(!workspace.projects_offline(cx));
+        let mode = workspace.projects_mode.read(cx);
+        assert!(mode.gateway_projects().unwrap().read_at_ms > 1_000);
+        // A good read is read again a few minutes later; one that could not reach the Gateway, soon.
+        assert!(mode.refresh_scheduled());
     });
-    // A good read is read again a few minutes later; one that could not reach the Gateway, soon.
-    workspace.read_with(cx, |workspace, _| assert!(workspace.project_store.next.is_some()));
-    assert_eq!(super::refresh_after(false), REFRESH);
-    assert_eq!(super::refresh_after(true), RETRY);
+    assert_eq!(refresh_after(false), REFRESH);
+    assert_eq!(refresh_after(true), RETRY);
     assert!(RETRY < REFRESH);
     assert_eq!(probes(&backend), 0);
 }
@@ -194,9 +195,9 @@ fn offline_the_saved_list_shows_with_its_line_and_writes_are_off(cx: &mut TestAp
     backend.save(PROBE_PATH, seeded(), 1_000);
     read(&workspace, account("off", "p1"), cx);
     answer(&backend, offline(), cx);
-    workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.projects_offline());
-        assert_eq!(workspace.projects_mode.mode(), Mode::Gateway, "the mode stays");
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(workspace.projects_offline(cx));
+        assert_eq!(workspace.projects_mode.read(cx).mode(), Mode::Gateway, "the mode stays");
     });
     assert_eq!(names(&workspace, cx), ["Web App", "Payments API"]);
     assert!(drawn(cx, "projects-offline"));
@@ -211,7 +212,7 @@ fn offline_the_saved_list_shows_with_its_line_and_writes_are_off(cx: &mut TestAp
             .lock()
             .unwrap()
             .iter()
-            .any(|pending| pending.path.starts_with("/v1/projects/"))
+            .any(|pending| pending.path.starts_with(&one("")))
     );
     assert_eq!(names(&workspace, cx), ["Web App", "Payments API"]);
     // The menu draws with its writes greyed and the reason.
@@ -337,15 +338,15 @@ fn a_refused_rename_comes_back_with_its_line(cx: &mut TestAppContext) {
         workspace.rename_gateway_project("pay", "Payments".into(), cx)
     });
     assert_eq!(names(&workspace, cx), ["Web App", "Payments"], "it shows at once");
-    let write = backend.take("/v1/projects/pay");
+    let write = backend.take(&one("pay"));
     assert_eq!(write.verb, Verb::Patch);
     assert_eq!(write.body, Some(json!({"name": "Payments"})));
     let _ = write.answer.send(status(409));
     cx.run_until_parked();
     assert_eq!(names(&workspace, cx), ["Web App", "Payments API"], "rolled back");
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert_eq!(
-            workspace.project_store.error_of("pay").as_deref(),
+            workspace.projects_mode.read(cx).error_of("pay").as_deref(),
             Some("Couldn't rename to Payments. That name is taken in Acme.")
         );
     });
@@ -357,7 +358,7 @@ fn a_refused_rename_comes_back_with_its_line(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.rename_gateway_project("pay", "Payments".into(), cx)
     });
-    let write = backend.take("/v1/projects/pay");
+    let write = backend.take(&one("pay"));
     let _ = write
         .answer
         .send(Ok(json!({"id": "pay", "name": "Payments", "repos": []})));
@@ -380,10 +381,11 @@ fn folders_link_by_remote_and_the_rest_stay_on_this_computer(cx: &mut TestAppCon
         ];
         cx.notify();
     });
-    workspace.read_with(cx, |workspace, _| {
-        let leads = workspace.gateway_leads();
+    workspace.read_with(cx, |workspace, cx| {
+        let gateway = workspace.gateway_view(cx).expect("Gateway mode, listed");
+        let leads = gateway.leads();
         let listed: Vec<_> = workspace.projects.iter().map(|project| (project, Vec::new())).collect();
-        let (groups, rest) = workspace.gateway_groups(&leads, listed);
+        let (groups, rest) = gateway.groups(&leads, listed);
         let members = |at: usize| groups[at].members.iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
         assert_eq!(members(0), ["l-web"]);
         assert_eq!(members(1), ["l-pay"]);
@@ -419,8 +421,8 @@ fn local_mode_and_back_lose_nothing(cx: &mut TestAppContext) {
     // The organization turns projects off: Local mode, as it was.
     workspace.update_in(cx, |workspace, _, cx| workspace.projects_refresh(cx));
     answer(&backend, status(404), cx);
-    workspace.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.projects_mode.mode(), Mode::Local)
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.projects_mode.read(cx).mode(), Mode::Local)
     });
     assert!(!drawn(cx, "project-gw:web"));
     assert!(drawn(cx, "project-l-web"));
@@ -493,7 +495,7 @@ fn every_new_part_draws_in_both_modes(cx: &mut TestAppContext) {
         workspace.rename_gateway_project("web", "Web".into(), cx);
         workspace.begin_project_rename("gw:pay", "Payments API", window, cx);
     });
-    let write = backend.take("/v1/projects/web");
+    let write = backend.take(&one("web"));
     let _ = write.answer.send(status(403));
     cx.run_until_parked();
     draw(cx);

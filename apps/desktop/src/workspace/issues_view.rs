@@ -106,7 +106,7 @@ impl Workspace {
         self.visit(Place::Issues);
         if !matches!(self.view, View::Issues) {
             self.reset_chat();
-            self.view = View::Issues;
+            self.set_view(View::Issues);
         }
         self.overlay.close_person_menu();
         self.title = "Issues".into();

@@ -442,6 +442,23 @@ pub fn forgotten_text(one: bool, count: u64, assistant: &str) -> String {
     )
 }
 
+/// The first line of the thread's answer to "what do you remember" (ASSISTANT.md §6 says *memory* and *memory item*,
+/// never *notes*). `enabled`: personal memory is on; `empty`: it holds no item.
+pub fn thread_memory_heading(enabled: bool, empty: bool, assistant: &str) -> String {
+    if !enabled {
+        format!("Memory is off: {assistant} remembers nothing about you.")
+    } else if empty {
+        "Nothing in memory yet. Say “Remember that…” to add an item.".into()
+    } else {
+        "In memory:".into()
+    }
+}
+
+/// The thread's line once memory items are forgotten.
+pub fn thread_forgotten_text(count: u64) -> String {
+    format!("Forgot {count} memory {}.", if count == 1 { "item" } else { "items" })
+}
+
 /// What the view says when a read or a forget fails.
 pub fn memory_problem(status: u16, body: Option<&Value>) -> Problem {
     view_problem(status, body, |detail| {
@@ -792,5 +809,28 @@ mod tests {
         );
         assert_eq!(forgotten_text(false, 3, "Nexus"), "Nexus forgot 3 notes.");
         assert_eq!(forgotten_text(true, 1, "Ada"), "Ada forgot the note.");
+    }
+
+    /// The thread says *memory* and *memory item*, never *notes* (ASSISTANT.md §6).
+    #[test]
+    fn the_thread_says_memory_not_notes() {
+        assert_eq!(
+            thread_memory_heading(false, true, "Nexus"),
+            "Memory is off: Nexus remembers nothing about you."
+        );
+        assert_eq!(
+            thread_memory_heading(true, true, "Nexus"),
+            "Nothing in memory yet. Say “Remember that…” to add an item."
+        );
+        assert_eq!(thread_memory_heading(true, false, "Nexus"), "In memory:");
+        assert_eq!(thread_forgotten_text(1), "Forgot 1 memory item.");
+        assert_eq!(thread_forgotten_text(3), "Forgot 3 memory items.");
+        for line in [
+            thread_memory_heading(false, true, "Nexus"),
+            thread_memory_heading(true, true, "Nexus"),
+            thread_forgotten_text(2),
+        ] {
+            assert!(!line.contains("note"), "{line}");
+        }
     }
 }

@@ -14,6 +14,15 @@ fn home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// `path` as a person reads it: under their home folder it starts with `~`.
+pub(crate) fn shown(path: &std::path::Path) -> String {
+    match home().and_then(|home| path.strip_prefix(&home).ok().map(|rest| rest.to_path_buf())) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 fn env_dir(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|dir| !dir.is_empty()).map(PathBuf::from)
 }
@@ -702,7 +711,7 @@ fn update_settings_at(
         nexus_desktop_core::atomic_file::write_atomic(file, &serde_json::to_vec_pretty(&Value::Object(stored))?)
     })();
     written.map_err(|error| {
-        eprintln!("nexus-desktop-gpui: settings not saved to {}: {error}", file.display());
+        log::warn!("settings not saved to {}: {error}", file.display());
         format!("Couldn't save it: {error}.")
     })
 }

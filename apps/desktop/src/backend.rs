@@ -159,11 +159,11 @@ pub trait Backend: Send + Sync {
         })
     }
 
-    /// Whether this Gateway has projects on for the organization (`projects_mode.rs`): one read of the projects list,
-    /// with its status kept, so a 404 tells Local mode from a failure. The Gateway's reads go through the same
+    /// Whether this Gateway has projects on for the organization (`models/projects_mode.rs`): one read of the projects
+    /// list, with its status kept, so a 404 tells Local mode from a failure. The Gateway's reads go through the same
     /// account and read-version guards as `request_typed`.
     fn projects_probe(&self) -> DetailedRequest {
-        self.request_typed(Verb::Get, crate::projects_mode::PROBE_PATH.into(), None)
+        self.request_typed(Verb::Get, nexus_client::projects::LIST.into(), None)
     }
 
     /// The answer to `path` this account last read, and when (ms since 1970), from the saved reads (`warm_cache.rs`).
@@ -345,6 +345,10 @@ pub trait Backend: Send + Sync {
     fn load_notification_settings(&self);
     /// `NotificationSettings`: every setting, after the change.
     fn set_notification_setting(&self, group: String, channel: String, on: bool);
+    /// `MonthReport`.
+    fn load_month_report(&self);
+    /// `MonthReportSaved`: the switch, after the change.
+    fn set_month_report(&self, on: bool);
     /// `Tokens`.
     fn list_tokens(&self);
     /// `TokenCreated`, then `Tokens`.
@@ -577,6 +581,12 @@ impl Backend for Gateway {
     }
     fn set_notification_setting(&self, group: String, channel: String, on: bool) {
         Gateway::set_notification_setting(self, group, channel, on)
+    }
+    fn load_month_report(&self) {
+        Gateway::load_month_report(self)
+    }
+    fn set_month_report(&self, on: bool) {
+        Gateway::set_month_report(self, on)
     }
     fn list_tokens(&self) {
         Gateway::list_tokens(self)

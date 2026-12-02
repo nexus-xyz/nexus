@@ -154,10 +154,12 @@ pub(super) struct CodeView {
     pub copied: Option<i64>,
     /// The turn a fork is being made from: its Fork waits, so a second click makes no second fork.
     pub forking: Option<i64>,
-    hovered_message: Option<i64>,
+    /// The message under the pointer, the person's or a linked session's: its actions show.
+    pub(super) hovered_message: Option<i64>,
     /// The row under the pointer and the turn it belongs to: a turn's footer actions show while any row of its answer
     /// is hovered, not only the footer.
     hovered_turn: Option<(usize, i64)>,
+    /// Each hover footer's fade: a message's by its seq, a turn's by `-seq - 1`, as `copied` keys them.
     message_actions: RefCell<HashMap<i64, super::message_actions::Motion>>,
     copied_reset: Option<Task<()>>,
     /// The message the person asked to rewind to; its confirmation shows under it.
@@ -171,12 +173,16 @@ pub(super) struct CodeView {
     pub open_errors: HashSet<String>,
     /// Sub-agent rows the person opened (true) or folded (false), by call. The rest start collapsed.
     pub open_agents: HashMap<String, bool>,
+    /// The sub-agent whose own view shows (`agent_view.rs`), by call: the transcript draws only its part.
+    pub focus: Option<String>,
     /// Each sub-agent in the blocks, by call: where its row and its end are, and whether it runs.
     pub agents: HashMap<String, AgentAt>,
     /// What each running sub-agent is still writing (`stream.rs`), by call: drawn at the end of its open body.
     pub agent_drafts: Vec<(String, String)>,
     /// Tool rows opened to what they did (`tool_body.rs`), by call.
     pub open_tools: HashSet<String>,
+    /// The tool row under the pointer, by call: its chevron fades in (`tool_body.rs`).
+    pub hovered_tool: Option<String>,
     /// Opened rows showing their whole output ("Show all N lines").
     pub all_output: HashSet<String>,
     /// Commands being moved to the background, by call id.
@@ -207,10 +213,17 @@ pub(super) struct CodeView {
     pub fold_open: std::collections::HashMap<super::code_folds::Key, bool>,
     /// The cards whose earlier steps the person asked to see.
     pub fold_all: HashSet<isize>,
+    /// The rows a card or fold just showed or hid (`code_folds::Moving`).
+    pub fold_moving: super::code_folds::Moving,
     /// The thoughts opened to their text, by the same keys.
     pub thoughts_open: HashSet<isize>,
+    /// The linked sessions' messages the person turned from how they start (`session_message.rs`): by the message's
+    /// event, and `Some(n)` for its batch's child `n`.
+    pub messages_turned: HashSet<(i64, Option<usize>)>,
     /// What the turn still running has cost so far: the working line's "$0.84 so far".
     pub turn_cost: Option<f64>,
+    /// How long the session's prompt cache stays warm: the meter's "Cache warm · 4:12 left" (`code_meter.rs`).
+    pub cache: nexus_workbench::prompt_cache::CacheClock,
     /// A turn ended interrupted since the person's last message, and what its crew still runs (`interrupt_bars.rs`).
     pub interrupted: bool,
     pub crew: nexus_workbench::crew_fold::CrewCounts,
@@ -263,9 +276,11 @@ impl CodeView {
             agent_switch: None,
             open_errors: HashSet::new(),
             open_agents: HashMap::new(),
+            focus: None,
             agents: HashMap::new(),
             agent_drafts: Vec::new(),
             open_tools: HashSet::new(),
+            hovered_tool: None,
             all_output: HashSet::new(),
             moving: HashSet::new(),
             row_error: None,
@@ -281,8 +296,11 @@ impl CodeView {
             folds: Vec::new(),
             fold_open: Default::default(),
             fold_all: HashSet::new(),
+            fold_moving: Default::default(),
             thoughts_open: HashSet::new(),
+            messages_turned: HashSet::new(),
             turn_cost: None,
+            cache: Default::default(),
             interrupted: false,
             crew: Default::default(),
             continued_at: None,
@@ -363,6 +381,7 @@ impl CodeView {
             start,
             more,
             turn_cost,
+            cache,
             interrupted,
             crew,
             ..
@@ -442,6 +461,7 @@ impl CodeView {
         self.starts = starts;
         self.texts = texts;
         self.turn_cost = turn_cost;
+        self.cache = cache;
         if above > 0 {
             // The places from the last layout sit `above` blocks lower now.
             self.folds.splice(0..0, std::iter::repeat_n(Default::default(), above));
@@ -459,6 +479,23 @@ pub struct AgentAt {
     pub row: usize,
     pub end: usize,
     pub running: bool,
+}
+
+/// Whether `block` draws, and at what depth, when the transcript shows sub-agent `focus`'s part only (None: the whole
+/// session). `open`: whether a sub-agent's row is open. The focused agent's own row is the lead's message to it, at 0.
+pub(super) fn place_in_focus(block: &Block, focus: Option<&str>, open: impl Fn(&str) -> bool) -> Option<usize> {
+    let path = block.path();
+    let Some(focus) = focus else {
+        return path.iter().all(|call| open(call)).then_some(path.len());
+    };
+    if matches!(block.inner(), Block::Agent(row) if row.call_id == focus) {
+        return Some(0);
+    }
+    let at = path.iter().position(|call| call == focus)?;
+    path[at + 1..]
+        .iter()
+        .all(|call| open(call))
+        .then_some(path.len() - at - 1)
 }
 
 /// Every sub-agent in `blocks`, by its call.
@@ -496,6 +533,57 @@ impl CodeView {
     /// Whether `block` shows: every sub-agent row above it is open.
     pub fn shows(&self, block: &Block) -> bool {
         block.path().iter().all(|call| self.agent_open(call))
+    }
+
+    /// Whether `block` draws, and at what depth. In a sub-agent's view only its part draws: its own row (the lead's
+    /// message to it), what it did, and its end, from depth 0.
+    pub fn place_in_view(&self, block: &Block) -> Option<usize> {
+        place_in_focus(block, self.focus.as_deref(), |call| self.agent_open(call))
+    }
+
+    /// Whether `block` is one agent's words to another in the focused sub-agent's view: its own row (the lead's task),
+    /// a later message in its own part (the person never writes there: the lead does), or its end once it reported.
+    pub fn focus_edge(&self, block: &Block) -> bool {
+        let Some(call) = &self.focus else {
+            return false;
+        };
+        match block.inner() {
+            Block::Agent(row) => &row.call_id == call,
+            Block::User { from: None, .. } => block.path().last() == Some(call),
+            // While it runs, or when it handed nothing back, its end draws as in the conversation.
+            Block::AgentEnd(end) => &end.call_id == call && !end.running && end.outcome.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Show only sub-agent `call`'s part of the transcript, or the whole session again (None). Every row is measured
+    /// again, and the list goes to the agent's row: its start in its view, its place in the conversation. True when the
+    /// focus changed.
+    pub fn focus_agent(&mut self, call: Option<String>) -> bool {
+        if self.focus == call {
+            return false;
+        }
+        let shown = call.as_ref().or(self.focus.as_ref()).cloned();
+        self.focus = call;
+        let count = self.list.item_count();
+        self.list.splice(0..count, count);
+        // An open find counts again, in what shows now.
+        if self.find.open {
+            super::code_find::update_matches(self);
+        }
+        let Some(at) = shown.and_then(|call| self.agents.get(&call)).copied() else {
+            return true;
+        };
+        // A running agent's view follows it as the session does.
+        if self.focus.is_some() && at.running {
+            self.list.set_follow_mode(FollowMode::Tail);
+        } else {
+            self.list.scroll_to(ListOffset {
+                item_ix: at.row,
+                offset_in_item: px(0.),
+            });
+        }
+        true
     }
 
     /// Opens or folds sub-agent `call`'s row. Its row and everything under it are measured again.
@@ -889,7 +977,7 @@ impl Workspace {
         self.reset_chat();
         self.launch_motion = launch_motion;
         self.title = title.into();
-        self.view = View::Code(view);
+        self.set_view(View::Code(view));
         self.scroll.scroll_to_bottom();
     }
 
@@ -1086,6 +1174,19 @@ impl Workspace {
     }
 
     pub(super) fn render_code(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        self.render_code_framed(view, None, None, palette, cx)
+    }
+
+    /// A Code session's view, with `header` over its transcript and `dock` in place of its own: a sub-agent's view
+    /// (`agent_view.rs`) is the session's, with its breadcrumbs and its dock.
+    pub(super) fn render_code_framed(
+        &self,
+        view: &CodeView,
+        header: Option<AnyElement>,
+        dock: Option<AnyElement>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.code_error.is_some()
             && self.code.is_none()
             && !view.is_draft()
@@ -1150,6 +1251,7 @@ impl Workspace {
             .min_w(px(0.))
             .min_h(px(0.))
             .h_full()
+            .children(header)
             // The transcript is a cached view of its own (`pane.rs`): a caret blink in the composer leaves it be.
             .child(self.render_transcript_pane(super::pane::Region::CodeTranscript))
             // Reserve the whole dock below the transcript, including workbench notices.
@@ -1161,7 +1263,7 @@ impl Workspace {
                     .mx_auto()
                     .px(px(24.))
                     .pb(px(28.))
-                    .child(self.render_code_dock(view, palette, cx)),
+                    .child(dock.unwrap_or_else(|| self.render_code_dock(view, palette, cx))),
             )
             .when(
                 view.dock.permissions.reviewing && !view.dock.permissions.pending(&view.blocks).is_empty(),
@@ -1218,6 +1320,20 @@ impl Workspace {
 
     /// The minimap beside the transcript (`minimap.rs`): a tick per message and per answer.
     fn render_code_minimap(&self, view: &CodeView, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        // In a sub-agent's view, a tick per message from the lead and per run of its answer.
+        if view.focus.is_some() {
+            let rows = focused_minimap_rows(view);
+            let map = Minimap {
+                id: "code-minimap",
+                list: view.list.clone(),
+                rows: rows.clone(),
+                end: view.blocks.len(),
+                column: self.column_width(),
+                state: &view.minimap,
+                slot: code_minimap,
+            };
+            return self.render_minimap(map, &|row| focused_minimap_preview(view, &rows, row), palette, cx);
+        }
         let rows = minimap_rows(&view.blocks);
         let map = Minimap {
             id: "code-minimap",
@@ -1253,15 +1369,29 @@ impl Workspace {
             *text = Some(entity);
         }
         self.mark_code_text(ix, cx);
-        let media = self.code_item_media(ix, palette, cx);
+        let mut media = self.code_item_media(ix, palette, cx);
         let images = self.code_user_images(ix, palette, cx);
         let View::Code(view) = &self.view else { unreachable!() };
         let entry = view.blocks.get(ix);
-        // A folded sub-agent hides all its nested rows, including work-fold headers.
-        if entry.is_some_and(|block| !view.shows(block)) {
+        // A folded sub-agent hides all its nested rows, including work-fold headers. In a sub-agent's view, only its part
+        // draws.
+        let Some(agent_depth) = entry.map_or(Some(0), |block| view.place_in_view(block)) else {
             return div().into_any_element();
+        };
+        // The lead's message to the focused sub-agent and its report back, as one agent's words to another.
+        if let Some(block) = entry.filter(|block| view.focus_edge(block)) {
+            let block = block.inner().clone();
+            let width = self.column_width();
+            return v_flex()
+                .id(("code-row", ix))
+                .w_full()
+                .max_w(px(width))
+                .mx_auto()
+                .px(px(24.))
+                .pt(px(if ix == 0 { 28. } else { 14. }))
+                .child(self.render_agent_words(ix, &block, palette, cx))
+                .into_any_element();
         }
-        let agent_depth = entry.map_or(0, |block| block.path().len());
         let width = self.column_width();
         let make_column = || v_flex().w_full().max_w(px(width)).mx_auto().px(px(24.));
         // Its run's card header and fold row, then its own row unless its card or fold is closed (`code_folds.rs`).
@@ -1269,16 +1399,25 @@ impl Workspace {
         let lead = self.fold_lead(&place, palette, cx);
         let View::Code(view) = &self.view else { unreachable!() };
         let lead = (!lead.is_empty()).then(|| make_column().pt(px(if ix == 0 { 28. } else { 14. })).children(lead));
-        if place.hidden {
-            return match lead {
-                Some(lead) => div().w_full().child(lead).into_any_element(),
-                None => div().into_any_element(),
-            };
+        // A row in a card or fold eases open and closed (`motion::reveal`). Closed at rest it builds nothing, but its
+        // area still draws, so it keeps its state and eases open next time.
+        let moving = view.fold_motion(ix);
+        let in_fold = place.hidden || place.depth > 0 || moving.is_some();
+        let fold_id = ("fold-row", ix);
+        if place.hidden && moving.is_none() {
+            return div()
+                .id(("code-row", ix))
+                .w_full()
+                .children(lead)
+                .child(crate::motion::reveal(fold_id, false, None))
+                .into_any_element();
         }
+        // A row its card just closed keeps its place on the rail while it folds away.
+        let fold_depth = place.depth.max(moving.unwrap_or(0));
         // Under a header the row follows closely; in an open card or fold it sits in.
         let first = ix == 0 && lead.is_none();
         // Steps in an open card stack on its rail with no gap between them.
-        let rail = place.depth > 0;
+        let rail = fold_depth > 0;
         let top = px(match (lead.is_some(), first) {
             (true, _) => 4.,
             (false, true) => 28.,
@@ -1288,12 +1427,11 @@ impl Workspace {
         });
         let indent = super::code_folds::INDENT;
         let column = if rail {
-            // The rail: a 1px line 6.5 in from the head's chevron, the rows 15 past it.
-            let depth = agent_depth + usize::from(place.depth) - 1;
+            // The rail: a 1px line 7 in from the head's chevron, the rows 14 past it (22 with the line, `INDENT`).
+            let depth = agent_depth + usize::from(fold_depth) - 1;
             v_flex()
-                .w_full()
-                .ml(px(indent * depth as f32 + 6.5))
-                .pl(px(15.))
+                .ml(px(indent * depth as f32 + 7.))
+                .pl(px(14.))
                 .border_l_1()
                 .border_color(palette.border)
         } else {
@@ -1309,8 +1447,17 @@ impl Workspace {
             // Plumbing (the agent loading a tool) takes no row, and no gap.
             Some(Block::Tool { name, .. }) if hidden_tool(name) => return div().into_any_element(),
             Some(Block::Agent(row)) => {
+                // The group card sits above the first sub-agent's row.
+                let first_agent = !view.blocks[..ix].iter().any(|block| matches!(block, Block::Agent(_)));
+                let show_group = first_agent && agent_depth == 0 && crate::canon_preview::transcript_actions();
                 column
                     .pt(top)
+                    .when(show_group, |column| {
+                        column.children(
+                            self.render_agent_group(&view.blocks, self.column_width(), palette, cx)
+                                .map(|card| div().w_full().pb(px(8.)).child(card)),
+                        )
+                    })
                     .child(self.render_agent(ix, row, view.agent_open(&row.call_id), palette, cx))
             }
             Some(Block::AgentEnd(end)) => {
@@ -1319,14 +1466,17 @@ impl Workspace {
                     .child(render_agent_end(end, view.agent_draft(&end.call_id), palette))
             }
             // A linked session's message: attributed to it, never drawn as the person's (`session-message.tsx`).
+            // Its images fold with it, under its text (`session_message.rs`).
             Some(Block::User {
                 seq,
+                at,
                 text,
+                images,
                 from: Some(from),
                 ..
             }) => column
                 .pt(px(if first { 28. } else { 14. }))
-                .child(self.render_session_message(*seq, text, from, palette, cx)),
+                .child(self.render_session_message(ix, *seq, *at, text, from, (media.take(), *images), palette, cx)),
             Some(Block::Thinking(text, ms)) => {
                 let open = view.thoughts_open.contains(&(ix as isize - view.shifted as isize));
                 column.pt(top).child(self.thought_row(ix, text, *ms, open, palette, cx))
@@ -1424,6 +1574,10 @@ impl Workspace {
                 let gap = crate::agents::setup::gap(error).unwrap_or(crate::agents::setup::Gap::SignedOut);
                 column.pt(top).child(self.render_agent_error(gap, palette, cx))
             }
+            // A watched command's end reads as its step, not as the sentence the agent got (`watched_row.rs`).
+            Some(Block::Notice(text)) if let Some(watch) = nexus_workbench::terminal::watch_notice(text) => {
+                column.pt(top).child(self.render_watched(ix, &watch, palette, cx))
+            }
             Some(block) => column.pt(top).child(render_block(
                 ix,
                 block,
@@ -1436,10 +1590,12 @@ impl Workspace {
                 self.context_link_handler(|href, _, _, cx| crate::external_link::open(href, cx), cx),
                 self.file_chips(palette, cx),
             )),
+            // In a sub-agent's view the tail (the lead's working line) stays out: only the room above the dock.
+            None if view.focus.is_some() => column.pb(px(32.)),
             None => match self.render_code_tail(view, palette, cx) {
                 // The dock reserves its own space below the list.
-                Some(tail) => column.pt(top).pb(px(36.)).child(tail),
-                None => column.pb(px(36.)),
+                Some(tail) => column.pt(top).pb(px(32.)).child(tail),
+                None => column.pb(px(32.)),
             },
         };
         // Under a message, the row of links to what its answer made (`answer_links.rs`).
@@ -1448,6 +1604,12 @@ impl Workspace {
         // A block a message search hit opened at lights up for a moment (`code_jump.rs`).
         let lit = self.jump_lit(ix);
         let turn = turn_of(&view.blocks, ix);
+        let body = item.children(media);
+        let body = if in_fold {
+            crate::motion::reveal(fold_id, !place.hidden, Some(body.into_any_element())).into_any_element()
+        } else {
+            body.into_any_element()
+        };
         div()
             .id(("code-row", ix))
             .w_full()
@@ -1465,7 +1627,7 @@ impl Workspace {
             })
             .when(lit, |row| row.bg(palette.selected))
             .children(lead)
-            .child(item.children(media))
+            .child(body)
             .into_any_element()
     }
 
@@ -1554,20 +1716,26 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| this.start_edit(seq, text.clone(), window, cx)))
             }
         });
-        // The time and the actions show on hover, and stay while "Copied" or the confirmation shows. The time keeps its
-        // place while hidden, so the actions do not move when it shows.
+        // The time, the receipt's words and the actions show on hover as one fade, and stay while "Copied" or the
+        // confirmation shows. The time keeps its place while hidden, so the actions do not move when it shows.
         let keep = copied || asking.is_some();
         let shown = view.hovered_message == Some(seq) || keep;
+        let frame =
+            view.message_actions
+                .borrow_mut()
+                .entry(seq)
+                .or_default()
+                .update(shown, Instant::now(), cx.reduce_motion());
         let time = (at > 0).then(|| {
             let exact: SharedString = code::message_time_exact(at).into();
-            div()
+            let time = div()
                 .id(("user-time", seq as u64))
                 .text_size(px(12.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
-                .when(!shown, |time| time.invisible())
                 .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
-                .child(code::message_time(at, code::now_ms()))
+                .child(code::message_time(at, code::now_ms()));
+            super::message_actions::fade("user-time-fade", time, frame)
         });
         let agent = self
             .code_session()
@@ -1576,13 +1744,7 @@ impl Workspace {
         let dropped = matches!(view.queue.delivery.get(&seq), Some(Delivery::Dropped));
         let receipt = (!rewound && !linked && !dropped && editing.is_none())
             .then(|| receipt_of(seq, &view.reads, &view.blocks))
-            .map(|receipt| render_receipt(seq, receipt, agent, shown, palette));
-        let frame =
-            view.message_actions
-                .borrow_mut()
-                .entry(seq)
-                .or_default()
-                .update(shown, Instant::now(), cx.reduce_motion());
+            .map(|receipt| render_receipt(seq, receipt, agent, frame, palette));
         let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some());
         let actions = h_flex().gap(px(2.)).children(rewind).children(edit).child(copy);
         v_flex()
@@ -2081,17 +2243,17 @@ impl Workspace {
             .child(if row.policy.is_some() {
                 glyph(Lucide::ShieldOff, palette.faint).into_any_element()
             } else {
-                agent_mark(ix, row.status, palette)
+                super::crew_line::mark_view(row.mark(), palette)
             })
             .when(row.policy.is_some(), |line| {
                 line.child(div().text_color(palette.faint).child("Blocked"))
             })
             .child(div().flex_none().text_color(palette.foreground).child(title))
             .when(row.status == AgentStatus::Needs, |line| {
-                line.child(div().flex_none().text_color(palette.foreground).child("Needs you"))
+                line.child(div().flex_none().text_color(palette.foreground).child(row.state_word()))
             })
             .when(row.status == AgentStatus::Stopped, |line| {
-                line.child(div().flex_none().text_color(palette.faint).child("Stopped"))
+                line.child(div().flex_none().text_color(palette.faint).child(row.state_word()))
             })
             .child(
                 div()
@@ -2105,7 +2267,12 @@ impl Workspace {
                 line.child(div().flex_none().text_color(palette.faint).child(meta))
             })
             .when(row.status == AgentStatus::Failed && row.policy.is_none(), |line| {
-                line.child(div().flex_none().text_color(palette.destructive).child("Failed"))
+                line.child(
+                    div()
+                        .flex_none()
+                        .text_color(palette.status_failed)
+                        .child(row.state_word()),
+                )
             })
             .child(
                 div()
@@ -2163,6 +2330,7 @@ impl Workspace {
                 .child("Failed"),
         );
         let fix = fix_request(name, summary, error);
+        let area = SharedString::from(format!("tool-error-{call_id}"));
         // With no error text there is nothing to open: no chevron, no pointer.
         let call_id = call_id.to_string();
         let row = if error.is_empty() {
@@ -2180,13 +2348,15 @@ impl Workspace {
                 }))
                 .into_any_element()
         };
-        v_flex()
-            .w_full()
-            .gap(px(4.))
-            .child(row)
-            .when(open && !error.is_empty(), |column| {
-                let copy = error.to_string();
-                column.child(output_box(palette).child(error.to_string())).child(
+        let shown = open && !error.is_empty();
+        let body = shown.then(|| {
+            let copy = error.to_string();
+            v_flex()
+                .w_full()
+                .pt(px(4.))
+                .gap(px(4.))
+                .child(output_box(palette).child(error.to_string()))
+                .child(
                     h_flex()
                         .gap(px(6.))
                         .when(crate::canon_preview::transcript_actions(), |row| {
@@ -2204,7 +2374,13 @@ impl Workspace {
                                 }),
                         ),
                 )
-            })
+                .into_any_element()
+        });
+        // The error unfolds and folds over `COLLAPSE`, as the chevron turns (`motion/reveal.rs`).
+        v_flex()
+            .w_full()
+            .child(row)
+            .child(crate::motion::reveal(area, shown, body))
     }
 
     /// Ask the agent to fix a failed step: a message to the session, which waits behind a running turn.
@@ -2225,6 +2401,8 @@ impl Workspace {
     /// The answer's time shows with them, after the mark, as the person's time does under a message: when the turn ended,
     /// with the exact time in its tooltip.
     fn render_turn(&self, turn: TurnFooter, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        /// The gap between a turn footer's parts.
+        const TURN_GAP: f32 = 8.;
         let View::Code(view) = &self.view else {
             return div().into_any_element();
         };
@@ -2246,6 +2424,12 @@ impl Workspace {
         let forking = view.forking == Some(seq);
         let keep = asking.is_some() || copied || forking;
         let hovered = view.hovered_turn.is_some_and(|(_, turn)| turn == seq);
+        // The time, the model and cost line and the actions fade as one, on the same motion as a message's footer.
+        let frame = view.message_actions.borrow_mut().entry(copy_key).or_default().update(
+            keep || hovered,
+            Instant::now(),
+            cx.reduce_motion(),
+        );
         let restore = (!reverted && self.can_restore()).then(|| {
             super::answer_footer::hover_button(
                 ("turn-restore", seq as u64),
@@ -2299,19 +2483,25 @@ impl Workspace {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        // Hidden, it keeps its place, as the person's time does, so nothing moves when it shows.
+        // Hidden, the time takes no room, so "Stopped" or "Failed" starts at the answer's edge. On hover it widens
+        // in and the words slide right to make room. The slot carries its own gap and gives back the row's.
         let time = (at > 0).then(|| {
             let exact: SharedString = code::message_time_exact(at).into();
-            div()
+            let time = div()
                 .id(("turn-time", seq as u64))
                 .flex_none()
+                .pr(px(TURN_GAP))
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .text_color(palette.faint)
                 .whitespace_nowrap()
-                .when(!keep && !hovered, |time| time.invisible())
                 .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
-                .child(code::message_time(at, code::now_ms()))
+                .child(code::message_time(at, code::now_ms()));
+            div().flex_none().ml(px(-TURN_GAP)).child(crate::motion::reveal_width(
+                ("turn-time-slot", seq as u64),
+                keep || hovered,
+                Some(super::message_actions::fade("turn-time-fade", time, frame)),
+            ))
         });
         v_flex()
             .w_full()
@@ -2320,7 +2510,7 @@ impl Workspace {
                 h_flex()
                     .w_full()
                     .h(px(28.))
-                    .gap(px(8.))
+                    .gap(px(TURN_GAP))
                     .when(reverted, |row| row.opacity(0.5))
                     .children(time)
                     .child(super::answer_footer::line(
@@ -2328,19 +2518,20 @@ impl Workspace {
                         ended.map(str::to_string).unwrap_or_default(),
                         (!about.is_empty()).then(|| about.into()),
                         status == TurnStatus::Error,
-                        keep || hovered,
+                        frame,
                         palette,
                     ))
                     .child(div().flex_1())
-                    .child(
+                    .child(super::message_actions::fade(
+                        "turn-actions-fade",
                         h_flex()
                             .flex_none()
                             .gap(px(2.))
-                            .when(!keep && !hovered, |row| row.opacity(0.))
                             .children(restore)
                             .children(fork)
                             .children(copy),
-                    ),
+                        frame,
+                    )),
             )
             .when_some(asking, |column, restoring| {
                 column.child(h_flex().w_full().justify_end().child(render_restore_confirm(
@@ -2828,6 +3019,50 @@ pub(super) fn minimap_preview(blocks: &[Block], rows: &[Row], row: usize) -> (&'
         })
     };
     ("Answer", text.or_else(tool).unwrap_or_else(|| "No text".into()))
+}
+
+/// The minimap's rows in a sub-agent's view: each message from the lead, and each run of the agent's answer after it.
+fn focused_minimap_rows(view: &CodeView) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut answering = false;
+    for (item, block) in view.blocks.iter().enumerate() {
+        if view.place_in_view(block).is_none() {
+            continue;
+        }
+        match block.inner() {
+            Block::Agent(_) | Block::User { .. } if view.focus_edge(block) => {
+                rows.push(Row { item, user: true });
+                answering = false;
+            }
+            Block::Tool { name, .. } if hidden_tool(name) => {}
+            _ => {
+                if !answering {
+                    rows.push(Row { item, user: false });
+                }
+                answering = true;
+            }
+        }
+    }
+    rows
+}
+
+/// A row's label and first line in a sub-agent's view: the lead's message, or its answer's, read from what shows.
+fn focused_minimap_preview(view: &CodeView, rows: &[Row], row: usize) -> (&'static str, String) {
+    let start = rows[row].item;
+    let end = rows.get(row + 1).map_or(view.blocks.len(), |next| next.item);
+    let shown: Vec<Block> = view.blocks[start..end.min(view.blocks.len())]
+        .iter()
+        .filter(|block| view.place_in_view(block).is_some())
+        .map(|block| block.inner().clone())
+        .collect();
+    if rows[row].user {
+        let text = shown
+            .first()
+            .and_then(|block| super::code_find::focused_text(block, Some(0)))
+            .unwrap_or_default();
+        return ("Lead", first_line(text, PREVIEW));
+    }
+    minimap_preview(&shown, &[Row { item: 0, user: false }], 0)
 }
 
 /// The transcript's list: it starts at the end, and follows it while the end shows.
@@ -3355,10 +3590,10 @@ fn output_box(palette: Palette) -> Div {
         .w_full()
         .px(px(12.))
         .py(px(8.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .bg(palette.raised)
         .font_family("Geist Mono")
-        .text_size(px(11.5))
+        .text_size(px(12.))
         .line_height(px(18.))
         .text_color(palette.muted)
 }
@@ -3476,12 +3711,15 @@ fn render_agent_end(end: &AgentEnd, draft: Option<&str>, palette: Palette) -> An
                     .w_full()
                     .gap(px(4.))
                     .pt(px(4.))
-                    .child(div().text_size(px(11.5)).text_color(palette.faint).child("Result"))
+                    .child(div().text_size(px(11.)).text_color(palette.faint).child("Result"))
                     .child(div().text_color(palette.muted).child(outcome.to_string())),
             )
         })
         .into_any_element()
 }
+
+/// The corners of a step row and of its hover fill.
+const STEP_RADIUS: f32 = 6.;
 
 /// A tool call's step row: its icon 14, its verb in muted words ("Ran" once `done`, "Run"
 /// before), and what it was called on in mono 13; facts the caller adds sit at the right edge, faint and tabular.
@@ -3502,16 +3740,30 @@ pub(super) fn tool_row(
             .child(tool_done_verb(name))
             .into_any_element()
     };
+    step_row(id, icon, verb, summary, palette)
+}
+
+/// A step's row, a tool call's or another (a watched command ending): its icon 14, its words, then `summary` in mono
+/// 13. Its fill fades in under the pointer; facts the caller adds sit at the right edge.
+pub(super) fn step_row(
+    id: (&'static str, usize),
+    icon: impl IntoElement,
+    verb: AnyElement,
+    summary: &str,
+    palette: Palette,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
+        .relative()
         .w_full()
         .min_h(px(28.))
         .px(px(8.))
         .mx(px(-8.))
         .gap(px(8.))
-        .rounded(px(6.))
+        .rounded(px(STEP_RADIUS))
         .text_size(px(14.))
-        .hover(|style| style.bg(palette.hover))
+        // The fill fades in and out over `motion::HOVER`, under the row's content (`motion/hover.rs`).
+        .child(crate::motion::hover_fill("hover", palette.hover, STEP_RADIUS))
         .child(
             div()
                 .size(px(14.))
@@ -3943,8 +4195,15 @@ pub(super) fn receipt_of(seq: i64, reads: &std::collections::BTreeMap<i64, i64>,
 }
 
 /// The receipt under a message, at its right: one check once sent, two once read, quiet. While the message is
-/// `hovered` the words show beside them ("Read 14:02", "Sent"); hidden, they keep their place, so nothing moves.
-fn render_receipt(seq: i64, receipt: Receipt, agent: &'static str, hovered: bool, palette: Palette) -> AnyElement {
+/// hovered the words fade in beside them ("Read 14:02", "Sent") with the rest of the footer (`frame`); hidden, they
+/// keep their place, so nothing moves.
+fn render_receipt(
+    seq: i64,
+    receipt: Receipt,
+    agent: &'static str,
+    frame: Option<super::message_actions::Frame>,
+    palette: Palette,
+) -> AnyElement {
     let clock = |at: i64| {
         chrono::DateTime::from_timestamp_millis(at)
             .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
@@ -3969,12 +4228,11 @@ fn render_receipt(seq: i64, receipt: Receipt, agent: &'static str, hovered: bool
         .text_size(px(12.))
         .text_color(palette.faint)
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(
-            div()
-                .whitespace_nowrap()
-                .when(!hovered, |words| words.invisible())
-                .child(words),
-        )
+        .child(super::message_actions::fade(
+            "user-read-words",
+            div().whitespace_nowrap().child(words),
+            frame,
+        ))
         .child(
             h_flex()
                 .debug_selector(|| "user-read-checks".into())
@@ -4350,8 +4608,14 @@ mod missing_tests {
 }
 
 #[cfg(test)]
+#[path = "code_focus_tests.rs"]
+mod focus_tests;
+#[cfg(test)]
 #[path = "tool_row_editor_tests.rs"]
 mod tool_row_editor_tests;
+#[cfg(test)]
+#[path = "watched_row_tests.rs"]
+mod watched_row_tests;
 
 #[cfg(test)]
 #[path = "code_view_scroll_tests.rs"]

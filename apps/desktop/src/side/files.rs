@@ -639,7 +639,7 @@ pub(super) fn language_of(path: &str) -> &'static str {
 
 fn status_color(letter: char, palette: Palette) -> Hsla {
     match letter {
-        'A' | 'U' => rgb(0x3a8f3e).into(),
+        'A' | 'U' => Palette::added(),
         'D' => palette.destructive,
         'M' | 'R' => rgb(0xb07d10).into(),
         _ => palette.faint,
@@ -728,7 +728,7 @@ impl Render for Files {
                                 row_el.child(
                                     div()
                                         .flex_none()
-                                        .text_size(px(11.5))
+                                        .text_size(px(11.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(status_color(letter, palette))
                                         .child(letter.to_string()),
@@ -751,7 +751,7 @@ impl Render for Files {
             .h(px(30.))
             .px(px(8.))
             .gap(px(6.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .bg(field_fill(palette))
             .text_size(px(13.))
             .child(Icon::new(Lucide::Search).size(px(14.)).text_color(palette.faint))

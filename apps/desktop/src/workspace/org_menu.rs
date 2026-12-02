@@ -13,7 +13,6 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use super::code_dock::menu_box;
-use super::sidebar::ROW_TEXT;
 use super::{Workspace, glyph, initials};
 use crate::gateway::Verb;
 use crate::pages::fetch;
@@ -87,7 +86,7 @@ impl Org {
     }
 }
 
-/// The organizations of `GET /v1/orgs` the switcher lists: with switching off, only the pinned one (`managed.rs`).
+/// The organizations of `GET /v1/orgs` the switcher lists: with switching off, only the pinned one (`services/managed.rs`).
 fn listed_orgs(policy: &nexus_desktop_core::policy::Policy, answer: &Value) -> Vec<Org> {
     answer
         .get("orgs")
@@ -227,7 +226,7 @@ impl Workspace {
         }
         let menu = self.overlay.org_menu()?;
         let mut body = menu_box("org-menu", 248., palette)
-            .text_size(px(ROW_TEXT))
+            .text_size(px(13.))
             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.overlay.close_org_menu();
                 cx.notify();
@@ -353,7 +352,7 @@ impl Workspace {
             .py(px(4.))
             .px(px(8.))
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .cursor_pointer()
             .text_color(if org.current {
                 palette.strong
@@ -371,7 +370,7 @@ impl Workspace {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(11.5))
+                            .text_size(px(11.))
                             .text_color(palette.muted)
                             .child(org.meta()),
                     ),
@@ -398,11 +397,11 @@ impl Workspace {
             .h(px(30.))
             .px(px(8.))
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .cursor_pointer()
             .text_color(palette.foreground)
             .hover(|style| menu_item_hover(style, palette))
-            .child(glyph(icon, palette.icon).size(px(15.)))
+            .child(glyph(icon, palette.icon).size(px(14.)))
             .child(label)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.overlay.close_org_menu();

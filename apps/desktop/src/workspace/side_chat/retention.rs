@@ -24,6 +24,7 @@ struct Data {
     outbox: std::collections::VecDeque<operations::Outgoing>,
     uploading: Option<crate::attachments::Draft>,
     echo: Vec<echo::Echo>,
+    replies: (Vec<crate::workspace::stacked_replies::Reply>, u64),
     revision: u64,
     rewrite: Option<(i64, String, String)>,
     brought_back: bool,
@@ -76,6 +77,7 @@ impl RetainedChat {
                 outbox: Default::default(),
                 uploading: None,
                 echo: sent.map(echo::Echo::landed).into_iter().collect(),
+                replies: (vec![], 0),
                 revision: 0,
                 rewrite: None,
                 brought_back: false,
@@ -170,6 +172,7 @@ impl SideChat {
             outbox: std::mem::take(&mut self.outbox),
             uploading: self.uploading.take(),
             echo: std::mem::take(&mut self.echo),
+            replies: self.replies.keep(),
             revision: self.draft_revision,
             rewrite: self
                 .rewrite
@@ -224,6 +227,7 @@ impl SideChat {
         // The chips follow an upload still running; a finished one's answer clears it (`apply_commands`).
         chat.uploading = data.uploading;
         chat.echo = data.echo;
+        chat.replies.restore(data.replies);
         chat.brought_back = data.brought_back;
         chat.problem = data.problem;
         chat.note = data.note;
@@ -248,10 +252,10 @@ impl SideChat {
             chat.rewrite = Some(composer::Rewrite::new(&chat, seq, from, input));
         }
         // The list takes the retained rows now, so the reader's row is there to go back to.
-        chat.sync_history(crate::palette::Palette::for_choice(
-            super::super::settings_view::saved_theme(),
-            window.appearance(),
-        ));
+        chat.sync_history(
+            crate::palette::Palette::for_choice(super::super::settings_view::saved_theme(), window.appearance()),
+            cx,
+        );
         if !data.tail {
             chat.scroll.list.scroll_to(data.scroll);
         }

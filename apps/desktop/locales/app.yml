@@ -1,4 +1,4 @@
-# The interface's translations (src/i18n.rs). Each key is the English text exactly as the code passes it to `tr`;
+# The interface's translations (src/ui/i18n.rs). Each key is the English text exactly as the code passes it to `tr`;
 # an entry gives every language in i18n::LANGUAGES but English. `every_text_in_tr_is_translated` fails on a missing one.
 # Spanish is Latin American (computadora, tú). Machine-drafted: a native speaker has not reviewed them yet.
 _version: 2
@@ -104,6 +104,9 @@ _version: 2
 "New session":
   es: "Nueva sesión"
   pt-BR: "Nova sessão"
+"Search":
+  es: "Buscar"
+  pt-BR: "Pesquisar"
 "Inbox":
   es: "Bandeja de entrada"
   pt-BR: "Caixa de entrada"
@@ -116,12 +119,24 @@ _version: 2
 "Sessions":
   es: "Sesiones"
   pt-BR: "Sessões"
+"Recents":
+  es: "Recientes"
+  pt-BR: "Recentes"
+"Show {hidden} more":
+  es: "Mostrar {hidden} más"
+  pt-BR: "Mostrar mais {hidden}"
 "No matches":
   es: "Sin resultados"
   pt-BR: "Nenhum resultado"
 "No sessions yet":
   es: "Todavía no hay sesiones"
   pt-BR: "Ainda não há sessões"
+"Couldn't load your sessions. Try again":
+  es: "No se pudieron cargar tus sesiones. Reintentar"
+  pt-BR: "Não foi possível carregar suas sessões. Tentar de novo"
+"No sessions yet. + starts one here.":
+  es: "Todavía no hay sesiones. + abre una aquí."
+  pt-BR: "Ainda não há sessões. + inicia uma aqui."
 "Sessions in no project show here":
   es: "Las sesiones sin proyecto aparecen aquí"
   pt-BR: "As sessões sem projeto aparecem aqui"
@@ -182,6 +197,30 @@ _version: 2
 "New session in {project}, in the cloud":
   es: "Nueva sesión en {project}, en la nube"
   pt-BR: "Nova sessão em {project}, na nuvem"
+"Trust project":
+  es: "Confiar en el proyecto"
+  pt-BR: "Confiar no projeto"
+"Untrust project":
+  es: "Revocar confianza"
+  pt-BR: "Revogar confiança"
+"Saving…":
+  es: "Guardando…"
+  pt-BR: "Salvando…"
+"{place} did not answer: {error}.":
+  es: "{place} no respondió: {error}."
+  pt-BR: "{place} não respondeu: {error}."
+"Trusted {saved} of {total} copies.":
+  es: "Se marcaron como confiables {saved} de {total} copias."
+  pt-BR: "Foram marcadas como confiáveis {saved} de {total} cópias."
+"Untrusted {saved} of {total} copies.":
+  es: "Se revocó la confianza en {saved} de {total} copias."
+  pt-BR: "A confiança foi revogada em {saved} de {total} cópias."
+"This computer":
+  es: "Esta computadora"
+  pt-BR: "Este computador"
+"This Mac":
+  es: "Esta Mac"
+  pt-BR: "Este Mac"
 "Settings":
   es: "Configuración"
   pt-BR: "Configurações"
@@ -464,12 +503,39 @@ _version: 2
 "Message from ":
   es: "Mensaje de "
   pt-BR: "Mensagem de "
+"Message from the lead":
+  es: "Mensaje del agente principal"
+  pt-BR: "Mensagem do agente principal"
+"Sent to the lead":
+  es: "Enviado al agente principal"
+  pt-BR: "Enviado ao agente principal"
+"Stop this agent":
+  es: "Detener este agente"
+  pt-BR: "Parar este agente"
+"The lead's model and effort":
+  es: "El modelo y el esfuerzo del agente principal"
+  pt-BR: "O modelo e o esforço do agente principal"
+"About {agent}":
+  es: "Sobre {agent}"
+  pt-BR: "Sobre {agent}"
 "Copied":
   es: "Copiado"
   pt-BR: "Copiado"
 "Copy agent message":
   es: "Copiar mensaje del agente"
   pt-BR: "Copiar mensagem do agente"
+"Open session":
+  es: "Abrir sesión"
+  pt-BR: "Abrir sessão"
+"Completed":
+  es: "Completada"
+  pt-BR: "Concluída"
+"Failed":
+  es: "Falló"
+  pt-BR: "Falhou"
+"Stopped":
+  es: "Detenida"
+  pt-BR: "Parada"
 "Waiting for you":
   es: "Esperándote"
   pt-BR: "Esperando por você"

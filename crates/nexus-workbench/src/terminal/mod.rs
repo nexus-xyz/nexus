@@ -9,6 +9,9 @@ pub(crate) mod process;
 mod tests;
 pub(crate) mod tools;
 pub(crate) mod watch;
+mod watch_limit;
+
+pub use watch_limit::WatchNoticeLimit;
 
 /// How the notice of a command a provider ran outside the shared terminal starts (`observe.rs`), followed by its bypass
 /// code and `)`. An agent with its own shell bypasses on every command, so a reader may show only the first notice of
@@ -26,6 +29,7 @@ use serde_json::{Value, json};
 use crate::event::PermissionMode;
 
 pub(crate) use tools::{NAMES, definitions};
+pub use watch::{WatchEnd, WatchNotice, watch_notice};
 pub const FEATURE: &str = "shared-terminal";
 
 /// The app's call to a host for the person's terminal actions (`threadId`, `op`, `args`), with the authority of the
@@ -329,6 +333,29 @@ impl Terminals {
                 .unwrap_or_default()
                 .to_string(),
                 started_at: info.started_at,
+            })
+            .collect()
+    }
+
+    /// Every command that runs now, in every scope, with its session: [`Terminals::running`] across scopes.
+    pub(crate) fn running_everywhere(&self) -> Vec<(String, crate::event::BackgroundWork)> {
+        let mut pairs: Vec<(String, String)> = {
+            let registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
+            registry
+                .entries
+                .iter()
+                .filter(|entry| entry.info().runs())
+                .map(|entry| (entry.scope.clone(), entry.thread.clone()))
+                .collect()
+        };
+        pairs.sort();
+        pairs.dedup();
+        pairs
+            .into_iter()
+            .flat_map(|(scope, thread)| {
+                self.running(&scope, &thread)
+                    .into_iter()
+                    .map(move |work| (thread.clone(), work))
             })
             .collect()
     }

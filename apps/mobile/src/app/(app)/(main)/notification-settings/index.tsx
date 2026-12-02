@@ -1,6 +1,6 @@
 import { NOTIFICATION_GROUPS } from "@nexus/kit";
 import { useAuth } from "@/auth";
-import { channelsLine, GROUPS } from "@/inbox";
+import { channelsLine, GROUPS, PUSH_WHERE, shownGroup } from "@/inbox";
 import { Blank, Footnote, Loading, Page, Row, Section } from "@/list";
 import { useNotificationSettings } from "@/use-notification-settings";
 
@@ -21,9 +21,9 @@ export default function NotificationSettings() {
       <Section
         title={orgName || "This account"}
         caps
-        footer={pushAvailable ? "Push goes to the devices you allowed it on." : "This Gateway can't send push yet. Your choices are kept for when it can."}
+        footer={pushAvailable ? PUSH_WHERE : "This Gateway can't send push yet. Your choices are kept for when it can."}
       >
-        {NOTIFICATION_GROUPS.filter((group) => settings.some((s) => s.group === group)).map((group) => (
+        {NOTIFICATION_GROUPS.filter((group) => shownGroup(group) && settings.some((s) => s.group === group)).map((group) => (
           <Row key={group} label={GROUPS[group].label} detail={channelsLine(settings, group)} href={{ pathname: "/notification-settings/[group]", params: { group } }} />
         ))}
       </Section>

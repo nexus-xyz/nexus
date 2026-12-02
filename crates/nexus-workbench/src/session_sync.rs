@@ -36,11 +36,13 @@ mod contract;
 pub use contract::*;
 pub mod control;
 pub mod control_loop;
+mod explain;
 mod gateway;
 mod keystore;
 pub mod org_key;
 pub mod slot;
 mod trust;
+pub use explain::explain;
 pub use gateway::GatewayBackend;
 pub use keystore::KeyStore;
 
@@ -320,7 +322,7 @@ impl Workbench {
     }
 
     /// Uploads only. A host that answers phone commands for its own thread only, as a CLI run does, runs
-    /// `control_thread_once` itself: this computer's other threads belong to other runs.
+    /// `run_thread_control` itself: this computer's other threads belong to other runs.
     pub async fn run_session_uploads(&self, stop: tokio::sync::watch::Receiver<bool>) {
         self.run_sync(stop, false).await;
     }
@@ -333,7 +335,11 @@ impl Workbench {
             let mut ticks = tokio::time::interval(INTERVAL);
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                ticks.tick().await;
+                // Events a CLI run just logged wake the loop at once (`cli_append`). The tick stays the backstop.
+                tokio::select! {
+                    _ = ticks.tick() => {},
+                    () = self.inner.session_sync_wake.notified() => {},
+                }
                 self.sync_sessions_once().await;
             }
         };
@@ -350,15 +356,28 @@ impl Workbench {
                     _ = ticks.tick() => {},
                     () = wake.notified() => {},
                 }
-                self.control_sessions_once().await;
+                self.control_desktop_commands_once().await;
             }
         };
-        // Each worker keeps progressing when the other's Gateway request is slow. Dropping both futures on
+        // Leases renew on their own: a phone command can run for minutes (a Send waits for the worktree's setup).
+        let leases = async {
+            if !control {
+                return std::future::pending::<()>().await;
+            }
+            let mut ticks = tokio::time::interval(CONTROL_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                self.control_leases_once().await;
+            }
+        };
+        // Each worker keeps progressing when another's Gateway request is slow. Dropping the futures on
         // shutdown cancels in-flight requests; durable outboxes and command receipts survive the next launch.
         tokio::select! {
             biased;
             _ = stop.changed() => {},
             _ = uploads => {},
+            _ = leases => {},
             _ = controls => {},
             () = self.watch_control(wake.clone()) => {},
         }

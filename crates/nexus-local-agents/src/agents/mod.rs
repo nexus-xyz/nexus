@@ -26,6 +26,7 @@ pub use claude::{
     read_claude_status,
 };
 pub use codex::{CODEX_KEY_ENV, codex_conversation, read_codex_status};
+pub use grok::grok_login;
 pub use opencode::{OPENCODE_KEY_ENV, OPENCODE_SERVER_MODEL, opencode_server_provider};
 
 /// How far a file's timestamp may lag the run's start and still count as written after it. A file's time comes from the

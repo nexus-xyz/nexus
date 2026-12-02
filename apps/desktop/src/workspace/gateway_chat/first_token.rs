@@ -3,14 +3,14 @@ use super::*;
 
 impl Workspace {
     pub(in crate::workspace) fn await_first_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.first_token_armed || !self.waits_first_token() {
+        if self.chat_run.first_token_armed || !self.waits_first_token() {
             return;
         }
-        self.first_token_armed = true;
+        self.chat_run.first_token_armed = true;
         let this = cx.weak_entity();
         window.before_next_native_draw(move |window, cx| {
             if let Err(error) = this.update(cx, |this, cx| {
-                this.first_token_armed = false;
+                this.chat_run.first_token_armed = false;
                 if !this.waits_first_token() {
                     return;
                 }
@@ -18,7 +18,7 @@ impl Workspace {
                     this.sync_gateway_chat(window, cx);
                     return;
                 }
-                if let Some((binding, key)) = this.chat_execution.clone().zip(this.chat_execution_at) {
+                if let Some((binding, key)) = this.chat_run.binding.clone().zip(this.chat_run.at) {
                     binding.owner.update(cx, |owner, cx| owner.drain_first_token(key, cx));
                     this.sync_gateway_chat(window, cx);
                 }

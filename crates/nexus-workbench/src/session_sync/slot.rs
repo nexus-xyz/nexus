@@ -53,6 +53,8 @@ struct SlotState<T> {
     /// When the current resolution started; None when none runs or ran.
     tried: Option<Instant>,
     running: bool,
+    /// Moves on each [`Slot::renew`]: a resolution started before it is dropped when it answers.
+    generation: u64,
 }
 
 impl<T> Default for SlotState<T> {
@@ -62,6 +64,7 @@ impl<T> Default for SlotState<T> {
             backend: None,
             tried: None,
             running: false,
+            generation: 0,
         }
     }
 }
@@ -90,6 +93,7 @@ impl<T: Clone + Send + 'static> Slot<T> {
                 // Another account: the old backend is never used again, not even during the switch.
                 *slot = SlotState {
                     session: Some(sign_in.to_string()),
+                    generation: slot.generation.wrapping_add(1),
                     ..SlotState::default()
                 };
             }
@@ -99,15 +103,15 @@ impl<T: Clone + Send + 'static> Slot<T> {
                 slot.running = true;
                 slot.tried = Some(Instant::now());
             }
-            (slot.backend.clone(), start)
+            (slot.backend.clone(), start.then_some(slot.generation))
         };
         // Started with the lock released: `spawn` may run the task at once.
-        if start {
+        if let Some(generation) = start {
             let (state, key, resolving) = (self.state.clone(), sign_in.to_string(), resolve());
             spawn(Box::pin(async move {
                 let backend = resolving.await;
                 let mut slot = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                if slot.session.as_deref() == Some(key.as_str()) {
+                if slot.session.as_deref() == Some(key.as_str()) && slot.generation == generation {
                     slot.running = false;
                     slot.backend = backend;
                 }
@@ -122,6 +126,17 @@ impl<T: Clone + Send + 'static> Slot<T> {
         if state.backend.is_none() && !state.running {
             state.tried = None;
         }
+    }
+
+    /// Drop the backend, even a ready one, and resolve again on the next [`Slot::current`]. For a new device key:
+    /// the sign-in is the same, but a backend holds the key it was built with, and the old key's device is revoked or
+    /// expired. A resolution still running with the old key is dropped when it answers.
+    pub fn renew(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.backend = None;
+        state.running = false;
+        state.tried = None;
+        state.generation = state.generation.wrapping_add(1);
     }
 
     /// The content keys' store, opened at `path` on first use and kept.
@@ -246,6 +261,44 @@ mod tests {
             Some("x")
         );
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_new_device_key_replaces_a_ready_backend_on_the_same_sign_in() {
+        // The backend holds the key it was built with. Settings › Devices made a new key: the same sign-in must
+        // resolve again, or every directory check refuses the old, revoked key.
+        let slot = Slot::<&str>::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        slot.current("a", run, fake(&calls, Some("old key")));
+        slot.retry_unavailable();
+        assert_eq!(
+            slot.current("a", |_| panic!("a retry keeps a ready backend"), fake(&calls, None)),
+            Some("old key")
+        );
+        slot.renew();
+        assert_eq!(slot.current("a", run, fake(&calls, Some("new key"))), None);
+        assert_eq!(
+            slot.current("a", |_| panic!("resolved"), fake(&calls, None)),
+            Some("new key")
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_resolution_with_the_old_key_that_answers_after_renew_is_dropped() {
+        let slot = Slot::<&str>::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut old = Vec::new();
+        slot.current("a", |task| old.push(task), fake(&calls, Some("old key")));
+        slot.renew();
+        let mut new = Vec::new();
+        slot.current("a", |task| new.push(task), fake(&calls, Some("new key")));
+        new.drain(..).for_each(run);
+        old.drain(..).for_each(run);
+        assert_eq!(
+            slot.current("a", |_| panic!("resolved"), fake(&calls, None)),
+            Some("new key")
+        );
     }
 
     #[test]

@@ -9,11 +9,13 @@ import { transientError } from "./connection-errors";
 
 /**
  * `offline` with `waits`: the computer sleeps while Phone control is on, so a message can wait for it.
- * `computer` is its name. Without `waits`, nothing can be sent.
+ * `offline` with `online`: the computer is online (its presence is fresh), but this session's lease is not, so the
+ * session takes no commands. The computer's Devices page says why. `computer` is its name. Without `waits`, nothing
+ * can be sent.
  */
 export type ControlState =
   | { kind: "loading" | "disabled" | "unsupported" | "locked" | "reconnecting" }
-  | { kind: "offline"; waits?: { computer: string } }
+  | { kind: "offline"; waits?: { computer: string }; online?: { computer: string } }
   | { kind: "ready"; control: CodeControl }
   | { kind: "error"; message: string };
 
@@ -44,13 +46,23 @@ export interface ControlSnapshot {
 export type Slot = "delivery" | "stop";
 export const slotOf = (action: CodeAction): Slot => action.kind === "stop" ? "stop" : "delivery";
 
-type Core = Pick<CoreClient, "codeControl" | "codeCommand" | "sendCodeCommand" | "cancelCodeCommand" | "e2eDevices" | "syncedThread" | "threadKey">;
+type Core = Pick<CoreClient, "codeControl" | "codeCommand" | "sendCodeCommand" | "cancelCodeCommand" | "e2eDevices" | "syncedThread" | "threadKey" | "computers">;
+
+/** How often an offline session reads whether its computer is online: presence lasts 45 seconds. */
+export const PRESENCE_MS = 15_000;
 type Reader = { deviceId: string; holder: DeviceKey };
 /**
  * `cancelling`: the person tapped Cancel. It stays set, and the journal keeps it, so this command is never sent again,
  * even when its receipt is missing.
  */
-type Pending = { envelope: CodeCommandEnvelope; action: CodeAction; claimed: boolean; attempts: number; waitsFor?: string; cancelling?: boolean };
+type Pending = { envelope: CodeCommandEnvelope; action: CodeAction; claimed: boolean; claimedAt?: number; attempts: number; waitsFor?: string; cancelling?: boolean };
+
+/**
+ * How long a claimed command may wait for its result before the person may stop checking. The computer runs a claimed
+ * command at once; one that claimed and then crashed or lost its connection may never report. Without this, a message
+ * that waited for a sleeping computer would hold the composer until its 24-hour deadline.
+ */
+export const CLAIM_STALL_MS = 2 * 60_000;
 
 function submissionOf(pending: Pending): Submission {
   return { id: pending.envelope.id, action: pending.action, ...(pending.waitsFor ? { waitsFor: pending.waitsFor } : {}) };
@@ -102,6 +114,8 @@ export class CodeControlSession {
   private clock: CodeControl | undefined;
   /** The runner's name, by its device id: read once from the device directory. */
   private readonly names = new Map<string, string>();
+  /** The last read of the computers' presence: which runner device ids were online, and when this phone read it. */
+  private presence: { at: number; online: ReadonlySet<string> } | undefined;
   /** This account's journal of waiting messages, once the screen knows the person. */
   private waitStore: CodeWaitStore | undefined;
 
@@ -183,7 +197,10 @@ export class CodeControlSession {
     const pending = this.pending[slot];
     if (!pending || command.id !== pending.envelope.id || command.threadId !== this.threadId) return;
     if (pending.claimed && (command.state === "queued" || command.state === "expired")) return;
-    if (command.state === "claimed") pending.claimed = true;
+    if (command.state === "claimed" && !pending.claimed) {
+      pending.claimed = true;
+      pending.claimedAt = this.now();
+    }
     const kind = command.state;
     this.set(slot, { kind, ...submissionOf(pending) });
     if (kind === "completed" || kind === "rejected" || kind === "expired" || kind === "cancelled") this.keep(slot, undefined);
@@ -212,7 +229,11 @@ export class CodeControlSession {
   readonly attachWaits = (store: CodeWaitStore | undefined): void => {
     if (this.waitStore === store) return;
     this.waitStore = store;
-    if (store) void this.restore(store);
+    if (!store) return;
+    // A message that began waiting before the journal attached is saved now, so an app restart still tracks it.
+    const pending = this.pending.delivery;
+    if (pending?.waitsFor) this.keep("delivery", pending);
+    else void this.restore(store);
   };
 
   private async restore(store: CodeWaitStore): Promise<void> {
@@ -249,6 +270,24 @@ export class CodeControlSession {
     }
   }
 
+  /**
+   * Whether the computer with `runnerDeviceId` is online: Gateway lists its presence unexpired, by Gateway's clock.
+   * Read at most every `PRESENCE_MS`. A failed read, or a Gateway without computers, says no.
+   */
+  private async online(runnerDeviceId: string, signal: AbortSignal): Promise<boolean> {
+    const now = Date.now();
+    if (!this.presence || now - this.presence.at >= PRESENCE_MS) {
+      try {
+        const list = await this.core.computers(signal);
+        const online = new Set(list.computers.filter((computer) => computer.expiresAt > list.serverTime).map((computer) => computer.runnerDeviceId));
+        this.presence = { at: now, online };
+      } catch {
+        this.presence = { at: now, online: new Set() };
+      }
+    }
+    return this.presence.online.has(runnerDeviceId);
+  }
+
   private async refresh(signal: AbortSignal): Promise<void> {
     try {
       const control = await this.core.codeControl(this.threadId, signal);
@@ -256,9 +295,16 @@ export class CodeControlSession {
       this.clock = control;
       const kind = controlAvailability(control);
       if (kind === "ready") this.update({ control: { kind, control } });
-      else if (kind === "offline" && controlWaitable(control) && control.runnerDeviceId) {
-        const computer = await this.computerName(control.runnerDeviceId);
-        if (!signal.aborted) this.update({ control: { kind, waits: { computer } } });
+      else if (kind === "offline" && control.runnerDeviceId) {
+        // The lease and the computer's presence name the same runner device. A computer that is online is not asleep:
+        // this session takes no commands, and nothing waits for it.
+        const online = await this.online(control.runnerDeviceId, signal);
+        const waits = !online && controlWaitable(control);
+        const computer = online || waits ? await this.computerName(control.runnerDeviceId) : undefined;
+        if (signal.aborted) return;
+        if (computer && online) this.update({ control: { kind, online: { computer } } });
+        else if (computer && waits) this.update({ control: { kind, waits: { computer } } });
+        else this.update({ control: { kind } });
       } else this.update({ control: { kind } });
     } catch (error) {
       if (signal.aborted) return;
@@ -403,12 +449,16 @@ export class CodeControlSession {
   }
 
   /**
-   * Past the deadline, or after a cancel Gateway cannot confirm: the person may stop waiting. The phone then forgets
-   * the command and never sends it again.
+   * Past the deadline, after a cancel Gateway cannot confirm, or when the computer claimed the command and gave no
+   * result for `CLAIM_STALL_MS`: the person may stop waiting. The phone then forgets the command and never sends it
+   * again.
    */
   canStopChecking(slot: Slot = "delivery"): boolean {
     const pending = this.pending[slot];
-    return !!pending && !this.submitting[slot] && (pending.envelope.expiresAt <= this.now() || this.value[slot].kind === "recheck");
+    if (!pending || this.submitting[slot]) return false;
+    const now = this.now();
+    const stalled = pending.claimedAt !== undefined && now - pending.claimedAt >= CLAIM_STALL_MS;
+    return pending.envelope.expiresAt <= now || stalled || this.value[slot].kind === "recheck";
   }
 
   stopChecking(slot: Slot = "delivery"): void {
@@ -454,7 +504,7 @@ export function deliveryText(delivery: Delivery): string | null {
     case "cancelled": return "Cancelled. Your message is still here.";
     case "claimed": return "The computer received it. Waiting for confirmation…";
     case "completed": return delivery.action.kind === "send" ? "Message delivered to the session." : delivery.action.kind === "stop" ? "The session stopped." : "Your answer reached the session.";
-    case "rejected": return "The computer couldn't apply that action. Check the session and try again.";
+    case "rejected": return "The computer didn't run it. The session says why.";
     case "expired": return expiredText(delivery.action);
     case "unconfirmed": return "Stopped checking delivery. The action may already have run. Check the session before sending it again.";
     case "unknown":

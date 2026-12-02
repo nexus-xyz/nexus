@@ -1,8 +1,10 @@
 //! How Import local projects looks (design `pag_efI7bKnKBTc3`, M5): the "On this computer" head with its ⋯ menu, the
 //! one-time offer card under it, the line after Not now, and the sheet (600 wide, New project's shell): a row per local
 //! project with what will happen, then each row's progress, the summary, a failed row with why and Retry. Also a made
-//! project's line under its group when a step did not save (`project_writes.rs`). Local mode (the "Local mode" page of
-//! the same design) puts the ⋯ on the Projects head and the offer at the list's foot, and greys Import with the reason.
+//! project's line under its group when a step did not save (`models/project_writes.rs`). The sidebar's parts take what
+//! they show and the listeners their clicks call; the window builds them (`sidebar_groups.rs`). Local mode (the "Local
+//! mode" page of the same design) puts the ⋯ on the Projects head and the offer at the list's foot, and greys Import
+//! with the reason.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
@@ -12,20 +14,20 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::code_dock::menu_box;
-use super::gateway_groups::gateway_id;
+use super::glyph;
 use super::new_project::Load;
 use super::new_project_view::{checkbox, dialog_shell, line, title_row};
-use super::overlay::{Overlay, OverlaySlot as _};
 use super::project_dialog::view::project_button;
-use super::project_import_run::Phase;
-use super::project_writes::StepState;
+use super::project_import_run::{ImportSheet, Phase};
 use super::sidebar::{ROW_TEXT, menu_row, menu_row_still, small_button};
-use super::{Workspace, glyph};
-use crate::code::CodeProject;
 use crate::i18n::tr;
+use crate::models::project_create::Owner;
+use crate::models::project_import::Outcome;
+use crate::models::project_writes::StepState;
 use crate::palette::Palette;
-use crate::project_create::Owner;
-use crate::project_import::Outcome;
+
+/// A click's listener, as `cx.listener` makes one.
+pub(super) type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 fn quiet(text: impl Into<SharedString>, palette: Palette) -> Div {
     div()
@@ -35,116 +37,106 @@ fn quiet(text: impl Into<SharedString>, palette: Palette) -> Div {
         .child(text.into())
 }
 
-impl Workspace {
-    /// The head of this computer's projects that match no Gateway project, with its ⋯ (Import), and the offer once.
-    pub(super) fn render_local_head(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.overlay.local_head_menu();
-        let head = h_flex()
-            .id("projects-on-this-computer")
-            .debug_selector(|| "projects-on-this-computer".into())
-            .group("local-head")
-            .relative()
-            .h(px(28.))
-            .mt(px(16.))
-            .pl(px(8.))
-            .pr(px(2.))
-            .text_xs()
-            .text_color(palette.faint)
-            .child(div().flex_1().child(tr("On this computer")))
-            .child(
-                small_button("local-head-more", Lucide::Ellipsis, palette)
-                    .debug_selector(|| "local-head-more".into())
-                    .when(!open, |button| {
-                        button.invisible().group_hover("local-head", |style| style.visible())
-                    })
-                    .when(open, |button| button.bg(palette.selected))
-                    .tooltip(|window, cx| Tooltip::new(tr("More")).build(window, cx))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_overlay(Overlay::LocalHeadMenu);
-                        cx.notify();
-                    })),
-            )
-            .when(open, |head| head.child(self.render_local_head_menu(palette, cx)));
-        v_flex()
-            .child(head)
-            .children(self.render_import_hint("Import them later from this ⋯ menu.", palette))
-            .children(self.import_offer_shown().then(|| self.render_import_offer(palette, cx)))
-            .into_any_element()
-    }
-
-    /// The line after Not now, for six seconds: where Import went.
-    fn render_import_hint(&self, text: &'static str, palette: Palette) -> Option<Stateful<Div>> {
-        self.import_hint_until
-            .is_some_and(|until| std::time::Instant::now() < until)
-            .then(|| {
-                line("import-hint", Lucide::Info, palette.icon, text, palette)
-                    .debug_selector(|| "import-hint".into())
-                    .px(px(8.))
-                    .pt(px(2.))
-            })
-    }
-
-    /// Local mode (design `pag_efI7bKnKBTc3`, L-MENU): the Projects head's ⋯, left of its +, shown on hover. Its menu is
-    /// Gateway mode's. None in Gateway mode, which has the "On this computer" head instead.
-    pub(super) fn render_local_projects_more(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.projects_mode.mode().gateway() || self.account_gateway().is_none() {
-            return None;
-        }
-        let open = self.overlay.local_head_menu();
-        Some(
-            div()
-                .relative()
-                .child(
-                    small_button("projects-more", Lucide::Ellipsis, palette)
-                        .debug_selector(|| "projects-more".into())
-                        .size(px(28.))
-                        .when(!open, |button| {
-                            button.invisible().group_hover("projects-head", |style| style.visible())
-                        })
-                        .when(open, |button| button.bg(palette.selected))
-                        .tooltip(|window, cx| Tooltip::new(tr("More")).build(window, cx))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_overlay(Overlay::LocalHeadMenu);
-                            cx.notify();
-                        })),
-                )
-                .when(open, |anchor| anchor.child(self.render_local_head_menu(palette, cx)))
-                .into_any_element(),
+/// The head of this computer's projects that match no Gateway project, with its ⋯ (`on_more`) and its open `menu`,
+/// the line after Not now (`hint`), and the offer once.
+pub(super) fn local_head(
+    menu: Option<AnyElement>,
+    on_more: OnClick,
+    hint: bool,
+    offer: Option<AnyElement>,
+    palette: Palette,
+) -> AnyElement {
+    let open = menu.is_some();
+    let head = h_flex()
+        .id("projects-on-this-computer")
+        .debug_selector(|| "projects-on-this-computer".into())
+        .group("local-head")
+        .relative()
+        .h(px(28.))
+        .mt(px(16.))
+        .pl(px(8.))
+        .pr(px(2.))
+        .text_xs()
+        .text_color(palette.faint)
+        .child(div().flex_1().child(tr("On this computer")))
+        .child(
+            small_button("local-head-more", Lucide::Ellipsis, palette)
+                .debug_selector(|| "local-head-more".into())
+                .when(!open, |button| {
+                    button.invisible().group_hover("local-head", |style| style.visible())
+                })
+                .when(open, |button| button.bg(palette.selected))
+                .tooltip(|window, cx| Tooltip::new(tr("More")).build(window, cx))
+                .on_click(on_more),
         )
-    }
+        .children(menu);
+    let hint = hint.then(|| import_hint("Import them later from this ⋯ menu.", palette));
+    v_flex().child(head).children(hint).children(offer).into_any_element()
+}
 
-    /// Local mode (L-OFFER): the offer and the line after Not now, at the foot of Projects, so no row moves.
-    pub(super) fn render_local_offer_foot(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.projects_mode.mode().gateway() {
-            return None;
-        }
-        let hint = self.render_import_hint("Import them later from the ⋯ by Projects.", palette);
-        let offer = self.import_offer_shown().then(|| self.render_import_offer(palette, cx));
-        if hint.is_none() && offer.is_none() {
-            return None;
-        }
-        Some(v_flex().pt(px(4.)).children(hint).children(offer).into_any_element())
-    }
+/// The line after Not now, for six seconds: where Import went.
+fn import_hint(text: &'static str, palette: Palette) -> Stateful<Div> {
+    line("import-hint", Lucide::Info, palette.icon, text, palette)
+        .debug_selector(|| "import-hint".into())
+        .px(px(8.))
+        .pt(px(2.))
+}
 
-    fn render_local_head_menu(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = format!("Import into {}…", self.org_shown());
-        let item = if self.projects_offline() {
-            menu_row_still("local-head-import", Lucide::Import, label, palette)
-                .opacity(0.4)
-                .cursor_default()
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .into_any_element()
-        } else {
-            menu_row("local-head-import", Lucide::Import, label, palette)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.open_import_sheet(window, cx);
-                }))
-                .into_any_element()
-        };
-        div().absolute().right_0().top(px(28.)).child(
+/// Local mode (design `pag_efI7bKnKBTc3`, L-MENU): the Projects head's ⋯, left of its +, shown on hover, with its open
+/// `menu` (Gateway mode's `local_head_menu`).
+pub(super) fn local_projects_more(menu: Option<AnyElement>, on_more: OnClick, palette: Palette) -> AnyElement {
+    let open = menu.is_some();
+    div()
+        .relative()
+        .child(
+            small_button("projects-more", Lucide::Ellipsis, palette)
+                .debug_selector(|| "projects-more".into())
+                .size(px(28.))
+                .when(!open, |button| {
+                    button.invisible().group_hover("projects-head", |style| style.visible())
+                })
+                .when(open, |button| button.bg(palette.selected))
+                .tooltip(|window, cx| Tooltip::new(tr("More")).build(window, cx))
+                .on_click(on_more),
+        )
+        .children(menu)
+        .into_any_element()
+}
+
+/// Local mode (L-OFFER): the offer and the line after Not now (`hint`), at the foot of Projects, so no row moves. None
+/// with neither.
+pub(super) fn local_offer_foot(hint: bool, offer: Option<AnyElement>, palette: Palette) -> Option<AnyElement> {
+    let hint = hint.then(|| import_hint("Import them later from the ⋯ by Projects.", palette));
+    if hint.is_none() && offer.is_none() {
+        return None;
+    }
+    Some(v_flex().pt(px(4.)).children(hint).children(offer).into_any_element())
+}
+
+/// The head's ⋯ menu: Import into the organization, off with why while offline (`on_import` None).
+pub(super) fn local_head_menu(
+    org: &str,
+    on_import: Option<OnClick>,
+    on_away: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    palette: Palette,
+) -> AnyElement {
+    let label = format!("Import into {org}…");
+    let offline = on_import.is_none();
+    let item = match on_import {
+        None => menu_row_still("local-head-import", Lucide::Import, label, palette)
+            .opacity(0.4)
+            .cursor_default()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .into_any_element(),
+        Some(on_import) => menu_row("local-head-import", Lucide::Import, label, palette)
+            .on_click(on_import)
+            .into_any_element(),
+    };
+    div()
+        .absolute()
+        .right_0()
+        .top(px(28.))
+        .child(
             deferred(
                 anchored()
                     .anchor(Anchor::TopRight)
@@ -154,12 +146,9 @@ impl Workspace {
                         menu_box("local-head-menu", 240., palette)
                             .debug_selector(|| "local-head-menu".into())
                             .text_size(px(ROW_TEXT))
-                            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                this.overlay.close_local_head_menu();
-                                cx.notify();
-                            }))
+                            .on_mouse_down_out(on_away)
                             .child(item)
-                            .children(self.projects_offline().then(|| {
+                            .children(offline.then(|| {
                                 line(
                                     "local-head-offline",
                                     Lucide::Info,
@@ -174,127 +163,122 @@ impl Workspace {
             )
             .with_priority(1),
         )
-    }
+        .into_any_element()
+}
 
-    /// The one-time card: what can join, with Review and Not now.
-    fn render_import_offer(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let count = self
-            .project_store
-            .linked_for_offer()
-            .flatten()
-            .map(|linked| self.import_movable(linked))
-            .unwrap_or(0);
-        let org = self.org_shown();
-        let title = if count == 1 {
-            format!("1 project here can join {org}")
-        } else {
-            format!("{count} projects here can join {org}")
-        };
-        v_flex()
-            .id("import-offer")
-            .debug_selector(|| "import-offer".into())
-            .mx(px(0.))
-            .my(px(4.))
-            .px(px(12.))
-            .py(px(10.))
-            .rounded(px(12.))
-            .bg(palette.hover)
-            .text_size(px(12.))
-            .line_height(px(18.))
-            .text_color(palette.muted)
-            .child(
-                div()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(palette.foreground)
-                    .child(title),
-            )
-            .child(format!(
-                "Link them or make them projects in {org}. Nothing here is deleted."
-            ))
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .pt(px(8.))
-                    .child(
-                        project_button("import-offer-review", "Review", true, true, palette)
-                            .h(px(26.))
-                            .px(px(10.))
-                            .text_size(px(12.))
-                            .on_click(cx.listener(|this, _, window, cx| this.open_import_sheet(window, cx))),
-                    )
-                    .child(
-                        project_button("import-offer-dismiss", "Not now", false, true, palette)
-                            .h(px(26.))
-                            .px(px(10.))
-                            .text_size(px(12.))
-                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_import_offer(cx))),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    /// A made project's line under its group: what did not save, and Retry.
-    pub(super) fn render_gap_line(
-        &self,
-        lead: &CodeProject,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let id = gateway_id(&lead.id)?.to_string();
-        let (text, running) = self.gap_line(&id)?;
-        let retry = id.clone();
-        Some(
-            h_flex()
-                .id(SharedString::from(format!("project-gap-{id}")))
-                .debug_selector(|| "project-gap".into())
-                .items_start()
-                .gap(px(8.))
-                .pl(px(32.))
-                .pr(px(8.))
-                .pt(px(2.))
-                .pb(px(6.))
-                .text_size(px(12.))
-                .line_height(px(17.))
-                .text_color(palette.muted)
-                .child(
-                    div()
-                        .pt(px(2.5))
-                        .child(glyph(Lucide::X, palette.status_failed).size(px(12.))),
-                )
-                .child(
-                    div().flex_1().min_w(px(0.)).child(text).child(
-                        div()
-                            .id(SharedString::from(format!("project-gap-retry-{id}")))
-                            .debug_selector(|| "project-gap-retry".into())
-                            .text_color(if running || self.projects_offline() {
-                                palette.faint
-                            } else {
-                                palette.foreground
-                            })
-                            .when(!running && !self.projects_offline(), |retry_link| {
-                                retry_link.cursor_pointer()
-                            })
-                            .child(if running { "Retrying…" } else { "Retry" })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.retry_gap(&retry, cx);
-                            })),
-                    ),
-                )
-                .into_any_element(),
+/// The one-time card: how many projects here can join `org`, with Review and Not now.
+pub(super) fn offer_card(
+    count: usize,
+    org: &str,
+    on_review: OnClick,
+    on_dismiss: OnClick,
+    palette: Palette,
+) -> AnyElement {
+    let title = if count == 1 {
+        format!("1 project here can join {org}")
+    } else {
+        format!("{count} projects here can join {org}")
+    };
+    v_flex()
+        .id("import-offer")
+        .debug_selector(|| "import-offer".into())
+        .mx(px(0.))
+        .my(px(4.))
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(px(12.))
+        .bg(palette.hover)
+        .text_size(px(12.))
+        .line_height(px(18.))
+        .text_color(palette.muted)
+        .child(
+            div()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.foreground)
+                .child(title),
         )
-    }
+        .child(format!(
+            "Link them or make them projects in {org}. Nothing here is deleted."
+        ))
+        .child(
+            h_flex()
+                .gap(px(6.))
+                .pt(px(8.))
+                .child(
+                    project_button("import-offer-review", "Review", true, true, palette)
+                        .h(px(26.))
+                        .px(px(10.))
+                        .text_size(px(12.))
+                        .on_click(on_review),
+                )
+                .child(
+                    project_button("import-offer-dismiss", "Not now", false, true, palette)
+                        .h(px(26.))
+                        .px(px(10.))
+                        .text_size(px(12.))
+                        .on_click(on_dismiss),
+                ),
+        )
+        .into_any_element()
+}
 
-    pub(super) fn render_import_sheet(
-        &self,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let sheet = self.import_sheet.as_ref()?;
+/// A made project's line under its group: what did not save (`text`), and Retry, off while it runs or offline.
+pub(super) fn gap_line(
+    id: &str,
+    text: String,
+    running: bool,
+    offline: bool,
+    on_retry: OnClick,
+    palette: Palette,
+) -> AnyElement {
+    h_flex()
+        .id(SharedString::from(format!("project-gap-{id}")))
+        .debug_selector(|| "project-gap".into())
+        .items_start()
+        .gap(px(8.))
+        .pl(px(32.))
+        .pr(px(8.))
+        .pt(px(2.))
+        .pb(px(6.))
+        .text_size(px(12.))
+        .line_height(px(17.))
+        .text_color(palette.muted)
+        .child(
+            div()
+                .pt(px(2.5))
+                .child(glyph(Lucide::X, palette.status_failed).size(px(12.))),
+        )
+        .child(
+            div().flex_1().min_w(px(0.)).child(text).child(
+                div()
+                    .id(SharedString::from(format!("project-gap-retry-{id}")))
+                    .debug_selector(|| "project-gap-retry".into())
+                    .text_color(if running || offline {
+                        palette.faint
+                    } else {
+                        palette.foreground
+                    })
+                    .when(!running && !offline, |retry_link| retry_link.cursor_pointer())
+                    .child(if running { "Retrying…" } else { "Retry" })
+                    .on_click(on_retry),
+            ),
+        )
+        .into_any_element()
+}
+
+impl Render for ImportSheet {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::pages::palette(cx);
+        self.render_sheet(palette, window, cx)
+    }
+}
+
+impl ImportSheet {
+    fn render_sheet(&self, palette: Palette, window: &mut Window, cx: &Context<Self>) -> AnyElement {
+        let sheet = self;
         let reveal = super::new_project_view::dialog_reveal(sheet.opened, cx.background_executor().now());
-        let org = self.org_shown();
+        let org = self.org().to_string();
         let title: SharedString = match sheet.phase {
             Phase::Finished if sheet.failed() == 0 => format!("Imported into {org}").into(),
             _ => format!("Import into {org}").into(),
@@ -311,7 +295,7 @@ impl Workspace {
             )
             .into_any_element(),
             (Load::Ready(_), Phase::Finished) if sheet.failed() == 0 => self.render_import_summary(palette),
-            (Load::Ready(_), Phase::Review) if sheet.plan.movable() == 0 => self.render_import_empty(palette),
+            (Load::Ready(_), Phase::Review) if sheet.plan.movable() == 0 => self.render_import_empty(palette, cx),
             (Load::Ready(_), _) => self.render_import_rows(palette, cx),
         };
         let content = [
@@ -320,7 +304,7 @@ impl Workspace {
                 title,
                 !running,
                 palette,
-                cx.listener(|this, _, window, cx| this.close_import_sheet(window, cx)),
+                cx.listener(|this, _, window, cx| this.close(window, cx)),
             )
             .into_any_element(),
             div()
@@ -334,22 +318,20 @@ impl Workspace {
                 .into_any_element(),
             self.render_import_footer(palette, cx),
         ];
-        Some(dialog_shell(
+        dialog_shell(
             "import-sheet",
             "import-sheet-panel",
             600.,
             palette,
             reveal,
             window,
-            cx.listener(|this, _, window, cx| this.close_import_sheet(window, cx)),
+            cx.listener(|this, _, window, cx| this.close(window, cx)),
             content,
-        ))
+        )
     }
 
-    fn render_import_rows(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let Some(sheet) = &self.import_sheet else {
-            return div().into_any_element();
-        };
+    fn render_import_rows(&self, palette: Palette, cx: &Context<Self>) -> AnyElement {
+        let sheet = self;
         let review = sheet.phase == Phase::Review;
         let mut rows = v_flex();
         if review && !sheet.plan.joined.is_empty() {
@@ -453,12 +435,12 @@ impl Workspace {
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.cycle_import_pick(&local, cx)
+                                this.cycle_pick(&local, cx)
                             }))
                             .into_any_element(),
                     )
                 }
-                (Outcome::New { .. }, true) if checked && !self.personal_org() => {
+                (Outcome::New { .. }, true) if checked && !self.personal_org => {
                     let company = sheet.owner(&row.local) == Owner::Company;
                     let (a, b) = (local.clone(), local.clone());
                     Some(
@@ -472,13 +454,13 @@ impl Workspace {
                             .child(
                                 small_segment(
                                     SharedString::from(format!("import-company-{}", row.local)),
-                                    self.org_shown(),
+                                    self.org().to_string(),
                                     company,
                                     palette,
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.set_import_owner(&a, Owner::Company, cx)
+                                    this.set_owner(&a, Owner::Company, cx)
                                 })),
                             )
                             .child(
@@ -490,7 +472,7 @@ impl Workspace {
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.set_import_owner(&b, Owner::Personal, cx)
+                                    this.set_owner(&b, Owner::Personal, cx)
                                 })),
                             )
                             .into_any_element(),
@@ -558,7 +540,7 @@ impl Workspace {
                     .when(review && moves, |row| {
                         let local = local.clone();
                         row.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_import_row(&local, cx)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_row(&local, cx)))
                     }),
             );
         }
@@ -566,9 +548,7 @@ impl Workspace {
     }
 
     fn render_import_summary(&self, palette: Palette) -> AnyElement {
-        let Some(sheet) = &self.import_sheet else {
-            return div().into_any_element();
-        };
+        let sheet = self;
         let mut summary = v_flex().debug_selector(|| "import-summary".into());
         for row in &sheet.plan.rows {
             let Some(run) = sheet.runs.get(&row.local) else {
@@ -618,15 +598,13 @@ impl Workspace {
         summary.into_any_element()
     }
 
-    fn render_import_empty(&self, palette: Palette) -> AnyElement {
-        let Some(sheet) = &self.import_sheet else {
-            return div().into_any_element();
-        };
+    fn render_import_empty(&self, palette: Palette, cx: &Context<Self>) -> AnyElement {
+        let sheet = self;
         // Local mode can't tell which folders are in projects: it says only why each stays.
-        let mut detail = if self.projects_mode.mode().gateway() {
-            String::from("Your folders are in their projects already.")
-        } else {
+        let mut detail = if self.local(cx) {
             String::new()
+        } else {
+            String::from("Your folders are in their projects already.")
         };
         for row in &sheet.plan.rows {
             if let Outcome::Stay(why) = &row.outcome {
@@ -659,20 +637,19 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_import_footer(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let Some(sheet) = &self.import_sheet else {
-            return div().into_any_element();
-        };
-        let offline = self.projects_offline();
+    fn render_import_footer(&self, palette: Palette, cx: &Context<Self>) -> AnyElement {
+        let sheet = self;
+        let offline = self.mode.read(cx).offline();
         let ready = matches!(sheet.linked, Load::Ready(_));
         let done = sheet.runs.values().filter(|run| run.state == StepState::Done).count();
-        // Local mode: Import is off, with the unavailable line (`projects_mode.rs`).
-        let local =
-            (!self.projects_mode.mode().gateway()).then(|| crate::projects_mode::unavailable_line(&self.org_shown()));
+        // Local mode: Import is off, with the unavailable line (`models/projects_mode.rs`).
+        let local = self
+            .local(cx)
+            .then(|| crate::projects_mode::unavailable_line(self.org()));
         let note: Option<(Lucide, String)> = match (sheet.phase, &local) {
             (Phase::Review, Some(reason)) if ready && sheet.plan.movable() > 0 => Some((
                 Lucide::Info,
-                format!("{reason} Links to {}'s projects show once they are.", self.org_shown()),
+                format!("{reason} Links to {}'s projects show once they are.", self.org()),
             )),
             (_, Some(reason)) => Some((Lucide::Info, reason.clone())),
             (phase, None) => match phase {
@@ -725,7 +702,7 @@ impl Workspace {
         footer = match sheet.phase {
             Phase::Finished if sheet.failed() == 0 => footer.child(
                 project_button("import-done", "Done", true, true, palette)
-                    .on_click(cx.listener(|this, _, window, cx| this.close_import_sheet(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
             ),
             Phase::Finished => {
                 let enabled = !offline;
@@ -738,17 +715,17 @@ impl Workspace {
                 footer
                     .child(
                         project_button("import-close", "Close", false, true, palette)
-                            .on_click(cx.listener(|this, _, window, cx| this.close_import_sheet(window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                     )
                     .child(
                         project_button("import-retry", label, true, enabled, palette).when(enabled, |button| {
-                            button.on_click(cx.listener(|this, _, _, cx| this.run_import(cx)))
+                            button.on_click(cx.listener(|this, _, _, cx| this.run(cx)))
                         }),
                     )
             }
             _ if nothing || !ready => footer.child(
                 project_button("import-close", "Close", true, true, palette)
-                    .on_click(cx.listener(|this, _, window, cx| this.close_import_sheet(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
             ),
             phase => {
                 let running = phase == Phase::Running;
@@ -761,12 +738,10 @@ impl Workspace {
                 });
                 footer
                     .child(
-                        project_button("import-not-now", "Not now", false, !running, palette).when(
-                            !running,
-                            |button| {
-                                button.on_click(cx.listener(|this, _, window, cx| this.close_import_sheet(window, cx)))
-                            },
-                        ),
+                        project_button("import-not-now", "Not now", false, !running, palette)
+                            .when(!running, |button| {
+                                button.on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
+                            }),
                     )
                     .child(if local.is_some() {
                         // Greyed as other unavailable parts are; it does nothing.
@@ -775,7 +750,7 @@ impl Workspace {
                             .cursor_default()
                     } else {
                         import_button(label, enabled, palette).when(enabled, |button| {
-                            button.on_click(cx.listener(|this, _, _, cx| this.run_import(cx)))
+                            button.on_click(cx.listener(|this, _, _, cx| this.run(cx)))
                         })
                     })
             }

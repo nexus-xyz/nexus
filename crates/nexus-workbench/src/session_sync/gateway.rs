@@ -20,14 +20,16 @@ use crate::Result;
 
 mod computer;
 mod control;
+#[cfg(test)]
+mod inbox_tests;
 mod org;
 mod team;
 mod team_policy;
 #[cfg(test)]
 mod trust_mode_tests;
 
-const UNREACHABLE: &str = "session sync: Nexus Gateway is unreachable";
-const NOT_A_PERSON: &str = "session sync: the credential is not a person's";
+pub(crate) const UNREACHABLE: &str = "session sync: Nexus Gateway is unreachable";
+pub(crate) const NOT_A_PERSON: &str = "session sync: the credential is not a person's";
 const POLICY_UNKNOWN: &str = "session sync: the organization's content policy is unknown";
 const NO_CONTENT_KEY: &str = "session sync: this policy takes no content key";
 const INVALID_ANSWER: &str = "session sync: Gateway's answer is not in the expected form";
@@ -56,7 +58,16 @@ pub struct GatewayBackend {
     handed_over: tokio::sync::Mutex<Option<std::time::Instant>>,
     /// Whether this computer follows Gateway's own trust (`DeviceTrust::Gateway`) since the device list's last read.
     gateway_trust: AtomicBool,
+    /// This device's id, and when the directory last verified it ([`GatewayBackend::me`]).
+    verified_me: std::sync::Mutex<Option<(std::time::Instant, String)>>,
+    /// Gateway's clock, from its control answers (`control::Clock`).
+    clock: control::Clock,
+    /// Why the last directory read refused this device, for the Devices page. None after one verifies.
+    hindrance: std::sync::Mutex<Option<super::control::Hindrance>>,
 }
+
+/// How long a verified directory names this device for a call that names only this device.
+const ME_FRESH: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A content key from the crypto core. Its seal count starts at zero each time it is opened (`e2e::ContentKey`).
 struct SealingKey(e2e::ContentKey);
@@ -87,6 +98,16 @@ pub(crate) fn refusal(error: &ClientError) -> String {
             }
         },
         ClientError::Transport(_) => UNREACHABLE.to_string(),
+    }
+}
+
+/// Why a directory read refused this device, for the Devices page. `listed_here`: Gateway lists this device's key.
+fn hindrance(error: &str, listed_here: bool) -> super::control::Hindrance {
+    use super::control::Hindrance;
+    match error {
+        _ if !listed_here => Hindrance::NotRegistered,
+        trust::APPROVER_UNCONFIRMED => Hindrance::ApproverUnconfirmed,
+        _ => Hindrance::NotTrusted,
     }
 }
 
@@ -216,6 +237,9 @@ impl GatewayBackend {
             members: tokio::sync::Mutex::new(None),
             handed_over: tokio::sync::Mutex::new(None),
             gateway_trust: AtomicBool::new(false),
+            verified_me: std::sync::Mutex::new(None),
+            clock: control::Clock::default(),
+            hindrance: std::sync::Mutex::new(None),
         };
         // The device list's trust, read now so the Remote control default is right before the first sync. An
         // unanswered read leaves approvals, and the next read of the list sets it.
@@ -257,7 +281,37 @@ impl GatewayBackend {
         };
         // Revocations are kept even when this device is refused.
         self.keys.remember(&self.owner, &memory)?;
+        *self.verified_me.lock().unwrap_or_else(|p| p.into_inner()) = verified
+            .as_ref()
+            .ok()
+            .map(|trusted| (std::time::Instant::now(), trusted.me.id.clone()));
+        *self.hindrance.lock().unwrap_or_else(|p| p.into_inner()) = verified.as_ref().err().map(|error| {
+            let listed_here = listed
+                .iter()
+                .any(|device| trust::key32(&device.encryption_key) == Some(self.me.encryption));
+            hindrance(error, listed_here)
+        });
         Ok(verified?)
+    }
+
+    /// This device's id when the directory verified it within [`ME_FRESH`]. A refused verification forgets it.
+    fn known_me(&self) -> Option<String> {
+        self.verified_me
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < ME_FRESH)
+            .map(|(_, id)| id.clone())
+    }
+
+    /// This device's id, for a call that names only this device: a claim, a result or a lease. A recent verification
+    /// stands for a new one. A call that trusts another device's key, as a command's signature or a key's holders,
+    /// verifies the directory again itself.
+    async fn me(&self) -> std::result::Result<String, String> {
+        match self.known_me() {
+            Some(id) => Ok(id),
+            None => Ok(self.directory().await?.me.id),
+        }
     }
 
     /// This device's newest copy in Gateway: its epoch, and the copy when a trusted device's signature verifies.
@@ -507,8 +561,38 @@ impl Backend for GatewayBackend {
         Box::pin(async move { self.publish_control(&thread, enabled).await })
     }
 
+    fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move { self.end_control(thread).await })
+    }
+
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
+        Box::pin(async move { Ok(self.read_control().await?.commands) })
+    }
+
+    fn control_inbox(&self) -> BoxFuture<'_, Result<super::control::Inbox>> {
         Box::pin(async move { self.read_control().await })
+    }
+
+    fn control_thread_commands(&self, thread: &str) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
+        let thread = thread.to_string();
+        Box::pin(async move { Ok(self.read_thread_control(&thread).await?.commands) })
+    }
+
+    fn control_thread_inbox(&self, thread: &str) -> BoxFuture<'_, Result<super::control::Inbox>> {
+        let thread = thread.to_string();
+        Box::pin(async move { self.read_thread_control(&thread).await })
+    }
+
+    fn control_now(&self) -> i64 {
+        self.clock.now()
+    }
+
+    fn control_skew(&self) -> Option<i64> {
+        self.clock.skew()
+    }
+
+    fn control_hindrance(&self) -> Option<super::control::Hindrance> {
+        *self.hindrance.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn control_claim(&self, thread: &str, id: &str) -> BoxFuture<'_, Result<bool>> {

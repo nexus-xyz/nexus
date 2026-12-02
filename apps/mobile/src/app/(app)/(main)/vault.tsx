@@ -16,7 +16,7 @@ import { useAuth } from "@/auth";
 import { Blank, Footnote, Loading, Page, Row, Section } from "@/list";
 import { useToast } from "@/toast";
 import { VaultGrantSheet } from "@/vault-grant-sheet";
-import { cardText, CHANGE_ON_DESKTOP, decidedText, failedText, LIVES_ON_DESKTOP, loginSite, managerLine, pageOf } from "@/vault-words";
+import { cardText, CHANGE_ON_DESKTOP, decidedText, failedText, LIVES_ON_DESKTOP, loginSite, managerLine, pageOf, VAULT_OFF } from "@/vault-words";
 
 const zone = (): string => {
   try {
@@ -26,14 +26,15 @@ const zone = (): string => {
   }
 };
 
-type Page = { view: AgentVaultView; unlinked: boolean } | "failed" | undefined;
+type Page = { view: AgentVaultView; unlinked: boolean } | "off" | "failed" | undefined;
 
 /**
  * Account › Assistant › Passwords and payments (A8): the asks that wait, each opening the grant sheet; the
  * sources linked on the person's desktop and the logins Nexus may ask to use, each with its site, masked
  * account, source, grant and last use. The logins live in the Nexus desktop app, and so do their grants: the desktop
  * sends an index and the phone only draws it, with no Revoke. The Nexus card with its month and its limits per merchant, and Freeze. With no
- * password manager or card linked, or the vault off at the agent API, it says that nothing is linked. Every read goes
+ * password manager or card linked, it says that nothing is linked; with the vault off at the agent API, it says the
+ * vault isn't on here. Every read goes
  * through the kit's readers, which refuse a body shaped like a secret: the page has no password or card number to show.
  */
 export default function Vault() {
@@ -80,6 +81,7 @@ function VaultPage({ agent }: { agent: AgentClient }) {
 
   if (page === undefined) return <Loading alone />;
   if (page === "failed") return <Blank title="Passwords and payments did not open" body="Try again in a moment." tone="danger" />;
+  if (page === "off") return <Blank title={VAULT_OFF.title} body={VAULT_OFF.body} />;
   const { view, unlinked } = page;
   const manager = managerLine(view, unlinked);
   const card = view.card;

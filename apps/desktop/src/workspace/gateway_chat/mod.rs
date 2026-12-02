@@ -310,6 +310,18 @@ impl Owner {
         received
     }
 }
+/// The open chat's tie to its Gateway run: the binding, which run the transcript shows, and what it last drew of it.
+#[derive(Default)]
+pub(super) struct ChatRun {
+    pub(super) binding: Option<Binding>,
+    /// The run the transcript shows.
+    pub(super) at: Option<u64>,
+    /// What `entries` last showed of the run at `at`, so a token applies only what changed.
+    pub(super) projected: Option<Projected>,
+    pub(super) _observe: Option<Subscription>,
+    /// A passive callback waits for an already requested draw while the selected chat awaits its first token.
+    pub(super) first_token_armed: bool,
+}
 #[derive(Clone)]
 pub(super) struct Binding {
     owner: Entity<Owner>,

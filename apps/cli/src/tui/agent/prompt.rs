@@ -72,7 +72,7 @@ const NEXUS: &str = "What Nexus has. The words in brackets are its topics in nex
 - Coding agents, billing routes and shared memory. [coding-agents, plan-agents, shared-memory]\n\
 - Organizations, teams, roles, keys and the audit log. [organization, auth]\n\
 - Connectors, skills, the desktop app, and @nexus, the person's own assistant, which is not you. [connectors, \
-skills, desktop, assistant, slack-and-inbox, errands]\n\
+skills, desktop, desktop-sessions, assistant, slack-and-inbox, errands]\n\
 The nexus CLI reaches most of it. More topics: [overview], [session] for the terminal's keys and slash commands, \
 [agent] for your own tools and limits, [api], [errors], [status] for who you act as now, [commands] for every nexus \
 command, and the topic `nexus <command>`, such as `nexus pages share`, for one command's usage and flags.";
@@ -198,6 +198,7 @@ fn here(host: Host, servers: &[Server]) -> String {
                     .into(),
             );
             lines.push("- Read [desktop] before you use the app's tools or explain the app.".into());
+            lines.push("- Read [desktop-sessions] before you start, stop, archive or hand off a session.".into());
         }
         Host::Program => {
             lines.push("Here:".into());
@@ -221,7 +222,7 @@ fn server_line((name, tools): &Server) -> String {
         APP_SERVER => {
             let mut sets = Vec::new();
             if has("start_session") {
-                sets.push("subsessions (start_session, message_session, wait_sessions, list_sessions, stop_session)");
+                sets.push("subsessions (start_session, message_session, wait_sessions, list_sessions, list_projects, stop_session)");
             }
             if has("schedule_session") {
                 sets.push("schedules (schedule_session, list_schedules, cancel_schedule)");
@@ -426,6 +427,7 @@ mod tests {
         assert!(!none.contains("for the project"));
         for tool in [
             "start_session",
+            "list_projects",
             "terminal_run",
             "browser tools, named",
             "createPage",
@@ -450,7 +452,13 @@ mod tests {
         let all = [
             server(
                 APP_SERVER,
-                &["start_session", "wait_sessions", "schedule_session", "terminal_run"],
+                &[
+                    "start_session",
+                    "wait_sessions",
+                    "list_projects",
+                    "schedule_session",
+                    "terminal_run",
+                ],
             ),
             server(BROWSER_SERVER, &["browser_open"]),
             server(NEXUS_SERVER, &["createPage", "writePageVersion"]),
@@ -458,6 +466,7 @@ mod tests {
         ];
         let full = prompt(Host::Desktop, &all);
         assert!(full.contains("subsessions (start_session, ") && full.contains("schedules (schedule_session, "));
+        assert!(full.contains("list_sessions, list_projects, stop_session"));
         assert!(full.contains("its browser tools, named mcp__nexus_browser__<tool>"));
         assert!(full.contains("Publish a page with createPage and change it with writePageVersion."));
         assert!(full.contains("- You have the MCP server linear: 1 tool, named mcp__linear__<tool>."));

@@ -196,6 +196,8 @@ pub enum Reading<'a> {
     Checking,
     /// The read failed.
     Failed,
+    /// The harness has no reader for plan limits.
+    NotReported,
     /// Read; None when the session's plan has no usable limit.
     Read(Option<Allowance<'a>>),
 }
@@ -223,7 +225,7 @@ pub fn line(source: Source, reading: Reading<'_>) -> String {
             limit_label(&allowance.limit.label)
         ),
         Reading::Checking => format!("{name} · Checking plan usage…"),
-        Reading::Failed | Reading::Read(None) => format!("{name} · Usage unavailable"),
+        Reading::Failed | Reading::NotReported | Reading::Read(None) => format!("{name} · Usage unavailable"),
     }
 }
 
@@ -527,6 +529,11 @@ mod tests {
         );
         assert_eq!(line(claude, Reading::Checking), "Claude · Checking plan usage…");
         assert_eq!(line(claude, Reading::Failed), "Claude · Usage unavailable");
+        #[cfg(feature = "cursor")]
+        assert_eq!(
+            line(Source::Plan(SessionAgent::Cursor), Reading::NotReported),
+            "Cursor · Usage unavailable"
+        );
         assert_eq!(
             line(Source::Plan(SessionAgent::Codex), Reading::Read(None)),
             "Codex · Usage unavailable"

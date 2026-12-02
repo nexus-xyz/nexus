@@ -1,6 +1,5 @@
 import type { Artifact, PageDetail } from "@nexus/kit";
 import * as Clipboard from "expo-clipboard";
-import * as WebBrowser from "expo-web-browser";
 import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useState } from "react";
 import { Alert, StyleSheet, Text } from "react-native";
@@ -16,6 +15,7 @@ import { ShareSheet, type ShareActions } from "@/share-sheet";
 import { SheetRow } from "@/sheet";
 import { font, text, useTheme } from "@/theme";
 import { useToast } from "@/toast";
+import { openWeb } from "@/web-links";
 
 /**
  * A site's overview (brand v5's P20 Site, from the page's More): the version that is up and when it was written, its
@@ -63,9 +63,12 @@ export default function SiteOverview() {
     if (!liveAddress) return;
     haptic("tap");
     setExporting(false);
-    // Let the export sheet close before the browser presents its own controller.
+    // Let the export sheet close before the browser presents its own controller. A share's address on Nexus UI opens
+    // in Safari, a public address elsewhere in the in-app browser (`web-links.ts`).
     setTimeout(() => {
-      void WebBrowser.openBrowserAsync(liveAddress).catch(() => toast({ text: "Couldn't open the site", icon: "globe" }));
+      void openWeb(liveAddress).then((opened) => {
+        if (!opened) toast({ text: "Couldn't open the site", icon: "globe" });
+      });
     }, 450);
   };
 

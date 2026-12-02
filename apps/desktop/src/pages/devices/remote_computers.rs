@@ -111,7 +111,7 @@ impl RemoteComputers {
                             this.wait_for_approval(invite_id, cx);
                         }
                     }
-                    Err(error) => this.join = JoinFlow::Failed(error),
+                    Err(error) => this.join = JoinFlow::Failed(nexus_workbench::session_sync::explain(&error)),
                 }
                 cx.notify();
             });
@@ -197,7 +197,7 @@ impl RemoteComputers {
                 this.control = match response {
                     Ok(settings) if settings.enabled => Control::On,
                     Ok(_) => Control::Failed("Set up this computer for encrypted session sync, then try again.".into()),
-                    Err(error) => Control::Failed(error),
+                    Err(error) => Control::Failed(nexus_workbench::session_sync::explain(&error)),
                 };
                 cx.notify();
             });

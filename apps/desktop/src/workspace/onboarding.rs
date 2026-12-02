@@ -179,6 +179,19 @@ impl Workspace {
         cx.notify();
     }
 
+    /// `NEXUS_OPEN_PAGE=setup`, `setup/plan` or `setup/project`: Set up Nexus as the person menu starts it, at that step.
+    pub(super) fn open_setup_at(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let step = match path {
+            "setup/plan" => Step::Plan,
+            "setup/project" => Step::Project,
+            _ => Step::Look,
+        };
+        self.restart_onboarding(window, cx);
+        if step != Step::Look {
+            self.go_to(step, window, cx);
+        }
+    }
+
     /// Go to `step`: Plan builds its page.
     fn go_to(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         let Some(flow) = &mut self.onboarding.flow else { return };
@@ -325,7 +338,7 @@ impl Workspace {
                     .gap(px(8.))
                     .items_center()
                     .child(track)
-                    .child(div().text_size(px(11.5)).text_color(ink).child(label))
+                    .child(div().text_size(px(11.)).text_color(ink).child(label))
             }))
             .into_any_element()
     }
@@ -524,7 +537,7 @@ impl Workspace {
         }));
         let settings = v_flex()
             .w_full()
-            .rounded(px(14.))
+            .rounded(px(crate::tokens::radius::CARD))
             .bg(palette.raised)
             .overflow_hidden()
             .child(row(
@@ -632,8 +645,10 @@ impl Workspace {
                 .id("onboarding-plans")
                 .w_full()
                 .h(px(440.))
+                .p(px(12.))
                 .overflow_y_scroll()
-                .rounded(px(14.))
+                // The embedded page's own cards round at 12: the frame around them is no less.
+                .rounded(px(crate::tokens::radius::MODAL))
                 .bg(palette.background)
                 .border_1()
                 .border_color(palette.border)
@@ -645,7 +660,7 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .gap(px(12.))
-                .rounded(px(14.))
+                .rounded(px(crate::tokens::radius::CARD))
                 .bg(palette.raised)
                 .child(
                     div()
@@ -769,7 +784,7 @@ impl Workspace {
             }));
         let empty = local.is_empty().then(|| {
             div()
-                .text_size(px(13.5))
+                .text_size(px(13.))
                 .text_color(palette.muted)
                 .child("No projects on this computer yet.")
                 .into_any_element()
@@ -1089,7 +1104,7 @@ impl Render for Preview {
 
 fn heading(text: &'static str, palette: Palette) -> AnyElement {
     div()
-        .text_size(px(26.))
+        .text_size(px(24.))
         .line_height(px(32.))
         .text_color(palette.strong)
         .child(text)
@@ -1098,7 +1113,7 @@ fn heading(text: &'static str, palette: Palette) -> AnyElement {
 
 fn lede(text: &'static str, palette: Palette) -> AnyElement {
     div()
-        .text_size(px(14.5))
+        .text_size(px(14.))
         .line_height(px(21.))
         .text_color(palette.muted)
         .child(text)
@@ -1139,7 +1154,7 @@ fn ghost(id: &'static str, label: &'static str, palette: Palette) -> Stateful<Di
         .px(px(12.))
         .rounded(px(8.))
         .cursor_pointer()
-        .text_size(px(13.5))
+        .text_size(px(13.))
         .text_color(palette.muted)
         .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
         .child(label)
@@ -1147,7 +1162,7 @@ fn ghost(id: &'static str, label: &'static str, palette: Palette) -> Stateful<Di
 
 fn segmented(items: impl Iterator<Item = Stateful<Div>>, palette: Palette) -> Div {
     h_flex()
-        .p(px(3.))
+        .p(px(2.))
         .gap(px(2.))
         .rounded_full()
         .bg(palette.selected)
@@ -1159,7 +1174,7 @@ fn segment(id: impl Into<ElementId>, label: &'static str, on: bool, palette: Pal
     div()
         .id(id)
         .h(px(26.))
-        .px(px(13.))
+        .px(px(12.))
         .flex()
         .items_center()
         .rounded_full()

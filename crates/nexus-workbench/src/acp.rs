@@ -24,6 +24,9 @@ pub struct Profile {
     /// When set, refuse to open if the agent advertises any competing sign-in method.
     pub subscription_auth: Option<SubscriptionAuth>,
     pub sign_in_help: Cow<'static, str>,
+    /// The provider id a Gateway launch locks the agent to (OpenCode's `nexus`). A sign-in error on a model under it is
+    /// Gateway's refusal, not the agent's missing login, so the agent's own sign-in help would mislead.
+    pub gateway_provider: Option<&'static str>,
     pub meta: fn() -> Value,
     pub modes: Option<ModeMapping>,
     pub auto: Option<AutoMode>,
@@ -68,6 +71,9 @@ pub struct ModeMapping {
     /// Selects a native mode using any available Auto evidence.
     /// Returning the original mode after a refusal means there is no fallback.
     pub requested: fn(PermissionMode, Option<bool>) -> Option<&'static str>,
+    /// Whether a change from the mode the agent started in to this one needs a new start, because the agent reads that
+    /// part of a mode only as it starts (OpenCode's permission rules). Such a change is refused while the agent runs.
+    pub at_start: fn(PermissionMode, PermissionMode) -> bool,
 }
 
 pub struct AutoMode {
@@ -181,6 +187,8 @@ pub struct Driver {
     /// A revert took the session back: the agent keeps the reverted turns, which is said once the conversation opens.
     reverted: bool,
     mode: PermissionMode,
+    /// The mode the agent started in ([`ModeMapping::at_start`]).
+    started_mode: PermissionMode,
     /// Whether the agent offers its `auto` mode: false once the session's answer lists modes without it, or the agent refused it.
     /// None while not known: a session's answer that lists no modes.
     auto_offered: Option<bool>,
@@ -194,6 +202,8 @@ pub struct Driver {
     model: Option<String>,
     /// The model to ask for as the conversation opens.
     wanted_model: Option<String>,
+    /// The values of the agent's `model` option, as the conversation opened ([`Driver::model_value`]).
+    model_values: Vec<String>,
     required_launch_model: bool,
     effort: Option<Effort>,
     /// What "Default" is, for a change back to it: the agent's first model (the picker's Default row names it), and the
@@ -255,11 +265,13 @@ impl Driver {
             rewind_required: start.resume && start.rewind_required,
             reverted: start.resume && start.rewind.is_some() && !start.rewind_required,
             mode: start.mode,
+            started_mode: start.mode,
             auto_offered: None,
             modes_sent: 0,
             in_force: (0, PermissionMode::Default),
             model: None,
             wanted_model: start.model.map(String::from),
+            model_values: Vec::new(),
             required_launch_model: false,
             effort: start.effort,
             default_model: None,
@@ -372,6 +384,19 @@ impl Driver {
         }
     }
 
+    /// A session's model as the agent's `model` option lists it. OpenCode on Gateway lists Gateway's models under its
+    /// `nexus` provider (`nexus/zai/glm-5.3`), while the session keeps Gateway's id (`zai/glm-5.3`). Any other id, and
+    /// any id before the conversation opens, stays as it is.
+    fn model_value(&self, model: &str) -> String {
+        let listed = |value: &str| self.model_values.iter().any(|listed| listed == value);
+        let gateway = format!("nexus/{model}");
+        if !listed(model) && listed(&gateway) {
+            gateway
+        } else {
+            model.to_string()
+        }
+    }
+
     fn thought_level(&self, effort: Effort) -> Option<&'static str> {
         (self.profile.levels.as_ref()?.value)(effort)
     }
@@ -461,10 +486,21 @@ impl Driver {
                 .map(String::from)
         };
         self.model = current("model");
+        let model_options = option("model").and_then(|option| option.get("options"));
+        self.model_values = model_options
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|choice| choice.get("value").and_then(Value::as_str).map(String::from))
+            .collect();
         self.default_model = option("model")
             .and_then(|option| option.pointer("/options/0/value"))
             .and_then(Value::as_str)
             .map(String::from);
+        // A loaded conversation can already have a model selected.
+        if !self.resume && model_options.is_none_or(|options| options.as_array().is_some_and(Vec::is_empty)) {
+            self.default_model = self.model.clone();
+        }
         // A loaded conversation keeps its own level, which is not the default.
         if !self.resume
             && let Some(levels) = &self.profile.levels
@@ -512,6 +548,7 @@ impl Driver {
         if let Some(model) = self
             .wanted_model
             .take()
+            .map(|model| self.model_value(&model))
             .filter(|model| self.model.as_ref() != Some(model))
         {
             let asked = Asked::Model {
@@ -706,6 +743,8 @@ impl Driver {
                     output_tokens: tokens("outputTokens"),
                     cache_read_tokens: tokens("cachedReadTokens"),
                     cache_write_tokens: tokens("cachedWriteTokens"),
+                    // ACP reports no cache lifetime: these sessions show no warm-cache timer.
+                    cache_writes: None,
                 },
                 parent: None,
             });
@@ -949,7 +988,21 @@ impl Driver {
     }
 
     fn sign_in(&self, error: &str) -> String {
-        let Profile { name, sign_in_help, .. } = &self.profile;
+        let Profile {
+            name,
+            sign_in_help,
+            gateway_provider,
+            ..
+        } = &self.profile;
+        let model = self.model.as_deref().or(self.wanted_model.as_deref());
+        if let Some((provider, model)) = gateway_provider.zip(model)
+            && let Some(model) = model.strip_prefix(provider).and_then(|rest| rest.strip_prefix('/'))
+        {
+            return format!(
+                "Nexus refused {name}'s call to {model} ({error}). Your organization may have no key for this model's \
+                 provider. Pick another model, or ask an admin to add the key."
+            );
+        }
         format!("{name} is not signed in ({error}). {sign_in_help}, then send again.")
     }
 
@@ -1391,6 +1444,15 @@ impl Protocol for Driver {
                             error: Some(format!("{} does not offer this permission mode.", self.profile.name)),
                         }];
                     }
+                    Some(modes) if (modes.at_start)(self.started_mode, mode) => {
+                        return vec![Out::Ack {
+                            request_id: request,
+                            error: Some(format!(
+                                "{} takes this permission mode only as it starts. Stop the session, then pick it.",
+                                self.profile.name
+                            )),
+                        }];
+                    }
                     Some(_) => {}
                 }
                 self.mode = mode;
@@ -1422,6 +1484,7 @@ impl Protocol for Driver {
                 request,
                 model: Some(model),
             } => {
+                let model = self.model_value(&model);
                 let asked = Asked::Model {
                     request: Some(request.clone()),
                     model: model.clone(),

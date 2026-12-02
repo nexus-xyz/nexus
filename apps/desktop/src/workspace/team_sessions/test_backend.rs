@@ -279,6 +279,12 @@ impl Backend for BackendFixture {
     fn set_notification_setting(&self, group: String, channel: String, on: bool) {
         panic!("Unexpected viewer fixture call: set_notification_setting")
     }
+    fn load_month_report(&self) {
+        panic!("Unexpected viewer fixture call: load_month_report")
+    }
+    fn set_month_report(&self, on: bool) {
+        panic!("Unexpected viewer fixture call: set_month_report")
+    }
     fn list_tokens(&self) {
         panic!("Unexpected viewer fixture call: list_tokens")
     }

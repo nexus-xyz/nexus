@@ -11,7 +11,13 @@
 //! - [`config`]: the config file (`~/.nexus/factory/config.json`), the managed config (enterprise presets) and links.
 //! - [`agent_entries`]: the coding agents, one entry each ([`agent_entries::Agent`]).
 //! - [`agents`], [`agent_setup`]: how `nexus claude` / `nexus codex` launch on each route, and what each route needs.
+//! - [`billing`]: Gateway's billing routes (balance, receipts, Stripe's pages), each path named once, with typed small
+//!   answers.
 //! - [`commit_trailer`]: the git hook that marks a commit made in a Nexus session with a `Co-authored-by` trailer.
+//! - [`connectors`]: Gateway's connector routes (catalogue, accounts, organization rules), each path named once, with
+//!   typed answers.
+//! - [`team`]: Gateway's team routes (presence, team-visible sessions, the organization's settings), each path named
+//!   once, with typed answers.
 //! - [`staff`]: whether the person signed in is one of Nexus's own people.
 //! - [`auto_route`]: Gateway's auto pick for a coding agent's session before it starts.
 //! - [`base`]: client-safe copies of Gateway's shared helpers (the CLI's version order, chat image limits).
@@ -33,20 +39,25 @@ pub mod agent_setup;
 pub mod agents;
 pub mod auto_route;
 pub mod base;
+pub mod billing;
 pub mod commit_trailer;
 pub mod config;
+pub mod connectors;
 pub mod device;
 pub mod e2e;
 pub mod error;
 mod etag;
 pub mod fence;
+mod lenient;
 pub use nexus_local_agents as local_agents;
 pub mod local_sessions;
 pub mod machine_key;
+pub mod projects;
 pub mod qr;
 pub mod session_share;
 pub mod sse;
 pub mod staff;
+pub mod team;
 pub mod url;
 
 mod client;

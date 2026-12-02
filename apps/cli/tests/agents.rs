@@ -874,7 +874,7 @@ fn claude_subscription_runs_on_its_own_login_and_reports_usage_to_the_session() 
     assert_eq!(line(agent, "CLAUDE_CODE_DISABLE_ARTIFACT"), "1");
     assert!(line(agent, "args").contains("--append-system-prompt If this session exposes Nexus MCP tools:"));
     assert!(agent.contains(nexus_client::mcp::CONNECTOR_INSTRUCTIONS));
-    assert!(agent.contains("\n\nNexus pages: when your response creates"));
+    assert!(agent.contains("\n\nNexus pages and boards: answer in chat by default."));
     assert_eq!(line(agent, "CLAUDE_CODE_ENABLE_TELEMETRY"), "1");
     // The git the agent runs reads the commit trailer hook: the person is one of Nexus's own. The agent is
     // told, so it leaves the trailer alone.
@@ -992,7 +992,7 @@ fn each_variable_sets_its_own_agents_route() {
         .expect("agent arguments follow the instructions");
     let instructions: String = serde_json::from_str(instructions).expect("JSON-encoded developer instructions");
     assert!(instructions.contains(nexus_client::mcp::CONNECTOR_INSTRUCTIONS));
-    assert!(instructions.contains("\n\nNexus pages: when your response creates"));
+    assert!(instructions.contains("\n\nNexus pages and boards: answer in chat by default."));
     assert!(args.ends_with(" exec hi"), "{args}");
     assert!(!args.contains(KEY) && !args.contains("model_provider") && !args.contains("model_catalog_json"));
     assert_eq!(line(agent, "OPENAI_API_KEY"), "");

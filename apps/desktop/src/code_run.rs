@@ -577,7 +577,7 @@ async fn sweep_once(
     let _one = sweeps.running.lock().await;
     let last = sweep_everywhere(api, rules).await;
     for problem in &last.problems {
-        eprintln!("nexus-desktop-gpui: worktree cleanup: {problem}");
+        log::warn!("worktree cleanup: {problem}");
     }
     if !last.removed.is_empty() {
         // The app's reader, which hands it to every window (`windows.rs`).
@@ -768,9 +768,11 @@ impl CodeRunner {
             terminal: true,
             memory: nexus_agent_memory::Store::local().ok(),
             orchestration: settings.linked_limits(),
+            watch_notice_limit: settings.watch_notice_limit,
             subsessions: settings.subsessions_on(),
             subsessions_first_start: settings.subsessions().first_start,
             cross_agent_off: settings.subsessions().cross_agent_off,
+            cross_project_on: settings.subsessions().cross_project_on,
             worktrees: Some(worktrees),
             reviews: Some(reviews),
             accounts: Some(data.join("accounts")),
@@ -798,7 +800,7 @@ impl CodeRunner {
         if let Some(prefix) = &settings.branch_prefix
             && let Err(error) = workbench.set_branch_prefix(prefix)
         {
-            eprintln!("nexus-desktop-gpui: branch prefix {prefix}: {error}");
+            log::warn!("branch prefix {prefix}: {error}");
         }
         apply_accounts(&workbench, &settings);
         let machine = Arc::new(GpuiMachine {
@@ -851,7 +853,7 @@ impl CodeRunner {
                 Some(socket)
             }
             Err(error) => {
-                eprintln!("nexus-desktop-gpui: the built-in server's socket: {error}");
+                log::warn!("the built-in server's socket: {error}");
                 None
             }
         };
@@ -949,6 +951,7 @@ impl CodeRunner {
             let _entered = runtime.enter();
             let config = Config {
                 scope: scope.to_string(),
+                watch_notice_limit: (loops.settings)().watch_notice_limit,
                 shell: shell(),
                 ..Config::default()
             };
@@ -1101,7 +1104,7 @@ impl CodeRunner {
             remote.drop_connection();
             self.runtime.spawn(async move {
                 if let Err(error) = local.stop().await {
-                    eprintln!("nexus-desktop-gpui: background service: {error}");
+                    log::warn!("background service: {error}");
                 }
             });
         }
@@ -1123,7 +1126,7 @@ impl CodeRunner {
             && let Some(local) = self.service.clone()
             && let Err(error) = self.runtime.block_on(async move { local.stop().await })
         {
-            eprintln!("nexus-desktop-gpui: background service: {error}");
+            log::warn!("background service: {error}");
         }
     }
 
@@ -1132,7 +1135,8 @@ impl CodeRunner {
     pub fn device_key_changed(&self) -> std::rc::Rc<dyn Fn()> {
         let (api, host, runtime) = (self.api.clone(), self.host.clone(), self.runtime.clone());
         std::rc::Rc::new(move || {
-            host.sync.retry_unavailable();
+            // `renew`, not `retry_unavailable`: a ready backend holds the old key, and its device is revoked or expired.
+            host.sync.renew();
             hand_sign_in(&api, &host, &runtime);
         })
     }
@@ -1208,9 +1212,10 @@ impl CodeRunner {
         }
         apply_accounts(workbench, settings);
         if let Err(error) = workbench.set_branch_prefix(&settings.branch_prefix_or_default()) {
-            eprintln!("nexus-desktop-gpui: branch prefix: {error}");
+            log::warn!("branch prefix: {error}");
         }
-        let _ = self.hand_mcp_servers(settings.mcp_servers.clone());
+        // The service on this computer gets the approved plugins too; a server over SSH has none of their folders.
+        let _ = self.hand_mcp_servers(crate::mcp::session_servers(settings));
         self.hand_server_mcp_servers(settings.mcp_servers.clone());
         self.hand_accounts(settings);
     }
@@ -1259,7 +1264,7 @@ impl CodeRunner {
                 return;
             };
             if let Err(error) = remote.call(nexus_desktop_mcp::mcp::SERVICE_CALL, handed).await {
-                eprintln!("nexus-desktop-gpui: could not hand the background service the MCP servers: {error}");
+                log::warn!("could not hand the background service the MCP servers: {error}");
             }
         }))
     }
@@ -2053,11 +2058,19 @@ pub(crate) fn runtime() -> tokio::runtime::Handle {
         .clone()
 }
 
+#[cfg(not(test))]
+#[cfg(not(test))]
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_default()
+}
+
+/// In a test, a home folder under the test root (`test_agents.rs`): no test writes under the person's.
+#[cfg(test)]
+fn home() -> PathBuf {
+    test_agents::home()
 }
 
 /// New work's and reviews' worktree folders: the person's, else `~/nexus-worktrees` and `~/nexus-reviews` (the Nexus
@@ -2122,8 +2135,9 @@ struct GpuiHost {
     agent_models: Arc<RwLock<Vec<AgentInfo>>>,
     /// Where events go: the app's reader, which hands them to every window (`windows.rs`).
     events: Mutex<UnboundedSender<CodeEvent>>,
-    /// Each session's title, as its summary last said, for its notifications.
-    titles: Mutex<HashMap<String, String>>,
+    /// Each session's title and its agent and model (`notify::context`), as its summary last said, for its
+    /// notifications.
+    titles: Mutex<HashMap<String, (String, String)>>,
     /// Sub-agents' names, so an approval says which one asks.
     agents: crate::notify::AgentNames,
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
@@ -2144,20 +2158,23 @@ impl GpuiHost {
                         .unbounded_send(CodeEvent::TurnEnded(event.thread_id.clone()));
                 }
                 let asker = self.agents.read(&event.thread_id, &event.event);
-                let Some(body) = crate::notify::message(&event.event, asker.as_deref()) else {
+                let Some(message) = crate::notify::message(&event.event, asker.as_deref()) else {
                     return;
                 };
-                let title = self
+                let (title, context) = self
                     .titles
                     .lock()
                     .ok()
                     .and_then(|titles| titles.get(&event.thread_id).cloned())
-                    .unwrap_or_else(|| "Code session".into());
+                    .unwrap_or_default();
+                // The title is filled in from the store: the session's name and project (`notify::headline`).
+                let body = crate::notify::body(&message, Some(&context));
                 crate::notify::GpuiNotifier.show(None, &event.thread_id, &title, &body);
             }
             Emit::Thread(thread) => {
                 if let Ok(mut titles) = self.titles.lock() {
-                    titles.insert(thread.id.clone(), thread.title.clone());
+                    let context = crate::notify::context(thread);
+                    titles.insert(thread.id.clone(), (thread.title.clone(), context));
                 }
                 // The windows read the store, which never holds these: keep them for the reads.
                 crate::live_fields::noted(thread);
@@ -2212,7 +2229,7 @@ impl GpuiHost {
         }
         // Settings' MCP servers with their keychain values: the service's agents start with them, as this build's own.
         let settings = crate::desktop_settings::load();
-        sign_in["mcp"] = crate::mcp::for_service(&settings.mcp_servers);
+        sign_in["mcp"] = crate::mcp::for_service(&crate::mcp::session_servers(&settings));
         // Settings' plan accounts: the service's new sessions start on them, as this build's own.
         sign_in["accounts"] = json!(account_choices(&settings));
         Some(sign_in)
@@ -2234,7 +2251,7 @@ impl GpuiHost {
             };
             let settings = crate::desktop_settings::load();
             Some(json!({
-                (mcp_field): crate::mcp::for_service(&settings.mcp_servers),
+                (mcp_field): crate::mcp::for_service(&crate::mcp::session_servers(&settings)),
                 "accounts": account_choices(&settings),
             }))
         })
@@ -2275,7 +2292,7 @@ async fn launch_local(
     match route {
         LocalLaunch::SavedProvider(local) => {
             let settings = nexus_desktop_core::provider_settings::read_for_launch().await?;
-            let servers = crate::desktop_settings::load().mcp_servers;
+            let servers = crate::mcp::session_servers(&crate::desktop_settings::load());
             let values = crate::mcp::values(&servers);
             let exe = std::env::current_exe().ok();
             nexus_workbench::local_provider::prepare(
@@ -2302,7 +2319,7 @@ async fn launch_local(
                 accounts::share(dir, agent, &agent_home(agent, &env));
             }
             nexus_workbench::agent_launch::local_subscription(admission, &request, program, env, |launch| {
-                let servers = crate::desktop_settings::load().mcp_servers;
+                let servers = crate::mcp::session_servers(&crate::desktop_settings::load());
                 let values = crate::mcp::values(&servers);
                 let exe = std::env::current_exe().ok();
                 nexus_workbench::mcp_servers::configure_local(
@@ -2605,7 +2622,7 @@ impl Host for GpuiHost {
             let mut env = agent_env();
             // Read Settings only for agents with an app-tool transport.
             let mut servers = if offers_tools {
-                crate::desktop_settings::load().mcp_servers
+                crate::mcp::session_servers(&crate::desktop_settings::load())
             } else {
                 Default::default()
             };
@@ -2723,6 +2740,13 @@ impl Host for GpuiHost {
                 Route::Gateway
             };
             let web_search = codex_web_search(&client, client_agent, route).await;
+            // OpenCode takes its model from its injected config, not a flag, and lists only the models it names.
+            let opencode = client_agent == nexus_client::agent_entries::Agent::Opencode;
+            let opencode_catalog = if opencode && route == Route::Gateway {
+                nexus_workbench::opencode_catalog::gateway_catalog(&client, &data).await
+            } else {
+                None
+            };
             let (args, env) = nexus_workbench::agent_launch::launch(
                 client_agent,
                 &program,
@@ -2733,13 +2757,13 @@ impl Host for GpuiHost {
                     api_key: &token,
                     session_id: &session_id,
                     team: team.as_deref(),
-                    model: if request.model.is_some() {
+                    model: if request.model.is_some() && !opencode {
                         None
                     } else {
                         model.as_deref()
                     },
                     route,
-                    model_catalog: None,
+                    model_catalog: opencode_catalog.as_deref(),
                     web_search,
                     args,
                     env,
@@ -2816,7 +2840,7 @@ impl Host for GpuiHost {
             match client.post(&path, body).await {
                 Ok(_) => true,
                 Err(error) => {
-                    eprintln!("nexus-desktop-gpui: could not end agent session {nexus_session}: {error}");
+                    log::warn!("could not end agent session {nexus_session}: {error}");
                     end_refused(&error)
                 }
             }
@@ -3014,7 +3038,7 @@ impl ServiceSink {
                     });
                     let answered = runtime.block_on(remote.call(nexus_desktop_mcp::app_socket::REPLY_CALL, args));
                     if let Err(error) = answered {
-                        eprintln!("nexus-desktop-gpui: could not answer the background service: {error}");
+                        log::warn!("could not answer the background service: {error}");
                     }
                 });
             }
@@ -3100,7 +3124,7 @@ impl nexus_remote::machine::Sink for ServiceSink {
                 }
             }
             Status::NeedsUpdate { error, .. } | Status::Unreachable { error, .. } => {
-                eprintln!("nexus-desktop-gpui: background service: {error}");
+                log::warn!("background service: {error}");
             }
             _ => {}
         }
@@ -3378,6 +3402,7 @@ fn commit_environment(mut env: HashMap<String, String>, eligible: bool) -> HashM
 
 /// The environment agents start with: this app's, with a `PATH` that also has where agents are usually installed
 /// (`~/.local/bin`, npm's global folder; computed once).
+#[cfg(not(test))]
 pub fn agent_env() -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
@@ -3386,6 +3411,13 @@ pub fn agent_env() -> HashMap<String, String> {
         PATH.get_or_init(|| process::agent_path(std::env::var("PATH").ok().as_deref(), home.as_deref(), &shell()));
     env.insert("PATH".into(), path.clone());
     env
+}
+
+/// In a test, the stand-in agents first on a `PATH` of the system's folders, and a home folder under the test root
+/// (`test_agents.rs`): no test starts the person's own `claude` or `codex`, or writes under their home folder.
+#[cfg(test)]
+pub fn agent_env() -> HashMap<String, String> {
+    test_agents::env()
 }
 
 /// The shell for the agents' `PATH` and the workbench: the person's login shell, and `/bin/sh` in this crate's tests,
@@ -3446,11 +3478,58 @@ fn list_price(input: f64, output: f64, usage: &Usage) -> f64 {
 }
 
 #[cfg(test)]
+pub(crate) mod test_agents;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use nexus_client::agent_entries::Agent as ClientAgent;
 
     mod sign_in;
+
+    /// No test can reach the person's own agents: the runner's lookup (`find` on `agent_env`, then `--version`) finds
+    /// the stand-ins under the test root, and no other folder on the test `PATH` holds an agent to fall back to.
+    #[cfg(unix)]
+    #[test]
+    fn a_test_finds_only_the_stand_in_agents_and_a_home_under_the_test_root() {
+        let root = crate::paths::test_root();
+        for agent in [SessionAgent::Claude, SessionAgent::Codex] {
+            let info = agent_info(agent);
+            let path = PathBuf::from(info.path.unwrap_or_else(|| panic!("{agent:?} is found")));
+            assert!(
+                path.starts_with(&root),
+                "{agent:?} resolves outside the test root {}: {}",
+                root.display(),
+                path.display()
+            );
+            assert_eq!(
+                info.version.as_deref(),
+                Some(test_agents::VERSION),
+                "{agent:?} at {} is not the stand-in",
+                path.display()
+            );
+        }
+        let env = agent_env();
+        for dir in env["PATH"].split(':') {
+            for name in test_agents::STAND_INS.into_iter().chain(["nexus"]) {
+                let program = Path::new(dir).join(name);
+                assert!(
+                    !program.exists() || program.starts_with(&root),
+                    "the test PATH reaches an agent outside the test root: {}",
+                    program.display()
+                );
+            }
+        }
+        for (name, folder) in [("HOME", PathBuf::from(&env["HOME"])), ("home()", home())] {
+            assert!(
+                folder.starts_with(&root),
+                "{name} is outside the test root {}: {}",
+                root.display(),
+                folder.display()
+            );
+        }
+        assert!(Path::new(&env["HISTFILE"]).starts_with(&root), "{}", env["HISTFILE"]);
+    }
 
     /// What the background service takes as Settings' plan accounts: each agent's chosen account, and its
     /// rotation, with the agent's default when Settings never set it.
@@ -3671,6 +3750,25 @@ mod tests {
     /// The loops every `tick` on the default settings: no sweep rule on.
     fn quick(tick: Duration) -> Loops {
         loops(tick, Settings::default())
+    }
+
+    #[test]
+    fn apply_settings_updates_the_workbench_watch_notice_limit() {
+        let scope = format!("{GATEWAY}|org-watch-limit");
+        let data = store_with_a_missed_schedule("watch-limit", &scope);
+        let (runner, _events) = CodeRunner::start_in(data.clone(), GATEWAY, &scope, quick(Duration::from_secs(60)))
+            .expect("the store opens")
+            .expect("free, so taken");
+        let workbench = runner.api.workbench();
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(10));
+        let settings = Settings {
+            watch_notice_limit: nexus_workbench::WatchNoticeLimit::try_from(Some(25)).expect("valid cap"),
+            ..Settings::default()
+        };
+        runner.apply_settings(&settings);
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(25));
+        drop(runner);
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]
@@ -4172,7 +4270,10 @@ mod tests {
         }
     }
 
+    // Quarantine owner: Kristian Sosnin (GitHub: slumber). Expires 2026-12-07.
+    // Failed: https://github.com/nexus-xyz/nexus/actions/runs/46459439529
     #[test]
+    #[cfg_attr(windows, ignore = "Flaky: the branch list was empty after 79 seconds on Windows CI")]
     fn new_sessions_branches_use_the_saved_prefix() {
         let scope = format!("{GATEWAY}|org-prefix");
         let (data, project) = store_with_a_repository("prefix");

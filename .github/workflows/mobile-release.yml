@@ -151,10 +151,9 @@ jobs:
             echo "::error title=The mobile-release environment is not set up::Not set: ${missing[*]}. Nothing was built."
             exit 1
           fi
-      # A store build carries Nexus's icons. The tree holds neutral stand-ins (assets/make_stand_ins.py; the icons are
-      # Nexus's marks, TRADEMARKS.md), and a release copies the real ones from the private nexus-xyz/nexus-brand, read
-      # with a read-only deploy key. A release stops when the key is not set, or when an image app.json names is still
-      # the stand-in this commit holds. A rehearsal, and a fork, builds with the stand-ins.
+      # A store build carries Nexus's icons. The tree holds them too (TRADEMARKS.md says what forks may do with them),
+      # and a release still copies them from the private nexus-xyz/nexus-brand, read with a read-only deploy key, so
+      # the brand repo stays the source a store build ships. A release stops when the key is not set.
       - name: Check the brand key
         if: env.MODE == 'release'
         env:
@@ -177,15 +176,6 @@ jobs:
         run: |
           cp .nexus-brand/mobile/*.png "$MOBILE/assets/"
           rm -rf .nexus-brand
-          stand_ins=()
-          for f in $(jq -r '[.expo | .. | strings | select(endswith(".png"))] | unique | .[]' "$MOBILE/app.json"); do
-            f="$MOBILE/${f#./}"
-            [ "$(git hash-object "$f")" != "$(git rev-parse "HEAD:$f")" ] || stand_ins+=("$f")
-          done
-          if [ "${#stand_ins[@]}" -ne 0 ]; then
-            echo "::error::Still the neutral stand-in, not Nexus's icon: ${stand_ins[*]}. Nothing was built."
-            exit 1
-          fi
       - name: The build's version, versionCode and settings
         working-directory: apps/mobile
         env:
@@ -418,10 +408,9 @@ jobs:
             echo "::error title=The mobile-release environment is not set up::Not set: ${missing[*]}. Nothing was built."
             exit 1
           fi
-      # A store build carries Nexus's icons. The tree holds neutral stand-ins (assets/make_stand_ins.py; the icons are
-      # Nexus's marks, TRADEMARKS.md), and a release copies the real ones from the private nexus-xyz/nexus-brand, read
-      # with a read-only deploy key. A release stops when the key is not set, or when an image app.json names is still
-      # the stand-in this commit holds. A rehearsal, and a fork, builds with the stand-ins.
+      # A store build carries Nexus's icons. The tree holds them too (TRADEMARKS.md says what forks may do with them),
+      # and a release still copies them from the private nexus-xyz/nexus-brand, read with a read-only deploy key, so
+      # the brand repo stays the source a store build ships. A release stops when the key is not set.
       - name: Check the brand key
         if: env.MODE == 'release'
         env:
@@ -444,15 +433,6 @@ jobs:
         run: |
           cp .nexus-brand/mobile/*.png "$MOBILE/assets/"
           rm -rf .nexus-brand
-          stand_ins=()
-          for f in $(jq -r '[.expo | .. | strings | select(endswith(".png"))] | unique | .[]' "$MOBILE/app.json"); do
-            f="$MOBILE/${f#./}"
-            [ "$(git hash-object "$f")" != "$(git rev-parse "HEAD:$f")" ] || stand_ins+=("$f")
-          done
-          if [ "${#stand_ins[@]}" -ne 0 ]; then
-            echo "::error::Still the neutral stand-in, not Nexus's icon: ${stand_ins[*]}. Nothing was built."
-            exit 1
-          fi
       # The build profile EAS reads. Its `env` reaches the build on EAS: the store accounts and the build's settings.
       - name: Write eas.json
         if: env.MODE == 'release'

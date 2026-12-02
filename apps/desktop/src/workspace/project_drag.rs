@@ -227,7 +227,7 @@ impl Workspace {
             .on_drop(cx.listener(move |this, _: &ProjectDrag, _, cx| {
                 if let Some(order) = this.project_drag.dropped(&dropped) {
                     // Gateway projects keep an order of their own, so Local mode's stays as it was.
-                    if dropped.key.starts_with(super::project_store::GATEWAY_KEY) {
+                    if dropped.key.starts_with(super::gateway_groups::GATEWAY_KEY) {
                         this.groups.groups.set_gateway_order(order);
                     } else {
                         this.groups.groups.set_project_order(order);

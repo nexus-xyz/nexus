@@ -19,7 +19,7 @@ fn read_org_a(workspace: &Entity<super::Workspace>, cx: &mut VisualTestContext) 
         workspace.archived_chats = Some(Ok(vec![]));
         workspace.free_start_max = Some(5.0);
         workspace.inbox = 3;
-        workspace.palette_searching = true;
+        workspace.palette.searching = true;
         workspace.had_account = true;
     });
 }
@@ -53,7 +53,7 @@ fn forgot_org_a(workspace: &Entity<super::Workspace>, cx: &mut VisualTestContext
         assert!(workspace.archived_chats.is_none(), "org A's archived chats");
         assert_eq!(workspace.free_start_max, None, "org A's spend cap");
         assert_eq!(workspace.inbox, 0, "org A's inbox count");
-        assert!(!workspace.palette_searching, "a search for org A");
+        assert!(!workspace.palette.searching, "a search for org A");
     });
 }
 

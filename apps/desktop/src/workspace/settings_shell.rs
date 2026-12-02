@@ -306,9 +306,10 @@ impl Workspace {
         if section != SettingsSection::Shortcuts {
             self.settings.shortcuts.update(cx, |page, cx| page.stop(cx));
         }
-        self.reset_chat();
+        // Not `reset_chat`: its stop at the blank chat would drop the Settings views just built or kept.
+        self.clear_chat();
         self.close_workbench_for_settings();
-        self.view = View::Settings(section);
+        self.set_view(View::Settings(section));
         self.settings.shell.last_section = Some(section);
         self.title = "Settings".into();
         self.settings.shell.fold_motion = std::mem::take(&mut self.settings.shell.row_clicked);
@@ -767,8 +768,8 @@ impl Workspace {
             (true, false) => row.title(),
             (false, _) => section.label(),
         };
-        // Header and page share one centred column, as wide as the open section. A row's widest sibling would push
-        // a narrow section's form to the left of its own header (This computer: Projects and History are wide).
+        // Header and page share one column, as wide as the open section, at the pane's left gutter: next to the nav,
+        // as in Amp and Claude desktop.
         let width_cap = px(section.content_width());
         let locked = self.settings_account_status(section).is_some();
         let account_loading = !locked && section.needs_account() && shell.account_ctx.is_none();
@@ -902,7 +903,8 @@ impl Workspace {
                     .w_full()
                     .min_w(px(0.))
                     .max_w(px(each.content_width()))
-                    .pt(px(24.))
+                    // The intro reads as the title's second line, as a place's subtitle does (`ui::place`).
+                    .pt(px(8.))
                     .child(div().w_full().min_w(px(0.)).child(body))
             });
         h_flex()
@@ -940,7 +942,6 @@ impl Workspace {
                         v_flex()
                             .w_full()
                             .max_w(width_cap)
-                            .mx_auto()
                             .child(header)
                             .when(page.is_none() && account_loading, |body| {
                                 body.child(ui::skeleton(3, palette).pt(px(24.)))
@@ -952,7 +953,7 @@ impl Workspace {
     }
 
     /// Computer's banner while the Nexus app owns the shared store: its local settings are read-only here. Take over
-    /// waits for the Nexus app to quit and never takes the lock from it (`owner.rs`). Gateway settings stay usable.
+    /// waits for the Nexus app to quit and never takes the lock from it (`services/owner.rs`). Gateway settings stay usable.
     fn render_ownership_banner(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let note = self.owner.note()?;
         let taking_over = self.owner.polling();
@@ -1329,11 +1330,6 @@ impl Workspace {
                 "You".into(),
                 SharedString::default(),
             ),
-            Part::Code => (
-                icon16(Lucide::Code, palette.icon).into_any_element(),
-                "Code".into(),
-                SharedString::default(),
-            ),
             Part::Org if personal => (
                 icon16(Lucide::User, palette.icon).into_any_element(),
                 "Personal".into(),
@@ -1431,7 +1427,7 @@ fn dest_icon(dest: Dest) -> Lucide {
         Dest::Assistant => Lucide::BotMessageSquare,
         Dest::Preferences => Lucide::SlidersHorizontal,
         Dest::Computer => Lucide::Laptop,
-        Dest::Subsessions => Lucide::Workflow,
+        Dest::KeepAwake => Lucide::Clock,
         Dest::Privacy => Lucide::Lock,
         Dest::Subscriptions => Lucide::Bot,
         Dest::ApiKeys => Lucide::KeyRound,

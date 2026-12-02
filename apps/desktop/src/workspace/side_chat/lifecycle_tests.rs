@@ -1163,6 +1163,39 @@ fn side_chat_local_store_locator_requires_matching_data_path_and_scope(cx: &mut 
     });
 }
 
+/// A file a side chat's answer names opens in the Workbench, as in its session: the side chat beside its session
+/// takes the session's file chips, and one that is not shown holds none.
+#[gpui_kit::test]
+fn side_chat_beside_its_session_takes_the_session_file_chips(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    cx.update(gpui_kit::init);
+    let rpc = Rpc::default();
+    let valid = Rc::new(Cell::new(true));
+    let (workspace, cx) = cx.add_window_view(|window, cx| workspace(window, cx, &rpc, "machine", valid));
+    workspace.update_in(cx, |workspace, window, cx| {
+        let chat = cx.new(|cx| {
+            SideChat::new(
+                summary("side", "parent"),
+                "Parent".into(),
+                rpc.runs("machine"),
+                window,
+                cx,
+            )
+        });
+        workspace.bind_side_chat("parent".into(), "side".into(), chat.clone(), window, cx);
+        workspace.side.open = true;
+        workspace.side.side_chat_visible = true;
+        workspace.sync_side_chat(window, cx);
+        assert!(
+            chat.read(cx).files.is_some(),
+            "the shown side chat draws its session's file chips"
+        );
+        workspace.side.side_chat_visible = false;
+        workspace.sync_side_chat(window, cx);
+        assert!(chat.read(cx).files.is_none(), "a hidden side chat holds no chips");
+    });
+}
+
 mod menu_tests;
 mod partial_tests;
 mod send_tests;

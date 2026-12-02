@@ -55,7 +55,7 @@ fn actual_first_submit_factory_aba_denial_keeps_unconsumed_original_text_and_fil
     workspace.read_with(cx, |workspace, cx| {
         assert_eq!(workspace.composer.read(cx).value().as_ref(), "factory draft");
         assert_eq!(fixture_submission_state(&receipt, cx).1, revision);
-        assert!(workspace.chat_execution.is_none());
+        assert!(workspace.chat_run.binding.is_none());
     });
 }
 #[gpui_kit::test]
@@ -184,7 +184,7 @@ fn actual_edit_dispatch_refusal_restores_old_scope_beneath_newer_text_and_files(
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, cx| {
         assert!(workspace.asking.is_none());
-        assert!(workspace.edit_sent.is_none());
+        assert!(workspace.chat_edits.edit_sent.is_none());
         let (draft, _) = fixture_submission_state(&receipt, cx);
         assert_eq!(draft.text, "newer text\n\nedit payload");
         assert_eq!(
@@ -252,7 +252,7 @@ fn actual_send_now_epoch_refusal_discards_private_queue_but_keeps_original_scope
         assert!(workspace.asking.is_none());
         assert!(workspace.chat_queue.sent.is_none());
         assert!(workspace.chat_queue.queues.get("a").is_none());
-        let binding = workspace.chat_execution.as_ref().expect("sticky revoked owner");
+        let binding = workspace.chat_run.binding.as_ref().expect("sticky revoked owner");
         let state = binding.state.borrow();
         assert!(state.revoked);
         assert!(state.runs.is_empty());

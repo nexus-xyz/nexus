@@ -6,13 +6,14 @@ use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;
 
 use super::code_dock::menu_box;
-use super::sidebar::{ROW, ROW_TEXT, hint, small_button, state_word, thread_row};
+use super::sidebar::{ROW, ROW_TEXT, small_button, state_slot, status_mark, thread_row};
 use super::{View, Workspace, glyph};
 use crate::code::{self, Status};
 use crate::gateway::Verb;
@@ -33,12 +34,14 @@ pub(super) struct RowMenu {
 }
 
 impl Workspace {
-    /// A chat's row: its mark, title and age, with "…" opening beside the age on hover.
+    /// A chat's row: its title, and at the right the arc while it answers; "…" takes that place on hover (canon
+    /// `session_row`: no age, no state word).
     pub(super) fn render_chat_row(
         &self,
         session: &SessionSummary,
         archived: bool,
-        now: i64,
+        // Rows carry no age now (the canon's); callers still pass the time they read.
+        _now: i64,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -108,34 +111,19 @@ impl Workspace {
             Status::Idle
         };
         let actions_open = menu_open || self.hovered_chat.as_deref() == Some(session.id.as_str());
-        let tail = h_flex()
-            .flex_none()
-            .h_full()
-            .items_center()
-            // While the chat answers, the row says so in place of its age. It stays while "…" shows beside it.
-            .children(match state_word(state, palette) {
-                Some(word) => Some(word),
-                None => session
-                    .at_ms
-                    .map(|at| hint(code::age(at, now), palette).into_any_element()),
-            })
-            // Closed, "…" takes no width, so the state rests at the row's right edge.
-            .child(motion::collapse_width(
-                SharedString::from(format!("chat-actions-{}", session.id)),
-                !actions_open,
-                0.,
-                ROW,
-                div().pl(px(4.)).child(more),
-            ));
+        // A chat at rest is done: no mark, as the canon's finished rows.
+        let tail = h_flex().flex_none().h_full().items_center().child(if actions_open {
+            more.into_any_element()
+        } else {
+            state_slot((state == Status::Running).then(|| status_mark(&session.id, state, palette)))
+        });
         let clicked = session.clone();
         thread_row(
             SharedString::from(format!("chat-{}", session.id)),
             session.title.clone().into(),
             None,
             None,
-            // A chat answering, open or in the background, spins as a working Code session. At rest it has no mark,
-            // as the web's session rows have none: marks belong to agent runs.
-            (state == Status::Running).then_some((session.id.as_str(), state)),
+            None,
             selected,
             false,
             true,
@@ -156,7 +144,7 @@ impl Workspace {
         })
         .relative()
         // In the archive group the indent sits inside the row, so its pill runs the full width.
-        .when(archived, |row| row.pl(px(24.)))
+        .when(archived, |row| row.pl(px(super::sidebar::SESSION_INDENT)))
         .child(tail)
         .on_click(cx.listener(move |this, _, window, cx| this.open(&clicked, window, cx)))
         .on_mouse_down(
@@ -347,7 +335,18 @@ impl Workspace {
         // While it folds shut, it keeps its rows until the motion ends. Their moving marks fold and fade with them
         // (`sidebar_marks::in_place_while`).
         // Gateway projects hidden on this computer wait here first, each with Show (`gateway_rows.rs`).
-        let hidden = self.render_hidden_gateway_rows(palette, cx);
+        let hidden: Vec<AnyElement> = self
+            .gateway_view(cx)
+            .map(|gateway| gateway.hidden())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, name)| {
+                let show = id.clone();
+                let on_show =
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.hide_gateway_project(&show, false, cx));
+                super::gateway_rows::hidden_row(&id, name, Box::new(on_show), palette)
+            })
+            .collect();
         let hidden_any = !hidden.is_empty();
         if expansion.visible() {
             rows.extend(hidden);
@@ -366,8 +365,14 @@ impl Workspace {
                     self.drag_row(row, session, super::session_drag::Place::Archived, 0, None, palette, cx)
                 }));
             });
+            rows.extend(
+                self.archived_projects
+                    .iter()
+                    .map(|project| self.render_archived_project(project, palette, cx)),
+            );
             if matches!(&self.archived_chats, Some(Ok(chats)) if chats.is_empty())
                 && self.archived_code.is_empty()
+                && self.archived_projects.is_empty()
                 && !hidden_any
             {
                 rows.push(note("Nothing archived", palette));
@@ -408,6 +413,46 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// An archived project's row in the "Archived" group: its folder and name, and Unarchive project, which brings it
+    /// and its sessions back to the list.
+    fn render_archived_project(
+        &self,
+        project: &code::ArchivedProject,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = project.id.clone();
+        let unarchive = small_button(
+            SharedString::from(format!("archived-project-unarchive-{}", project.id)),
+            Lucide::ArchiveRestore,
+            palette,
+        )
+        .debug_selector(|| "archived-project-unarchive".into())
+        .tooltip(|window, cx| Tooltip::new("Unarchive project").build(window, cx))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.update_project(id.clone(), None, Some(false), cx);
+        }));
+        h_flex()
+            .id(SharedString::from(format!("archived-project-{}", project.id)))
+            .debug_selector(|| "archived-project".into())
+            .h(px(ROW))
+            .pl(px(32.))
+            .pr(px(4.))
+            .gap(px(8.))
+            .items_center()
+            .rounded(px(8.))
+            .text_size(px(ROW_TEXT))
+            .text_color(palette.muted)
+            .hover(|style| style.bg(palette.hover))
+            .child(glyph(Lucide::Folder, palette.icon).flex_none().size(px(14.)))
+            .child(div().flex_1().min_w(px(0.)).truncate().child(project.name.clone()))
+            .child(unarchive)
+            .into_any_element()
+    }
+}
+
 fn note(text: &str, palette: Palette) -> AnyElement {
     // In line with the rows' titles.
     // One ROW tall, as the rows, so the fold knows its height.
@@ -422,3 +467,7 @@ fn note(text: &str, palette: Palette) -> AnyElement {
         .child(div().min_w(px(0.)).truncate().child(text.to_string()))
         .into_any_element()
 }
+
+#[cfg(test)]
+#[path = "archived_projects_tests.rs"]
+mod archived_projects_tests;

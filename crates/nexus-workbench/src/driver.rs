@@ -33,8 +33,9 @@ pub const QUESTION_GUIDANCE: &str = "When you need a decision from the person, u
 /// so its publishing instructions must not enter a desktop session.
 pub const PAGE_INSTRUCTIONS: &str = include_str!("page-instructions.txt").trim_ascii_end();
 
-/// Requested websites should reach a running result beside the conversation.
-pub const WEB_OUTPUT_GUIDANCE: &str = "When asked to build a website or web app, create the working result, start its local server, and print its complete HTTP or HTTPS localhost URL. Keep the server running so Nexus can show the result beside the conversation. Verify the result with the Nexus browser tools when agent control is allowed. Never claim browser verification without using those tools. Ordinary questions need only a conversational answer.";
+/// Requested websites should reach a running result beside the conversation. A server the agent starts only to check
+/// its own output (an HTML file served for a screenshot) must not outlive the check, or it holds the port and runs on.
+pub const WEB_OUTPUT_GUIDANCE: &str = "When asked to build a website or web app, create the working result, start its local server, and print its complete HTTP or HTTPS localhost URL. Keep the server running so Nexus can show the result beside the conversation. Any other server you start is temporary, such as one that serves an HTML file so you can check or screenshot it. Stop a temporary server as soon as the check ends and before you reply, and make sure its process exited. Verify the result with the Nexus browser tools when agent control is allowed. Never claim browser verification without using those tools. Ordinary questions need only a conversational answer.";
 
 /// Proof the person sees in the reply: screenshots and short videos, saved in the project and linked, show
 /// inline in Nexus ([`crate::output_media`] sets the types and caps named here).
@@ -48,9 +49,11 @@ pub const FILE_LINK_GUIDANCE: &str = "Nexus opens each file your reply links or 
 /// Commands use the desktop's execution broker even when they need no approval.
 pub const TERMINAL_GUIDANCE: &str = include_str!("terminal/instructions.txt").trim_ascii_end();
 
-/// How an agent reaches another of the app's sessions by its name: the `nexus` CLI's `sessions` commands, through the
-/// app's Outside access. No tool of its own.
-pub const SESSIONS_GUIDANCE: &str = "To reach another Nexus for desktop session, run `nexus sessions list` to find its name, then `nexus sessions send <name> \"<message>\"`.";
+/// How an agent reaches another of the app's sessions by its name, and starts an independent one: the `nexus` CLI's
+/// `sessions` commands, through the app's Outside access. No tool of its own. Said to every agent whose prompt the
+/// workbench builds, with or without the subsession tools; an agent with its own prompt (`Instructions::OwnPrompt`:
+/// OpenCode, Cursor, Nexus) does not get it. When to archive or hand off is in the subsession tools' own text.
+pub const SESSIONS_GUIDANCE: &str = "To reach another session: `nexus sessions list`, then `nexus sessions send <name> \"<message>\"`. Use start_session for coordinated work, even if the person says \"new session\", and in another trusted project. If it refuses the project, tell the person why and wait. Without start_session, or for a session the person owns, run `nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`. From a worktree, always pass --project. Before a hand-over, first commit your work on its branch and name the branch in its prompt. For its result, ask for a report to `$NEXUS_SESSION_ID` or run `nexus sessions wait <id>`.";
 
 /// What the workbench adds to every agent's system prompt: Claude Code's `--append-system-prompt`, Codex's
 /// `developerInstructions`. The commit trailer's note holds with or without the hook (only some accounts get it), so every session gets it.
@@ -542,6 +545,14 @@ mod tests {
     }
 
     #[test]
+    fn every_agent_is_told_to_stop_a_server_it_started_only_for_a_check() {
+        for text in [instructions(), session_tool_instructions()] {
+            assert!(text.contains("Keep the server running"));
+            assert!(text.contains("Stop a temporary server as soon as the check ends"));
+        }
+    }
+
+    #[test]
     fn every_session_is_told_about_pages() {
         let text = instructions();
         assert!(text.starts_with(QUESTION_GUIDANCE));
@@ -591,6 +602,33 @@ mod tests {
         for command in ["nexus sessions list", "nexus sessions send"] {
             assert!(text.contains(command), "the instructions lack `{command}`");
         }
+    }
+
+    /// Every agent whose prompt the workbench builds, with or without the subsession tools, is told how to start an
+    /// independent session, hand work over without replacing its own, and get the result. Agents that take their
+    /// servers in the session get the same words. Archiving is not here: such an agent may have no tool for it.
+    #[test]
+    fn every_agent_is_told_how_to_start_an_independent_session_and_get_its_result() {
+        for phrase in [
+            "Use start_session for coordinated work, even if the person says \"new session\", and in another trusted \
+             project.",
+            "If it refuses the project, tell the person why and wait.",
+            "Without start_session, or for a session the person owns, run `nexus sessions start \"<prompt>\" --project",
+            "Before a hand-over, first commit your work on its branch",
+            "ask for a report to `$NEXUS_SESSION_ID`",
+            "`nexus sessions wait <id>`",
+        ] {
+            assert!(SESSIONS_GUIDANCE.contains(phrase), "SESSIONS_GUIDANCE lacks: {phrase}");
+        }
+        for word in ["archive", "remember"] {
+            assert!(!SESSIONS_GUIDANCE.contains(word), "SESSIONS_GUIDANCE names {word}");
+        }
+        for text in [instructions(), session_tool_instructions()] {
+            assert!(text.contains(SESSIONS_GUIDANCE));
+        }
+        // It is in many agents' prompts: keep it short.
+        let words = SESSIONS_GUIDANCE.split_whitespace().count();
+        assert!(words <= 100, "SESSIONS_GUIDANCE holds {words} words");
     }
 
     #[test]

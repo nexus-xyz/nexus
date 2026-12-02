@@ -62,7 +62,7 @@ wrap_app! {
             // --trace-startup-duration=30"`. Only `--trace-*` switches: anything else (`--remote-debugging-port`,
             // `--disable-web-security`) would open the pages to other processes.
             #[cfg(debug_assertions)]
-            for flag in std::env::var("NEXUS_WEB_CHROME_FLAGS").unwrap_or_default().split_whitespace() {
+            for flag in crate::services::config::web_chrome_flags().split_whitespace() {
                 let flag = flag.trim_start_matches('-');
                 if !flag.starts_with("trace-") {
                     continue;
@@ -307,7 +307,7 @@ wrap_display_handler! {
             _source: Option<&CefString>,
             _line: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
-            if std::env::var_os("NEXUS_WEB_CONSOLE").is_some()
+            if crate::services::config::web_console_on()
                 && let Some(message) = message
             {
                 eprintln!("web console: {message}");

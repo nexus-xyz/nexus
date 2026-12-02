@@ -3,10 +3,12 @@
 mod test_backend;
 
 use super::super::{Auth, Workspace, machine_source::MachineSource};
+use super::{Cloud, cloud_default_row, cloud_parts, status_slot};
 use crate::gateway::Account;
-use crate::projects_mode::{Mode, PROBE_DEADLINE, PROBE_PATH};
+use crate::models::projects_mode::{Mode, PROBE_DEADLINE};
 use futures::channel::mpsc;
 use gpui_kit::{AppContext, Context, Entity, IntoElement, Render, Task, TestAppContext, Window, div};
+use nexus_client::projects::LIST as PROBE_PATH;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use test_backend::BackendFixture;
@@ -88,11 +90,11 @@ fn probes(backend: &BackendFixture) -> usize {
 }
 
 fn mode(workspace: &Entity<Workspace>, cx: &TestAppContext) -> Mode {
-    workspace.read_with(cx, |workspace, _| workspace.projects_mode.mode())
+    workspace.read_with(cx, |workspace, cx| workspace.projects_mode.read(cx).mode())
 }
 
 fn saved(org: &str, person: &str) -> Option<Mode> {
-    crate::projects_mode::load(&format!("https://gateway.example.test|{person}|{org}"))
+    crate::models::projects_mode::load(&format!("https://gateway.example.test|{person}|{org}"))
 }
 
 #[gpui_kit::test]
@@ -107,21 +109,25 @@ fn a_200_turns_gateway_mode_on_and_saves_it(cx: &mut TestAppContext) {
     answer(&backend, Ok(json!({"projects": []})), cx);
     assert_eq!(mode(&workspace, cx), Mode::Gateway);
     assert_eq!(saved("ok-200", "p1"), Some(Mode::Gateway));
-    workspace.read_with(cx, |workspace, _| assert_eq!(workspace.projects_unavailable(), None));
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.project_cloud(cx), Some(Cloud::Available))
+    });
 }
 
 #[gpui_kit::test]
 fn a_404_is_local_mode_with_the_line_and_is_never_asked_again(cx: &mut TestAppContext) {
     let (workspace, backend) = fixture(cx);
-    crate::projects_mode::save("https://gateway.example.test|p1|off-404", Mode::Gateway).unwrap();
+    crate::models::projects_mode::save("https://gateway.example.test|p1|off-404", Mode::Gateway).unwrap();
     read(&workspace, account("off-404", "p1"), cx);
     answer(&backend, status(404), cx);
     assert_eq!(mode(&workspace, cx), Mode::Local);
     assert_eq!(saved("off-404", "p1"), Some(Mode::Local));
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert_eq!(
-            workspace.projects_unavailable().as_deref(),
-            Some("Cloud projects aren't on for Org off-404 yet.")
+            workspace.project_cloud(cx),
+            Some(Cloud::Unavailable(
+                "Cloud projects aren't on for Org off-404 yet.".into()
+            ))
         );
     });
     // The same account read again (a refresh) does not probe again.
@@ -134,7 +140,7 @@ fn a_404_is_local_mode_with_the_line_and_is_never_asked_again(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn a_500_keeps_the_saved_mode_or_local_without_one(cx: &mut TestAppContext) {
     let (workspace, backend) = fixture(cx);
-    crate::projects_mode::save("https://gateway.example.test|p1|kept-500", Mode::Gateway).unwrap();
+    crate::models::projects_mode::save("https://gateway.example.test|p1|kept-500", Mode::Gateway).unwrap();
     read(&workspace, account("kept-500", "p1"), cx);
     answer(&backend, status(500), cx);
     assert_eq!(mode(&workspace, cx), Mode::Gateway);
@@ -150,14 +156,14 @@ fn a_500_keeps_the_saved_mode_or_local_without_one(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_probe_past_its_deadline_keeps_the_saved_mode(cx: &mut TestAppContext) {
     let (workspace, backend) = fixture(cx);
-    crate::projects_mode::save("https://gateway.example.test|p1|slow", Mode::Gateway).unwrap();
+    crate::models::projects_mode::save("https://gateway.example.test|p1|slow", Mode::Gateway).unwrap();
     read(&workspace, account("slow", "p1"), cx);
     assert_eq!(probes(&backend), 1);
     cx.executor()
         .advance_clock(PROBE_DEADLINE + std::time::Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(mode(&workspace, cx), Mode::Gateway);
-    workspace.read_with(cx, |workspace, _| assert!(workspace.projects_mode.probe.is_none()));
+    workspace.read_with(cx, |workspace, cx| assert!(!workspace.projects_mode.read(cx).probing()));
     // The call is dropped at the deadline, so no late answer can change the mode.
     assert_eq!(probes(&backend), 0);
     assert_eq!(saved("slow", "p1"), Some(Mode::Gateway));
@@ -166,7 +172,7 @@ fn a_probe_past_its_deadline_keeps_the_saved_mode(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn an_organization_switch_draws_its_own_saved_mode_and_drops_the_old_answer(cx: &mut TestAppContext) {
     let (workspace, backend) = fixture(cx);
-    crate::projects_mode::save("https://gateway.example.test|p1|switch-b", Mode::Gateway).unwrap();
+    crate::models::projects_mode::save("https://gateway.example.test|p1|switch-b", Mode::Gateway).unwrap();
     read(&workspace, account("switch-a", "p1"), cx);
     let left = backend.take(PROBE_PATH);
     read(&workspace, account("switch-b", "p1"), cx);
@@ -188,7 +194,9 @@ fn another_person_in_the_same_organization_has_their_own_mode(cx: &mut TestAppCo
     answer(&backend, Ok(json!({"projects": []})), cx);
     assert_eq!(mode(&workspace, cx), Mode::Gateway);
     // A sign-out forgets the window's account; the next one probes for itself.
-    workspace.update(cx, |workspace, _| workspace.projects_mode.forget());
+    workspace.update(cx, |workspace, cx| {
+        workspace.projects_mode.update(cx, |mode, _| mode.forget())
+    });
     read(&workspace, account("people", "p2"), cx);
     assert_eq!(mode(&workspace, cx), Mode::Local, "p2 has no saved mode");
     answer(&backend, status(404), cx);
@@ -206,9 +214,9 @@ fn every_part_builds_in_both_modes(cx: &mut TestAppContext) {
         crate::palette::Palette::for_choice(crate::palette::ThemeChoice::Dark, gpui_kit::WindowAppearance::Dark);
     let build = |workspace: &Entity<Workspace>, cx: &mut TestAppContext| {
         workspace.update(cx, |workspace, cx| {
-            assert!(workspace.render_project_cloud_parts(palette).is_some());
-            assert!(workspace.render_cloud_default_row(palette).is_some());
-            assert!(workspace.render_project_status_slot("p", palette).is_some());
+            assert!(cloud_parts(workspace.project_cloud(cx), false, palette).is_some());
+            assert!(cloud_default_row(workspace.project_cloud(cx), palette).is_some());
+            assert!(status_slot(workspace.project_cloud(cx), "p", palette).is_some());
         });
     };
     assert_eq!(mode(&workspace, cx), Mode::Local);

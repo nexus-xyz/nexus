@@ -1,20 +1,25 @@
 //! New project: one dialog with a name, Acme or Only me, the organization's linked repositories, and people and teams.
-//! It opens from the "+" by Projects and from the palette, in both modes. Saving is the project store's
-//! (`project_writes.rs`); the dialog shows its steps and what is missing. In Local mode the dialog reads the same lists
-//! but Create is off, with the unavailable line: "Make it on this computer" saves a plain project from the name only
-//! (`project_groups.rs`) and opens a chat in it. Local mode never sends a project write.
+//! It opens from the "+" by Projects and from the palette (`sidebar_groups.rs`), in both modes. The dialog is its own
+//! view: it holds its fields and reads its lists. Saving is the projects model's (`models/project_writes.rs`); the
+//! dialog shows its steps and what is missing. In Local mode the dialog reads the same lists but Create is off, with the
+//! unavailable line, and a Folder field: "Make it on this computer" asks the window to add that folder as a Code project
+//! (as Open a folder does) and open a new session in it with the full home (`DialogEvent::MakeHere`). Local mode never
+//! sends a project write.
+
+use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use serde_json::Value;
 
-use super::Workspace;
-use super::overlay::OverlaySlot as _;
-use crate::gateway::Verb;
-use crate::project_create::{
+use crate::models::gateway_projects::ProjectsGateway;
+use crate::models::project_create::{
     Access, Candidate, Draft, LinkedRepo, MemberPick, MemberRole, Owner, access, parse_linked, parse_people,
     parse_teams,
 };
+use crate::models::projects_mode::ProjectsMode;
+use crate::pages::PageId;
 
 /// A list the dialog reads when it opens.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +27,15 @@ pub(super) enum Load<T> {
     Loading,
     Ready(T),
     Failed(SharedString),
+}
+
+/// Why a list did not read.
+pub(super) fn failed<T>(error: nexus_client::Error, what: &str) -> Load<T> {
+    Load::Failed(if crate::models::project_store::offline(&error) {
+        "Nexus couldn't reach the Gateway.".into()
+    } else {
+        what.to_string().into()
+    })
 }
 
 /// Whether the dialog reads the person's GitHub repositories again when it opens: unless a list is already in hand. A
@@ -38,7 +52,58 @@ pub(super) enum Picker {
     People,
 }
 
-pub(super) struct NewProject {
+/// Who opens the dialog, read when it opens: the dialog goes with the account (`ProjectsEvent::Reset`).
+#[derive(Clone, Debug, Default)]
+pub(super) struct Who {
+    /// The organization's name as the person reads it.
+    pub org: String,
+    /// A personal organization: its projects are only the person's.
+    pub personal_org: bool,
+    /// An owner or admin of the organization.
+    pub admin: bool,
+    /// The person's name, else their email.
+    pub name: String,
+    /// The person's id, left out of the people picker.
+    pub id: Option<String>,
+}
+
+/// What the dialog asks of the window.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum DialogEvent {
+    /// It closed.
+    Closed,
+    /// It closed for the made project: its group opens.
+    OpenProject(String),
+    /// A Settings page opens; the dialog closed unless it saves.
+    OpenSettings { page: PageId, closed: bool },
+    /// Local mode's "Make it on this computer": the window adds `folder` as a Code project, then calls `made_here`, or
+    /// `folder_refused` with why it could not.
+    MakeHere(PathBuf),
+}
+
+/// A folder name from a project's name: path separators and the other characters a folder can't hold become "-", and
+/// a name with nothing left is "project".
+pub(super) fn folder_name(name: &str) -> String {
+    let safe: String = name
+        .trim()
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '\0') { '-' } else { c })
+        .collect();
+    let safe = safe.trim().to_string();
+    if safe.is_empty() || safe.chars().all(|c| c == '.') {
+        "project".into()
+    } else {
+        safe
+    }
+}
+
+/// Where "Make it on this computer" puts a project by default: a folder named for it in the app's own projects folder
+/// (`<data dir>/projects/<name>`). The folder's name is the project's name, as Open a folder names it.
+pub(super) fn default_project_folder(name: &str) -> Option<PathBuf> {
+    crate::paths::data_dir().map(|data| data.join("projects").join(folder_name(name)))
+}
+
+pub(super) struct NewProjectDialog {
     pub name: Entity<InputState>,
     /// The open picker's search.
     pub search: Entity<InputState>,
@@ -51,79 +116,83 @@ pub(super) struct NewProject {
     pub linked: Load<Vec<LinkedRepo>>,
     pub people: Load<Vec<Candidate>>,
     pub teams: Load<Vec<Candidate>>,
+    pub who: Who,
     /// When the dialog opened: its fade-in counts from here (`dialog_reveal`).
     pub opened: std::time::Instant,
+    /// Local mode: the folder the person chose with Choose…. Until then the folder follows the name
+    /// (`default_project_folder`).
+    pub chosen_folder: Option<PathBuf>,
+    /// Local mode: why the folder could not be made, under the Folder field.
+    pub folder_error: Option<SharedString>,
+    /// The repositories the person's GitHub sign-in reads, by `owner/name` (`Cloud::repos`): None until known.
+    seen: Option<Result<Vec<String>, SharedString>>,
+    pub mode: Entity<ProjectsMode>,
+    gateway: Option<Rc<dyn ProjectsGateway>>,
     restore: Option<FocusHandle>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
-impl NewProject {
-    pub fn picked_repo(&self, key: &str) -> bool {
-        self.repos.iter().any(|repo| repo.key == key)
-    }
+impl EventEmitter<DialogEvent> for NewProjectDialog {}
 
-    pub fn picked_member(&self, id: &str) -> bool {
-        self.members.iter().any(|member| member.who.id == id)
-    }
-}
-
-impl Workspace {
-    /// The "+" menu's and the palette's New project: the dialog, in both modes. Its lists are reads only; in Local mode
-    /// nothing reads `/v1/projects`.
-    pub(super) fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.overlay.close_add_group_menu();
+impl NewProjectDialog {
+    /// The dialog for `who`, saving through `mode` and `gateway`. `seen` is what the window already read of the
+    /// person's GitHub repositories; unless it is a list, the dialog reads it again (`read_github_again`).
+    pub fn new(
+        who: Who,
+        seen: Option<Result<Vec<String>, SharedString>>,
+        mode: Entity<ProjectsMode>,
+        gateway: Option<Rc<dyn ProjectsGateway>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let restore = window.focused(cx);
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name it, like Checkout"));
         let search = cx.new(|cx| InputState::new(window, cx));
-        let mut subscriptions = vec![
-            cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
-                match event {
-                    // A new name drops the refusal of the last one: nothing was made.
-                    InputEvent::Change => {
-                        if this
-                            .project_store
-                            .ops
-                            .creating
-                            .as_ref()
-                            .is_some_and(|creating| creating.refused.is_some() && creating.project.is_none())
-                        {
-                            this.project_store.ops.creating = None;
-                        }
-                        cx.notify();
-                    }
-                    // Local mode: Enter takes the one action that is on, as today's name field did.
-                    InputEvent::PressEnter { .. } if !this.projects_mode.mode().gateway() => {
-                        this.make_project_here(window, cx)
-                    }
-                    InputEvent::PressEnter { .. } => this.submit_new_project(window, cx),
-                    _ => {}
+        let subscriptions = vec![
+            cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| match event {
+                // A new name drops the refusal of the last one: nothing was made.
+                InputEvent::Change => {
+                    this.mode.update(cx, |mode, _| mode.drop_refused_create());
+                    cx.notify();
+                }
+                // Local mode: Enter takes the one action that is on, as the old name field did.
+                InputEvent::PressEnter { .. } if this.local(cx) => this.make_here(cx),
+                InputEvent::PressEnter { .. } => this.submit(window, cx),
+                _ => {}
+            }),
+            cx.subscribe_in(&search, window, |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
                 }
             }),
+            cx.observe(&mode, |_, _, cx| cx.notify()),
         ];
-        subscriptions.push(cx.subscribe_in(&search, window, |_, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        }));
         let mut tasks = Vec::new();
-        if let Some(gateway) = self.account_gateway() {
-            let scope = self.projects_mode.scope().map(str::to_string);
-            for path in ["/v1/github/repositories", "/v1/orgs/members", "/v1/teams"] {
-                let request = gateway.request_typed(Verb::Get, path.to_string(), None);
-                let scope = scope.clone();
+        if let Some(gateway) = &gateway {
+            use nexus_client::projects::{LINKED_REPOS, ORG_MEMBERS, TEAMS};
+            for path in [LINKED_REPOS, ORG_MEMBERS, TEAMS] {
+                let request = gateway.read(path);
                 tasks.push(cx.spawn(async move |this, cx| {
                     let answer = request.await;
-                    let _ = this.update(cx, |this, cx| this.new_project_read(scope.as_deref(), path, answer, cx));
+                    let _ = this.update(cx, |this, cx| this.read(path, answer, cx));
                 }));
             }
         }
         // What the person's GitHub sign-in can read marks the repositories it can't (`project_create::access`).
-        if read_github_again(&self.cloud_ui.repos) {
-            self.load_cloud_repos(window, cx);
+        // A stale "not connected" or failure is dropped while the read runs, so it shows nothing it no longer knows.
+        let mut seen = seen;
+        if read_github_again(&seen)
+            && let Some(read) = read_seen(cx)
+        {
+            seen = None;
+            tasks.push(read);
         }
-        self.new_project = Some(NewProject {
-            name: name.clone(),
+        // A finished or refused save from an earlier dialog is not this one's.
+        mode.update(cx, |mode, _| mode.drop_create());
+        name.update(cx, |state, cx| state.focus(window, cx));
+        Self {
+            name,
             search,
             owner: Owner::Company,
             repos: Vec::new(),
@@ -133,125 +202,101 @@ impl Workspace {
             linked: Load::Loading,
             people: Load::Loading,
             teams: Load::Loading,
+            who,
             opened: cx.background_executor().now(),
+            chosen_folder: None,
+            folder_error: None,
+            seen,
+            mode,
+            gateway,
             restore,
             _tasks: tasks,
             _subscriptions: subscriptions,
-        });
-        // A finished or refused save from an earlier dialog is not this one's.
-        if !self
-            .project_store
-            .ops
-            .creating
-            .as_ref()
-            .is_some_and(|creating| creating.busy())
-        {
-            self.project_store.ops.creating = None;
         }
-        name.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    fn read(&mut self, path: &str, answer: nexus_client::Result<Value>, cx: &mut Context<Self>) {
+        let list = "Couldn't read the list.";
+        match path {
+            nexus_client::projects::LINKED_REPOS => {
+                self.linked = answer
+                    .map(|value| Load::Ready(parse_linked(&value)))
+                    .unwrap_or_else(|error| failed(error, list))
+            }
+            nexus_client::projects::ORG_MEMBERS => {
+                self.people = answer
+                    .map(|value| Load::Ready(parse_people(&value)))
+                    .unwrap_or_else(|error| failed(error, list))
+            }
+            _ => {
+                self.teams = answer
+                    .map(|value| Load::Ready(parse_teams(&value)))
+                    .unwrap_or_else(|error| failed(error, list))
+            }
+        }
         cx.notify();
     }
 
-    fn new_project_read(
-        &mut self,
-        scope: Option<&str>,
-        path: &str,
-        answer: nexus_client::Result<Value>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.projects_mode.scope() != scope {
-            return;
-        }
-        let Some(dialog) = &mut self.new_project else {
-            return;
-        };
-        fn failed<T>(error: nexus_client::Error) -> Load<T> {
-            Load::Failed(if crate::project_store::offline(&error) {
-                "Nexus couldn't reach the Gateway.".into()
-            } else {
-                "Couldn't read the list.".into()
-            })
-        }
-        match path {
-            "/v1/github/repositories" => {
-                dialog.linked = answer
-                    .map(|value| Load::Ready(parse_linked(&value)))
-                    .unwrap_or_else(failed)
-            }
-            "/v1/orgs/members" => {
-                dialog.people = answer
-                    .map(|value| Load::Ready(parse_people(&value)))
-                    .unwrap_or_else(failed)
-            }
-            _ => {
-                dialog.teams = answer
-                    .map(|value| Load::Ready(parse_teams(&value)))
-                    .unwrap_or_else(failed)
-            }
-        }
-        cx.notify();
+    pub fn picked_repo(&self, key: &str) -> bool {
+        self.repos.iter().any(|repo| repo.key == key)
+    }
+
+    pub fn picked_member(&self, id: &str) -> bool {
+        self.members.iter().any(|member| member.who.id == id)
     }
 
     /// Close the dialog. Not while it saves; a made project's missing steps stay on its group.
-    pub(super) fn close_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .project_store
-            .ops
-            .creating
-            .as_ref()
-            .is_some_and(|creating| creating.busy())
-        {
-            return;
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.let_go(window, cx) {
+            cx.emit(DialogEvent::Closed);
         }
-        self.project_store.ops.creating = None;
-        if let Some(dialog) = self.new_project.take()
-            && let Some(restore) = dialog.restore
-        {
+    }
+
+    /// Forget the save and give the focus back, unless it saves. True when the dialog may go.
+    fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.mode.update(cx, |mode, _| mode.drop_create()) {
+            return false;
+        }
+        if let Some(restore) = self.restore.take() {
             restore.focus(window, cx);
         }
-        cx.notify();
+        true
     }
 
-    /// Another account or organization: its dialog and sheet go with it.
-    pub(super) fn drop_project_writes_ui(&mut self) {
-        self.new_project = None;
-        self.import_sheet = None;
+    /// Close (unless it saves), then open a Settings page: Repositories, or Cloud to connect GitHub.
+    pub fn open_settings(&mut self, page: PageId, window: &mut Window, cx: &mut Context<Self>) {
+        let closed = self.let_go(window, cx);
+        cx.emit(DialogEvent::OpenSettings { page, closed });
     }
 
-    pub(super) fn set_new_project_owner(&mut self, owner: Owner, cx: &mut Context<Self>) {
-        if self.new_project_locked() {
+    pub fn set_owner(&mut self, owner: Owner, cx: &mut Context<Self>) {
+        if self.locked(cx) {
             return;
         }
-        if let Some(dialog) = &mut self.new_project {
-            dialog.owner = owner;
-            if owner == Owner::Personal && dialog.picker == Some(Picker::People) {
-                dialog.picker = None;
-            }
+        self.owner = owner;
+        if owner == Owner::Personal && self.picker == Some(Picker::People) {
+            self.picker = None;
         }
         // A limit is per owner: the other may still have room.
-        if let Some(creating) = &self.project_store.ops.creating
-            && creating.project.is_none()
-        {
-            self.project_store.ops.creating = None;
-        }
+        self.mode.update(cx, |mode, _| {
+            if mode.creating().is_some_and(|creating| creating.project.is_none()) {
+                mode.drop_create();
+            }
+        });
         cx.notify();
     }
 
     /// Open or close a picker under its field, with an empty search.
-    pub(super) fn toggle_new_project_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
-        if self.new_project_locked() {
+    pub fn toggle_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked(cx) {
             return;
         }
-        let Some(dialog) = &mut self.new_project else {
-            return;
-        };
-        dialog.role_menu = None;
-        if dialog.picker == Some(picker) {
-            dialog.picker = None;
+        self.role_menu = None;
+        if self.picker == Some(picker) {
+            self.picker = None;
         } else {
-            dialog.picker = Some(picker);
-            let search = dialog.search.clone();
-            search.update(cx, |state, cx| {
+            self.picker = Some(picker);
+            self.search.update(cx, |state, cx| {
                 state.set_value("", window, cx);
                 state.focus(window, cx);
             });
@@ -260,104 +305,149 @@ impl Workspace {
     }
 
     /// Pick or unpick a linked repository. One the person's GitHub can't read stays unpicked.
-    pub(super) fn toggle_new_project_repo(&mut self, repo: LinkedRepo, cx: &mut Context<Self>) {
-        if self.new_project_locked() || self.repo_access(&repo.full_name) == Access::Unreadable {
+    pub fn toggle_repo(&mut self, repo: LinkedRepo, cx: &mut Context<Self>) {
+        if self.locked(cx) || self.repo_access(&repo.full_name) == Access::Unreadable {
             return;
         }
-        if let Some(dialog) = &mut self.new_project {
-            if dialog.picked_repo(&repo.key) {
-                dialog.repos.retain(|picked| picked.key != repo.key);
-            } else {
-                dialog.repos.push(repo);
-            }
+        if self.picked_repo(&repo.key) {
+            self.repos.retain(|picked| picked.key != repo.key);
+        } else {
+            self.repos.push(repo);
         }
         cx.notify();
     }
 
     /// Add a person or a team as a member, or take them off.
-    pub(super) fn toggle_new_project_member(&mut self, who: Candidate, cx: &mut Context<Self>) {
-        if self.new_project_locked() {
+    pub fn toggle_member(&mut self, who: Candidate, cx: &mut Context<Self>) {
+        if self.locked(cx) {
             return;
         }
-        if let Some(dialog) = &mut self.new_project {
-            if dialog.picked_member(&who.id) {
-                dialog.members.retain(|member| member.who.id != who.id);
-            } else {
-                dialog.members.push(MemberPick {
-                    who,
-                    role: MemberRole::Member,
-                });
-                dialog.picker = None;
-            }
+        if self.picked_member(&who.id) {
+            self.members.retain(|member| member.who.id != who.id);
+        } else {
+            self.members.push(MemberPick {
+                who,
+                role: MemberRole::Member,
+            });
+            self.picker = None;
         }
         cx.notify();
     }
 
-    pub(super) fn set_new_project_role(&mut self, id: &str, role: MemberRole, cx: &mut Context<Self>) {
-        if self.new_project_locked() {
+    pub fn set_role(&mut self, id: &str, role: MemberRole, cx: &mut Context<Self>) {
+        if self.locked(cx) {
             return;
         }
-        if let Some(dialog) = &mut self.new_project {
-            if let Some(member) = dialog.members.iter_mut().find(|member| member.who.id == id) {
-                member.role = role;
-            }
-            dialog.role_menu = None;
+        if let Some(member) = self.members.iter_mut().find(|member| member.who.id == id) {
+            member.role = role;
         }
+        self.role_menu = None;
         cx.notify();
     }
 
-    pub(super) fn toggle_new_project_role_menu(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(dialog) = &mut self.new_project {
-            dialog.role_menu = (dialog.role_menu.as_deref() != Some(id)).then(|| id.to_string());
-        }
+    pub fn toggle_role_menu(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.role_menu = (self.role_menu.as_deref() != Some(id)).then(|| id.to_string());
         cx.notify();
     }
 
     /// The fields stay as they are while the save runs and once the project is made.
-    pub(super) fn new_project_locked(&self) -> bool {
-        self.project_store
-            .ops
-            .creating
-            .as_ref()
-            .is_some_and(|creating| creating.busy() || creating.project.is_some())
+    pub fn locked(&self, cx: &App) -> bool {
+        self.mode.read(cx).create_locked()
     }
 
     /// `full_name`'s access for the person (`project_create::access`).
-    pub(super) fn repo_access(&self, full_name: &str) -> Access {
-        let seen: Option<Vec<String>> = match &self.cloud_ui.repos {
-            Some(Ok(repos)) => Some(repos.iter().map(|repo| repo.name.clone()).collect()),
-            _ => None,
-        };
-        access(full_name, seen.as_deref())
+    pub fn repo_access(&self, full_name: &str) -> Access {
+        access(full_name, self.seen.as_ref().and_then(|seen| seen.as_deref().ok()))
     }
 
     /// No GitHub sign-in to tell which repositories the person can read.
-    pub(super) fn github_unknown(&self) -> bool {
-        matches!(&self.cloud_ui.repos, Some(Err(error)) if error.as_ref() == crate::cloud::GITHUB_NOT_CONNECTED)
+    pub fn github_unknown(&self) -> bool {
+        matches!(&self.seen, Some(Err(error)) if error.as_ref() == crate::cloud::GITHUB_NOT_CONNECTED)
     }
 
-    /// Local mode: Create is off with the unavailable line (`projects_mode.rs`). None in Gateway mode.
-    pub(super) fn new_project_local_reason(&self) -> Option<SharedString> {
-        if self.projects_mode.mode().gateway() {
-            return None;
+    /// Local mode: the organization's Gateway has projects off.
+    pub fn local(&self, cx: &App) -> bool {
+        !self.mode.read(cx).mode().gateway()
+    }
+
+    /// Local mode: Create is off with the unavailable line (`models/projects_mode.rs`). None in Gateway mode.
+    pub fn local_reason(&self, cx: &App) -> Option<SharedString> {
+        self.local(cx)
+            .then(|| crate::projects_mode::unavailable_line(&self.who.org).into())
+    }
+
+    /// Whether "Make it on this computer" is on: Local mode, the name has text, and there is a folder for it.
+    pub fn can_make_here(&self, cx: &App) -> bool {
+        self.local(cx) && !self.name.read(cx).value().trim().is_empty() && self.folder(cx).is_some()
+    }
+
+    /// Local mode: the new project's folder. The one chosen with Choose…, else one named for the project in the app's
+    /// projects folder (`default_project_folder`).
+    pub fn folder(&self, cx: &App) -> Option<PathBuf> {
+        self.chosen_folder
+            .clone()
+            .or_else(|| default_project_folder(self.name.read(cx).value().as_ref()))
+    }
+
+    /// Choose…: the system's folder picker. The folder picked is the project's, and the name no longer moves it.
+    pub fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        let picked = super::project_dialog::pick_project_folder(cx);
+        cx.spawn(async move |this, cx| {
+            let picked = picked.await;
+            let _ = this.update(cx, |this, cx| {
+                match picked {
+                    Ok(Some(path)) => {
+                        this.chosen_folder = Some(path);
+                        this.folder_error = None;
+                    }
+                    Ok(None) => {}
+                    Err(error) => this.folder_error = Some(error.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// "Make it on this computer": the window adds the folder as a Code project (`DialogEvent::MakeHere`). Repositories,
+    /// the owner and people wait for cloud projects; nothing is sent to the Gateway.
+    pub fn make_here(&mut self, cx: &mut Context<Self>) {
+        if !self.can_make_here(cx) {
+            return;
         }
-        Some(crate::projects_mode::unavailable_line(&self.org_shown()).into())
+        if let Some(folder) = self.folder(cx) {
+            cx.emit(DialogEvent::MakeHere(folder));
+        }
+    }
+
+    /// The window could not make the folder's project: the dialog stays open and says why.
+    pub fn folder_refused(&mut self, why: SharedString, cx: &mut Context<Self>) {
+        self.folder_error = Some(why);
+        cx.notify();
+    }
+
+    /// The folder's project was added: the focus goes back, and the window closes the dialog.
+    pub fn made_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(restore) = self.restore.take() {
+            restore.focus(window, cx);
+        }
     }
 
     /// Why Create is off, if it is.
-    pub(super) fn new_project_blocked(&self, cx: &App) -> Option<&'static str> {
-        let dialog = self.new_project.as_ref()?;
-        if !self.projects_mode.mode().gateway() {
+    pub fn blocked(&self, cx: &App) -> Option<&'static str> {
+        if self.local(cx) {
             return Some("");
         }
-        if self.projects_offline() {
+        let mode = self.mode.read(cx);
+        if mode.offline() {
             return Some("You're offline. Create waits until Nexus reconnects.");
         }
-        if dialog.name.read(cx).value().trim().is_empty() {
+        if self.name.read(cx).value().trim().is_empty() {
             return Some("");
         }
-        let creating = self.project_store.ops.creating.as_ref();
-        if creating.is_some_and(|creating| creating.busy() || creating.refused.as_ref().is_some_and(|(_, name)| !name))
+        if mode
+            .creating()
+            .is_some_and(|creating| creating.busy() || creating.refused.as_ref().is_some_and(|(_, name)| !name))
         {
             return Some("");
         }
@@ -365,109 +455,66 @@ impl Workspace {
     }
 
     /// Create: the name, the owner, the repositories and the members, as one operation.
-    pub(super) fn submit_new_project(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.new_project_blocked(cx).is_some() || self.new_project_locked() {
+    pub fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocked(cx).is_some() || self.locked(cx) {
             return;
         }
-        let Some(dialog) = &mut self.new_project else {
-            return;
-        };
-        dialog.picker = None;
-        dialog.role_menu = None;
+        self.picker = None;
+        self.role_menu = None;
         let draft = Draft {
-            name: dialog.name.read(cx).value().trim().to_string(),
-            owner: dialog.owner,
-            repos: dialog.repos.clone(),
-            members: dialog.members.clone(),
+            name: self.name.read(cx).value().trim().to_string(),
+            owner: self.owner,
+            repos: self.repos.clone(),
+            members: self.members.clone(),
         };
-        self.start_create(draft, cx);
+        let (personal_org, org, gateway) = (self.who.personal_org, self.who.org.clone(), self.gateway.clone());
+        self.mode
+            .update(cx, |mode, cx| mode.start_create(draft, personal_org, org, gateway, cx));
     }
 
-    /// Whether "Make it on this computer" is on: Local mode, and the name has text.
-    pub(super) fn can_make_project_here(&self, cx: &App) -> bool {
-        !self.projects_mode.mode().gateway()
-            && self
-                .new_project
-                .as_ref()
-                .is_some_and(|dialog| !dialog.name.read(cx).value().trim().is_empty())
-    }
-
-    /// "Make it on this computer": a plain project by the dialog's name, and a chat in it, as the name field made them.
-    /// Repositories, the owner and people do not apply to a plain project; nothing is sent.
-    pub(super) fn make_project_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_make_project_here(cx) || self.account_gateway().is_none() {
-            return;
-        }
-        let Some(dialog) = self.new_project.take() else {
-            return;
-        };
-        let name = dialog.name.read(cx).value().trim().to_string();
-        if let Some(restore) = dialog.restore {
-            restore.focus(window, cx);
-        }
-        if let Some(id) = self.groups.groups.add(&name, crate::code::now_ms()) {
-            self.save_groups();
-            self.new_chat_in(id, window, cx);
-        }
-        cx.notify();
-    }
-
-    /// The save is over (`project_writes.rs`). With nothing missing, the dialog closes and the new group opens; with a
-    /// step missing, the dialog stays and says what.
-    pub(super) fn new_project_saved(&mut self, cx: &mut Context<Self>) {
-        let Some(creating) = &self.project_store.ops.creating else {
-            return;
-        };
-        let Some(project) = creating.project.clone() else {
-            return;
-        };
-        if !creating.missing().is_empty() {
-            return;
-        }
-        self.project_store.ops.creating = None;
-        if self.new_project.take().is_some() {
-            self.open_made_project(&project.id, cx);
-        }
-    }
-
-    /// Show a made project: its group unfolds at the top of Projects and is the one picked.
-    pub(super) fn open_made_project(&mut self, id: &str, cx: &mut Context<Self>) {
-        let lead = format!("{}{id}", super::project_store::GATEWAY_KEY);
-        self.made_project = Some(lead.clone());
-        self.fold_project(&lead, false, cx);
-        cx.notify();
-    }
-
-    /// The dialog's "Open project": the made project with its missing steps kept on its group.
-    pub(super) fn open_partial_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// "Open project": the made project, with its missing steps kept on its group.
+    pub fn open_partial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self
-            .project_store
-            .ops
-            .creating
-            .as_ref()
+            .mode
+            .read(cx)
+            .creating()
             .and_then(|creating| creating.project.as_ref())
             .map(|project| project.id.clone())
         else {
             return;
         };
-        self.close_new_project(window, cx);
-        self.open_made_project(&id, cx);
+        if self.let_go(window, cx) {
+            cx.emit(DialogEvent::OpenProject(id));
+        }
     }
 
-    /// Esc closes the open picker or role menu, then the dialog. The dialog takes the key before anything behind it.
-    pub(super) fn new_project_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(dialog) = &mut self.new_project else {
-            return false;
-        };
-        if key.key == "escape" {
-            if dialog.role_menu.take().is_some() || dialog.picker.take().is_some() {
-                cx.notify();
-            } else {
-                self.close_new_project(window, cx);
-            }
-            cx.stop_propagation();
-            return true;
+    /// Esc closes the open picker or role menu, then the dialog.
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.role_menu.take().is_some() || self.picker.take().is_some() {
+            cx.notify();
+        } else {
+            self.close(window, cx);
         }
-        false
     }
+}
+
+/// Read what the person's GitHub sign-in lists, off the UI thread (`cloud_view::on_runtime`'s way).
+fn read_seen(cx: &mut Context<NewProjectDialog>) -> Option<Task<()>> {
+    let cloud = crate::cloud::get()?;
+    let (answer, answered) = futures::channel::oneshot::channel();
+    crate::code_run::runtime().spawn(async move {
+        let _ = answer.send(cloud.repos(None).await);
+    });
+    Some(cx.spawn(async move |this, cx| {
+        if let Ok(repos) = answered.await {
+            let _ = this.update(cx, |this, cx| {
+                this.seen = Some(
+                    repos
+                        .map(|repos| repos.into_iter().map(|repo| repo.name).collect())
+                        .map_err(SharedString::from),
+                );
+                cx.notify();
+            });
+        }
+    }))
 }

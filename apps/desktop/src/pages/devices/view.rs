@@ -237,14 +237,26 @@ impl DevicesPage {
             (PhoneConnection::Ready, Load::Ready(settings)) if settings.available => {
                 let enabled = settings.enabled;
                 let busy = self.control_busy;
-                row(
-                    detail.into(),
-                    ui::switch("phone-control", enabled, busy, p)
-                        .when(!busy, |switch| {
-                            switch.on_click(cx.listener(move |this, _, _, cx| this.set_control(!enabled, cx)))
-                        })
-                        .into_any_element(),
-                )
+                // Why the phone can't control this computer now, as the runner last found it.
+                let reason = settings.reason.clone();
+                v_flex()
+                    .child(row(
+                        detail.into(),
+                        ui::switch("phone-control", enabled, busy, p)
+                            .when(!busy, |switch| {
+                                switch.on_click(cx.listener(move |this, _, _, cx| this.set_control(!enabled, cx)))
+                            })
+                            .into_any_element(),
+                    ))
+                    .when_some(reason, |column, reason| {
+                        column.child(
+                            div()
+                                .pl(px(ROW_TEXT_INSET))
+                                .pr(px(16.))
+                                .pb(px(12.))
+                                .child(ui::setting_detail(reason, p).text_color(p.waiting())),
+                        )
+                    })
             }
             (PhoneConnection::Ready | PhoneConnection::Unavailable, _) => {
                 row("Remote control needs encrypted session sync.".into(), locked())
@@ -1102,7 +1114,7 @@ pub(super) fn text_field(state: &Entity<InputState>, palette: Palette) -> Div {
         .min_w(px(0.))
         .h(px(ui::CONTROL_HEIGHT))
         .px(px(10.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .bg(ui::inset(palette))
         .border_1()
         .border_color(palette.border)
