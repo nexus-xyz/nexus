@@ -1,65 +1,30 @@
 import { segments, type SearchGroup, type SearchResult } from "@nexus/kit";
 import type { Href } from "expo-router";
-import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, SectionList, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ago, spokenAgo } from "@/ago";
-import { askNexusHref, askNexusLabel } from "@/assistant-handoff";
-import { useAuth, useCore } from "@/auth";
+import { useCore } from "@/auth";
 import { TextInput } from "@/controls";
 import { sessionDetail, sessionHref, sessionKey, sessionTitle, useSessionHistory, type UnifiedSession } from "@/session-history";
 import type { TitleState } from "@/code-sessions";
 import { rowState, stateWord } from "@/drawer-groups";
-import { assistantPlace } from "@/drawer-places";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
-import { open } from "@/markdown";
-import { NavIcon, NavLabel, NavRow, NavSection, SessionMark } from "@/nav-row";
-import { useOrgs } from "@/org-switcher";
-import { orgLabel } from "@/orgs";
-import { usePermissions } from "@/use-permissions";
-import { findSettings, settingsFor } from "@/settings-map";
-import { absoluteLink } from "@/share";
+import { NavLabel, NavRow, NavSection, SessionMark } from "@/nav-row";
 import { ACCESSIBILITY_FONT_SCALE } from "@/text-size";
 import { font, text, useTheme, type Theme } from "@/theme";
 
 const PAUSE_MS = 250;
 
-/**
- * Where the drawer's other rows went: still found here by name (P94·A keeps the drawer short). The Assistant is also
- * at the top of the drawer, in a build with the agent API (`drawer-places.ts`).
- */
-const PLACES: { label: string; icon: ComponentProps<typeof NavIcon>["name"]; href: Href; words: string[] }[] = [
-  { label: "Connect computer", icon: "agents", href: "/connect", words: ["computer", "remote", "scan", "phone"] },
-  { label: "Assistant", icon: "mark", href: "/agent", words: ["agent", "nexus", "slack"] },
-  { label: "Agents", icon: "agents", href: "/agent-sessions", words: ["coding", "runs", "sessions"] },
-];
-
-type Item =
-  | { kind: "ask"; label: string; query: string }
-  | { kind: "recent"; session: UnifiedSession }
-  | { kind: "result"; result: SearchResult }
-  | { kind: "page"; label: string; icon: ComponentProps<typeof NavIcon>["name"]; href: Href; where?: string };
+type Item = { kind: "recent"; session: UnifiedSession } | { kind: "result"; result: SearchResult };
 type Group = { title: string; data: Item[] };
 
-const ENTITY_ICON: Partial<Record<SearchResult["entity"], ComponentProps<typeof Icon>["name"]>> = {
-  artifact: "artifacts",
-  member: "person",
-  invitation: "mail",
-  team: "members",
-  model: "models",
-  policy: "privacy",
-};
-
 /**
- * Search in the drawer: the field at the top with Cancel, then what matched in
- * groups, each row drawn as the drawer's. Sessions and artifacts, people, teams and models come from the Gateway
- * (`/v1/search`, as Nexus UI's palette), after a short pause, the previous request cancelled; the settings pages and the
- * drawer's other places are matched here as you type, each with where it lives ("Acme › Controls"). A session or an
- * artifact opens here; the rest open in Nexus UI until the phone has their pages.
- *
- * With words typed and the Assistant in this build, the first row hands them to Nexus (A21·B e): Ask Nexus “dinner”
- * opens the Assistant, which sends them (`assistant-handoff.ts`).
+ * Search in the drawer finds sessions, and only sessions: the field at the top with Cancel, then your recent sessions
+ * until you type. Typed words go to the Gateway's session search (`/v1/search?types=chats`, as Nexus UI's palette)
+ * after a short pause, the previous request cancelled, and the computer sessions this phone opened match by their
+ * loaded titles. Settings has its own search, in Settings.
  */
 export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, recentError, onClose, onNavigate }: {
   initialQuery?: string;
@@ -70,12 +35,8 @@ export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, r
   onNavigate: (href: Href) => void;
 }) {
   const core = useCore();
-  const { ui, orgName, agent } = useAuth();
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const { current } = useOrgs(false);
-  // Search finds no page you have no access to, as Settings shows none.
-  const permissions = usePermissions();
   const history = useSessionHistory(core, 50);
   useEffect(() => { if (!recentSessions) history.refresh(); }, [core, recentSessions, history.refresh]);
   const recent = recentSessions ?? history.sessions;
@@ -100,7 +61,7 @@ export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, r
     setBusy(true);
     const timer = setTimeout(() => {
       core
-        .search({ q, limit: 8 }, controller.signal)
+        .search({ q, types: "chats", limit: 8 }, controller.signal)
         .then((r) => {
           if (controller.signal.aborted) return;
           setGroups(r.groups);
@@ -115,47 +76,24 @@ export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, r
     };
   }, [query, core]);
 
-  const account = current ? orgLabel(current) : (orgName ?? "");
-  const personal = current ? current.kind === "personal" : orgName === "Personal";
-  // The board's order: Sessions, Settings, Artifacts, then the rest the Gateway found, then the drawer's other places.
+  // Sessions only: the Gateway's that match, then the computer sessions this phone opened whose titles match.
   const sections = useMemo<Group[]>(() => {
     const words = query.trim().toLowerCase();
     if (!words) {
-      const sessions = recent;
-      return sessions.length ? [{ title: "Recents", data: sessions.map((session) => ({ kind: "recent", session })) }] : [];
+      return recent.length ? [{ title: "Recents", data: recent.map((session) => ({ kind: "recent", session })) }] : [];
     }
-    const remote = (groups ?? []).map((g): Group => ({ title: groupTitle(g), data: g.results.map((result) => ({ kind: "result", result })) }));
-    const sessions = remote.filter((_, n) => groups?.[n]?.results[0]?.entity === "session");
+    const found = (groups ?? []).flatMap((g) => g.results).filter((result) => result.entity === "session");
+    const sessions: Group = { title: "Sessions", data: found.map((result) => ({ kind: "result", result })) };
     const native: Group = { title: "Computer sessions · opened titles", data: recent.filter((s) => s.source === "synced" && titles[s.id]?.state === "open" && words.split(/\s+/).every((w) => `${sessionTitle(s, titles)} ${sessionDetail(s, titles)}`.toLowerCase().includes(w))).map((session) => ({ kind: "recent", session })) };
-    const rest = remote.filter((_, n) => groups?.[n]?.results[0]?.entity !== "session");
-    const settings: Group = {
-      title: "Settings",
-      data: findSettings(words, settingsFor({ personal, hidden: [...(ui ? [] : ["/docs"]), ...(agent ? [] : ["/assistant-settings"])], permissions }), account, personal).map((p) => ({ kind: "page", label: p.label, icon: p.icon, href: p.href as Href, where: p.where })),
-    };
-    const places: Group = {
-      title: "Go to",
-      // The Assistant only where the drawer shows it.
-      data: PLACES.filter((p) => (p.href !== "/agent" || assistantPlace(agent)) && words.split(/\s+/).every((w) => [p.label.toLowerCase(), ...p.words].join(" ").includes(w))).map((p) => ({ kind: "page", ...p })),
-    };
-    const label = agent ? askNexusLabel(query) : undefined;
-    const ask: Group = { title: "Assistant", data: label ? [{ kind: "ask", label, query }] : [] };
-    return [ask, ...sessions, native, settings, ...rest, places].filter((s) => s.data.length > 0);
-  }, [groups, query, personal, account, ui, permissions, recentSessions, recent, titles, agent]);
+    return [sessions, native].filter((s) => s.data.length > 0);
+  }, [groups, query, recent, titles]);
 
   const go = (item: Item) => {
-    if (item.kind === "ask") return onNavigate(askNexusHref(item.query));
-    if (item.kind === "page") return onNavigate(item.href);
     if (item.kind === "recent") return onNavigate(sessionHref(item.session));
-    const r = item.result;
-    if (r.entity === "session") onNavigate({ pathname: "/session/[id]", params: { id: r.id } });
-    else if (r.entity === "artifact") onNavigate({ pathname: "/artifact/[id]", params: { id: r.id } });
-    else if (ui) {
-      haptic("tap");
-      open(absoluteLink(r.url, ui));
-    }
+    onNavigate({ pathname: "/session/[id]", params: { id: item.result.id } });
   };
 
-  const empty = busy ? null : query.trim() ? `Nothing matches “${query.trim()}”.` : "Search your sessions, settings and artifacts.";
+  const empty = busy ? null : query.trim() ? `No sessions match “${query.trim()}”.` : "Search your sessions.";
   return (
     <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={[styles.screen, { paddingTop: insets.top + 8 }]}>
       <View style={styles.head}>
@@ -165,7 +103,7 @@ export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, r
             style={[styles.input, { color: theme.foreground }]}
             value={query}
             onChangeText={setQuery}
-            placeholder="Search sessions and more"
+            placeholder="Search sessions"
             placeholderTextColor={theme.muted}
             autoFocus
             autoCorrect={false}
@@ -185,7 +123,7 @@ export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, r
         style={styles.list}
         contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
         sections={sections}
-        keyExtractor={(item) => item.kind === "ask" ? "ask" : item.kind === "recent" ? `recent:${sessionKey(item.session)}` : item.kind === "page" ? `page:${String(item.href)}` : `${item.result.type}:${item.result.id}:${item.result.messageId ?? ""}`}
+        keyExtractor={(item) => item.kind === "recent" ? `recent:${sessionKey(item.session)}` : `${item.result.type}:${item.result.id}:${item.result.messageId ?? ""}`}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         stickySectionHeadersEnabled={false}
@@ -193,21 +131,11 @@ export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, r
         ListEmptyComponent={empty ? <Text style={[styles.note, styles.center, { color: theme.muted }]}>{empty}</Text> : undefined}
         renderSectionHeader={({ section }) => <NavSection>{section.title}</NavSection>}
         renderItem={({ item }) =>
-          item.kind === "ask" ? (
-            <NavRow leading={<NavIcon name="mark" />} label={item.label} onPress={() => go(item)} accessibilityHint="Opens the Assistant and sends it" />
-          ) : item.kind === "recent" ? (
+          item.kind === "recent" ? (
             <NavRow leading={<SessionMark state={rowState(item.session, titles)} />} label={sessionTitle(item.session, titles)} detail={sessionDetail(item.session, titles)} meta={ago(item.session.updatedAt)} stateWord={stateWord(rowState(item.session, titles))} onPress={() => go(item)} accessibilityLabel={`${sessionTitle(item.session, titles)}, ${sessionDetail(item.session, titles)}, ${spokenAgo(item.session.updatedAt)}`} />
-          ) : item.kind === "page" ? (
-            <NavRow
-              leading={<NavIcon name={item.icon} />}
-              label={item.label}
-              meta={item.where}
-              onPress={() => go(item)}
-              accessibilityLabel={[item.label, item.where?.replace("›", ",")].filter(Boolean).join(", ")}
-            />
           ) : (
             <NavRow
-              leading={item.result.entity === "session" ? <SessionMark /> : <NavIcon name={ENTITY_ICON[item.result.entity] ?? "file"} />}
+              leading={<SessionMark />}
               label={
                 <NavLabel>
                   <Marked text={item.result.title || "Untitled"} ranges={item.result.titleMatches} theme={theme} />
@@ -230,14 +158,6 @@ export function SearchPanel({ initialQuery = "", recentSessions, recentTitles, r
       />
     </KeyboardAvoidingView>
   );
-}
-
-/** The board's words for the Gateway's groups: sessions, not chats. */
-function groupTitle(group: SearchGroup): string {
-  const entity = group.results[0]?.entity;
-  if (entity === "session") return "Sessions";
-  if (entity === "artifact") return "Artifacts";
-  return group.label;
 }
 
 /** Matched parts in the primary colour and medium weight (Nexus UI marks them). */
