@@ -852,8 +852,19 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     // own people while Nexus tries it on its own work first. The agent is told, or it offers to remove it.
     // An agent that takes no instructions gets no trailer either: it would not know where the trailer came from.
     let employee = core.get("/v1/tenants/me").is_ok_and(|me| is_employee(&me)) && takes_instructions(agent);
-    let (instructions, memory) =
-        launch_instructions(agent, &bin, employee, &cwd, &ctx.env_fn()).unwrap_or_else(|error| {
+    let mut env = ctx.env.clone();
+    let sharing_var = nexus_agent_memory::tools::SHARING_ENV;
+    if !env.contains_key(sharing_var)
+        && let Ok(store) = nexus_agent_memory::Store::from_env(&ctx.env_fn())
+    {
+        let repository = nexus_agent_memory::Repository::discover(&cwd);
+        env.insert(
+            sharing_var.into(),
+            store.sharing_or_repository(repository.as_ref()).as_str().into(),
+        );
+    }
+    let (instructions, memory) = launch_instructions(agent, &bin, employee, &cwd, &|name| env.get(name).cloned())
+        .unwrap_or_else(|error| {
             ctx.io
                 .err(&format!("{} Could not load shared memory: {error}", style.warn));
             (session_instructions(employee), None)
@@ -999,7 +1010,6 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         && core
             .get("/v1/orgs/settings")
             .is_ok_and(|settings| search_allowed(&settings));
-    let mut env = ctx.env.clone();
     configure_memory_launch(
         memory.as_ref(),
         agent,
@@ -1011,6 +1021,9 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     )?;
     if employee {
         commit_trailer::mark(&mut env, Surface::Cli);
+    }
+    if agent == Agent::Codex {
+        nexus_workbench::mcp_servers::codex_memory::configure(&mut forwarded, &env);
     }
     let (mut launch_args, mut launch_env) = agent_launch(
         agent,
@@ -1043,7 +1056,7 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             &instructions,
             memory,
             &cwd,
-            ctx.var(nexus_agent_memory::tools::SHARING_ENV).as_deref(),
+            launch_env.get(sharing_var).map(String::as_str),
         )
     {
         ctx.io

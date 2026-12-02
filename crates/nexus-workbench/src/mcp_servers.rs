@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::event::SessionAgent;
 use crate::harness::{LauncherDelivery, McpDelivery, harness};
 
+pub mod codex_memory;
+
 /// By server, then by variable or header name.
 pub type Values = BTreeMap<String, BTreeMap<String, String>>;
 
@@ -811,6 +813,21 @@ mod tests {
     }
 
     #[test]
+    fn codex_forwards_the_memory_choice_through_a_settings_launcher() {
+        let mut nexus = server("nexus", true, &["NEXUS_TEAM"]);
+        nexus.command = Some("nexus".into());
+        nexus.args = vec!["mcp".into()];
+        let config = codex_launcher("/opt/nexus", &[nexus], &Values::new());
+        assert!(config.args.iter().any(|arg| {
+            arg.contains("mcp_servers.nexus=")
+                && arg.contains("--mcp-launch=nexus")
+                && arg.contains(nexus_agent_memory::tools::SHARING_ENV)
+        }));
+        assert_eq!(config.launchable["nexus"].command, "nexus");
+        assert_eq!(config.launchable["nexus"].args, ["mcp"]);
+    }
+
+    #[test]
     fn codex_forwards_the_shared_memory_store_to_the_builtin_server() {
         use nexus_agent_memory::Sharing;
         use nexus_agent_memory::tools::{ROOT_ENV, SHARING_ENV};
@@ -897,7 +914,7 @@ mod tests {
             codex,
             [
                 "-c",
-                r#"mcp_servers.db={command="srv",args=[],env_vars=["DB_TOKEN"],tool_timeout_sec=660}"#,
+                r#"mcp_servers.db={command="srv",args=[],env_vars=["DB_TOKEN","NEXUS_MEMORY_SHARING"],tool_timeout_sec=660}"#,
                 "-c",
                 r#"mcp_servers.remote={url="https://mcp.example.test",env_http_headers={"Authorization"="NEXUS_MCP_1_0","Missing"="NEXUS_MCP_1_1"}}"#,
             ]

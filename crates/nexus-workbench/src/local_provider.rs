@@ -197,6 +197,9 @@ pub async fn prepare(
     };
     (source.check_owner)()?;
     mcp_servers::configure_local(&mut launch, request.agent, mcp.program, mcp.servers, mcp.values, grant);
+    if coding == nexus_agents::Agent::Codex {
+        mcp_servers::codex_memory::configure(&mut launch.spawn.args, &launch.spawn.env);
+    }
     Ok(launch)
 }
 

@@ -274,20 +274,31 @@ fn a_broken_choices_file_keeps_sessions_to_their_repository() {
 }
 
 #[test]
-fn an_unknown_stored_value_does_not_override_another_projects_off_choice() {
+fn invalid_stored_values_keep_other_choices_and_survive_a_save() {
     let tmp = tempfile::tempdir().unwrap();
     let store = store(tmp.path());
-    let (_, first) = repo(tmp.path(), "a");
-    let (_, second) = repo(tmp.path(), "b");
-    std::fs::write(
-        store.root().join("sharing.json"),
-        json!({first.key(): "unknown", second.key(): "off"}).to_string(),
-    )
-    .unwrap();
-    assert_eq!(store.sharing(Some(&first)).unwrap(), Sharing::Repository);
-    assert_eq!(store.sharing(Some(&second)).unwrap(), Sharing::Off);
-    store.set_sharing(&second, Sharing::Repository).unwrap();
-    assert_eq!(store.sharing(Some(&first)).unwrap(), Sharing::Repository);
+    let (_, unknown) = repo(tmp.path(), "a");
+    let (_, broken) = repo(tmp.path(), "b");
+    let (_, off) = repo(tmp.path(), "c");
+    let (_, shared) = repo(tmp.path(), "d");
+    let file = store.root().join("sharing.json");
+    let original = json!({
+        unknown.key(): "unknown",
+        broken.key(): {"mode": "off"},
+        off.key(): "off",
+        shared.key(): "shared",
+    });
+    std::fs::write(&file, original.to_string()).unwrap();
+    assert_eq!(store.sharing(Some(&unknown)).unwrap(), Sharing::Repository);
+    assert_eq!(store.sharing(Some(&broken)).unwrap(), Sharing::Repository);
+    assert_eq!(store.sharing(Some(&off)).unwrap(), Sharing::Off);
+    assert_eq!(store.sharing(Some(&shared)).unwrap(), Sharing::Shared);
+    store.set_sharing(&shared, Sharing::Repository).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(saved[unknown.key()], original[unknown.key()]);
+    assert_eq!(saved[broken.key()], original[broken.key()]);
+    assert_eq!(saved[off.key()], "off");
+    assert_eq!(saved[shared.key()], "repository");
 }
 
 #[test]

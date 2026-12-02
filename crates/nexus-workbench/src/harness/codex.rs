@@ -263,7 +263,7 @@ impl Harness for Codex {
                     "mcp_servers.{name}={{command={},args={},env_vars={}{timeout}}}",
                     Value::from(command.as_str()),
                     json!(server.args),
-                    json!(server.secrets)
+                    json!(mcp_servers::codex_memory::env_vars(&server.secrets))
                 ))
             } else if let Some(url) = &server.url {
                 let headers = server

@@ -583,6 +583,9 @@ pub async fn local_subscription(
         session_mcp: crate::mcp_servers::SessionMcp::default(),
     };
     configure_mcp(&mut launch);
+    if coding == nexus_agents::Agent::Codex {
+        crate::mcp_servers::codex_memory::configure(&mut launch.spawn.args, &launch.spawn.env);
+    }
     (launch.spawn.args, launch.spawn.env) =
         agents::subscription_launch(coding, credential, None, launch.spawn.args, launch.spawn.env);
     Ok(launch)
@@ -740,6 +743,9 @@ pub async fn launch(
     };
     if eligible {
         nexus_client::commit_trailer::mark(&mut options.env, nexus_client::commit_trailer::Surface::Desktop);
+    }
+    if agent == nexus_agents::Agent::Codex {
+        crate::mcp_servers::codex_memory::configure(&mut options.args, &options.env);
     }
     let model_catalog = options.model_catalog.or(catalog.as_deref());
     agents::agent_launch(

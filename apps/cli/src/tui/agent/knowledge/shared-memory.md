@@ -11,12 +11,12 @@ A project set to "This repository only" saves to its repository and does not rea
 An agent can pass scope `repository` to keep one note to its repository.
 The result of `remember` says where the note went.
 A review worktree keeps notes to its repository when shared memory is on for the project.
-In Desktop, right-click a project in the sidebar to change its memory setting.
-Choose "Off" to stop shared memory for sessions in a project. The notes stay in the store.
+In Desktop, right-click a project in the Code sidebar to change its memory setting.
+Choose "Memory: Off" to turn off shared memory for that project's sessions. You can still see its saved notes in Settings.
 In the CLI, set it per repository with `nexus memory sharing`.
-A hand-configured `nexus mcp` follows the launch setting or the repository's CLI choice.
-An unknown setting keeps notes in the repository.
-Existing notes stay where they are when the setting changes. Move them with Move to… or `nexus memory move`.
+A `nexus mcp` server uses the project's memory setting. Outside a Nexus launch, it uses the CLI choice.
+If Nexus cannot read the choice, agents keep notes in the repository.
+Use Move to… on the Shared memory page in Settings, or run `nexus memory move`.
 
 The startup index lists repository notes first, then agent notes under Shared, then personal notes under Shared.
 Each group starts with the newest notes. Agent notes under Shared have a limit of 40.

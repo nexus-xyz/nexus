@@ -44,7 +44,7 @@ export interface ClaudeSettingsFound {
   plugins?: number;
 }
 /** Whether a project's agents share notes with the person's other projects. */
-export type MemorySharing = "shared" | "repository";
+export type MemorySharing = "shared" | "repository" | "off";
 /** A project's answer about its own Claude settings and OpenCode config. `trusted` null: never asked. */
 export interface ClaudeTrust {
   trusted: boolean | null;

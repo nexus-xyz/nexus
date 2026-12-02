@@ -239,7 +239,10 @@ pub(crate) fn memory_launch_args(
         ],
         Agent::Codex => vec![
             "-c".into(),
-            format!("mcp_servers.{MEMORY_SERVER}={{command={program},args={args}}}"),
+            format!(
+                "mcp_servers.{MEMORY_SERVER}={{command={program},args={args},env_vars={}}}",
+                json!([nexus_agent_memory::tools::SHARING_ENV])
+            ),
         ],
         _ => Vec::new(),
     }
