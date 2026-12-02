@@ -28,12 +28,38 @@ impl AgentPage {
     /// The first open (A19), under the header's mark, Nexus and scope: one warm line, what the agent can read, and up
     /// to three starters that each send their line (ASSISTANT.md §2). No links under it. Never a wizard.
     pub(super) fn first_open_view(&self, intro: &Intro, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.pane.busy();
         let headline = cards::intro_headline(intro, self.person.first_name.as_deref(), &self.name);
         let reads = cards::intro_reads(intro, Some(&self.scope), self.person.personal, &self.name);
-        let starters: Vec<_> = intro
-            .starters
-            .iter()
+        let starters = self.starter_row(cards::starters_for(Some(intro)), palette, cx);
+        v_flex()
+            .w_full()
+            .items_center()
+            .gap(px(14.))
+            .pb(px(8.))
+            .child(
+                div()
+                    .max_w(px(460.))
+                    .text_center()
+                    .text_size(px(16.))
+                    .line_height(relative(1.4))
+                    .text_color(palette.strong)
+                    .child(headline),
+            )
+            .children(reads.map(|reads| ui::note(reads, palette)))
+            .child(starters)
+    }
+
+    /// The starters of an empty conversation, the first included (ASSISTANT.md, "Starters"): one click sends the
+    /// line as the person's ask.
+    pub(super) fn starter_row(
+        &self,
+        starters: Vec<String>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let busy = self.pane.busy();
+        let chips: Vec<_> = starters
+            .into_iter()
             .enumerate()
             .map(|(ix, line)| {
                 let text = line.clone();
@@ -52,32 +78,15 @@ impl AgentPage {
                             .hover(|style| style.bg(palette.hover))
                             .on_click(cx.listener(move |this, _, window, cx| this.start_with(&text, window, cx)))
                     })
-                    .child(line.clone())
+                    .child(line)
             })
             .collect();
-        v_flex()
-            .w_full()
-            .items_center()
-            .gap(px(14.))
-            .pb(px(8.))
-            .child(
-                div()
-                    .max_w(px(460.))
-                    .text_center()
-                    .text_size(px(16.))
-                    .line_height(relative(1.4))
-                    .text_color(palette.strong)
-                    .child(headline),
-            )
-            .children(reads.map(|reads| ui::note(reads, palette)))
-            .child(
-                h_flex()
-                    .max_w(px(520.))
-                    .flex_wrap()
-                    .justify_center()
-                    .gap(px(8.))
-                    .children(starters),
-            )
+        h_flex()
+            .max_w(px(520.))
+            .flex_wrap()
+            .justify_center()
+            .gap(px(8.))
+            .children(chips)
     }
 }
 

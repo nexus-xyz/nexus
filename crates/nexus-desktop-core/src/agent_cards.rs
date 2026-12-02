@@ -798,6 +798,23 @@ pub fn intro_to_show(status: u16, body: Option<&Value>) -> Option<Intro> {
     })
 }
 
+/// With nothing connected, in Personal (ASSISTANT.md, "Starters"): the starters a conversation opens with when the
+/// API gives none. Nexus UI's `FALLBACK_STARTERS` has the same three.
+pub const FALLBACK_STARTERS: [&str; INTRO_STARTERS] = ["Connect GitHub", "Plan something", "Remember that…"];
+
+/// The three starters of an empty conversation, the first included (ASSISTANT.md, "How a conversation starts"): the
+/// intro's own first, then the fallback ones it does not repeat. Nexus UI's `startersFor` does the same.
+pub fn starters_for(intro: Option<&Intro>) -> Vec<String> {
+    let mut found: Vec<String> = intro.map(|intro| intro.starters.clone()).unwrap_or_default();
+    for line in FALLBACK_STARTERS {
+        if !found.iter().any(|own| own == line) {
+            found.push(line.into());
+        }
+    }
+    found.truncate(INTRO_STARTERS);
+    found
+}
+
 /// The line under the name in the thread's profile header (ASSISTANT.md §2: "*Nexus*, *Your assistant in Acme*").
 /// `scope`: the organization's name, or Personal.
 pub fn header_line(scope: &str) -> String {
@@ -844,6 +861,37 @@ mod tests {
 
     fn message(value: Value) -> Message {
         serde_json::from_value(value).expect("a message")
+    }
+
+    fn intro_with(starters: &[&str]) -> Intro {
+        Intro {
+            line: "Hand me anything.".into(),
+            starters: starters.iter().map(|line| line.to_string()).collect(),
+            reads: vec![],
+            accounts: false,
+            discover: false,
+        }
+    }
+
+    /// An empty conversation always opens with exactly three starters (ASSISTANT.md, "How a conversation starts").
+    #[test]
+    fn an_empty_conversation_opens_with_three_starters() {
+        // No intro: after the first open, or while it is off.
+        assert_eq!(
+            starters_for(None),
+            ["Connect GitHub", "Plan something", "Remember that…"]
+        );
+        // The intro's own come first; the fallback fills up without repeating one.
+        assert_eq!(
+            starters_for(Some(&intro_with(&["Summarise my inbox"]))),
+            ["Summarise my inbox", "Connect GitHub", "Plan something"]
+        );
+        assert_eq!(
+            starters_for(Some(&intro_with(&["Connect GitHub"]))),
+            ["Connect GitHub", "Plan something", "Remember that…"]
+        );
+        // Never more than three, as the first open reads at most three.
+        assert_eq!(starters_for(Some(&intro_with(&["a", "b", "c", "d"]))), ["a", "b", "c"]);
     }
 
     /// The Connect card, as the kit's `answerConnects` tests: strict entries, a label from the id, once each,

@@ -1221,10 +1221,19 @@ impl Render for AgentPage {
         if let Some(intro) = self.pane.first_open().cloned() {
             thread = thread.child(self.first_open_view(&intro, palette, cx));
         } else if self.pane.empty() && self.brief.shown.is_none() && self.errands.is_empty() {
-            thread = thread.child(div().w_full().text_center().child(ui::note(
-                format!("Ask {} anything. It knows your memory and your saved model.", self.name),
-                palette,
-            )));
+            // Every empty conversation opens with three starters, not only the first (ASSISTANT.md).
+            let starters = self.starter_row(cards::starters_for(None), palette, cx);
+            thread = thread.child(
+                v_flex()
+                    .w_full()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(div().w_full().text_center().child(ui::note(
+                        format!("Ask {} anything. It knows your memory and your saved model.", self.name),
+                        palette,
+                    )))
+                    .child(starters),
+            );
         }
         let entries = self.pane.entries.clone();
         // Not sent goes under the person's last message only.
