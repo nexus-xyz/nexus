@@ -372,7 +372,11 @@ fn media_card(
     let (message, retry, open) = match state {
         Media::Loading => (format!("Loading {noun}…"), false, None),
         Media::TooLarge(size) => (inline_media::too_large(link.kind, size), false, None),
-        Media::Failed(error) => (error, true, None),
+        // A refusal (outside the project, not media) reads the same every time: no "Try again" for it.
+        Media::Failed(error) => {
+            let retry = !nexus_workbench::output_media::refused(&error);
+            (error, retry, None)
+        }
         Media::Video { size, file } => (
             match size {
                 Some(size) => format!("Video · {}", inline_media::size_label(size)),

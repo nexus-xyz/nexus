@@ -191,10 +191,10 @@ fn image_of(name: String, read: Result<Loaded, String>) -> Media {
 fn local_video(root: &Path, path: &str) -> Media {
     let checked = (|| {
         let full = nexus_workbench::output_files::resolve(root, path)?;
-        output_media::media_type(&full).ok_or("Only images and videos show inline.")?;
+        output_media::media_type(&full).ok_or(output_media::NOT_MEDIA)?;
         let inside = root.canonicalize().is_ok_and(|root| full.starts_with(root));
         if !inside {
-            return Err("Only files inside the project show inline. Save the file under .nexus/artifacts/.".into());
+            return Err(output_media::OUTSIDE_PROJECT.into());
         }
         let size = full.metadata().map_err(|error| error.to_string())?.len();
         Ok::<_, String>((full, size))
@@ -269,7 +269,7 @@ mod tests {
             _ => panic!("the video shows"),
         }
         assert!(
-            matches!(local_video(&root, "../outside.webm"), Media::Failed(error) if error.contains("inside the project"))
+            matches!(local_video(&root, "../outside.webm"), Media::Failed(error) if error == output_media::OUTSIDE_PROJECT)
         );
         assert!(matches!(local_video(&root, "missing.webm"), Media::Failed(_)));
         let _ = std::fs::remove_dir_all(&dir);
