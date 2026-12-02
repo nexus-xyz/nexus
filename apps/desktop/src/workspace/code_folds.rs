@@ -83,8 +83,9 @@ fn step_of(block: &Block, running: bool) -> Step {
 /// Each block's place. `keys`: each block's stable key (its originating event seq, `CodeView::starts`); `open`: the
 /// cards and folds the person opened or closed, by key; `all`: the cards whose earlier steps they asked to see.
 pub fn layout(blocks: &[Block], keys: &[i64], open: &HashMap<Key, bool>, all: &HashSet<i64>) -> Vec<Place> {
+    debug_assert_eq!(blocks.len(), keys.len());
     let mut places = vec![Place::default(); blocks.len()];
-    let key = |ix: usize| keys.get(ix).copied().unwrap_or(ix as i64);
+    let key = |ix: usize| keys.get(ix).copied().unwrap_or(-(ix as i64) - 1);
     // The last block of the agent's work: a run that reaches it is the turn's work in progress.
     let tail = crate::code::work_tail(blocks);
     let mut ix = 0;

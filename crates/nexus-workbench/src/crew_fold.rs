@@ -443,7 +443,7 @@ fn tool_line(name: &str, input: &Value) -> ToolLine {
             verb: "Agent".into(),
             detail: match text(input, "description") {
                 "" => first_line(text(input, "prompt"), 80),
-                description => description.to_string(),
+                description => first_line(description, 160),
             },
             extra: Some(text(input, "subagent_type").to_string()).filter(|kind| !kind.is_empty()),
         },

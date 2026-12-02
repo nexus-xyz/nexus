@@ -115,6 +115,11 @@ pub(super) fn block_key(block: &Block, seq: i64) -> BlockKey {
     }
 }
 
+struct Alignment {
+    edits: Vec<ListEdit>,
+    gap_pairs: Vec<(usize, usize)>,
+}
+
 /// Plan minimal `ListState` edits from `old_blocks` to `new_blocks`, aligning unchanged and in-place-updated
 /// blocks by [`BlockKey`] so each insertion splices at its own position instead of spanning across unrelated rows.
 pub(super) fn plan_list_edits(
@@ -123,6 +128,10 @@ pub(super) fn plan_list_edits(
     new_blocks: &[Block],
     new_starts: &[i64],
 ) -> Vec<ListEdit> {
+    align_blocks(old_blocks, old_starts, new_blocks, new_starts).edits
+}
+
+fn align_blocks(old_blocks: &[Block], old_starts: &[i64], new_blocks: &[Block], new_starts: &[i64]) -> Alignment {
     let old_keys: Vec<BlockKey> = old_blocks
         .iter()
         .enumerate()
@@ -137,13 +146,22 @@ pub(super) fn plan_list_edits(
     let anchors = unique_lis_anchors(&old_keys, &new_keys);
 
     let mut edits = Vec::new();
+    let mut gap_pairs = Vec::new();
     let mut old_cursor = 0usize;
     let mut new_cursor = 0usize;
     let mut list_cursor = 0usize;
 
     for (old_ix, new_ix) in anchors {
-        emit_gap(&mut edits, &mut list_cursor, old_ix - old_cursor, new_ix - new_cursor);
-        if old_blocks[old_ix] != new_blocks[new_ix] {
+        emit_gap(
+            &mut edits,
+            &mut gap_pairs,
+            &mut list_cursor,
+            old_cursor..old_ix,
+            new_cursor..new_ix,
+        );
+        // Row 0 carries 28 px top padding while later rows carry 14 px, so a block moving into or out of
+        // index 0 must be remeasured even when its content did not change.
+        if old_blocks[old_ix] != new_blocks[new_ix] || (old_ix == 0) != (new_ix == 0) {
             push_remeasure(&mut edits, list_cursor..list_cursor + 1);
         }
         old_cursor = old_ix + 1;
@@ -153,14 +171,16 @@ pub(super) fn plan_list_edits(
 
     emit_gap(
         &mut edits,
+        &mut gap_pairs,
         &mut list_cursor,
-        old_blocks.len() - old_cursor,
-        new_blocks.len() - new_cursor,
+        old_cursor..old_blocks.len(),
+        new_cursor..new_blocks.len(),
     );
-    edits
+    Alignment { edits, gap_pairs }
 }
 
-/// Match each new `Block::Text` to a previously cached `TextViewState` by its originating event `seq`.
+/// Match each new `Block::Text` to a previously cached `TextViewState` by its originating event `seq`, falling back
+/// to in-place gap pairing when an older page merges earlier events into a leading text block and shifts its `seq`.
 pub(super) fn plan_text_retention(
     old_blocks: &[Block],
     old_starts: &[i64],
@@ -184,7 +204,9 @@ pub(super) fn plan_text_retention(
             .or_insert(Some(ix));
     }
 
+    let mut claimed = vec![false; old_blocks.len()];
     let mut plan = Vec::with_capacity(new_blocks.len());
+    let mut unmatched_text = false;
     for (ix, block) in new_blocks.iter().enumerate() {
         let Block::Text(markdown) = block.inner() else {
             plan.push(TextMatch::Fresh);
@@ -194,13 +216,40 @@ pub(super) fn plan_text_retention(
         let matched = cached_by_seq
             .get_mut(&seq)
             .and_then(Option::take)
-            .map(|old_ix| match old_blocks[old_ix].inner() {
-                Block::Text(old) if old == markdown => TextMatch::Keep(old_ix),
-                _ => TextMatch::Update(old_ix),
+            .map(|old_ix| {
+                claimed[old_ix] = true;
+                match old_blocks[old_ix].inner() {
+                    Block::Text(old) if old == markdown => TextMatch::Keep(old_ix),
+                    _ => TextMatch::Update(old_ix),
+                }
             })
-            .unwrap_or(TextMatch::Fresh);
+            .unwrap_or_else(|| {
+                unmatched_text = true;
+                TextMatch::Fresh
+            });
         plan.push(matched);
     }
+
+    // If any new Text missed by exact seq (e.g., an older page merged into a leading text block and moved its
+    // start seq earlier), reuse the cached Text paired with it in the same unmatched alignment gap.
+    if unmatched_text && claimed.iter().enumerate().any(|(ix, &used)| !used && has_cached(ix)) {
+        let gap_pairs = align_blocks(old_blocks, old_starts, new_blocks, new_starts).gap_pairs;
+        for (old_ix, new_ix) in gap_pairs {
+            if plan[new_ix] != TextMatch::Fresh || claimed[old_ix] || !has_cached(old_ix) {
+                continue;
+            }
+            if let (Block::Text(old_md), Block::Text(new_md)) = (old_blocks[old_ix].inner(), new_blocks[new_ix].inner())
+            {
+                claimed[old_ix] = true;
+                plan[new_ix] = if old_md == new_md {
+                    TextMatch::Keep(old_ix)
+                } else {
+                    TextMatch::Update(old_ix)
+                };
+            }
+        }
+    }
+
     plan
 }
 
@@ -228,13 +277,38 @@ pub(super) fn changed_answer_rows(old_blocks: &[Block], new_blocks: &[Block]) ->
         .collect()
 }
 
-/// Emit edits for an unmatched gap of `old_len` items replaced by `new_len` items at `list_cursor`.
-/// Overlapping items are remeasured in place so an anchor on a boundary item (such as an older-page join
-/// whose `seq` changed) keeps its pixel offset; only the net insertions or removals splice.
-fn emit_gap(edits: &mut Vec<ListEdit>, list_cursor: &mut usize, old_len: usize, new_len: usize) {
+/// Emit edits for an unmatched gap replacing `old_range` with `new_range` at `list_cursor`, recording in-place
+/// `(old_ix, new_ix)` pairings. When prepending at index 0 (`old_range.start == 0 && new_range.start == 0` with
+/// growth), align the trailing boundary items so an older page merging into the first block splices above it.
+fn emit_gap(
+    edits: &mut Vec<ListEdit>,
+    gap_pairs: &mut Vec<(usize, usize)>,
+    list_cursor: &mut usize,
+    old_range: Range<usize>,
+    new_range: Range<usize>,
+) {
+    let old_len = old_range.len();
+    let new_len = new_range.len();
+    if old_range.start == 0 && new_range.start == 0 && old_len > 0 && new_len > old_len {
+        let prepended = new_len - old_len;
+        edits.push(ListEdit::Splice {
+            range: 0..0,
+            count: prepended,
+        });
+        push_remeasure(edits, prepended..new_len);
+        for offset in 0..old_len {
+            gap_pairs.push((old_range.start + offset, new_range.start + prepended + offset));
+        }
+        *list_cursor += new_len;
+        return;
+    }
+
     let in_place = old_len.min(new_len);
     if in_place > 0 {
         push_remeasure(edits, *list_cursor..*list_cursor + in_place);
+        for offset in 0..in_place {
+            gap_pairs.push((old_range.start + offset, new_range.start + offset));
+        }
     }
     let rem_old = old_len - in_place;
     let rem_new = new_len - in_place;
@@ -577,5 +651,115 @@ mod tests {
         };
         let err = Block::Error("failed".into(), None);
         assert_ne!(block_key(&turn, 5), block_key(&err, 5));
+    }
+
+    #[test]
+    fn older_page_join_text_whose_start_moves_reuses_entity_and_splices_above() {
+        // Case 1: Pre-spliced window (as CodeView::set produces after `above > 0`): old ix 1 (seq 41) merges into
+        // new ix 1 (seq 40) inside a 1-to-1 gap between unchanged anchors.
+        let prespliced_old = vec![user(38), Block::Text("part2\npart3".into()), user(43)];
+        let prespliced_old_starts = vec![38, 41, 43];
+        let new_blocks = vec![user(38), Block::Text("part1\npart2\npart3".into()), user(43)];
+        let new_starts = vec![38, 40, 43];
+
+        let plan = plan_text_retention(
+            &prespliced_old,
+            &prespliced_old_starts,
+            |ix| ix == 1,
+            &new_blocks,
+            &new_starts,
+        );
+        assert_eq!(plan, vec![TextMatch::Fresh, TextMatch::Update(1), TextMatch::Fresh]);
+
+        // Case 2: Direct leading prepend gap without pre-splicing: old ix 0 (seq 41) merges into new ix 2 (seq 40).
+        let raw_old = vec![Block::Text("part2\npart3".into()), user(43)];
+        let raw_old_starts = vec![41, 43];
+        let raw_new = vec![
+            user(38),
+            inside_tool("a", "t0"),
+            Block::Text("part1\npart2\npart3".into()),
+            user(43),
+        ];
+        let raw_new_starts = vec![38, 39, 40, 43];
+
+        let edits = plan_list_edits(&raw_old, &raw_old_starts, &raw_new, &raw_new_starts);
+        assert_eq!(
+            edits,
+            vec![ListEdit::Splice { range: 0..0, count: 2 }, ListEdit::Remeasure(2..3),]
+        );
+        let mut join_anchor = (0, 15.);
+        let sim = apply_edits(&raw_old, &raw_old_starts, &edits, &mut join_anchor);
+        assert_eq!(sim.len(), raw_new.len());
+        assert_eq!(join_anchor, (2, 15.));
+        assert!(sim[3].measured, "anchor after join block stays measured");
+
+        let raw_plan = plan_text_retention(&raw_old, &raw_old_starts, |ix| ix == 0, &raw_new, &raw_new_starts);
+        assert_eq!(
+            raw_plan,
+            vec![
+                TextMatch::Fresh,
+                TextMatch::Fresh,
+                TextMatch::Update(0),
+                TextMatch::Fresh,
+            ]
+        );
+    }
+
+    #[test]
+    fn first_row_shifting_down_is_remeasured_for_top_padding() {
+        let old_blocks = vec![user(10), Block::Text("answer".into())];
+        let old_starts = vec![10, 11];
+        let new_blocks = vec![user(8), user(9), user(10), Block::Text("answer".into())];
+        let new_starts = vec![8, 9, 10, 11];
+
+        let edits = plan_list_edits(&old_blocks, &old_starts, &new_blocks, &new_starts);
+        assert_eq!(
+            edits,
+            vec![ListEdit::Splice { range: 0..0, count: 2 }, ListEdit::Remeasure(2..3),]
+        );
+        let mut anchor = (1, 10.);
+        let sim = apply_edits(&old_blocks, &old_starts, &edits, &mut anchor);
+        assert_eq!(sim.len(), 4);
+        assert_eq!(anchor, (3, 10.));
+        assert!(!sim[2].measured, "old row 0 remeasures when its top padding drops");
+        assert!(sim[3].measured, "rows below stay measured");
+    }
+
+    #[test]
+    fn removal_moved_key_and_duplicate_keys_produce_valid_edits() {
+        // Removal of middle block: splice deletes only the removed slot.
+        let old_blocks = vec![user(1), Block::Text("drop".into()), user(3)];
+        let old_starts = vec![1, 2, 3];
+        let new_blocks = vec![user(1), user(3)];
+        let new_starts = vec![1, 3];
+        let edits = plan_list_edits(&old_blocks, &old_starts, &new_blocks, &new_starts);
+        let mut anchor = (2, 8.);
+        let sim = apply_edits(&old_blocks, &old_starts, &edits, &mut anchor);
+        assert_eq!(sim.len(), 2);
+        assert_eq!(anchor, (1, 8.));
+        assert!(sim[0].measured && sim[1].measured);
+
+        // Moved key (user 3 moves before user 2): LIS preserves the longer chain and edits cleanly to new_blocks.len().
+        let old_moved = vec![user(1), user(2), user(3), user(4)];
+        let old_moved_starts = vec![1, 2, 3, 4];
+        let new_moved = vec![user(1), user(3), user(2), user(4)];
+        let new_moved_starts = vec![1, 3, 2, 4];
+        let edits = plan_list_edits(&old_moved, &old_moved_starts, &new_moved, &new_moved_starts);
+        let mut tail_anchor = (3, 5.);
+        let sim = apply_edits(&old_moved, &old_moved_starts, &edits, &mut tail_anchor);
+        assert_eq!(sim.len(), 4);
+        assert_eq!(tail_anchor, (3, 5.));
+
+        // Duplicate synthetic keys (two blocks with the same key) fall outside unique LIS and still align cleanly.
+        let old_dup = vec![user(1), Block::Omitted, Block::Omitted, user(4)];
+        let old_dup_starts = vec![1, i64::MAX, i64::MAX, 4];
+        let new_dup = vec![user(1), Block::Omitted, user(4)];
+        let new_dup_starts = vec![1, i64::MAX, 4];
+        let edits = plan_list_edits(&old_dup, &old_dup_starts, &new_dup, &new_dup_starts);
+        let mut after_dup = (3, 12.);
+        let sim = apply_edits(&old_dup, &old_dup_starts, &edits, &mut after_dup);
+        assert_eq!(sim.len(), 3);
+        assert_eq!(after_dup, (2, 12.));
+        assert!(sim[0].measured && sim[2].measured);
     }
 }

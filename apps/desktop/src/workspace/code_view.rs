@@ -419,6 +419,10 @@ impl CodeView {
             self.blocks.splice(0..0, blocks[..above].iter().cloned());
             self.starts.splice(0..0, starts[..above].iter().copied());
             self.list.splice(0..0, above);
+            // The previous row 0 carried 28 px top padding; now that blocks sit above it, it drops to 14 px.
+            if above < blocks.len() {
+                self.list.remeasure_items(above..above + 1);
+            }
             self.shifted += above;
         }
         let texts = retain_texts(&self.blocks, &self.starts, &mut self.texts, &blocks, &starts, cx);
@@ -1428,7 +1432,11 @@ impl Workspace {
         let row_key = view.starts.get(ix).copied().unwrap_or(i64::MAX);
         let moving = (row_key != i64::MAX).then(|| view.fold_motion(row_key)).flatten();
         let in_fold = place.hidden || place.depth > 0 || moving.is_some();
-        let fold_id = ("fold-row", if row_key != i64::MAX { row_key as u64 } else { ix as u64 });
+        let fold_id = if row_key != i64::MAX {
+            ("fold-row", row_key as u64)
+        } else {
+            ("fold-row-syn", ix as u64)
+        };
         if place.hidden && moving.is_none() {
             return div()
                 .id(("code-row", ix))
@@ -2251,11 +2259,13 @@ impl Workspace {
             .collect::<Vec<_>>()
             .join("\n")
             .into();
-        let title = if row.title.is_empty() {
-            "Sub-agent".to_string()
-        } else {
-            row.title.clone()
-        };
+        let title = row
+            .title
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("Sub-agent")
+            .to_string();
         let row_id: SharedString = format!("agent-{}", row.call_id).into();
         let inspect_id: SharedString = format!("inspect-agent-{}", row.call_id).into();
         h_flex()
@@ -2285,8 +2295,8 @@ impl Workspace {
             })
             .child(
                 div()
-                    .flex_none()
-                    .whitespace_nowrap()
+                    .min_w(px(0.))
+                    .truncate()
                     .text_color(palette.foreground)
                     .child(title),
             )

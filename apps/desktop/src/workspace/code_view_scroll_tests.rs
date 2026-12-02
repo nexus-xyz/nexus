@@ -464,6 +464,128 @@ fn two_background_subagents_above_cards_and_long_markdown_keep_transcript_steady
             assert!(view.list.is_following_tail());
         });
     }
+
+    // Replacing the transcript without the long answer prunes its cite observer instead of leaking it.
+    let minimal = Transcript::of(vec![(
+        1,
+        1,
+        WbEvent::User {
+            text: "reset".into(),
+            images: Vec::new(),
+            from: None,
+        },
+    )]);
+    show(&workspace, cx, minimal);
+    workspace.update(cx, |workspace, _| {
+        assert_eq!(
+            view(workspace).cite.observers.len(),
+            0,
+            "dropped TextViewState entities must prune their cite observers"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn loading_older_page_merging_into_leading_markdown_keeps_cached_text_entity(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture(cx);
+    // Initial window starts partway through a merged text run (seqs 41 and 42).
+    let initial = Transcript::of(vec![
+        (
+            41,
+            41,
+            WbEvent::Text {
+                id: "t-41".into(),
+                text: "Second chunk.\n\n".into(),
+                parent: None,
+            },
+        ),
+        (
+            42,
+            42,
+            WbEvent::Text {
+                id: "t-42".into(),
+                text: "Tail paragraph. ".repeat(320),
+                parent: None,
+            },
+        ),
+        (
+            43,
+            43,
+            WbEvent::User {
+                text: "Follow-up".into(),
+                images: Vec::new(),
+                from: None,
+            },
+        ),
+    ]);
+    show(&workspace, cx, initial);
+    cx.run_until_parked();
+    draw(cx);
+
+    let cached_id = workspace.update(cx, |workspace, _| {
+        let view = view(workspace);
+        assert_eq!(view.starts[0], 41);
+        view.texts[0].as_ref().expect("leading text cached").entity_id()
+    });
+
+    // Older page prepends earlier events and merges seq 40 into the leading Text block, shifting its start to 40.
+    let expanded = Transcript::of(vec![
+        (
+            38,
+            38,
+            WbEvent::User {
+                text: "Earlier prompt".into(),
+                images: Vec::new(),
+                from: None,
+            },
+        ),
+        (
+            40,
+            40,
+            WbEvent::Text {
+                id: "t-40".into(),
+                text: "First chunk.\n\n".into(),
+                parent: None,
+            },
+        ),
+        (
+            41,
+            41,
+            WbEvent::Text {
+                id: "t-41".into(),
+                text: "Second chunk.\n\n".into(),
+                parent: None,
+            },
+        ),
+        (
+            42,
+            42,
+            WbEvent::Text {
+                id: "t-42".into(),
+                text: "Tail paragraph. ".repeat(320),
+                parent: None,
+            },
+        ),
+        (
+            43,
+            43,
+            WbEvent::User {
+                text: "Follow-up".into(),
+                images: Vec::new(),
+                from: None,
+            },
+        ),
+    ]);
+    show(&workspace, cx, expanded);
+    workspace.update(cx, |workspace, _| {
+        let view = view(workspace);
+        assert_eq!(view.starts[1], 40);
+        let retained_id = view.texts[1]
+            .as_ref()
+            .expect("join text entity retained across start shift")
+            .entity_id();
+        assert_eq!(retained_id, cached_id);
+    });
 }
 
 #[gpui_kit::test]
