@@ -1374,12 +1374,11 @@ pub(super) enum Part {
 }
 
 /// The rows of each part, in order. Some shared destinations sit under another row (`Dest::row`).
-const YOU_ROWS: [Dest; 12] = [
+const YOU_ROWS: [Dest; 11] = [
     Dest::Account,
     Dest::Assistant,
     Dest::Preferences,
     Dest::Computer,
-    Dest::KeepAwake,
     Dest::LocalProviders,
     Dest::Privacy,
     Dest::Subscriptions,
@@ -1419,9 +1418,11 @@ impl Dest {
     }
 
     /// The nav row that holds it: People holds Teams, Model access holds Providers, Usage holds Budgets (its
-    /// Limits tab), and General holds Data (sharing and retention) and Design (its Branding row).
+    /// Limits tab), General holds Data (sharing and retention) and Design (its Branding row), and This computer
+    /// holds Keep awake.
     pub fn row(self) -> Dest {
         match self {
+            Dest::KeepAwake => Dest::Computer,
             Dest::Teams => Dest::Members,
             Dest::Providers => Dest::Policy,
             Dest::Budgets => Dest::Usage,
@@ -1433,6 +1434,7 @@ impl Dest {
     /// The destinations whose sections this row holds, in order. Their sections are its sub-rows in the nav.
     pub fn tabs(self, visibility: &Visibility) -> Vec<Dest> {
         let tabs: &[Dest] = match self {
+            Dest::Computer => &[Dest::Computer, Dest::KeepAwake],
             Dest::Members => &[Dest::Members, Dest::Teams],
             Dest::Policy => &[Dest::Policy, Dest::Providers],
             Dest::General => &[Dest::General, Dest::Design],
@@ -1960,13 +1962,21 @@ mod tests {
                 .filter(|d| *d == Dest::Account || d.visible(&all))
                 .collect::<Vec<_>>()
         );
-        assert_eq!(parts[0].1.len(), 11);
-        // Keep awake sits right below This computer.
-        assert!(
-            parts[0]
-                .1
-                .windows(2)
-                .any(|rows| rows == [Dest::Computer, Dest::KeepAwake])
+        assert_eq!(parts[0].1.len(), 10);
+        // Keep awake is a page inside This computer's fold, its last, not a row of its own.
+        assert!(!parts[0].1.contains(&Dest::KeepAwake));
+        assert_eq!(Dest::KeepAwake.row(), Dest::Computer);
+        assert_eq!(Dest::Computer.tabs(&all), vec![Dest::Computer, Dest::KeepAwake]);
+        assert_eq!(
+            Dest::Computer.nav_sections(&all).last(),
+            Some(&S::Page(PageId::KeepAwake))
+        );
+        let items = nav_items(&all, Dest::KeepAwake);
+        assert!(items.contains(&NavItem::Section(S::Page(PageId::KeepAwake))));
+        assert_eq!(resolve("/settings/keep-awake"), Some(S::Page(PageId::KeepAwake)));
+        assert_eq!(
+            resolve("/settings/keep-awake#keep-awake-display"),
+            Some(S::Page(PageId::KeepAwake))
         );
         assert_eq!(parts[1].1.first(), Some(&Dest::General));
         assert!(parts[1].1.contains(&Dest::Members) && parts[1].1.contains(&Dest::Policy));
@@ -2192,10 +2202,9 @@ mod local_provider_tests {
         assert!(!parts[1].1.contains(&Dest::LocalProviders));
 
         let rows = nav_items(&signed_in, Dest::LocalProviders);
-        assert!(rows.windows(4).any(|rows| rows
+        assert!(rows.windows(3).any(|rows| rows
             == [
                 NavItem::Row(Dest::Computer),
-                NavItem::Row(Dest::KeepAwake),
                 NavItem::Row(Dest::LocalProviders),
                 NavItem::Row(Dest::Privacy),
             ]));
