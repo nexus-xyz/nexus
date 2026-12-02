@@ -40,6 +40,10 @@ pub(super) enum SettingsSection {
     GatewayLink(super::settings_registry::Dest),
     /// A page drawn by `pages/`.
     Page(PageId),
+    /// Account › Assistant's page: what the Assistant knows and does, and the pause (`settings_assistant.rs`).
+    Assistant,
+    /// One of the Assistant's views, inside Settings under "Assistant › <view>".
+    AssistantView(crate::pages::assistant_views::Part),
 }
 
 impl SettingsSection {
@@ -53,6 +57,8 @@ impl SettingsSection {
             SettingsSection::LocalProviders => "Local providers",
             SettingsSection::GatewayLink(dest) => dest.title(),
             SettingsSection::Page(id) => id.label(),
+            SettingsSection::Assistant => "Assistant",
+            SettingsSection::AssistantView(part) => part.title(),
         }
     }
 }

@@ -1813,10 +1813,14 @@ fn settings_rows(query: &str, visibility: &super::settings_registry::Visibility)
         .take(PER_GROUP)
         .map(|hit| {
             let locked = visibility.signed_out && hit.requires_sign_in();
+            // An Assistant view is a place inside Settings, not a field to scroll to.
+            let anchor = hit
+                .anchor
+                .filter(|_| hit.dest != super::settings_registry::Dest::Assistant);
             let target = match hit.section {
-                Some(section) => hit
-                    .anchor
-                    .map_or(Target::Setting(section), |anchor| Target::SettingField(section, anchor)),
+                Some(section) => {
+                    anchor.map_or(Target::Setting(section), |anchor| Target::SettingField(section, anchor))
+                }
                 None if locked => {
                     let section = super::SettingsSection::GatewayLink(hit.dest);
                     hit.anchor

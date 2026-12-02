@@ -12,15 +12,24 @@
 //! With the policy's `AllowLocalCache` off, nothing is written.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
-use super::{View, Workspace};
-use crate::pages::PageId;
+use super::settings_assistant::{AWAY_TITLE, Away};
+use super::settings_registry::Dest;
+use super::settings_results::{NARROW_WIDTH, settings_gutter};
+use super::{SettingsSection, View, Workspace, glyph};
 use crate::pages::agent::{AgentPage, Reactions, RowState};
 use crate::pages::assistant_views::ErrandsPage;
+use crate::pages::assistant_views::{self as views, Part};
+use crate::pages::{PageId, ui};
+use crate::palette::Palette;
 use nexus_desktop_core::agent_conversations::Seen;
 
 /// The page while it lives, and the account it belongs to.
@@ -369,8 +378,33 @@ impl Workspace {
                 return;
             }
         };
+        let mut moves = self.assistant_moves(cx);
+        if id == PageId::AgentErrands {
+            moves.new_errand = self.assistant.new_errand.take();
+            moves.project = self.assistant.project_next.take();
+        }
+        self.assistant.open_errand = errand.clone();
+        self.assistant.open_project = moves.project.clone();
+        let view = crate::pages::assistant_views::build_on(id, ctx, moves, errand, window, cx);
+        // The title bar names an errand opened alone once it is read (A24·b): it redraws when that name changes only.
+        self.assistant.crumb = None;
+        self.assistant._crumb_watch = view.clone().downcast::<ErrandsPage>().ok().map(|page| {
+            cx.observe(&page, |this, page, cx| {
+                let crumb = page.read(cx).crumb();
+                if this.assistant.crumb != crumb {
+                    this.assistant.crumb = crumb;
+                    cx.notify();
+                }
+            })
+        });
+        self.show_page(id, view, cx);
+    }
+
+    /// What a view of the Assistant may do in this window: hand a line to the chat, open another view, tell the
+    /// sidebar about errands and the pause. Errands' New errand text and project are the caller's.
+    pub(super) fn assistant_moves(&self, cx: &mut Context<Self>) -> crate::pages::assistant_views::Moves {
         let this = cx.entity().downgrade();
-        let moves = crate::pages::assistant_views::Moves {
+        crate::pages::assistant_views::Moves {
             personal: self.org_scope.account.as_ref().is_none_or(|account| account.personal),
             person: self
                 .org_scope
@@ -410,12 +444,8 @@ impl Workspace {
                 this.update(cx, |workspace, cx| workspace.assistant_paused(paused, cx))
                     .ok();
             })),
-            new_errand: (id == PageId::AgentErrands)
-                .then(|| self.assistant.new_errand.take())
-                .flatten(),
-            project: (id == PageId::AgentErrands)
-                .then(|| self.assistant.project_next.take())
-                .flatten(),
+            new_errand: None,
+            project: None,
             organization: self.org_scope.account.as_ref().map(|account| {
                 if account.personal {
                     "Personal".to_string()
@@ -423,22 +453,7 @@ impl Workspace {
                     account.org_name.clone()
                 }
             }),
-        };
-        self.assistant.open_errand = errand.clone();
-        self.assistant.open_project = moves.project.clone();
-        let view = crate::pages::assistant_views::build_on(id, ctx, moves, errand, window, cx);
-        // The title bar names an errand opened alone once it is read (A24·b): it redraws when that name changes only.
-        self.assistant.crumb = None;
-        self.assistant._crumb_watch = view.clone().downcast::<ErrandsPage>().ok().map(|page| {
-            cx.observe(&page, |this, page, cx| {
-                let crumb = page.read(cx).crumb();
-                if this.assistant.crumb != crumb {
-                    this.assistant.crumb = crumb;
-                    cx.notify();
-                }
-            })
-        });
-        self.show_page(id, view, cx);
+        }
     }
 
     /// The strip's pick, or a view's link: the chat, or another view.
@@ -504,6 +519,217 @@ impl Workspace {
     }
 }
 
+/// Settings › Assistant, inside the settings shell: the Assistant's page (`pages/assistant_views/overview.rs`), and each
+/// of its views under "Assistant › <view>". The views are the same entities the Assistant draws beside its chat
+/// (`assistant_views::build_part`); a link in one that opens another of them stays in Settings. Without the Assistant
+/// here, the page says why (`settings_assistant.rs`).
+impl Workspace {
+    pub(super) fn assistant_away(&self) -> Option<Away> {
+        Away::of(
+            self.is_local(),
+            self.panel,
+            self.account_gateway().is_some(),
+            self.agent,
+        )
+    }
+
+    /// The view of an Assistant section of Settings: its page, or one of its views. None without the Assistant here.
+    pub(super) fn build_assistant_section(
+        &self,
+        section: SettingsSection,
+        ctx: Option<crate::pages::Ctx>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyView> {
+        if self.assistant_away().is_some() {
+            return None;
+        }
+        let ctx = ctx?;
+        let this = cx.entity().downgrade();
+        let mut moves = self.assistant_moves(cx);
+        moves.open = Some(Rc::new({
+            let this = this.clone();
+            move |id, errand, window, cx| {
+                this.update(cx, |workspace, cx| {
+                    workspace.open_assistant_from_settings(id, errand, window, cx)
+                })
+                .ok();
+            }
+        }));
+        match section {
+            SettingsSection::Assistant => {
+                let open_part: views::OpenPart = Rc::new({
+                    let this = this.clone();
+                    move |part, window, cx| {
+                        this.update(cx, |workspace, cx| {
+                            workspace.open_settings(SettingsSection::AssistantView(part), window, cx)
+                        })
+                        .ok();
+                    }
+                });
+                let open_chat: views::OpenChat = Rc::new(move |window, cx| {
+                    this.update(cx, |workspace, cx| {
+                        workspace.open_assistant(PageId::Agent, None, window, cx)
+                    })
+                    .ok();
+                });
+                Some(views::build_overview(ctx, moves, open_part, open_chat, window, cx).into())
+            }
+            SettingsSection::AssistantView(part) => Some(views::build_part(part, ctx, moves, window, cx)),
+            _ => None,
+        }
+    }
+
+    /// A view's link from inside Settings: another view that Settings lists stays here; an errand, Discover or the
+    /// chat opens beside the Assistant.
+    pub(super) fn open_assistant_from_settings(
+        &mut self,
+        id: PageId,
+        errand: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match (Part::of_page(id), &errand) {
+            (Some(part), None) => self.open_settings(SettingsSection::AssistantView(part), window, cx),
+            _ => self.open_assistant(id, errand, window, cx),
+        }
+    }
+
+    /// Esc on an Assistant section: an open dialog closes, and while the keys are inside a view (its sheet, a field),
+    /// Esc is the view's. True when Settings must not take it.
+    pub(super) fn assistant_settings_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let View::Settings(section @ (SettingsSection::Assistant | SettingsSection::AssistantView(_))) = self.view
+        else {
+            return false;
+        };
+        let Some(view) = self
+            .settings
+            .shell
+            .views
+            .iter()
+            .find(|(each, _)| *each == section)
+            .and_then(|(_, view)| view.clone())
+        else {
+            return false;
+        };
+        let privacy = match view.clone().downcast::<views::OverviewPage>() {
+            Ok(page) => Some(page.read(cx).privacy()),
+            Err(_) => view.downcast::<views::PrivacyPage>().ok(),
+        };
+        if privacy.is_some_and(|page| page.update(cx, |page, cx| page.dismiss(cx))) {
+            cx.stop_propagation();
+            return true;
+        }
+        let focus = &self.settings.shell.assistant_focus;
+        focus.contains_focused(window, cx) && !focus.is_focused(window)
+    }
+
+    /// An Assistant view inside Settings: "← Assistant › <view>", then the view in the rest of the pane.
+    pub(super) fn render_assistant_part(
+        &self,
+        part: Part,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let narrow = window.viewport_size().width / px(1.) < NARROW_WIDTH;
+        let gutter = settings_gutter(narrow);
+        let view = self
+            .settings
+            .shell
+            .views
+            .iter()
+            .find(|(each, _)| *each == SettingsSection::AssistantView(part))
+            .and_then(|(_, view)| view.clone());
+        let back = h_flex()
+            .id("settings-assistant-back")
+            .h(px(28.))
+            .gap(px(4.))
+            .px(px(8.))
+            .ml(px(-8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
+            .text_size(px(13.))
+            .text_color(palette.muted)
+            .cursor_pointer()
+            .hover(|style| style.bg(palette.hover).text_color(palette.strong))
+            .child(glyph(Lucide::ArrowLeft, palette.icon))
+            .child(Dest::Assistant.title())
+            .on_click(cx.listener(|this, _, window, cx| this.open_settings(SettingsSection::Assistant, window, cx)));
+        let crumb = h_flex()
+            .flex_none()
+            .w_full()
+            .px(gutter)
+            .gap(px(4.))
+            .child(back)
+            .child(glyph(Lucide::ChevronRight, palette.faint))
+            .child(div().text_size(px(13.)).text_color(palette.strong).child(part.title()));
+        // Proactivity is a panel, not a page with its own frame: it scrolls here, in the form's column.
+        let body = match view {
+            Some(view) if part == Part::Proactivity => div()
+                .id("settings-assistant-proactivity")
+                .size_full()
+                .overflow_y_scroll()
+                .px(gutter)
+                .pb(px(64.))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(SettingsSection::AssistantView(part).content_width()))
+                        .child(view),
+                )
+                .into_any_element(),
+            Some(view) => div().size_full().child(view).into_any_element(),
+            None => div().px(gutter).child(ui::skeleton(3, palette)).into_any_element(),
+        };
+        v_flex()
+            .id("settings-assistant-part")
+            .size_full()
+            .track_focus(&self.settings.shell.assistant_focus)
+            .child(crumb)
+            .child(div().flex_1().min_h(px(0.)).child(body))
+            .into_any_element()
+    }
+
+    /// Settings › Assistant's page: the Assistant's own while it is here, else why it is not and where it is.
+    pub(super) fn render_assistant_settings(
+        &self,
+        view: Option<&AnyView>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(away) = self.assistant_away() else {
+            return match view {
+                Some(view) => div()
+                    .track_focus(&self.settings.shell.assistant_focus)
+                    .child(view.clone())
+                    .into_any_element(),
+                // The account is still arriving.
+                None => ui::skeleton(3, palette).into_any_element(),
+            };
+        };
+        let sign_in = (away == Away::Local).then(|| {
+            ui::primary_button("settings-assistant-sign-in", "Sign in", palette)
+                .on_click(cx.listener(|this, _, window, cx| this.sign_in_from_local(window, cx)))
+        });
+        // The browser opens Nexus UI only for a signed-in account.
+        let browser = self.account_gateway().is_some().then(|| {
+            ui::button("settings-assistant-browser", "Open in the browser ↗", palette)
+                .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(&Dest::Assistant.web_path(), cx)))
+        });
+        v_flex()
+            .id("settings-assistant-away")
+            .w_full()
+            .child(ui::lead(views::OVERVIEW_LEDE, palette))
+            .child(
+                ui::settings_notice(AWAY_TITLE, away.reason(), palette)
+                    .when(sign_in.is_some() || browser.is_some(), |notice| {
+                        notice.child(h_flex().pt(px(6.)).gap(px(8.)).children(sign_in).children(browser))
+                    }),
+            )
+            .into_any_element()
+    }
+}
+
 #[cfg(test)]
 #[path = "assistant_errands_tests.rs"]
 mod errands_tests;
@@ -515,6 +741,10 @@ mod tests;
 #[cfg(test)]
 #[path = "assistant_views_tests.rs"]
 mod views_tests;
+
+#[cfg(test)]
+#[path = "settings_assistant_tests.rs"]
+mod settings_tests;
 
 #[cfg(test)]
 #[path = "assistant_proactivity_tests.rs"]

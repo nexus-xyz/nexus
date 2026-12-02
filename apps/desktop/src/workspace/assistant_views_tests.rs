@@ -335,9 +335,8 @@ fn discover_draws_each_section_and_try_it_hands_the_line_off(cx: &mut TestAppCon
     assert!(asked.contains(line), "{asked}");
 }
 
-/// The strip moves between the chat and each view, and Account › Assistant opens What Nexus knows here, not in the
-/// browser. Without an agent API, a view is not there. A24·c draws no strip over the thread: its title bar is the
-/// Assistant's, with ⋯.
+/// The strip moves between the chat and each view. Without an agent API, a view is not there. A24·c draws no strip
+/// over the thread: its title bar is the Assistant's, with ⋯.
 #[gpui_kit::test]
 fn the_strip_and_account_assistant_open_the_views_natively(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
@@ -360,14 +359,6 @@ fn the_strip_and_account_assistant_open_the_views_natively(cx: &mut TestAppConte
         });
     }
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.open_dest(Dest::Assistant, window, cx)
-    });
-    cx.run_until_parked();
-    workspace.update(cx, |workspace, _| {
-        assert!(matches!(workspace.view, View::Page(PageId::AgentMemory)))
-    });
-
-    workspace.update_in(cx, |workspace, window, cx| {
         workspace.agent = false;
         assert!(!workspace.assistant_strip(PageId::AgentMemory, cx));
         workspace.open_native(PageId::AgentApprovals, window, cx);
@@ -375,7 +366,7 @@ fn the_strip_and_account_assistant_open_the_views_natively(cx: &mut TestAppConte
     });
 }
 
-fn privacy_body(paused: bool) -> Value {
+pub(super) fn privacy_body(paused: bool) -> Value {
     json!({
         "pause": { "paused": paused, "pausedAt": "2026-11-17T14:02:00Z" },
         "links": [{ "id": "l1", "agent": "slack", "label": "Slack", "createdAt": "2026-11-01T09:00:00Z" }],
