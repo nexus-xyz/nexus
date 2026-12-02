@@ -237,7 +237,7 @@ mod tests {
             "inputs": { "machineSize": "small", "bootstrapToken": "t0k", "later": 1 },
             "later": true
         }))
-        .unwrap();
+        .expect("ok");
         let FromGateway::Job(job) = message else {
             panic!("not a job")
         };
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn a_message_of_a_later_type_is_unknown() {
-        let message: FromGateway = serde_json::from_value(json!({ "type": "cancel", "jobId": "j1" })).unwrap();
+        let message: FromGateway = serde_json::from_value(json!({ "type": "cancel", "jobId": "j1" })).expect("ok");
         assert_eq!(message, FromGateway::Unknown);
     }
 
@@ -267,7 +267,7 @@ mod tests {
             log_truncated: false,
         };
         assert_eq!(
-            serde_json::to_value(&done).unwrap(),
+            serde_json::to_value(&done).expect("ok"),
             json!({ "type": "done", "jobId": "j1", "attempt": 2, "exitCode": 75, "timedOut": true,
                     "result": { "ref": "i-0abc" }, "log": "x", "logTruncated": false })
         );
@@ -282,7 +282,7 @@ mod tests {
             }],
         };
         assert_eq!(
-            serde_json::to_value(&hello).unwrap(),
+            serde_json::to_value(&hello).expect("ok"),
             json!({ "type": "hello", "contract": 1, "version": "1.2.3", "name": "box", "concurrency": 8,
                     "running": [{ "jobId": "j9", "attempt": 1 }] })
         );

@@ -128,7 +128,7 @@ mod tests {
         let got = parse_result_line(
             r#"nexus-result {"ref":"i-0abc","code":"quota_exceeded","message":"No room","extra":1,"disk":"kept"}"#,
         )
-        .unwrap();
+        .expect("ok");
         assert_eq!(got.reference.as_deref(), Some("i-0abc"));
         assert_eq!(got.code.as_deref(), Some("quota_exceeded"));
         assert_eq!(got.disk.as_deref(), Some("kept"));
@@ -152,7 +152,7 @@ mod tests {
         let sent = out.line(br#"nexus-result {"ref":"second","message":"uses tok"}"#, false);
         assert!(!sent.contains("tok"));
         let (_, _, result) = out.finish();
-        let result = result.unwrap();
+        let result = result.expect("ok");
         assert_eq!(result.reference.as_deref(), Some("second"));
         assert_eq!(result.message.as_deref(), Some("uses [redacted]"));
     }

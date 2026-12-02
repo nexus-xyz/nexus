@@ -21,10 +21,10 @@ const TOKEN: &str = "boot-s3cret-value";
 fn script(name: &str, body: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("runner-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).expect("ok");
     let path = dir.join(format!("{}-{name}.sh", NEXT.fetch_add(1, Ordering::Relaxed)));
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("ok");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("ok");
     path
 }
 
@@ -88,7 +88,7 @@ async fn a_missing_or_unrunnable_script_says_what_to_fix() {
     assert_eq!(finished.exit_code, 127);
     assert!(finished.log.contains("executable"));
     let plain = script("plain", "");
-    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).expect("ok");
     let finished = run_job(&plain, &job(JobKind::Start), TOKEN, Limits::default(), |_, _, _| {}).await;
     assert_eq!(finished.exit_code, 126);
 }
@@ -138,7 +138,7 @@ async fn the_token_never_leaves_in_a_line_the_tail_or_the_result() {
         assert!(!line.contains(TOKEN), "{line}");
     }
     assert!(!finished.log.contains(TOKEN));
-    let result = finished.result.unwrap();
+    let result = finished.result.expect("ok");
     assert_eq!(result.reference.as_deref(), Some("i-0abc"));
     assert_eq!(result.message.as_deref(), Some("used [redacted]"));
     assert_eq!(result.disk.as_deref(), Some("kept"));
@@ -165,7 +165,7 @@ async fn only_the_last_64_kb_is_kept_and_only_64_kb_of_lines_are_streamed() {
         .filter(|(_, _, send)| *send)
         .map(|(_, line, _)| line.len() + 1)
         .sum();
-    assert!(sent >= 64 * 1024 && sent < 66 * 1024, "{sent}");
+    assert!((64 * 1024..66 * 1024).contains(&sent), "{sent}");
 }
 
 #[tokio::test]
@@ -217,7 +217,7 @@ async fn next_json(socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::T
             .await
             .expect("a message in time")
         {
-            Some(Ok(Message::Text(text))) => return serde_json::from_str(&text).unwrap(),
+            Some(Ok(Message::Text(text))) => return serde_json::from_str(&text).expect("ok"),
             Some(Ok(_)) => continue,
             other => panic!("the runner went away: {other:?}"),
         }
@@ -240,36 +240,38 @@ fn config(gateway: String, script: PathBuf, token: &str, events: Arc<Mutex<Vec<E
             stop_grace: Duration::from_secs(5),
         },
         limits: Limits::default(),
-        on_event: Arc::new(move |event| events.lock().unwrap().push(event)),
+        on_event: Arc::new(move |event| events.lock().expect("ok").push(event)),
     }
 }
 
+// The handshake callback's error type is tungstenite's, and large.
+#[allow(clippy::result_large_err)]
 #[tokio::test]
 async fn a_start_job_runs_the_script_and_reports_accepted_log_and_done() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("ok");
+    let address = listener.local_addr().expect("ok");
     let seen_headers = Arc::new(Mutex::new(Vec::new()));
     let headers = seen_headers.clone();
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
+        let (tcp, _) = listener.accept().await.expect("ok");
         let mut socket = tokio_tungstenite::accept_hdr_async(
             tcp,
             |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
-                *headers.lock().unwrap() = vec![
+                *headers.lock().expect("ok") = vec![
                     request.uri().path().to_string(),
-                    request.headers()["authorization"].to_str().unwrap().to_string(),
+                    request.headers()["authorization"].to_str().expect("ok").to_string(),
                 ];
                 Ok(response)
             },
         )
         .await
-        .unwrap();
+        .expect("ok");
         let hello = next_json(&mut socket).await;
         let job = json!({
             "type": "job", "jobId": "j-1", "job": "start", "machineId": "cm_7", "attempt": 1,
             "inputs": { "machineSize": "small", "imageVersion": "2026.12.1", "bootstrapToken": TOKEN, "url": "https://gw.example" }
         });
-        socket.send(Message::text(job.to_string())).await.unwrap();
+        socket.send(Message::text(job.to_string())).await.expect("ok");
         let mut got = Vec::new();
         loop {
             let message = next_json(&mut socket).await;
@@ -293,9 +295,9 @@ async fn a_start_job_runs_the_script_and_reports_accepted_log_and_done() {
     let config = config(format!("http://{address}"), path, "nxr_test", events.clone());
     let runner = tokio::spawn(run(config, stop_rx));
 
-    let (hello, got) = server.await.unwrap();
+    let (hello, got) = server.await.expect("ok");
     assert_eq!(
-        *seen_headers.lock().unwrap(),
+        *seen_headers.lock().expect("ok"),
         vec!["/v1/cloud/runners/connect".to_string(), "Bearer nxr_test".to_string()]
     );
     assert_eq!(
@@ -306,36 +308,36 @@ async fn a_start_job_runs_the_script_and_reports_accepted_log_and_done() {
     let logs: Vec<&str> = got
         .iter()
         .filter(|m| m["type"] == "log")
-        .map(|m| m["line"].as_str().unwrap())
+        .map(|m| m["line"].as_str().expect("ok"))
         .collect();
     assert!(logs.contains(&"starting cm_7 size small"));
     assert!(logs.contains(&"token [redacted]"));
-    let done = got.last().unwrap();
+    let done = got.last().expect("ok");
     assert_eq!(
         (done["exitCode"].clone(), done["timedOut"].clone()),
         (json!(0), json!(false))
     );
     assert_eq!(done["result"], json!({ "ref": "i-0abc" }));
-    assert!(done["log"].as_str().unwrap().contains("starting cm_7 size small"));
+    assert!(done["log"].as_str().expect("ok").contains("starting cm_7 size small"));
     assert!(!done.to_string().contains(TOKEN));
     assert!(
         events
             .lock()
-            .unwrap()
+            .expect("ok")
             .iter()
             .any(|event| matches!(event, Event::JobDone { exit_code: 0, .. }))
     );
 
-    stop_tx.send(true).unwrap();
-    runner.await.unwrap().unwrap();
+    stop_tx.send(true).expect("ok");
+    runner.await.expect("ok").expect("ok");
 }
 
 #[tokio::test]
 async fn a_refused_first_connection_ends_the_runner_with_the_reason() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("ok");
+    let address = listener.local_addr().expect("ok");
     tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
+        let (tcp, _) = listener.accept().await.expect("ok");
         let mut tcp = tcp;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut buffer = [0u8; 2048];
@@ -345,7 +347,7 @@ async fn a_refused_first_connection_ends_the_runner_with_the_reason() {
             "HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         );
-        tcp.write_all(reply.as_bytes()).await.unwrap();
+        tcp.write_all(reply.as_bytes()).await.expect("ok");
     });
     let (_stop_tx, stop_rx) = watch::channel(false);
     let config = config(
@@ -354,27 +356,27 @@ async fn a_refused_first_connection_ends_the_runner_with_the_reason() {
         "nxr_wrong",
         Arc::default(),
     );
-    let error = run(config, stop_rx).await.unwrap_err();
+    let error = run(config, stop_rx).await.expect_err("an error");
     assert!(error.to_string().contains("401"), "{error}");
     assert!(error.to_string().contains("Revoke the token"), "{error}");
 }
 
 #[tokio::test]
 async fn a_job_that_ends_while_the_line_is_down_is_reported_after_the_reconnect() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("ok");
+    let address = listener.local_addr().expect("ok");
     let server = tokio::spawn(async move {
         // First connection: a job that takes a moment, then the line is dropped.
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let (tcp, _) = listener.accept().await.expect("ok");
+        let mut socket = tokio_tungstenite::accept_async(tcp).await.expect("ok");
         next_json(&mut socket).await;
         let job = json!({ "type": "job", "jobId": "slow", "job": "sleep", "machineId": "cm_1", "attempt": 1 });
-        socket.send(Message::text(job.to_string())).await.unwrap();
+        socket.send(Message::text(job.to_string())).await.expect("ok");
         assert_eq!(next_json(&mut socket).await["type"], "accepted");
         drop(socket);
         // Second connection: hello lists the job, then its done arrives.
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let (tcp, _) = listener.accept().await.expect("ok");
+        let mut socket = tokio_tungstenite::accept_async(tcp).await.expect("ok");
         let hello = next_json(&mut socket).await;
         let mut done = None;
         while done.is_none() {
@@ -383,7 +385,7 @@ async fn a_job_that_ends_while_the_line_is_down_is_reported_after_the_reconnect(
                 done = Some(message);
             }
         }
-        (hello, done.unwrap())
+        (hello, done.expect("ok"))
     });
     let (stop_tx, stop_rx) = watch::channel(false);
     let config = config(
@@ -393,10 +395,10 @@ async fn a_job_that_ends_while_the_line_is_down_is_reported_after_the_reconnect(
         Arc::default(),
     );
     let runner = tokio::spawn(run(config, stop_rx));
-    let (hello, done) = server.await.unwrap();
+    let (hello, done) = server.await.expect("ok");
     assert_eq!(hello["running"], json!([{ "jobId": "slow", "attempt": 1 }]));
     assert_eq!(done["jobId"], "slow");
     assert_eq!(done["exitCode"], 0);
-    stop_tx.send(true).unwrap();
-    runner.await.unwrap().unwrap();
+    stop_tx.send(true).expect("ok");
+    runner.await.expect("ok").expect("ok");
 }

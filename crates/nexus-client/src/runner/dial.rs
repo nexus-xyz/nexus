@@ -165,9 +165,12 @@ mod tests {
 
     #[test]
     fn https_becomes_wss_and_clear_text_is_for_loopback_only() {
-        assert_eq!(ws_url("https://gw.example/", "/v1/x").unwrap(), "wss://gw.example/v1/x");
         assert_eq!(
-            ws_url("http://127.0.0.1:8080", "/v1/x").unwrap(),
+            ws_url("https://gw.example/", "/v1/x").expect("ok"),
+            "wss://gw.example/v1/x"
+        );
+        assert_eq!(
+            ws_url("http://127.0.0.1:8080", "/v1/x").expect("ok"),
             "ws://127.0.0.1:8080/v1/x"
         );
         assert!(ws_url("http://gw.example", "/v1/x").is_err());
