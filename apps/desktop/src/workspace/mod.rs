@@ -638,15 +638,10 @@ pub struct Workspace {
     detached_chats: HashMap<u64, live_chat::DetachedChat>,
     gateway_account_authority: Option<crate::backend::ExecutionAuthority>,
     pending_account_authority: Option<crate::backend::ExecutionAuthority>,
-    chat_execution: Option<gateway_chat::Binding>,
-    chat_execution_at: Option<u64>,
-    /// What `entries` last showed of the run at `chat_execution_at`, so a token applies only what changed.
-    chat_projected: Option<gateway_chat::Projected>,
-    _chat_execution: Option<Subscription>,
+    /// The open chat's Gateway run (`gateway_chat`).
+    chat_run: gateway_chat::ChatRun,
     /// The window this workspace draws in, for work that starts where no `Window` is at hand (`gateway_chat`).
     window_handle: AnyWindowHandle,
-    /// A passive callback waits for an already requested draw while the selected chat awaits its first token.
-    first_token_armed: bool,
     /// Rewind and editing a sent message (`chat_rewind.rs`).
     chat_edits: chat_rewind::ChatEdits,
     /// Follow-ups queued while a chat answers (`chat_queue.rs`).
@@ -1270,12 +1265,8 @@ impl Workspace {
             detached_chats: HashMap::new(),
             gateway_account_authority: None,
             pending_account_authority: None,
-            chat_execution: None,
-            chat_execution_at: None,
-            chat_projected: None,
-            _chat_execution: None,
+            chat_run: gateway_chat::ChatRun::default(),
             window_handle: window.window_handle(),
-            first_token_armed: false,
             chat_edits: chat_rewind::ChatEdits::default(),
             chat_queue: chat_queue::ChatQueue::new(window, cx),
             composer,
@@ -1515,7 +1506,7 @@ impl Workspace {
                 }
             }
             Event::ChatRead { read, id, cached, chat } => {
-                if self.chat_execution_at.is_some() && self.chat_binding_current(cx) {
+                if self.chat_run.at.is_some() && self.chat_binding_current(cx) {
                     let apply = self.cached_chat.receive(&id, read, cached);
                     if !cached && !matches!(apply, warm_chat::Apply::Ignore) {
                         if let Ok(chat) = &chat {
@@ -3345,7 +3336,7 @@ impl Workspace {
 
     /// Stop the answer where it is. What streamed stays, marked as stopped.
     fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.navigation_allowed() || (self.chat_execution.is_some() && !self.chat_binding_current(cx)) {
+        if !self.navigation_allowed() || (self.chat_run.binding.is_some() && !self.chat_binding_current(cx)) {
             return;
         }
         // In a sub-agent's view, Stop is that agent's.

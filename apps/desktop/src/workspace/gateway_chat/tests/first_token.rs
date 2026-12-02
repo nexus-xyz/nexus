@@ -10,11 +10,11 @@ fn a_first_ask_observes_tokens_before_the_workspace_renders(cx: &mut TestAppCont
     let probe = Probe::new();
     let (workspace, cx) = fixture(cx, &probe);
     workspace.update(cx, |workspace, cx| {
-        assert!(workspace.chat_execution.is_none());
+        assert!(workspace.chat_run.binding.is_none());
         workspace.ask("Question".into(), Default::default(), cx);
-        assert!(workspace.chat_execution.is_some());
+        assert!(workspace.chat_run.binding.is_some());
         assert!(
-            workspace._chat_execution.is_some(),
+            workspace.chat_run._observe.is_some(),
             "the first ask installs its observer before a render or explicit projection"
         );
     });
@@ -36,7 +36,7 @@ fn queued_tokens_reach_the_existing_draw_before_the_async_owner_task_is_polled(c
     cx.run_until_parked();
     let asked = ask(&workspace, cx, &probe, "Question");
     let window = workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.first_token_armed);
+        assert!(workspace.chat_run.first_token_armed);
         workspace.window_handle
     });
     let native = cx.cx.test_window(window);
@@ -45,7 +45,10 @@ fn queued_tokens_reach_the_existing_draw_before_the_async_owner_task_is_polled(c
     native.simulate_frame_request(RequestFrameOptions::default());
     workspace.read_with(cx, |workspace, _| {
         assert_eq!(workspace.entries.last().expect("answer").streamed, "first ");
-        assert!(!workspace.first_token_armed, "the first text ends passive delivery");
+        assert!(
+            !workspace.chat_run.first_token_armed,
+            "the first text ends passive delivery"
+        );
     });
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
@@ -96,7 +99,7 @@ fn a_parked_owner_keeps_async_delivery_after_a_bounded_drain_and_rebinds_the_rea
         let selected = workspace.adopt_gateway_chat(Some(saved), window, cx);
         workspace.restore_gateway_selection(selected, window, cx);
         assert_eq!(workspace.entries.last().expect("fresh answer").streamed, "first second");
-        assert!(!workspace.first_token_armed);
+        assert!(!workspace.chat_run.first_token_armed);
     });
 }
 
@@ -113,8 +116,8 @@ fn a_pending_hook_does_not_read_an_offscreen_chats_events(cx: &mut TestAppContex
         workspace.view = View::NewCode;
         (
             workspace.window_handle,
-            workspace.chat_execution.as_ref().expect("owner").state.clone(),
-            workspace.chat_execution_at.expect("turn"),
+            workspace.chat_run.binding.as_ref().expect("owner").state.clone(),
+            workspace.chat_run.at.expect("turn"),
         )
     });
     let native = cx.cx.test_window(window);
@@ -128,7 +131,7 @@ fn a_pending_hook_does_not_read_an_offscreen_chats_events(cx: &mut TestAppContex
             .streamed
             .is_empty()
     );
-    workspace.read_with(cx, |workspace, _| assert!(!workspace.first_token_armed));
+    workspace.read_with(cx, |workspace, _| assert!(!workspace.chat_run.first_token_armed));
     cx.run_until_parked();
     assert_eq!(
         state.borrow().runs[&key].entries.last().expect("answer").streamed,
@@ -157,7 +160,7 @@ fn first_token_hooks_stop_on_failure_and_refuse_revoked_authority(cx: &mut TestA
     native.simulate_frame_request(RequestFrameOptions::default());
     workspace.read_with(cx, |workspace, _| {
         assert!(workspace.asking.is_none());
-        assert!(!workspace.first_token_armed);
+        assert!(!workspace.chat_run.first_token_armed);
     });
     let asked = ask(&workspace, cx, &probe, "Next question");
     probe.epoch.fetch_add(1, Ordering::SeqCst);
@@ -165,7 +168,7 @@ fn first_token_hooks_stop_on_failure_and_refuse_revoked_authority(cx: &mut TestA
     native.simulate_frame_request(RequestFrameOptions::default());
     workspace.read_with(cx, |workspace, _| {
         assert!(workspace.asking.is_none());
-        assert!(!workspace.first_token_armed);
+        assert!(!workspace.chat_run.first_token_armed);
         assert!(workspace.entries.last().expect("answer").streamed.is_empty());
     });
 }
@@ -186,7 +189,7 @@ fn waiting_for_a_first_token_keeps_an_idle_reduced_motion_window_parked_and_stop
     for _ in 0..6 {
         native.simulate_scheduled_frame();
     }
-    workspace.read_with(cx, |workspace, _| assert!(workspace.first_token_armed));
+    workspace.read_with(cx, |workspace, _| assert!(workspace.chat_run.first_token_armed));
     assert!(
         !native.frame_scheduled(),
         "waiting for a token creates no animation loop"
@@ -204,7 +207,7 @@ fn waiting_for_a_first_token_keeps_an_idle_reduced_motion_window_parked_and_stop
     }
     workspace.read_with(cx, |workspace, _| {
         assert!(workspace.asking.is_none());
-        assert!(!workspace.first_token_armed);
+        assert!(!workspace.chat_run.first_token_armed);
     });
     assert_eq!(probe.stops(), vec![(asked.side, asked.turn)]);
     assert!(!native.frame_scheduled(), "cancel returns the window to idle");
