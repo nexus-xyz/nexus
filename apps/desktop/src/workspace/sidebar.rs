@@ -331,8 +331,10 @@ impl Workspace {
                 cx.notify();
             }
             SidebarEvent::ClearProjectErrors => {
-                self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors());
-                cx.notify();
+                // Only a line that went redraws the window: a fold with no error stays the sidebar's own redraw.
+                if self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors()) {
+                    cx.notify();
+                }
             }
             SidebarEvent::ProjectHeadClicked => {
                 self.org_scope.projects_mode.update(cx, |mode, _| mode.set_made(None));
