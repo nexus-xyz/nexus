@@ -30,6 +30,14 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
 }
 
 fn fixture_with_text<'a>(cx: &'a mut TestAppContext, text: &str) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    fixture_with(cx, text, vec![png(), png()])
+}
+
+fn fixture_with<'a>(
+    cx: &'a mut TestAppContext,
+    text: &str,
+    images: Vec<Image>,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let (gateway, _) = crate::gateway::Gateway::start();
     let (_, events) = futures::channel::mpsc::unbounded();
@@ -61,7 +69,7 @@ fn fixture_with_text<'a>(cx: &'a mut TestAppContext, text: &str) -> (Entity<Work
         1,
         WbEvent::User {
             text: text.into(),
-            images: vec![png(), png()],
+            images,
             from: Some(Sender::Session {
                 thread_id: "child".into(),
                 title: "Chart builder".into(),
@@ -208,5 +216,76 @@ fn unfolding_a_long_linked_message_wraps_every_line_inside_the_column(cx: &mut T
     assert!(
         lines >= 7.,
         "unfolded text must wrap every line instead of reusing the clamped preview: {lines} lines"
+    );
+}
+
+#[test]
+fn an_excerpt_is_one_paragraph() {
+    assert_eq!(excerpt("a\n\n  b\tc\n"), "a b c");
+    assert_eq!(excerpt("one line"), "one line");
+}
+
+#[test]
+fn only_a_long_or_many_line_text_folds() {
+    assert!(!foldable("Done."), "one short line shows whole");
+    assert!(!foldable("\n  Done.\n"), "blank lines at its ends do not count");
+    assert!(foldable("Done.\nBuild 122 is in."), "two lines fold");
+    assert!(foldable(&"word ".repeat(40)), "a long line folds");
+    assert_eq!(line_count("\na\nb\n\nc\n"), 4);
+}
+
+#[gpui_kit::test]
+fn a_folded_many_line_message_shows_two_lines_and_opening_grows_it(cx: &mut TestAppContext) {
+    // Eight short lines: before the excerpt, the clamp let every one show while folded.
+    let text = (1..=8).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+    let (workspace, cx) = fixture_with(cx, &text, Vec::new());
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.run_until_parked();
+    draw(cx);
+    let preview = cx
+        .debug_bounds("session-message-preview-1")
+        .expect("the folded preview shows");
+    assert!(
+        preview.size.height <= px(LINE_HEIGHT * PREVIEW_LINES as f32 + 0.5),
+        "folded, the preview is at most {PREVIEW_LINES} lines: {:?}",
+        preview.size.height
+    );
+    let folded = cx.debug_bounds("session-message-fold-1").expect("the fold shows");
+    let row = cx.debug_bounds("session-message-1").expect("the message's row shows");
+    cx.simulate_click(point(row.left() + px(4.), row.center().y), Modifiers::default());
+    cx.run_until_parked();
+    assert!(turned(&workspace, cx), "a click on the row opens the message");
+    draw(cx);
+    let body = cx
+        .debug_bounds("session-message-body-1")
+        .expect("the open message's body shows");
+    assert!(
+        body.size.height >= px(LINE_HEIGHT * 8. - 0.5),
+        "open, every line shows: {:?}",
+        body.size.height
+    );
+    let open = cx.debug_bounds("session-message-fold-1").expect("the fold shows");
+    assert!(open.size.height > folded.size.height, "opening the message grows it");
+}
+
+#[gpui_kit::test]
+fn a_short_message_shows_whole_and_does_not_fold(cx: &mut TestAppContext) {
+    let (workspace, cx) = fixture_with(cx, "Build 122 is in.", Vec::new());
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.run_until_parked();
+    draw(cx);
+    assert!(
+        cx.debug_bounds("session-message-body-1").is_some(),
+        "a short message shows whole from the start"
+    );
+    assert!(cx.debug_bounds("session-message-preview-1").is_none());
+    let row = cx.debug_bounds("session-message-1").expect("the message's row shows");
+    cx.simulate_click(point(row.left() + px(4.), row.center().y), Modifiers::default());
+    cx.run_until_parked();
+    assert!(!turned(&workspace, cx), "its row has nothing to toggle");
+    draw(cx);
+    assert!(
+        cx.debug_bounds("session-message-body-1").is_some(),
+        "a click leaves it whole"
     );
 }

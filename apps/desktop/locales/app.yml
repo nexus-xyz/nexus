@@ -512,6 +512,9 @@ _version: 2
 "Copy agent message":
   es: "Copiar mensaje del agente"
   pt-BR: "Copiar mensagem do agente"
+"{count} lines":
+  es: "{count} líneas"
+  pt-BR: "{count} linhas"
 "Open session":
   es: "Abrir sesión"
   pt-BR: "Abrir sessão"
