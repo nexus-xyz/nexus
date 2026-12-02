@@ -219,7 +219,7 @@ fn main() {
     // One copy per person: a second launch hands its arguments to the first, which comes forward, and exits.
     // A copy the running one started in its place (`workspace/sign_in.rs`) waits for it to quit instead.
     let run = paths::cache_dir().join("run");
-    let launch = if std::env::var_os("NEXUS_RESTARTED").is_some() {
+    let launch = if services::config::restarted() {
         single_instance::claim_after_restart(&run)
     } else {
         single_instance::claim(&run)
@@ -352,7 +352,7 @@ fn main() {
         }
         windows::start(gateway, events, arrivals, commands, open_now, cx);
         // Development and checks: open the panel once launched, as the tray's Ask Nexus does.
-        if std::env::var("NEXUS_DESKTOP_SHOW_PANEL").is_ok_and(|value| !value.is_empty()) {
+        if services::config::show_panel_at_launch() {
             cx.spawn(async |cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
                 cx.update(panel::show);
@@ -360,7 +360,7 @@ fn main() {
             .detach();
         }
         // Development and checks: open the feedback dialog once launched, as the tray's Send Feedback… does.
-        if std::env::var("NEXUS_DESKTOP_SHOW_FEEDBACK").is_ok_and(|value| !value.is_empty()) {
+        if services::config::show_feedback_at_launch() {
             cx.spawn(async |cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
                 cx.update(|cx| windows::run(tray::Command::Feedback, cx));

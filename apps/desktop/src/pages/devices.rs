@@ -675,7 +675,7 @@ struct PhoneLink {
 impl PhoneLink {
     fn new(invitation: nexus_workbench::computer::Invitation) -> Result<Self, String> {
         let bytes = serde_json::to_vec(&invitation).map_err(|error| error.to_string())?;
-        let base = std::env::var("NEXUS_PHONE_APP_URL").unwrap_or_else(|_| "xyz.nexus.app://connect".into());
+        let base = crate::services::config::phone_app_url().unwrap_or_else(|| "xyz.nexus.app://connect".into());
         let address = base.split('#').next().unwrap_or(&base);
         let link = format!("{address}#invite={}", e2e::b64u(&bytes));
         let qr = Arc::new(qr_modules(&link, PHONE_QR_BORDER).ok_or("The connection link is too long for a QR code.")?);

@@ -516,7 +516,7 @@ async fn voice_socket(client: Client) -> Result<Socket, Problem> {
 pub fn app_gateway_url() -> String {
     let policy = crate::managed::policy();
     crate::managed::locked_gateway(policy)
-        .or_else(|| std::env::var("NEXUS_URL").ok().filter(|url| !url.is_empty()))
+        .or_else(|| crate::services::config::gateway_url())
         .or_else(crate::paths::app_gateway_url)
         .unwrap_or_else(|| {
             nexus_desktop_core::settings::gateway_url(&crate::desktop_settings::load(), policy.managed.as_ref())

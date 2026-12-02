@@ -3,11 +3,8 @@
 
 use std::sync::OnceLock;
 
-/// `on` turns the canon's new keys on. Unset or anything else: off.
-pub const FLAG: &str = "NEXUS_DESKTOP_CANON_KEYS";
-
-/// Whether [`FLAG`] is on in this process.
+/// Whether the canon's new keys are on in this process: the switch says `on`. Unset or anything else: off.
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var(FLAG).ok().as_deref() == Some("on"))
+    *ON.get_or_init(|| super::config::canon_keys_is_on())
 }

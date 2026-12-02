@@ -135,7 +135,10 @@ impl Log for Logger {
 pub fn install() {
     START.get_or_init(Instant::now);
     let env = |name: &str| std::env::var(name).ok();
-    let (filter, warning) = choose(env("NEXUS_LOG").as_deref(), env("RUST_LOG").as_deref());
+    let (filter, warning) = choose(
+        crate::services::config::log_filter().as_deref(),
+        env("RUST_LOG").as_deref(),
+    );
     let max = filter.max();
     if log::set_boxed_logger(Box::new(Logger(filter))).is_ok() {
         log::set_max_level(max);

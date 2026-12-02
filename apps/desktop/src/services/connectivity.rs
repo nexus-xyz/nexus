@@ -11,14 +11,11 @@
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// The switch: `on` turns the offline strip and its signal on. Unset or anything else: off, and the app behaves as it
-/// did before this file.
-pub const FLAG: &str = "NEXUS_DESKTOP_OFFLINE_STRIP";
-
-/// Whether [`FLAG`] is on in this process.
+/// Whether the offline strip and its signal are on in this process: the switch says `on`. Unset or anything else: off,
+/// and the app behaves as it did before this file.
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var(FLAG).ok().as_deref() == Some("on"))
+    *ON.get_or_init(|| super::config::offline_strip_is_on())
 }
 
 /// How long calls must have kept failing before the app says it is offline.

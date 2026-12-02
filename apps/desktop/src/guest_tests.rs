@@ -49,14 +49,6 @@ fn round(status: u16, headers: &[(String, String)], body: Vec<nexus_client::Resu
 }
 
 #[test]
-fn guest_chat_is_on_only_when_the_switch_says_on() {
-    assert!(flag_on(Some("on")));
-    assert!(!flag_on(None));
-    assert!(!flag_on(Some("off")));
-    assert!(!flag_on(Some("1")));
-}
-
-#[test]
 fn gateway_refusals_read_as_nexus_ui_reads_them() {
     let cases = [
         (503, Some("guest_chat_not_configured"), Refusal::Off),

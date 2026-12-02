@@ -233,9 +233,7 @@ pub fn start(
         show(cx);
         // For checking more windows without key presses: `NEXUS_GPUI_WINDOWS=2` opens two at start. Debug builds only.
         if cfg!(debug_assertions)
-            && let Some(more) = std::env::var("NEXUS_GPUI_WINDOWS")
-                .ok()
-                .and_then(|count| count.parse::<usize>().ok())
+            && let Some(more) = crate::services::config::gpui_windows()
         {
             for _ in 1..more.min(8) {
                 new_window(cx);

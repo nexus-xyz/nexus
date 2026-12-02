@@ -150,7 +150,7 @@ impl GatewaysPage {
                 Lucide::Lock,
                 "Your organization manages this computer: it sets the gateway.",
             ))
-        } else if std::env::var("NEXUS_URL").is_ok_and(|url| !url.is_empty()) {
+        } else if crate::services::config::gateway_url().is_some() {
             Some((
                 Lucide::SquareTerminal,
                 "Set by NEXUS_URL when this build started, until you switch.",
