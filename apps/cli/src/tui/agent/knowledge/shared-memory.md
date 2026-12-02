@@ -13,6 +13,7 @@ An agent can pass scope `repository` to keep one note to its repository.
 The result of `remember` says where the note went.
 A review worktree always keeps notes to its repository.
 In Desktop, set it per project: right-click the project in the sidebar and choose Memory.
+Choose "Off" to stop shared memory for sessions in a project. The notes stay in the store.
 In the CLI, set it per repository with `nexus memory sharing`.
 A hand-configured `nexus mcp` follows the repository's CLI choice, and a value it does not know shares.
 Existing notes stay where they are when the setting changes. Move them with Move to… or `nexus memory move`.
@@ -51,6 +52,7 @@ nexus memory edit <id> "Updated note"
 nexus memory move <id> --to all
 nexus memory copy <id> --to ../other-repo
 nexus memory sharing repository
+nexus memory sharing off
 nexus memory forget <id>
 nexus memory export markdown --output shared-memory.md
 nexus memory export claude

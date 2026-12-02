@@ -172,6 +172,10 @@ pub async fn prepare(
         unreachable!()
     };
     strip_gateway_env(&mut env);
+    env.insert(
+        nexus_agent_memory::tools::SHARING_ENV.into(),
+        request.memory_sharing.as_str().into(),
+    );
     env.retain(|name, _| !crate::credential_env::stripped(name) && !same_env_name(name, "OPENAI_API_KEY"));
     if let Credential::Server { base_url, .. } = &credential {
         bypass_proxy_for_loopback(base_url, &mut env);

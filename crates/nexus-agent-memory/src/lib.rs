@@ -235,6 +235,9 @@ impl Store {
 
     /// What a session in `repository` sees in mode `sharing`, oldest first.
     pub fn entries_for(&self, repository: Option<&Repository>, sharing: Sharing) -> io::Result<Entries> {
+        if sharing == Sharing::Off {
+            return Ok(Entries::default());
+        }
         self.require_enabled()?;
         let _lock = self.lock()?;
         self.require_enabled()?;
@@ -328,6 +331,9 @@ impl Store {
 
     /// Replace the text of a note a session in `repository` and mode `sharing` can see.
     pub fn edit(&self, repository: Option<&Repository>, sharing: Sharing, id: Uuid, text: &str) -> io::Result<bool> {
+        if sharing == Sharing::Off {
+            return Ok(false);
+        }
         let text = valid_text(text)?;
         self.require_enabled()?;
         let _lock = self.lock()?;
@@ -347,6 +353,9 @@ impl Store {
 
     /// Delete a note a session in `repository` and mode `sharing` can see.
     pub fn forget(&self, repository: Option<&Repository>, sharing: Sharing, id: Uuid) -> io::Result<bool> {
+        if sharing == Sharing::Off {
+            return Ok(false);
+        }
         self.require_enabled()?;
         let _lock = self.lock()?;
         self.require_enabled()?;
@@ -399,7 +408,7 @@ impl Store {
         limit: usize,
         sharing: Option<Sharing>,
     ) -> io::Result<String> {
-        if !self.enabled()? {
+        if sharing == Some(Sharing::Off) || !self.enabled()? {
             return Ok(String::new());
         }
         let repository = Repository::discover(cwd);
@@ -407,6 +416,9 @@ impl Store {
             Some(sharing) => sharing,
             None => self.sharing_or_repository(repository.as_ref()),
         };
+        if sharing == Sharing::Off {
+            return Ok(String::new());
+        }
         let entries = self.entries_for(repository.as_ref(), sharing)?.entries;
         Ok(render_instructions(&entries, tool_guidance, limit.min(STARTUP_LIMIT)))
     }

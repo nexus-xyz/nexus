@@ -2539,9 +2539,10 @@ impl Host for GpuiHost {
             if request.agent.coding().is_none() {
                 // Checked at every start, never from a cache: a `nexus` installed or replaced since counts now.
                 let mut env = commit_environment(agent_env(), eligible);
-                if nexus_agent_memory::Store::local()
-                    .and_then(|store| store.enabled())
-                    .unwrap_or(false)
+                if request.memory_sharing == nexus_agent_memory::Sharing::Off
+                    || nexus_agent_memory::Store::local()
+                        .and_then(|store| store.enabled())
+                        .unwrap_or(false)
                 {
                     env.insert(
                         nexus_agent_memory::tools::AGENT_ENV.into(),

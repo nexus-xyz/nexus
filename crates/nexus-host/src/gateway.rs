@@ -628,9 +628,10 @@ impl Host for HeadlessHost {
                 // Checked at every start, never from a cache: a `nexus` installed or replaced since counts now.
                 let mut env = agent_env(&shell);
                 if !on_server
-                    && nexus_agent_memory::Store::local()
-                        .and_then(|store| store.enabled())
-                        .unwrap_or(false)
+                    && (request.memory_sharing == nexus_agent_memory::Sharing::Off
+                        || nexus_agent_memory::Store::local()
+                            .and_then(|store| store.enabled())
+                            .unwrap_or(false))
                 {
                     env.insert(
                         nexus_agent_memory::tools::AGENT_ENV.into(),
@@ -1465,10 +1466,14 @@ mod tests {
                 args: vec!["--model".into(), "auto".into()],
                 scope: format!("{gateway}|acme").into(),
                 prompt_counts: Some(nexus_client::auto_route::Counts::of("hello", false)),
-                memory_sharing: Default::default(),
+                memory_sharing: nexus_agent_memory::Sharing::Off,
             };
             let launched = host.launch(request).await.expect("headless auto launch");
             server.abort();
+            assert_eq!(
+                launched.spawn.env.get(nexus_agent_memory::tools::SHARING_ENV).map(String::as_str),
+                Some("off")
+            );
             assert!(routed.load(std::sync::atomic::Ordering::SeqCst));
             assert_eq!(launched.model.as_deref(), Some("claude-opus-5-5"));
             assert!(

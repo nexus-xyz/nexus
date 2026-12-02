@@ -18,7 +18,11 @@ use crate::{Result, Workbench};
 
 /// The mode a launch uses: the project's choice, or this repository only for a review.
 pub fn launch_sharing(chosen: Sharing, review: bool) -> Sharing {
-    if review { Sharing::Repository } else { chosen }
+    if review && chosen != Sharing::Off {
+        Sharing::Repository
+    } else {
+        chosen
+    }
 }
 
 impl Workbench {
@@ -57,6 +61,8 @@ mod tests {
 
     #[test]
     fn a_review_never_shares() {
+        assert_eq!(launch_sharing(Sharing::Off, true), Sharing::Off);
+        assert_eq!(launch_sharing(Sharing::Off, false), Sharing::Off);
         assert_eq!(launch_sharing(Sharing::Shared, true), Sharing::Repository);
         assert_eq!(launch_sharing(Sharing::Shared, false), Sharing::Shared);
         assert_eq!(launch_sharing(Sharing::Repository, false), Sharing::Repository);

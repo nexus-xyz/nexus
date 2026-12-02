@@ -8,10 +8,10 @@ use uuid::Uuid;
 pub const AGENT_ENV: &str = "NEXUS_MEMORY_AGENT";
 pub const SESSION_ENV: &str = "NEXUS_MEMORY_SESSION";
 pub const ROOT_ENV: &str = "NEXUS_MEMORY_ROOT";
-/// The session's mode: `shared` or `repository` ([`Sharing`]). Desktop sets it from the project's Memory setting, and
-/// to `repository` in a review worktree. Unset, a session follows the repository's CLI choice (`nexus memory
-/// sharing`), which shares by default. A value it does not know shares too.
+/// The session's mode: `shared`, `repository` or `off` ([`Sharing`]).
+/// If unset, the session follows the repository's CLI choice.
 pub const SHARING_ENV: &str = "NEXUS_MEMORY_SHARING";
+pub const PROJECT_OFF: &str = "Shared memory is off for this project. Turn it on from the project menu.";
 pub const PERSONAL_REFUSAL: &str = "Only the person can save personal memory. They can add it in Desktop Shared memory settings or run nexus memory add.";
 
 pub const NAMES: [&str; 4] = ["remember", "recall", "edit", "forget"];
@@ -151,6 +151,9 @@ impl Session {
     }
 
     pub fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+        if self.sharing == Sharing::Off {
+            return Err(PROJECT_OFF.into());
+        }
         let repository = self.repository.as_ref();
         let id = || {
             args["id"]

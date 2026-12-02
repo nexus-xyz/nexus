@@ -38,8 +38,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Copy a note to all projects or to a repository",
     ),
     (
-        "sharing [shared|repository] [--repo <path>]",
-        "Show or set whether agents in this repository share notes with your other projects. Shared is the default",
+        "sharing [shared|repository|off] [--repo <path>]",
+        "Show or set shared memory for sessions in this repository. Shared is the default",
     ),
     (
         "import <claude|codex> [--repo <path>]",
@@ -146,7 +146,10 @@ fn run(store: &Store, words: &[String], ctx: &Context, args: &Args, as_json: boo
         }
         ["list"] => {
             let repository = repository();
-            let sharing = memory(store.sharing(repository.as_ref()))?;
+            let sharing = match memory(store.sharing(repository.as_ref()))? {
+                Sharing::Off => Sharing::Repository,
+                sharing => sharing,
+            };
             let snapshot = memory(store.entries_for(repository.as_ref(), sharing))?;
             skipped(ctx, snapshot.skipped);
             let entries = snapshot.entries;
@@ -213,17 +216,18 @@ fn run(store: &Store, words: &[String], ctx: &Context, args: &Args, as_json: boo
             let sharing = match rest {
                 [] => memory(store.sharing(Some(&repository)))?,
                 [value] => {
-                    let sharing =
-                        Sharing::parse(value).ok_or_else(|| CliError::usage("Choose shared or repository.", None))?;
+                    let sharing = Sharing::parse(value)
+                        .ok_or_else(|| CliError::usage("Choose shared, repository or off.", None))?;
                     memory(store.set_sharing(&repository, sharing))?;
                     sharing
                 }
-                _ => return Err(CliError::usage("Choose shared or repository.", None).into()),
+                _ => return Err(CliError::usage("Choose shared, repository or off.", None).into()),
             };
             let place = scope_label(&repository.scope()).title;
             let text = match sharing {
                 Sharing::Shared => format!("Agents in {place} share notes with your other projects."),
                 Sharing::Repository => format!("Agents in {place} keep notes to this repository."),
+                Sharing::Off => format!("Shared memory is off for agents in {place}."),
             };
             let text = if rest.is_empty() {
                 text

@@ -831,7 +831,7 @@ mod tests {
         assert!(!server.secrets.iter().any(|name| name == ROOT_ENV));
 
         store.set_enabled(true).expect("enable shared memory");
-        for sharing in [Sharing::Shared, Sharing::Repository] {
+        for sharing in [Sharing::Shared, Sharing::Repository, Sharing::Off] {
             let (mut server, mut values) =
                 builtin(&[], "/opt/nexus", "https://example.test", "fixture").expect("built-in server");
             add_memory_env(

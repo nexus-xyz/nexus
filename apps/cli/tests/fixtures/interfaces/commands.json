@@ -3569,7 +3569,8 @@
         "nexus memory enable",
         "nexus memory import claude",
         "nexus memory list --all --json",
-        "nexus memory sharing repository"
+        "nexus memory sharing repository",
+        "nexus memory sharing off"
       ],
       "subcommands": [
         {
@@ -3694,8 +3695,8 @@
         },
         {
           "name": "memory sharing",
-          "usage": "nexus memory sharing [shared|repository] [--repo <path>]",
-          "description": "Show or set whether agents in this repository share notes with your other projects. Shared is the default",
+          "usage": "nexus memory sharing [shared|repository|off] [--repo <path>]",
+          "description": "Show or set shared memory for sessions in this repository. Shared is the default",
           "flags": [
             {
               "name": "--repo",

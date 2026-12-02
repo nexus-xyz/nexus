@@ -492,14 +492,19 @@ fn launch_instructions(
     let Ok(store) = nexus_agent_memory::Store::from_env(env) else {
         return Ok((text, None));
     };
-    if agent == Agent::Codex && batch_file(bin) {
-        // A batch launch needs the final argument vector to budget for cmd.exe.
-        return Ok((text, store.enabled()?.then_some(store)));
-    }
-    let guidance = nexus_agent_memory::tools::launch_guidance(crate::mcp::MEMORY_SERVER, agent == Agent::Claude);
-    // A launch from inside a Desktop session inherits its mode; otherwise the repository's CLI choice applies.
+    // Desktop can supply the mode. Otherwise use the repository's CLI choice.
     let inherited =
         env(nexus_agent_memory::tools::SHARING_ENV).map(|value| nexus_agent_memory::Sharing::from_env_value(&value));
+    if agent == Agent::Codex && batch_file(bin) {
+        // A batch launch needs the final argument vector to budget for cmd.exe.
+        let sharing = inherited.unwrap_or_else(|| {
+            let repository = nexus_agent_memory::Repository::discover(cwd);
+            store.sharing_or_repository(repository.as_ref())
+        });
+        let memory = (sharing != nexus_agent_memory::Sharing::Off && store.enabled()?).then_some(store);
+        return Ok((text, memory));
+    }
+    let guidance = nexus_agent_memory::tools::launch_guidance(crate::mcp::MEMORY_SERVER, agent == Agent::Claude);
     let notes = store.render_startup(cwd, Some(&guidance), usize::MAX, inherited)?;
     if notes.is_empty() {
         return Ok((text, None));
@@ -516,7 +521,9 @@ fn add_codex_batch_memory(
     base: &str,
     memory: &nexus_agent_memory::Store,
     cwd: &Path,
+    inherited: Option<&str>,
 ) -> std::io::Result<()> {
+    let inherited = inherited.map(nexus_agent_memory::Sharing::from_env_value);
     let setting = |text: &str| with_instructions(Agent::Codex, &[], text).remove(1);
     let base_setting = setting(base);
     let index = args
@@ -547,9 +554,6 @@ fn add_codex_batch_memory(
     let mut limit = setting_budget.saturating_sub(batch_argument_chars(&setting(&prefix)));
     let guidance = nexus_agent_memory::tools::launch_guidance(crate::mcp::MEMORY_SERVER, false);
     while limit >= guidance.len() {
-        let inherited = std::env::var(nexus_agent_memory::tools::SHARING_ENV)
-            .ok()
-            .map(|value| nexus_agent_memory::Sharing::from_env_value(&value));
         let notes = memory.render_startup(cwd, Some(&guidance), limit, inherited)?;
         if !notes.starts_with(&guidance) {
             break;
@@ -1033,7 +1037,14 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     let codex_batch = agent == Agent::Codex && batch_file(&bin);
     if codex_batch
         && let Some(memory) = &memory
-        && let Err(error) = add_codex_batch_memory(&bin, &mut launch_args, &instructions, memory, &cwd)
+        && let Err(error) = add_codex_batch_memory(
+            &bin,
+            &mut launch_args,
+            &instructions,
+            memory,
+            &cwd,
+            ctx.var(nexus_agent_memory::tools::SHARING_ENV).as_deref(),
+        )
     {
         ctx.io
             .err(&format!("{} Could not load shared memory: {error}", style.warn));
@@ -3150,6 +3161,55 @@ mod shared_memory_launch_tests {
     }
 
     #[test]
+    fn off_skips_memory_for_claude_and_both_codex_launch_paths() {
+        let fixture = std::env::temp_dir().join(format!("nexus-cli-memory-off-{}", uuid::Uuid::new_v4()));
+        let environment = |name: &str| match name {
+            "HOME" | "XDG_DATA_HOME" | "LOCALAPPDATA" => Some(fixture.display().to_string()),
+            _ => None,
+        };
+        let store = nexus_agent_memory::Store::from_env(&environment).expect("store");
+        store.set_enabled(true).expect("enable shared memory");
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&fixture)
+                .status()
+                .expect("git")
+                .success()
+        );
+        let repo = nexus_agent_memory::Repository::discover(&fixture).expect("repository");
+        store
+            .set_sharing(&repo, nexus_agent_memory::Sharing::Off)
+            .expect("turn memory off");
+
+        for (agent, bin) in [
+            (Agent::Claude, "claude"),
+            (Agent::Codex, "codex"),
+            (Agent::Codex, "codex.cmd"),
+        ] {
+            let (prompt, memory) = launch_instructions(agent, Path::new(bin), false, &fixture, &environment).unwrap();
+            assert_eq!(prompt, session_instructions(false));
+            assert!(memory.is_none());
+        }
+        store
+            .set_sharing(&repo, nexus_agent_memory::Sharing::Shared)
+            .expect("reset choice");
+        let inherited = |name: &str| {
+            if name == nexus_agent_memory::tools::SHARING_ENV {
+                Some("off".into())
+            } else {
+                environment(name)
+            }
+        };
+        for (agent, bin) in [(Agent::Claude, "claude"), (Agent::Codex, "codex.cmd")] {
+            let (prompt, memory) = launch_instructions(agent, Path::new(bin), false, &fixture, &inherited).unwrap();
+            assert_eq!(prompt, session_instructions(false));
+            assert!(memory.is_none());
+        }
+        std::fs::remove_dir_all(fixture).expect("remove fixture");
+    }
+
+    #[test]
     fn codex_inline_memory_fits_the_windows_batch_command() {
         let fixture = std::env::temp_dir().join(format!("nexus-codex-memory-prompt-{}", uuid::Uuid::new_v4()));
         let env_fn = |name: &str| match name {
@@ -3208,7 +3268,8 @@ mod shared_memory_launch_tests {
                 env,
             },
         );
-        add_codex_batch_memory(bin, &mut args, &base, memory, &fixture).expect("fit memory into the batch command");
+        add_codex_batch_memory(bin, &mut args, &base, memory, &fixture, None)
+            .expect("fit memory into the batch command");
         let joined = format!("{} {}", bin.display(), args.join(" "));
         assert!(joined.encode_utf16().count() <= CMD_EXE_LIMIT);
         assert!(batch_command_chars(bin, &args) <= CODEX_BATCH_COMMAND_BUDGET);

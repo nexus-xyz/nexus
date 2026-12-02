@@ -37,7 +37,7 @@ pub(super) fn read_local() -> Vec<ProjectSharing> {
         .unwrap_or_default()
         .into_iter()
         .map(|project| ProjectSharing {
-            sharing: store.memory_sharing(&project.id).unwrap_or_default(),
+            sharing: store.memory_sharing(&project.id).unwrap_or(Sharing::Repository),
             id: project.id,
             name: project.name,
         })
@@ -49,6 +49,7 @@ pub(super) fn label(sharing: Sharing) -> &'static str {
     match sharing {
         Sharing::Shared => "Shared",
         Sharing::Repository => "This repository only",
+        Sharing::Off => "Off",
     }
 }
 
@@ -79,7 +80,7 @@ impl SharedMemory {
         .detach();
     }
 
-    /// Each project with its two choices.
+    /// Each project with its memory choices.
     pub(super) fn project_list(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
         if self.snapshot.projects.is_empty() {
             return None;
@@ -102,21 +103,19 @@ impl SharedMemory {
             let detail = match project.sharing {
                 Sharing::Shared => "Agents here save notes for all your projects and read theirs.",
                 Sharing::Repository => "Agents here keep notes to this repository.",
+                Sharing::Off => "Shared memory is off for this project.",
             };
             let choices = h_flex()
                 .gap_2()
                 .child(choice(Sharing::Shared, cx))
-                .child(choice(Sharing::Repository, cx));
+                .child(choice(Sharing::Repository, cx))
+                .child(choice(Sharing::Off, cx));
             Some(ui::setting_row(project.name.clone(), detail, choices, palette).into_any_element())
         });
         Some(
             gpui_kit::component::v_flex()
                 .child(ui::group_head("Projects", palette))
-                .child(ui::group(rows.collect::<Vec<_>>(), palette))
-                .child(ui::footnote(
-                    "A review of someone else's pull request always keeps notes to its repository.",
-                    palette,
-                )),
+                .child(ui::group(rows.collect::<Vec<_>>(), palette)),
         )
     }
 }

@@ -87,6 +87,15 @@ async fn launch_in_each_mode(agent: SessionAgent) {
     assert!(prompt.contains("<nexus-shared-memory>"), "{prompt}");
     assert!(!prompt.contains("note shared from another project"), "{prompt}");
     assert_eq!(last_mode(), Some(Sharing::Repository));
+    s.workbench
+        .set_memory_sharing(&s.project, Sharing::Off)
+        .expect("turn memory off for this project");
+    launch().await;
+    let prompt = std::fs::read_to_string(&capture).expect("captured prompt");
+    assert!(!prompt.contains("Nexus Shared memory"), "{prompt}");
+    assert!(!prompt.contains("<nexus-shared-memory>"), "{prompt}");
+    assert_eq!(last_mode(), Some(Sharing::Off));
+
     // The setting changes what sessions read and where they save; the note stays where it is.
     assert_eq!(memory.all_entries().expect("notes").entries.len(), 1);
 }

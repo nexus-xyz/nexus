@@ -135,8 +135,7 @@ fn the_mode_comes_from_the_launch_then_the_cli_choice_then_shares() {
     let store = store(tmp.path());
     let (a, repository) = repo(tmp.path(), "a");
     assert_eq!(session(&store, &a, "repository").sharing, Sharing::Repository);
-    // A value nobody knows shares, as the CLI does by default.
-    assert_eq!(session(&store, &a, "everywhere").sharing, Sharing::Shared);
+    assert_eq!(session(&store, &a, "everywhere").sharing, Sharing::Repository);
 
     let unset = |store: &Store| {
         tools::Session::with_store(store.clone(), &a, Some("codex".into()), Some("s".into()), None)
@@ -215,6 +214,48 @@ fn move_and_copy_keep_agent_notes_shared_and_the_persons_personal() {
     assert_eq!(copy.text, "From an agent");
     assert_eq!(store.all_entries().unwrap().entries.len(), 3);
     assert!(store.move_to(Uuid::new_v4(), &back).unwrap().is_none());
+}
+
+#[test]
+fn off_refuses_every_tool_and_keeps_notes_out_of_the_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = store(tmp.path());
+    let (a, repository) = repo(tmp.path(), "a");
+    let (_, other) = repo(tmp.path(), "b");
+    let note = store
+        .remember(repository.scope(), Source::Person, "Existing project note")
+        .unwrap();
+    store
+        .remember(Scope::Personal, Source::Person, "Personal note")
+        .unwrap();
+    store.set_sharing(&repository, Sharing::Off).unwrap();
+
+    let cli = tools::Session::with_store(store.clone(), &a, None, None, None).unwrap();
+    for session in [session(&store, &a, "off"), cli] {
+        assert_eq!(session.sharing, Sharing::Off);
+        for name in tools::NAMES {
+            assert_eq!(
+                session.call(name, &json!({"id": note.id, "text": "Changed"})),
+                Err(tools::PROJECT_OFF.into()),
+            );
+        }
+    }
+    assert!(store.instructions(&a, Some("Memory tools")).unwrap().is_empty());
+    assert!(
+        store
+            .instructions_for(&a, Some("Memory tools"), Sharing::Off)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .entries_for(Some(&repository), Sharing::Off)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    assert_eq!(store.all_entries().unwrap().entries.len(), 2);
+    assert_eq!(store.sharing(Some(&other)).unwrap(), Sharing::Shared);
 }
 
 #[test]

@@ -1244,10 +1244,9 @@ impl Workspace {
                     .snap_to_window_with_margin(px(8.))
                     .child(
                         // Reserve the full height for window snapping. Late reads must leave Archive in place.
-                        div().h(px(4. * MENU_ROW_HEIGHT + 12.)).child(
+                        div().h(px(6. * MENU_ROW_HEIGHT + 12.)).child(
                             menu_box(
                                 SharedString::from(format!("project-menu-{}", project.id)),
-                                // Wide enough for "Memory: keep to this repository" on one line.
                                 240.,
                                 palette,
                             )

@@ -128,6 +128,9 @@ fn notes_move_between_projects_and_each_repository_keeps_its_sharing_choice() {
         "repository"
     );
     assert_eq!(ok(run(&["sharing", "--repo", "app"]))["sharing"], "repository");
+    assert_eq!(ok(run(&["sharing", "off", "--repo", "app"]))["sharing"], "off");
+    assert_eq!(ok(run(&["sharing", "--repo", "app"]))["sharing"], "off");
+    assert_eq!(ok(run(&["list", "--all"])).as_array().expect("entry list").len(), 3);
     assert!(!run(&["sharing", "everywhere", "--repo", "app"]).status.success());
 }
 

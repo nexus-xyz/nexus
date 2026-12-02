@@ -2992,6 +2992,7 @@ pub fn command_catalog(version: &str) -> Value {
                 "nexus memory import claude",
                 "nexus memory list --all --json",
                 "nexus memory sharing repository",
+                "nexus memory sharing off",
             ],
         )
     }));

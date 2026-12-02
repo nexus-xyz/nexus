@@ -24,6 +24,8 @@ pub enum Sharing {
     Shared,
     /// Agents save to this repository and read only its notes and the person's own.
     Repository,
+    /// Agents do not use shared memory.
+    Off,
 }
 
 impl Sharing {
@@ -31,6 +33,7 @@ impl Sharing {
         match value.trim() {
             "shared" => Some(Self::Shared),
             "repository" => Some(Self::Repository),
+            "off" => Some(Self::Off),
             _ => None,
         }
     }
@@ -39,12 +42,13 @@ impl Sharing {
         match self {
             Self::Shared => "shared",
             Self::Repository => "repository",
+            Self::Off => "off",
         }
     }
 
-    /// The value of [`crate::tools::SHARING_ENV`]: a value it does not know shares, as the CLI does by default.
+    /// An unknown launch value keeps notes in the repository.
     pub fn from_env_value(value: &str) -> Self {
-        Self::parse(value).unwrap_or_default()
+        Self::parse(value).unwrap_or(Self::Repository)
     }
 
     /// Whether a session in this mode reads notes of `scope` (its own repository is checked by the caller).
@@ -97,7 +101,7 @@ impl Store {
         let mut choices = self.sharing_choices()?;
         match sharing {
             Sharing::Shared => choices.remove(repository.key()),
-            Sharing::Repository => choices.insert(repository.key().to_string(), sharing),
+            Sharing::Repository | Sharing::Off => choices.insert(repository.key().to_string(), sharing),
         };
         let path = self.root.join(SHARING_FILE);
         if choices.is_empty() {

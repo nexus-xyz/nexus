@@ -1181,9 +1181,17 @@ fn the_apps_own_claude_gets_launcher_entries_and_the_launch_credential_answers_f
             args: Vec::new(),
             scope: scope.clone().into(),
             prompt_counts: None,
-            memory_sharing: Default::default(),
+            memory_sharing: nexus_agent_memory::Sharing::Off,
         }))
         .unwrap_or_else(|error| panic!("the launch: {error}"));
+    assert_eq!(
+        launch
+            .spawn
+            .env
+            .get(nexus_agent_memory::tools::SHARING_ENV)
+            .map(String::as_str),
+        Some("off")
+    );
     let started = json!({"args": launch.spawn.args, "env": launch.spawn.env});
     let program = std::env::current_exe()
         .expect("this binary")

@@ -564,6 +564,10 @@ pub async fn local_subscription(
         unreachable!("the subscription provider has no Nexus client")
     };
     strip_gateway_env(&mut env);
+    env.insert(
+        nexus_agent_memory::tools::SHARING_ENV.into(),
+        request.memory_sharing.as_str().into(),
+    );
     let mut launch = crate::Launch {
         attribution: None,
         spawn: crate::process::Spawn {

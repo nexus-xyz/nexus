@@ -250,9 +250,7 @@ fn the_page_lists_each_projects_memory_choice(cx: &mut TestAppContext) {
         assert_eq!(super::projects::label(projects[0].sharing), "This repository only");
     });
     // With no runner to keep the choice, the page says what to do.
-    page.update(cx, |page, cx| {
-        page.set_project_sharing("p1".into(), Sharing::Shared, cx)
-    });
+    page.update(cx, |page, cx| page.set_project_sharing("p1".into(), Sharing::Off, cx));
     cx.read(|cx| {
         assert_eq!(
             page.read(cx).error.as_deref(),

@@ -27,41 +27,37 @@ pub(super) async fn sharing_reply(answer: oneshot::Receiver<Result<Value, String
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
-/// The row's action for the projects' choices: keep to the repository while any of them shares.
-pub(super) fn memory_action(choices: impl IntoIterator<Item = Sharing>) -> Option<(Sharing, &'static str)> {
-    let mut choices = choices.into_iter().peekable();
-    choices.peek()?;
-    if choices.any(|sharing| sharing == Sharing::Shared) {
-        Some((Sharing::Repository, "Memory: keep to this repository"))
-    } else {
-        Some((Sharing::Shared, "Memory: share across projects"))
-    }
+pub(super) const CHOICES: [(Sharing, &str, &str); 3] = [
+    (Sharing::Shared, "project-memory-shared", "Memory: Shared"),
+    (
+        Sharing::Repository,
+        "project-memory-repository",
+        "Memory: This repository only",
+    ),
+    (Sharing::Off, "project-memory-off", "Memory: Off"),
+];
+
+pub(super) fn selected(choices: &[Sharing], sharing: Sharing) -> bool {
+    !choices.is_empty() && choices.iter().all(|choice| *choice == sharing)
 }
 
-pub(super) fn memory_row(label: SharedString, color: Hsla) -> Stateful<Div> {
-    let text = div().debug_selector(|| label.to_string()).child(label);
-    menu_row_with_icon_color("project-memory", Lucide::Brain, text, color).debug_selector(|| "project-memory".into())
+pub(super) fn memory_row(id: &'static str, label: SharedString, checked: bool, color: Hsla) -> Stateful<Div> {
+    let icon = if checked { Lucide::Check } else { Lucide::Circle };
+    menu_row_with_icon_color(id, icon, label, color).debug_selector(|| id.into())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Sharing, memory_action};
+    use super::{CHOICES, Sharing, selected};
 
     #[test]
-    fn the_row_offers_the_other_choice() {
-        assert_eq!(memory_action([]), None);
+    fn all_modes_are_available_and_only_a_common_choice_is_marked() {
         assert_eq!(
-            memory_action([Sharing::Shared]).map(|(to, _)| to),
-            Some(Sharing::Repository)
+            CHOICES.map(|(mode, _, _)| mode),
+            [Sharing::Shared, Sharing::Repository, Sharing::Off]
         );
-        assert_eq!(
-            memory_action([Sharing::Repository]),
-            Some((Sharing::Shared, "Memory: share across projects"))
-        );
-        // A group with any project that shares offers to keep them all to their repositories.
-        assert_eq!(
-            memory_action([Sharing::Repository, Sharing::Shared]).map(|(to, _)| to),
-            Some(Sharing::Repository)
-        );
+        assert!(selected(&[Sharing::Off], Sharing::Off));
+        assert!(!selected(&[Sharing::Off, Sharing::Shared], Sharing::Off));
+        assert!(!selected(&[], Sharing::Off));
     }
 }

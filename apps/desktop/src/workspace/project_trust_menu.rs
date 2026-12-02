@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::claude_trust::trust_reply;
 use super::overlay::OverlaySlot;
-use super::project_memory_menu::{memory_action, memory_row, sharing_reply};
+use super::project_memory_menu::{CHOICES, memory_row, selected, sharing_reply};
 use super::sidebar::menu_row_with_icon_color;
 use super::{Workspace, menu_item_hover};
 use crate::i18n::tr;
@@ -227,29 +227,36 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
+        use gpui_kit::component::v_flex;
+
+        if ids.is_empty() {
+            return None;
+        }
         if ids.iter().any(|id| self.claude_trust.memory.saving.contains(id)) {
             return Some(
-                memory_row(tr("Saving…"), palette.icon)
-                    .cursor_default()
-                    .opacity(0.6)
-                    .on_click(|_, _, cx| cx.stop_propagation()),
+                v_flex().child(
+                    memory_row("project-memory-saving", tr("Saving…"), false, palette.icon)
+                        .cursor_default()
+                        .opacity(0.6)
+                        .on_click(|_, _, cx| cx.stop_propagation()),
+                ),
             );
         }
         let choices: Option<Vec<Sharing>> = ids
             .iter()
             .map(|id| self.claude_trust.memory.read.get(id).copied())
             .collect();
-        let (sharing, label) = memory_action(choices?)?;
-        let ids = ids.to_vec();
-        Some(
-            memory_row(tr(label), palette.icon)
+        let choices = choices?;
+        Some(v_flex().children(CHOICES.map(|(sharing, id, label)| {
+            let ids = ids.to_vec();
+            memory_row(id, tr(label), selected(&choices, sharing), palette.icon)
                 .cursor_pointer()
                 .hover(|style| menu_item_hover(style, palette))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.save_project_memory(&ids, sharing, cx);
-                })),
-        )
+                }))
+        })))
     }
 }
 
