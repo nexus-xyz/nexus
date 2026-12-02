@@ -908,6 +908,8 @@ impl AgentPage {
             self._resend = None;
             self.arrivals = Arrivals::default();
             self.picking = None;
+            // The cards belong to the conversation left; dropping them also ends their poll.
+            self.children = child_cards::ChildCards::default();
             self.relayout(cx);
             self.placeholder(window, cx);
             self.composer.update(cx, |state, cx| state.focus(window, cx));
@@ -945,6 +947,9 @@ impl AgentPage {
         self.arrivals = Arrivals::default();
         self.picking = None;
         self.watch_stands.clear();
+        // The cards of the conversation left go, with their poll; this one's load beside its read-back.
+        self.children = child_cards::ChildCards::default();
+        self.read_children(cx);
         self.relayout(cx);
         self._reading = Some(self.run(call, Kind::Read, window, cx));
         self.placeholder(window, cx);

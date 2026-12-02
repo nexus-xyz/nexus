@@ -323,7 +323,8 @@ fn a_list_that_fails_says_so_and_opens(cx: &mut TestAppContext) {
 }
 
 /// Done when: an answer that ends makes the page read the conversation's children from Gateway, the cards hold what
-/// the shared fixture says, and Stop reaches that session's own route, once. A failed read keeps the cards.
+/// the shared fixture says, and Stop reaches that session's own route, once. A failed read keeps the cards. Leaving
+/// the conversation drops them.
 #[gpui_kit::test]
 fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut TestAppContext) {
     use nexus_desktop_core::agent_children::Lifecycle;
@@ -370,4 +371,19 @@ fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut 
     page.update(cx, |page, cx| page.read_children(cx));
     cx.run_until_parked();
     assert_eq!(page.read_with(cx, |page, _| page.child_list().len()), 3);
+
+    // A new conversation drops the cards of the one left, so Stop and Tell it… cannot reach its sessions.
+    page.update_in(cx, |page, window, cx| page.start_over(window, cx));
+    assert!(page.read_with(cx, |page, _| page.child_list().is_empty()));
+
+    // Opening another conversation reads its own children at once, beside its read-back.
+    backend.reads.lock().expect("reads").clear();
+    let opened = page.update_in(cx, |page, window, cx| page.open_conversation("c_2", window, cx));
+    assert!(opened);
+    assert!(page.read_with(cx, |page, _| page.child_list().is_empty()));
+    let reads = backend.reads.lock().expect("reads").clone();
+    assert!(
+        reads.iter().any(|path| path == "/v1/agents/conversations/c_2/children"),
+        "{reads:?}"
+    );
 }

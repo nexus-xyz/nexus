@@ -6,6 +6,7 @@
 //! wildcard arm, so a new state does not compile until each rule names it. A state Gateway does not send is
 //! `None`: the card says *Unknown* and offers no action.
 
+use nexus_client::agent_routes;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,19 +174,14 @@ pub fn children_of(body: &Value) -> Option<Vec<Child>> {
 
 /// `POST /v1/sessions/{id}/stop`, for a valid id.
 pub fn stop_path(id: &str) -> Option<String> {
-    valid_id(id).then(|| format!("/v1/sessions/{id}/stop"))
+    valid_id(id).then(|| agent_routes::session_stop(id))
 }
 
 /// `POST /v1/sessions/{id}/messages` and its body `{ "text" }`, for a valid id and a non-blank text of at most
 /// [`MAX_TEXT_CHARS`].
 pub fn tell(id: &str, text: &str) -> Option<(String, Value)> {
     let fits = !text.trim().is_empty() && text.chars().count() <= MAX_TEXT_CHARS;
-    (valid_id(id) && fits).then(|| {
-        (
-            format!("/v1/sessions/{id}/messages"),
-            serde_json::json!({ "text": text }),
-        )
-    })
+    (valid_id(id) && fits).then(|| (agent_routes::session_messages(id), serde_json::json!({ "text": text })))
 }
 
 /// The longest message a session takes from Nexus (`SESSION_PROMPT_CHARS` of the agents service).
@@ -198,7 +194,7 @@ pub fn children_path(conversation: &str) -> Option<String> {
         && conversation
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
-    fits.then(|| format!("/v1/agents/conversations/{conversation}/children"))
+    fits.then(|| agent_routes::conversation_children(conversation))
 }
 
 #[cfg(test)]
@@ -358,6 +354,11 @@ mod tests {
             Some("/v1/agents/conversations/c_1/children")
         );
         assert_eq!(children_path("a/../b"), None);
+        // `:` is allowed, and goes on the wire percent-encoded.
+        assert_eq!(
+            children_path("c:1").as_deref(),
+            Some("/v1/agents/conversations/c%3A1/children")
+        );
         assert_eq!(children_path(""), None);
     }
 }

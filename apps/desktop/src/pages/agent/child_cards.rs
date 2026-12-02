@@ -4,8 +4,8 @@
 //! `nexus_desktop_core::agent_children`'s; Nexus UI draws the same cards (`agent-child-cards.tsx`).
 //!
 //! The list is `GET /v1/agents/conversations/{id}/children`, read when the conversation opens and after each answer,
-//! and again every [`POLL`] while a child works or waits. A failed read keeps the cards. A card update is not a reply:
-//! nothing here writes into the thread.
+//! and again every [`POLL`] (`wakeups::pace`) while a child works or waits. A failed read keeps the cards. A card
+//! update is not a reply: nothing here writes into the thread. Leaving the conversation drops its cards.
 
 use std::time::Duration;
 
@@ -68,7 +68,8 @@ impl AgentPage {
                 }
                 this.children.poll = this.children.list.iter().any(Child::open).then(|| {
                     cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(POLL).await;
+                        let wait = crate::wakeups::pace(POLL, cx);
+                        cx.background_executor().timer(wait).await;
                         this.update(cx, |this, cx| this.read_children(cx)).ok();
                     })
                 });
@@ -79,10 +80,15 @@ impl AgentPage {
     /// Stop or Tell it… reaches Gateway as the person; the list reads again when it lands.
     fn child_call(&mut self, path: String, body: Option<Value>, cx: &mut Context<Self>) {
         self.children.problem = false;
+        let conversation = self.pane.conversation.clone();
         fetch(
             cx,
             self.ctx.gateway.request(Verb::Post, path, body),
-            |this, answer, cx| {
+            move |this, answer, cx| {
+                // The page moved to another conversation: its cards are not the ones acted on.
+                if this.pane.conversation != conversation {
+                    return;
+                }
                 if answer.is_ok() {
                     this.read_children(cx);
                 } else {
