@@ -520,6 +520,53 @@ fn an_answer_for_another_account_is_dropped(cx: &mut TestAppContext) {
     );
 }
 
+fn picker(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Picker> {
+    let dialog = dialog(workspace, cx);
+    dialog.read_with(cx, |dialog, _| dialog.picker)
+}
+
+/// Click the middle of what `selector` drew.
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    draw(cx);
+    let bounds = cx.debug_bounds(selector).expect(selector);
+    cx.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// Each picker closes on a press anywhere else in the dialog, and stays open for a press inside it.
+#[gpui_kit::test]
+fn a_press_outside_a_picker_closes_it(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "create-away", cx);
+    open(&workspace, &backend, cx);
+    for (which, trigger, inside) in [
+        (Picker::People, "new-project-add-people", "new-project-people-picker"),
+        (Picker::Repos, "new-project-add-repo", "new-project-repo-picker"),
+    ] {
+        click(cx, trigger);
+        assert_eq!(picker(&workspace, cx), Some(which), "{trigger} opens its picker");
+        // Its search field (a row picks, and picking a person closes it).
+        draw(cx);
+        let box_ = cx.debug_bounds(inside).expect(inside);
+        let search = box_.origin + gpui_kit::point(gpui_kit::px(60.), gpui_kit::px(20.));
+        cx.simulate_click(search, gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(picker(&workspace, cx), Some(which), "a press inside keeps it");
+        // The dialog's title, away from both fields.
+        draw(cx);
+        let panel = cx.debug_bounds("new-project").expect("the dialog");
+        let title = panel.origin + gpui_kit::point(gpui_kit::px(40.), gpui_kit::px(30.));
+        cx.simulate_click(title, gpui_kit::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            picker(&workspace, cx),
+            None,
+            "a press elsewhere closes {trigger}'s picker"
+        );
+        assert!(is_open(&workspace, cx), "the dialog stays");
+    }
+}
+
 /// Every part of the dialog, drawn: a part that sets a second hover style panics only when drawn.
 #[gpui_kit::test]
 fn every_state_of_the_dialog_draws(cx: &mut TestAppContext) {

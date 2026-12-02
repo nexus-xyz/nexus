@@ -286,6 +286,14 @@ impl NewProjectDialog {
         cx.notify();
     }
 
+    /// A press outside `picker` and its field closes it, as a menu does.
+    pub fn close_picker(&mut self, picker: Picker, cx: &mut Context<Self>) {
+        if self.picker == Some(picker) {
+            self.picker = None;
+            cx.notify();
+        }
+    }
+
     /// Open or close a picker under its field, with an empty search.
     pub fn toggle_picker(&mut self, picker: Picker, window: &mut Window, cx: &mut Context<Self>) {
         if self.locked(cx) {

@@ -587,7 +587,10 @@ impl NewProjectDialog {
                 .when(open, |chip| chip.bg(palette.selected))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(Picker::Repos, window, cx))),
             );
-        let mut repos = v_flex().child(chips);
+        // The chips and the picker are one field: a press anywhere else closes the picker.
+        let mut repos = v_flex()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_picker(Picker::Repos, cx)))
+            .child(chips);
         if open {
             let query = self.search.read(cx).value().to_lowercase();
             let projects = self
@@ -755,26 +758,29 @@ impl NewProjectDialog {
             members = members.child(self.render_member_row(member, palette, cx));
         }
         let open = self.picker == Some(Picker::People);
-        members = members.child(
-            pick_row("new-project-add-people", palette)
-                .debug_selector(|| "new-project-add-people".into())
-                .cursor_pointer()
-                .text_color(palette.muted)
-                .when(open, |row| row.bg(palette.selected))
-                .child(
-                    div()
-                        .w(px(20.))
-                        .flex()
-                        .justify_center()
-                        .child(glyph(Lucide::Plus, palette.icon)),
-                )
-                .child("Add people or teams")
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(Picker::People, window, cx))),
-        );
+        // The "Add" row and the picker are one field: a press anywhere else closes the picker.
+        let mut field = v_flex()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_picker(Picker::People, cx)))
+            .child(
+                pick_row("new-project-add-people", palette)
+                    .debug_selector(|| "new-project-add-people".into())
+                    .cursor_pointer()
+                    .text_color(palette.muted)
+                    .when(open, |row| row.bg(palette.selected))
+                    .child(
+                        div()
+                            .w(px(20.))
+                            .flex()
+                            .justify_center()
+                            .child(glyph(Lucide::Plus, palette.icon)),
+                    )
+                    .child("Add people or teams")
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_picker(Picker::People, window, cx))),
+            );
         if open {
-            members = members.child(self.render_people_picker(palette, cx));
+            field = field.child(self.render_people_picker(palette, cx));
         }
-        members.into_any_element()
+        members.child(field).into_any_element()
     }
 
     fn render_member_row(
