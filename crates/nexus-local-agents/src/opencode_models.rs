@@ -15,16 +15,24 @@ use crate::output;
 /// The id of the entry that stands for OpenCode's own default ([`Model::resolved_id`] names what it runs).
 pub const DEFAULT_ENTRY: &str = "default";
 
+/// The waits before each `/api/model` call. The first call can start OpenCode's background server. Until its plugins
+/// load, it answers "unavailable". From 2.4.0, it answers an empty list until its providers load, about 1 s later.
+const LIST_WAITS: [Duration; 4] = [
+    Duration::ZERO,
+    Duration::from_secs(1),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
+
 /// None when OpenCode is too old to have `api`, its server does not answer in time, or it prints no model list.
 pub(crate) async fn discover(program: &Path, path: &str, env: Option<&HashMap<String, String>>) -> Option<Vec<Model>> {
-    // The first call can start OpenCode's background server, which answers "unavailable" until its plugins load.
     let mut listed = None;
-    for wait in [Duration::ZERO, Duration::from_secs(1)] {
+    for wait in LIST_WAITS {
         tokio::time::sleep(wait).await;
         listed = api(program, path, env, "/api/model")
             .await
             .and_then(|text| parse(&text));
-        if listed.is_some() {
+        if listed.as_ref().is_some_and(|models| !models.is_empty()) {
             break;
         }
     }
@@ -241,6 +249,68 @@ esac
         assert_eq!(models[0].resolved_id.as_deref(), Some("zen/sol"));
         assert_eq!(models[0].efforts, [Effort::Low, Effort::Max]);
         assert_eq!(models[1].id, "zen/sol");
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn asks_again_while_a_starting_server_lists_no_models() {
+        let dir = std::env::temp_dir().join(format!("nexus-opencode-models-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).expect("directory");
+        let program = dir.join("opencode");
+        let calls = dir.join("calls");
+        crate::output::write_fake_script(
+            &program,
+            &format!(
+                r#"#!/bin/sh
+[ "$1" = api ] || exit 1
+case "$3" in
+  /api/model)
+    echo x >> '{calls}'
+    n=0; while read -r _; do n=$((n + 1)); done < '{calls}'
+    if [ "$n" -lt 2 ]; then printf '%s' '{{"data":[]}}'; exit 0; fi
+    printf '%s' '{{"data":[{{"id":"sol","providerID":"nexus","type":"chat","name":"Sol"}}]}}' ;;
+  /api/model/default) printf '%s' '{{"data":{{"id":"sol","providerID":"nexus"}}}}' ;;
+  *) exit 1 ;;
+esac
+"#,
+                calls = calls.display()
+            ),
+        );
+        let models = discover(&program, "", None).await.expect("models");
+        assert_eq!(
+            models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(),
+            [DEFAULT_ENTRY, "nexus/sol"]
+        );
+        let asked = std::fs::read_to_string(&calls).expect("calls");
+        assert_eq!(asked.lines().count(), 2);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_empty_list_stays_empty_after_the_last_wait() {
+        let dir = std::env::temp_dir().join(format!("nexus-opencode-models-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).expect("directory");
+        let program = dir.join("opencode");
+        let calls = dir.join("calls");
+        crate::output::write_fake_script(
+            &program,
+            &format!(
+                r#"#!/bin/sh
+[ "$1" = api ] || exit 1
+case "$3" in
+  /api/model) echo x >> '{calls}'; printf '%s' '{{"data":[]}}' ;;
+  /api/model/default) printf '%s' '{{"data":null}}' ;;
+  *) exit 1 ;;
+esac
+"#,
+                calls = calls.display()
+            ),
+        );
+        assert_eq!(discover(&program, "", None).await, Some(vec![]));
+        let asked = std::fs::read_to_string(&calls).expect("calls");
+        assert_eq!(asked.lines().count(), LIST_WAITS.len());
         std::fs::remove_dir_all(dir).expect("cleanup");
     }
 }
