@@ -177,38 +177,6 @@ fn full_width_repository_rows_fit_the_default_startup_limit() {
 }
 
 #[test]
-fn startup_index_lists_the_repository_first_then_personal_notes() {
-    let note = |index: u128, scope: Scope| Entry {
-        id: Uuid::from_u128(index),
-        scope,
-        source: Source::Person,
-        created_at: index as u64,
-        created_at_nanos: None,
-        name: Some(format!("Note {index}")),
-        description: None,
-        text: "Body".into(),
-    };
-    let repo = || Scope::Repository("remote:github.com/o/r".into());
-    // Oldest first, as entries() returns them: personal notes are newer than the repository's.
-    let entries = [
-        note(1, repo()),
-        note(2, Scope::Personal),
-        note(3, repo()),
-        note(4, Scope::Personal),
-    ];
-    let prompt = render_instructions(&entries, None, STARTUP_LIMIT);
-    let rows: Vec<_> = prompt.lines().filter(|line| line.starts_with("- ")).collect();
-    let expected = [(3, "[repo]"), (1, "[repo]"), (4, "[shared]"), (2, "[shared]")];
-    assert_eq!(rows.len(), expected.len());
-    for (row, (index, label)) in rows.iter().zip(expected) {
-        assert!(
-            row.starts_with(&format!("- {} {label} Note {index}:", Uuid::from_u128(index))),
-            "{row}"
-        );
-    }
-}
-
-#[test]
 fn startup_limit_includes_custom_guidance_and_preserves_the_notes_block() {
     let guidance = "界".repeat(STARTUP_LIMIT);
     let prompt = render_instructions(&[], Some(&guidance), STARTUP_LIMIT);

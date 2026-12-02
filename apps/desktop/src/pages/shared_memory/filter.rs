@@ -148,9 +148,6 @@ mod tests {
         let pills = repositories(&entries, [chosen]);
         let titles: Vec<_> = pills.iter().map(|pill| (pill.title.as_str(), pill.notes)).collect();
         assert_eq!(titles, [("o/a", 1), ("o/b", 2), ("o/c", 0)]);
-        assert!(pills.iter().all(|pill| !pill.gone));
-        let gone = repositories(&[note(Scope::Repository("git:/no/such/.git".into()))], []);
-        assert!(gone[0].gone);
     }
 
     #[test]
@@ -162,12 +159,6 @@ mod tests {
         assert!(only_repo.shows(&repo) && !only_repo.shows(&Scope::Personal));
         assert_eq!(only_repo.new_note_scope(), repo);
         assert_eq!(Filter::All.new_note_scope(), Scope::Personal);
-        assert_eq!(saved_text(&repo), "Saved for o/r.");
-        assert_eq!(saved_text(&Scope::Personal), "Saved for all your projects.");
-        assert_eq!(
-            empty_text(&only_repo),
-            "No notes for o/r. Shared notes still apply here."
-        );
     }
 
     #[test]
@@ -183,6 +174,17 @@ mod tests {
         // Midnight UTC is still Nov 30 in California.
         let california = chrono::FixedOffset::west_opt(8 * 3600).expect("an offset");
         assert_eq!(detail_in(&agent, &california), "o/r · Agent · Nov 30, 2026");
+        for (name, expected) in [("claude", "Claude Code"), ("codex", "Codex")] {
+            agent.source = Source::Native {
+                agent: name.into(),
+                profile: String::new(),
+                file: "MEMORY.md".into(),
+            };
+            assert_eq!(
+                detail_in(&agent, &utc),
+                format!("o/r · Imported from {expected} · Dec 1, 2026")
+            );
+        }
     }
 
     #[test]

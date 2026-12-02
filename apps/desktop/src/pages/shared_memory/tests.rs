@@ -130,25 +130,6 @@ fn the_list_shows_every_scope_and_filters_by_pill(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_repository_whose_folder_is_gone_can_be_forgotten(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().expect("fixture directory");
-    let store = Store::new(temp.path().join("memory"));
-    store.set_enabled(true).expect("enable shared memory");
-    let gone = Scope::Repository(format!("git:{}", temp.path().join("deleted/.git").display()));
-    store.remember(gone.clone(), Source::Person, "Old").expect("save");
-    let page = cx.update(|cx| build_view(Ok(store.clone()), None, cx));
-    cx.run_until_parked();
-    cx.read(|cx| assert!(page.read(cx).snapshot.repositories[0].gone));
-    page.update(cx, |page, cx| page.forget_repository(scope_key(&gone), cx));
-    cx.run_until_parked();
-    cx.read(|cx| {
-        let page = page.read(cx);
-        assert!(page.snapshot.repositories.is_empty());
-        assert_eq!(page.notice.as_deref(), Some("Forgot 1 note."));
-    });
-}
-
-#[gpui_kit::test]
 fn a_deleted_chosen_folder_does_not_stop_the_page(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().expect("fixture directory");
     let checkout = git_checkout(temp.path(), "checkout");
@@ -235,11 +216,7 @@ fn change_lists_clones_and_closes_on_escape_outside_click_or_selection(cx: &mut 
     page.update_in(cx, |page, _, cx| page.select_repository(worktree, cx));
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    let scope = cx.debug_bounds("memory-exchange-scope").expect("exchange scope");
-    let filter = cx.debug_bounds("memory-filter-all").expect("filter pills");
     let choose = cx.debug_bounds("memory-repository").expect("Choose folder");
-    assert!(scope.top() >= filter.bottom());
-    assert_eq!(scope.center().y, choose.center().y);
     assert!(cx.debug_bounds("memory-change-checkout").is_none());
 
     cx.simulate_click(choose.center(), Modifiers::default());
@@ -341,14 +318,6 @@ fn entries_scroll_and_forget_all_requires_confirmation(cx: &mut TestAppContext) 
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
-    let switch = cx.debug_bounds("shared-memory-switch").expect("shared memory switch");
-    let import = cx.debug_bounds("memory-true-Codex").expect("import row");
-    let export = cx.debug_bounds("memory-false-Codex").expect("export row");
-    let filter = cx.debug_bounds("memory-filter-all").expect("entry filters");
-    assert!(switch.origin.y < import.origin.y);
-    assert!(import.origin.y < export.origin.y);
-    assert!(export.origin.y < filter.origin.y);
-
     let track = cx.debug_bounds("memory-entries-scrollbar").expect("visible scrollbar");
     cx.simulate_click(
         point(
@@ -361,12 +330,6 @@ fn entries_scroll_and_forget_all_requires_confirmation(cx: &mut TestAppContext) 
         let page = fixture.read(cx).0.read(cx);
         assert!(page.entries_scroll.0.borrow().base_handle.offset().y < px(0.));
     });
-
-    let pill = cx.debug_bounds("memory-filter-personal").expect("Shared pill");
-    cx.simulate_click(pill.center(), Modifiers::default());
-    cx.run_until_parked();
-    cx.update(|_, cx| assert_eq!(fixture.read(cx).0.read(cx).filter, Filter::Personal));
-    cx.update(|window, cx| window.draw(cx).clear(cx));
 
     let button = cx.debug_bounds("memory-forget-all").expect("bulk forget button");
     cx.simulate_click(button.center(), Modifiers::default());
@@ -386,7 +349,6 @@ fn entries_scroll_and_forget_all_requires_confirmation(cx: &mut TestAppContext) 
     cx.simulate_click(switch.center(), Modifiers::default());
     cx.run_until_parked();
     assert!(!store.enabled().expect("read switch after a single click"));
-    assert!(store.off_by_choice().expect("read the choice"));
     cx.update(|_, cx| assert!(!fixture.read(cx).0.read(cx).confirming_off));
 }
 

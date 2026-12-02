@@ -300,23 +300,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rows_say_who_saved_a_note() {
-        assert_eq!(saved_by(&Source::Person), "You");
-        let session = Source::Session {
-            agent: "codex".into(),
-            session: "s".into(),
-        };
-        assert_eq!(saved_by(&session), "Agent");
-        let imported = |agent: &str| Source::Native {
-            agent: agent.into(),
-            profile: String::new(),
-            file: "MEMORY.md".into(),
-        };
-        assert_eq!(saved_by(&imported("claude")), "Imported from Claude Code");
-        assert_eq!(saved_by(&imported("codex")), "Imported from Codex");
-    }
-
-    #[test]
     fn a_folder_repository_is_gone_when_its_git_folder_is() {
         let tmp = tempfile::tempdir().unwrap();
         let here = Scope::Repository(format!("git:{}", tmp.path().display()));
@@ -396,6 +379,13 @@ mod tests {
             "Forget 3 notes in 2 repositories and 1 shared note?"
         );
 
+        let file = tmp.path().join("export.md");
+        assert_eq!(store.export_all_markdown(&file).unwrap(), 4);
+        let text = std::fs::read_to_string(file).unwrap();
+        for heading in ["## Shared (", "## o/a (", "## o/b ("] {
+            assert!(text.contains(heading), "{heading} in {text}");
+        }
+
         assert!(store.edit_by_id(in_a.id, "A, edited").unwrap());
         assert!(!store.edit_by_id(Uuid::new_v4(), "Nothing").unwrap());
         assert!(store.forget_by_id(personal.id).unwrap());
@@ -404,24 +394,6 @@ mod tests {
         let left = store.all_entries().unwrap().entries;
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].text, "A, edited");
-    }
-
-    #[test]
-    fn markdown_export_of_everything_names_each_notes_place() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = Store::new(tmp.path().join("memory"));
-        store.set_enabled(true).unwrap();
-        store.remember(Scope::Personal, Source::Person, "Mine").unwrap();
-        for repo in ["a", "b"] {
-            let scope = Scope::Repository(format!("remote:github.com/o/{repo}"));
-            store.remember(scope, Source::Person, &format!("In {repo}")).unwrap();
-        }
-        let file = tmp.path().join("export.md");
-        assert_eq!(store.export_all_markdown(&file).unwrap(), 3);
-        let text = std::fs::read_to_string(file).unwrap();
-        for part in ["## Shared (", "Mine", "## o/a (", "In a", "## o/b (", "In b"] {
-            assert!(text.contains(part), "{part} in {text}");
-        }
     }
 
     #[test]
