@@ -138,7 +138,8 @@ entries that name them. Every other change has a comment that starts with "Nexus
 - `gpui-pre/src/layout_dump.rs` (new): the layout dump for the polish tools (`polish/README.md`). When the app turns it
   on (`NEXUS_LAYOUT_DUMP`), `Interactivity::paint` (`elements/div.rs`), `Svg`, `Img`, `ShapedLine` and `WrappedLine`
   record each painted box and text line with its bounds, style and source line; `window.rs` brackets each frame, and
-  `view.rs` skips the view cache so every element paints. Off, each hook is one atomic load.
+  `view.rs` keeps what a cached view recorded and records it again on a frame that reuses the view's paint, so the
+  view cache works while it records, as it does for a person. Off, each hook is one atomic load.
 - Backdrop blur, ported from zui (Zeron's GPUI, <https://github.com/zeronsh/zui>, Apache-2.0, as GPUI is). The
   ported code keeps a comment that names zui.
   - `gpui-pre/src/scene.rs`: `BackdropBlur` and the scene's `backdrop_blurs`. Batches split at each blur's order, so
