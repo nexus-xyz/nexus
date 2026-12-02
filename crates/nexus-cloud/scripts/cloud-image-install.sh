@@ -74,7 +74,9 @@ log "nexus-host in $root/$version"
 
 # 2. nexus-host as a systemd user unit, enabled but not started: a started host would write its token and database
 # into the image. The unit starts the newest folder under ~/.nexus/host, as the pre-stop hook finds it (the app's
-# installer puts an update beside this one and touches it), and runs with linger so it outlives SSH sessions.
+# installer puts an update beside this one and touches it), and runs with linger so it outlives SSH sessions. It
+# runs on the machine's desktop (X display :0) when there is one, so the apps agents and terminals open show on the
+# streamed screen.
 unit_dir="$HOME/.config/systemd/user"
 mkdir -p "$unit_dir/default.target.wants"
 cat > "$unit_dir/nexus-host.service" <<'UNIT'
@@ -86,7 +88,7 @@ Environment=NEXUS_HOST_DIR=%h/.nexus/host
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=DISABLE_AUTOUPDATER=1
 Environment=PLAYWRIGHT_BROWSERS_PATH=%h/.nexus/browsers
-ExecStart=/bin/sh -c 'exec "$(ls -1t "$HOME"/.nexus/host/*/nexus-host | head -n 1)" serve'
+ExecStart=/bin/sh -c '[ -n "$DISPLAY" ] || ! [ -S /tmp/.X11-unix/X0 ] || export DISPLAY=:0; exec "$(ls -1t "$HOME"/.nexus/host/*/nexus-host | head -n 1)" serve'
 Restart=on-failure
 RestartSec=5
 
