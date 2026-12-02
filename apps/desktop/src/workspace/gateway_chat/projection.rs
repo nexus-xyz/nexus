@@ -405,7 +405,7 @@ impl Workspace {
             self.chat_archived = run.archived;
             self.chat_queue.sent = run.sent;
             self.chat_edits.edit_sent = run.edit;
-            self.opening = false;
+            self.chat_open.loading = false;
             let follow = super::super::transcript::near_bottom(&self.scroll);
             let shown = self.project_gateway_entries(&binding.state, run.key, cx);
             if follow && shown.grew {

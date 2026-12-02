@@ -312,7 +312,7 @@ impl Workspace {
     }
 
     pub(super) fn render_chat(&mut self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.entries.is_empty() && !self.opening;
+        let empty = self.entries.is_empty() && !self.chat_open.loading;
         if self.find.open && empty {
             self.find.open = false;
         }
@@ -327,7 +327,7 @@ impl Workspace {
             (open.entry, hasher.finish())
         });
         self.chat_list
-            .sync_open(&self.entries, open, self.opening, &self.notice);
+            .sync_open(&self.entries, open, self.chat_open.loading, &self.notice);
         let chat = v_flex().flex_1().min_w(px(0.)).h_full();
         if empty {
             // A new chat: the launch head and the composer together in the middle, as the Nexus app's new session with
@@ -392,7 +392,7 @@ impl Workspace {
     /// The chat's transcript: the list of messages, the fade under the title, the minimap, the find bar and the jump
     /// to the latest. Drawn in its own pane (`pane.rs`).
     pub(super) fn render_chat_scroll(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let away = !self.chat_list.list.is_following_tail() && !self.opening;
+        let away = !self.chat_list.list.is_following_tail() && !self.chat_open.loading;
         let state = self.chat_list.list.clone();
         div()
             .relative()
@@ -427,7 +427,7 @@ impl Workspace {
                 column.pt(top).child(self.render_entry(entry, last, palette, cx))
             }
             None => {
-                let loading = self.opening;
+                let loading = self.chat_open.loading;
                 let notice = self.notice.clone();
                 // Room for the composer floating over the list's foot.
                 let column = column.pb(px(36.) + self.dock_room());

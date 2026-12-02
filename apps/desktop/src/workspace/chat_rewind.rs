@@ -189,8 +189,8 @@ impl Workspace {
         {
             return;
         }
-        self.cached_chat.mutated(Some(&session));
-        self.kept_chats.mutated();
+        self.chat_open.read.mutated(Some(&session));
+        self.chat_open.kept.mutated();
         self.chat_edits.rewind_ask += 1;
         let ask = self.chat_edits.rewind_ask;
         if let Some(open) = &mut self.chat_edits.rewind {

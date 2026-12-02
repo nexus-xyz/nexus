@@ -120,7 +120,7 @@ impl Workspace {
                     .values_mut()
                     .flat_map(|chat| chat.entries.iter_mut()),
             )
-            .chain(self.kept_chats.entries_mut())
+            .chain(self.chat_open.kept.entries_mut())
             .find(|entry| entry.id == id)
     }
 
@@ -328,7 +328,7 @@ impl Workspace {
         self.chat_archived = run.archived;
         self.chat_queue.sent = run.sent;
         self.chat_edits.edit_sent = run.edit;
-        self.opening = false;
+        self.chat_open.loading = false;
         if !run.running {
             self.edit_not_sent(turn, window, cx);
         }

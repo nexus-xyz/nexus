@@ -254,7 +254,7 @@ fn authenticated_fixture<'a>(
 fn open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |this, window, cx| {
         this.current = Some("saved chat".into());
-        this.opening = true;
+        this.chat_open.loading = true;
         this.handle(Event::Opened(Ok(chat())), window, cx);
     });
 }

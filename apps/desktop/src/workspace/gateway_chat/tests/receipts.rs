@@ -249,7 +249,7 @@ fn successful_durable_read_releases_completed_model_instead_of_shadowing_later_n
         workspace.new_chat(window, cx);
         assert!(!workspace.resume_gateway_chat(Some("a"), window, cx));
         workspace.open(&chat("a"), window, cx);
-        assert!(workspace.opening);
+        assert!(workspace.chat_open.loading);
     });
     assert_eq!(probe.asks().len(), 1);
 }

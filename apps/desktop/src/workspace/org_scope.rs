@@ -28,7 +28,7 @@ impl Workspace {
         self.settings.clear_account();
         self.onboarding.forget_plans();
         self.sessions.clear();
-        self.kept_chats.clear();
+        self.chat_open.kept.clear();
         // The runner reads the next organization's when its scope changes (`CodeRunner::set_scope`).
         crate::live_fields::forget();
         self.sessions_loaded = false;

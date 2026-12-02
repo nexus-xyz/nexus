@@ -627,10 +627,8 @@ pub struct Workspace {
     entries: Vec<Entry>,
     /// The next entry's id, so an entry keeps its animation and hover group when others come and go.
     next_entry: usize,
-    opening: bool,
-    cached_chat: warm_chat::WarmChatRead,
-    /// Chats left keep their built messages, and the sidebar's are read ahead (`kept_chats.rs`).
-    kept_chats: kept_chats::KeptChats,
+    /// How the open chat's messages load: the loading flag, the warm read and the chats kept built (`warm_chat.rs`).
+    chat_open: warm_chat::ChatOpening,
     notice: Option<SharedString>,
     /// The next turn id and the visible answer. Detached chats retain their own turn ids.
     turn: u64,
@@ -1256,9 +1254,7 @@ impl Workspace {
             title: "New chat".into(),
             entries: Vec::new(),
             next_entry: 0,
-            opening: false,
-            cached_chat: Default::default(),
-            kept_chats: Default::default(),
+            chat_open: warm_chat::ChatOpening::default(),
             notice: None,
             turn: 0,
             asking: None,
@@ -1507,7 +1503,7 @@ impl Workspace {
             }
             Event::ChatRead { read, id, cached, chat } => {
                 if self.chat_run.at.is_some() && self.chat_binding_current(cx) {
-                    let apply = self.cached_chat.receive(&id, read, cached);
+                    let apply = self.chat_open.read.receive(&id, read, cached);
                     if !cached && !matches!(apply, warm_chat::Apply::Ignore) {
                         if let Ok(chat) = &chat {
                             self.gateway_chat_metadata(&id, chat, cx);
@@ -1516,9 +1512,9 @@ impl Workspace {
                     return;
                 }
                 if self.current.as_deref() == Some(id.as_str()) && self.asking.is_none() {
-                    match self.cached_chat.receive(&id, read, cached) {
+                    match self.chat_open.read.receive(&id, read, cached) {
                         warm_chat::Apply::Replace => {
-                            self.opening = true;
+                            self.chat_open.loading = true;
                             self.handle(Event::Opened(chat), window, cx);
                         }
                         warm_chat::Apply::Metadata => {
@@ -1893,7 +1889,9 @@ impl Workspace {
             }
             // The chat is already open: Gateway's copy after a stream ended, for the answer's quiet line.
             Event::Opened(Ok(chat))
-                if self.current.as_deref() == Some(chat.id.as_str()) && !self.opening && !self.entries.is_empty() =>
+                if self.current.as_deref() == Some(chat.id.as_str())
+                    && !self.chat_open.loading
+                    && !self.entries.is_empty() =>
             {
                 if self.asking.is_none() && transcript::fill_meta(&mut self.entries, &chat.messages) {
                     cx.notify();
@@ -1904,20 +1902,20 @@ impl Workspace {
                 self.moved(&chat);
                 self.chat_archived = chat.archived;
                 // Back to a chat whose messages are as they were: its built entries again, not a new build.
-                if !self.kept_chats.matches(&chat.id, &chat.messages, &self.entries) {
-                    self.entries = match self.kept_chats.take(&chat.id, &chat.messages) {
+                if !self.chat_open.kept.matches(&chat.id, &chat.messages, &self.entries) {
+                    self.entries = match self.chat_open.kept.take(&chat.id, &chat.messages) {
                         Some(entries) => entries,
                         None => self.entries_from(chat.messages.clone(), cx),
                     };
                 }
-                self.kept_chats.shown(&chat.id, chat.messages, &self.entries);
-                self.opening = false;
+                self.chat_open.kept.shown(&chat.id, chat.messages, &self.entries);
+                self.chat_open.loading = false;
                 self.scroll.scroll_to_bottom();
                 self.measure_opened(&chat.id, window, cx);
             }
             Event::Opened(Ok(_)) => {}
             Event::Opened(Err(error)) => {
-                self.opening = false;
+                self.chat_open.loading = false;
                 self.notice = Some(error.into());
             }
             Event::Created { turn, id, title } if self.asking == Some(turn) => {
@@ -3197,8 +3195,8 @@ impl Workspace {
 
     /// What `reset_chat` leaves behind, without choosing the next view.
     fn clear_chat(&mut self) {
-        self.kept_chats.leave(self.current.as_deref(), &mut self.entries);
-        self.cached_chat.clear();
+        self.chat_open.kept.leave(self.current.as_deref(), &mut self.entries);
+        self.chat_open.read.clear();
         self.launch_motion = Default::default();
         self.cancel_dictation();
         self.composer_note = None;
@@ -3214,7 +3212,7 @@ impl Workspace {
         self.chat_edits.rewind = None;
         self.chat_edits.rewind_edit = false;
         self.chat_edits.edit_sent = None;
-        self.opening = false;
+        self.chat_open.loading = false;
         self.notice = None;
         self.suggestion = None;
         self.copied = None;
@@ -3307,8 +3305,8 @@ impl Workspace {
         let Some(turn) = self.next_gateway_turn(cx) else {
             return false;
         };
-        self.cached_chat.mutated(self.current.as_deref());
-        self.kept_chats.mutated();
+        self.chat_open.read.mutated(self.current.as_deref());
+        self.chat_open.kept.mutated();
         self.begin_launch_motion(cx);
         self.turn = turn;
         self.asking = Some(turn);
@@ -3453,11 +3451,11 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let replace = self.opening || self.cached_chat.replacing(&id);
+        let replace = self.chat_open.loading || self.chat_open.read.replacing(&id);
         let Some(read) = account_gateway.open_session(id.clone()) else {
             return;
         };
-        self.cached_chat.dispatched(id, read, replace);
+        self.chat_open.read.dispatched(id, read, replace);
     }
 
     fn open(&mut self, session: &SessionSummary, window: &mut Window, cx: &mut Context<Self>) {
@@ -3472,7 +3470,7 @@ impl Workspace {
         self.moving = None;
         self.current = Some(session.id.clone());
         self.title = session.title.clone().into();
-        self.opening = true;
+        self.chat_open.loading = true;
         if self.resume_live_chat(Some(&session.id), window, cx) {
             return;
         }
