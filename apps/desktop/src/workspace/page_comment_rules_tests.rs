@@ -87,6 +87,20 @@ fn the_owner_may_resolve_and_delete_anything_others_only_their_own() {
 }
 
 #[test]
+fn only_the_owner_asks_nexus_and_only_on_open_threads() {
+    let mut resolved = comment("b", None);
+    resolved.resolved_at = Some("2026-12-02T11:00:00Z".into());
+    let threads = threads(&[comment("a", None), resolved, comment("c", None)]);
+    assert!(can_ask(&threads[0], true));
+    assert!(!can_ask(&threads[0], false));
+    assert!(!can_ask(&threads[1], true));
+    assert!(can_ask_all(&threads, true));
+    assert!(!can_ask_all(&threads, false));
+    // One open thread asks from the thread itself.
+    assert!(!can_ask_all(&threads[..2], true));
+}
+
+#[test]
 fn names_and_initials() {
     let mut someone = comment("a", None);
     assert_eq!(author(&someone), "Ana Ruiz");
@@ -120,6 +134,7 @@ fn a_new_comment_is_trimmed_and_names_its_thread_or_version() {
 #[test]
 fn refusals_word_gateways_codes() {
     assert!(refusal(Some("page_comment_limit")).is_some_and(|text| text.contains("1,000")));
+    assert!(refusal(Some("page_owner_only")).is_some_and(|text| text.contains("owner")));
     assert_eq!(refusal(Some("something_else")), None);
     assert_eq!(refusal(None), None);
     assert!(hides_comments(404, Some("page_not_found")));

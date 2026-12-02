@@ -17,6 +17,7 @@ use super::gateway_access::AccountGateway;
 use super::glyph;
 use super::page_comment_rules::{self as rules, Comment, Comments, Draft, Filter, Thread};
 use crate::gateway::Verb;
+use crate::model::SessionSummary;
 use crate::pages::ui;
 use crate::palette::Palette;
 
@@ -39,10 +40,22 @@ enum Load {
     Hidden,
 }
 
-/// What the Workspace hears: the open count or the button's place changed, or the person closed the rail.
+/// What the Workspace hears: the open count or the button's place changed, the person closed the rail, or Ask Nexus
+/// opened a chat on the page, with the instruction to send there.
 pub(crate) enum RailEvent {
     Changed,
     Close,
+    Asked {
+        session: SessionSummary,
+        instruction: String,
+    },
+}
+
+/// What Ask Nexus is running on: one thread, or every open thread.
+#[derive(Clone, PartialEq)]
+enum Asking {
+    Thread(String),
+    AllOpen,
 }
 
 pub(crate) struct PageCommentsRail {
@@ -56,6 +69,7 @@ pub(crate) struct PageCommentsRail {
     reply_to: Option<String>,
     field: Entity<TextareaState>,
     sending: bool,
+    asking: Option<Asking>,
     /// Why the last change of ours did not go through.
     error: Option<String>,
     scroll: ScrollHandle,
@@ -92,6 +106,7 @@ impl PageCommentsRail {
             reply_to: None,
             field,
             sending: false,
+            asking: None,
             error: None,
             scroll: ScrollHandle::new(),
             _field: subscription,
@@ -242,6 +257,40 @@ impl PageCommentsRail {
         .detach();
     }
 
+    /// Ask Nexus to make the change one thread asks for, or every open thread. Gateway posts a reply in each thread
+    /// and opens a chat of yours on the page; the Workspace goes there and sends the instruction it answers.
+    fn ask(&mut self, asking: Asking, cx: &mut Context<Self>) {
+        if self.asking.is_some() {
+            return;
+        }
+        let (path, body) = match &asking {
+            Asking::Thread(id) => (nexus_client::page_comments::ask(&self.page_id, id), None),
+            // No thread ids: Gateway sends every open thread.
+            Asking::AllOpen => (nexus_client::page_comments::ask_many(&self.page_id), Some(json!({}))),
+        };
+        let request = self.gateway.request_typed(Verb::Post, path, body);
+        self.asking = Some(asking);
+        self.error = None;
+        cx.spawn(async move |this, cx| {
+            let answer = request.await;
+            // Fails only when the rail closed meanwhile.
+            this.update(cx, |this, cx| {
+                this.asking = None;
+                match answer.map(|asked| asked_chat(&asked)) {
+                    Ok(Some((session, instruction))) => cx.emit(RailEvent::Asked { session, instruction }),
+                    Ok(None) => this.error = Some("Gateway sent no chat for it.".into()),
+                    Err(error) => this.error = Some(failure(&error, "Nexus was not asked.")),
+                }
+                // Gateway posted a reply in each thread asked.
+                this.reload(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn pick_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.filter = filter;
         cx.notify();
@@ -257,6 +306,11 @@ impl PageCommentsRail {
         self.reply_to = None;
         cx.notify();
     }
+}
+
+/// The chat an Ask Nexus answer opened, and the instruction to send there.
+fn asked_chat(asked: &Value) -> Option<(SessionSummary, String)> {
+    SessionSummary::from_json(&asked["session"]).zip(crate::model::text(asked, "instruction"))
 }
 
 /// What a refused change says: Gateway's own reason when it has one we word, else `fallback`.
@@ -383,11 +437,25 @@ impl PageCommentsRail {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .child(
-                v_flex().p(px(12.)).gap(px(10.)).children(
-                    shown
-                        .into_iter()
-                        .map(|thread| self.render_thread(thread, owner, palette, cx)),
-                ),
+                v_flex()
+                    .p(px(12.))
+                    .gap(px(10.))
+                    .when(rules::can_ask_all(threads, owner), |list| {
+                        let label = if self.asking == Some(Asking::AllOpen) {
+                            "Asking Nexus…".to_string()
+                        } else {
+                            format!("Ask Nexus on {} open threads", rules::open_count(threads))
+                        };
+                        list.child(
+                            ui::button("page-comments-ask-all", label, palette)
+                                .on_click(cx.listener(|this, _, _, cx| this.ask(Asking::AllOpen, cx))),
+                        )
+                    })
+                    .children(
+                        shown
+                            .into_iter()
+                            .map(|thread| self.render_thread(thread, owner, palette, cx)),
+                    ),
             )
             .into_any_element()
     }
@@ -402,6 +470,18 @@ impl PageCommentsRail {
             actions = actions.child(
                 action(("page-comment-reply", &id), "Reply", palette)
                     .on_click(cx.listener(move |this, _, window, cx| this.reply(reply_id.clone(), window, cx))),
+            );
+        }
+        if rules::can_ask(thread, owner) {
+            let asking = self.asking.as_ref() == Some(&Asking::Thread(id.clone()));
+            let ask_id = id.clone();
+            actions = actions.child(
+                action(
+                    ("page-comment-ask", &id),
+                    if asking { "Asking Nexus…" } else { "Ask Nexus" },
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.ask(Asking::Thread(ask_id.clone()), cx))),
             );
         }
         if rules::can_resolve(thread, owner) {

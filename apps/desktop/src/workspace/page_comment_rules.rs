@@ -130,6 +130,16 @@ pub fn can_delete(comment: &Comment, owner: bool) -> bool {
     owner || comment.mine
 }
 
+/// Whether Ask Nexus shows on `thread`: only the page's owner may ask, and only on an open thread.
+pub fn can_ask(thread: &Thread, owner: bool) -> bool {
+    owner && thread.open()
+}
+
+/// Whether the head shows Ask Nexus on every open thread: the page is yours and more than one thread is open.
+pub fn can_ask_all(threads: &[Thread], owner: bool) -> bool {
+    owner && open_count(threads) > 1
+}
+
 /// The name a comment shows under.
 pub fn author(comment: &Comment) -> String {
     match comment.author.as_deref().map(str::trim) {
@@ -188,6 +198,7 @@ pub fn refusal(code: Option<&str>) -> Option<&'static str> {
         "page_comment_forbidden" => Some("Only its author or the page's owner can change that."),
         "pages_off" => Some("Your organization turned pages off."),
         "page_not_found" => Some("This page is no longer shared with you."),
+        "page_owner_only" => Some("Only the page's owner can ask Nexus to change it."),
         _ => None,
     }
 }

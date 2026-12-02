@@ -653,6 +653,9 @@ impl Workspace {
         let gateway = self.account_gateway()?;
         let rail = cx.new(|cx| PageCommentsRail::new(gateway, page_id, version, window, cx));
         let heard = cx.subscribe(&rail, |this, rail, event: &RailEvent, cx| {
+            if let RailEvent::Asked { session, instruction } = event {
+                return this.open_board_chat(session.clone(), instruction.clone(), cx);
+            }
             let Some(panel) = this
                 .page
                 .as_mut()
@@ -817,8 +820,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Go to the chat Gateway opened and send its instruction as the first message, as Nexus UI's hand-off does. The
-    /// chat is new, so there is nothing to read first. The page stays beside it, out of full view, so both show.
+    /// Go to the chat Gateway opened, for a board ask or a comment's Ask Nexus, and send its instruction as the first
+    /// message, as Nexus UI's hand-off does. The chat is new, so there is nothing to read first. The page stays beside
+    /// it, out of full view, so both show.
     fn open_board_chat(&mut self, session: SessionSummary, instruction: String, cx: &mut Context<Self>) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
