@@ -537,12 +537,17 @@ mod tests {
     fn the_unit_sets_the_machines_display_only_when_it_has_one() {
         let run = |display: Option<&str>| {
             let mut sh = std::process::Command::new("/bin/sh");
-            sh.args(["-c", &DISPLAY_THEN_SERVE.replace("exec \"$1\" serve", "echo \"[$DISPLAY]\"")]);
+            sh.args([
+                "-c",
+                &DISPLAY_THEN_SERVE.replace("exec \"$1\" serve", "echo \"[$DISPLAY]\""),
+            ]);
             sh.env_remove("DISPLAY");
             if let Some(display) = display {
                 sh.env("DISPLAY", display);
             }
-            String::from_utf8_lossy(&sh.output().expect("sh runs").stdout).trim().to_string()
+            String::from_utf8_lossy(&sh.output().expect("sh runs").stdout)
+                .trim()
+                .to_string()
         };
         assert_eq!(run(Some(":7")), "[:7]");
         let has_screen = Path::new("/tmp/.X11-unix/X0").exists();
