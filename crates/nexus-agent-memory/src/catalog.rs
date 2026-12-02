@@ -333,8 +333,8 @@ mod tests {
         let label = |key: &str| scope_label_in(&Scope::Repository(key.into()), Some(home));
         assert_eq!(scope_label_in(&Scope::Personal, Some(home)).title, "Shared");
         assert_eq!(
-            label("remote:github.com/nexus-xyz/nexus-apps").title,
-            "nexus-xyz/nexus-apps"
+            label("remote:github.com/nexus-xyz/nexus").title,
+            "nexus-xyz/nexus"
         );
         assert_eq!(
             label("remote:code.example:8443/team/app").title,

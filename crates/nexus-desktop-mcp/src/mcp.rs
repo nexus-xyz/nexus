@@ -570,7 +570,7 @@ mod tests {
         }
         assert_eq!(
             check(&[McpServer {
-                name: "nexus_apps".into(),
+                name: "nexus_desktop".into(),
                 ..local()
             }]),
             Ok(())

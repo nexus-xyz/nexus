@@ -744,7 +744,7 @@ fn a_start_is_stuck_three_minutes_after_it_left_the_queue() {
 }
 
 #[test]
-fn a_machine_reads_in_the_nexus_apps_words() {
+fn a_machine_reads_in_the_nexus_desktop_words() {
     let info = |state: CloudState| CloudInfo {
         provider: "boat".into(),
         size: "default".into(),

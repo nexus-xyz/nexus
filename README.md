@@ -19,7 +19,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111113?style=flat-square" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20Windows-111113?style=flat-square" alt="Runs on macOS, Linux and Windows">
-  <a href="https://github.com/nexus-xyz/nexus-apps/stargazers"><img src="https://img.shields.io/github/stars/nexus-xyz/nexus-apps?style=flat-square&color=111113" alt="GitHub stars"></a>
+  <a href="https://github.com/nexus-xyz/nexus/stargazers"><img src="https://img.shields.io/github/stars/nexus-xyz/nexus?style=flat-square&color=111113" alt="GitHub stars"></a>
 </p>
 
 <h3 align="center">

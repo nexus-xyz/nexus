@@ -1539,7 +1539,7 @@ mod tests {
     }
 
     #[test]
-    fn destinations_match_the_nexus_apps_registry_in_order() {
+    fn destinations_match_the_nexus_desktop_registry_in_order() {
         let source = nav_source();
         // `entry("slug", "Label", …`: each destination, in the nav's order.
         let theirs: Vec<(String, String)> = source
@@ -1568,7 +1568,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_match_the_nexus_apps_registry() {
+    fn groups_match_the_nexus_desktop_registry() {
         let source = nav_source();
         let ids = quoted_after(&source, "id: ");
         let ours: Vec<String> = Group::ALL
@@ -1601,7 +1601,7 @@ mod tests {
     ];
 
     #[test]
-    fn fields_aliases_and_keywords_match_the_nexus_apps_registry() {
+    fn fields_aliases_and_keywords_match_the_nexus_desktop_registry() {
         let source = nav_source();
         // This build's Assistant fields are its own views; the web row's are its Personality page's.
         for dest in Dest::ALL.into_iter().filter(|dest| *dest != Dest::Assistant) {

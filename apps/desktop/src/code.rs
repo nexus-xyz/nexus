@@ -1939,7 +1939,7 @@ mod tests {
         assert!(is_empty_workspace("/root/nexus", none));
         assert!(is_empty_workspace(r"C:\Users\ana\nexus", none));
         assert!(!is_empty_workspace("/home/ana/code/nexus", none));
-        assert!(!is_empty_workspace("/home/ana/nexus-apps", none));
+        assert!(!is_empty_workspace("/home/ana/nexus", none));
         assert!(!is_empty_workspace("/srv/ana/nexus", none));
         // A repository cloned at ~/nexus stays a project.
         assert!(!is_empty_workspace(
