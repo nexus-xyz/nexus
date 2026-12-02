@@ -55,7 +55,7 @@ esac
 # The app's `[package]` version (desktop-gpui/Cargo.toml), three folders up from this crate's scripts/.
 app_version="$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$here/../../../Cargo.toml" | head -1)"
 version="${VERSION:-$app_version}"
-claude_version="${CLAUDE_CODE_VERSION:-2.1.318}"
+claude_version="${CLAUDE_CODE_VERSION:-2.1.334}"
 codex_version="${CODEX_VERSION:-0.172.0}"
 opencode_version="${OPENCODE_VERSION:-2.3.0}"
 uv_version="${UV_VERSION:-0.13.7}"
