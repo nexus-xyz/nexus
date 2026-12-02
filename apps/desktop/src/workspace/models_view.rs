@@ -73,7 +73,7 @@ impl Workspace {
             self.visit(Place::Models);
         }
         self.reset_chat();
-        self.view = View::Models;
+        self.set_view(View::Models);
         self.title = "Models".into();
         // The catalog comes with the model list; the Providers tab also reads the providers.
         account_gateway.list_models();

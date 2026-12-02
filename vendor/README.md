@@ -5,13 +5,15 @@ These are copies of six of GPUI's crates from crates.io, at the version gpui-kit
 things. A GPU texture made outside GPUI's renderer, drawn as a surface on Linux and Windows. On Linux the app draws
 web pages' frames this way (`src/web/frames/linux.rs`), with no copy through the CPU. On Windows only a self-test uses it so far
 (`src/web/d3d11_selftest.rs`). A BGRA IOSurface drawn as a surface on macOS, for the same frames later. And X11 loops
-that sleep while nothing changes. And a zoom for the whole window (`src/zoom.rs`). And a backdrop blur (frosted
+that sleep while nothing changes. And a zoom for the whole window (`apps/desktop/src/ui/zoom.rs`). And a backdrop blur (frosted
 glass) on Linux, Windows and macOS. And a mouse wheel's notch that glides as in Chromium.
 
 The copies leave out the crates' examples, benches and tests, and the `[[example]]`, `[[bench]]` and `[[test]]`
 entries that name them. Every other change has a comment that starts with "Nexus":
 
 - `gpui-pre/src/elements/animation.rs`: `animate_with_reduced_motion()` lets the sidebar pulse its active marks in place.
+- `gpui-pre/src/text_system/line_layout.rs`: `CacheKey` and `CacheKeyRef` include `max_lines`. Upstream omits it, so an
+  unclamped wrapped line reuses a `line_clamp` entry from the current or previous frame and overflows horizontally.
 - `gpui-pre-apple/src/text_system.rs`: query CoreText's family names directly, and start the first query before AppKit
   finishes launching. Later queries still see installed fonts and fonts registered in memory.
 - `gpui-pre/src/scene.rs`: `PaintSurface` has a `texture` field on platforms other than macOS and iOS. Its type is

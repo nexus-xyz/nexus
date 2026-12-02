@@ -13,11 +13,14 @@ public class CrashReportsModule: Module {
       CrashStore.shared.take()
     }
 
+    #if DEBUG
     /// Stops the app at once, for the forced test crash (`nexus://diagnostics/test-crash?kind=native`, after the person
-    /// agrees). MetricKit reports it at the next start like any other crash.
+    /// agrees). MetricKit reports it at the next start like any other crash. Debug builds only: a store build has no
+    /// way to crash itself on purpose (App Review 5.6).
     Function("crash") { () -> Void in
       fatalError("Forced test crash")
     }
+    #endif
   }
 }
 

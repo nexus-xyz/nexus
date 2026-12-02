@@ -509,10 +509,9 @@ mod tests {
 
     #[test]
     fn a_relay_to_an_app_that_is_gone_is_a_tool_error() {
-        // A port nothing listens on: bound, then let go.
-        let address = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("address");
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket.bind("127.0.0.1:0".parse().expect("address")).expect("bind");
+        let address = socket.local_addr().expect("bound address");
         let call = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "watch_pull_request"}});
         let answer = relay_to_app(&address, "t", &call);
         assert_eq!(answer["id"], 4);

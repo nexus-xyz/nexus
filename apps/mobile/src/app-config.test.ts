@@ -133,6 +133,19 @@ describe("the build's icons", () => {
   });
 });
 
+// What the build tells Apple must be true (App Review 5.6.2). The app ships its own standard encryption for synced
+// sessions (`ENCRYPTION.md`), so it claims no exemption: App Store Connect asks for the determination on each upload.
+describe("the build's declarations to Apple", () => {
+  it("claims no encryption exemption", () => {
+    expect((expo.ios as { config?: { usesNonExemptEncryption?: boolean } } | undefined)?.config?.usesNonExemptEncryption).toBeUndefined();
+  });
+
+  it("asks for no review in its own prompt and declares no tracking", () => {
+    expect(JSON.stringify(expo)).not.toMatch(/StoreReview|requestReview/i);
+    expect(expo.ios?.privacyManifests?.NSPrivacyTracking).toBe(false);
+  });
+});
+
 // Pushes that land on a session. Android's Firebase file names a store account, so the tree has none.
 describe("the build's push credentials", () => {
   it("adds the push plugin, with Android's channel for sessions", () => {

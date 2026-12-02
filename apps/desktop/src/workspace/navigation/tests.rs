@@ -628,7 +628,7 @@ fn cancelling_denying_or_expiring_local_sign_in_preserves_the_open_settings(cx: 
             assert!(!workspace.local_mode.signing_in);
             assert_eq!(workspace.code_scope.as_deref(), Some("|"));
             assert!(matches!(workspace.view, View::Settings(SettingsSection::Appearance)));
-            assert_eq!(workspace.notices.current().unwrap().text, error);
+            assert_eq!(workspace.notices.read(cx).current().unwrap().text, error);
         }
     });
 }
@@ -655,11 +655,14 @@ fn a_local_sign_in_code_timing_out_returns_to_the_same_workspace(cx: &mut TestAp
     cx.run_until_parked();
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert!(workspace.is_local());
         assert!(!workspace.local_mode.signing_in);
         assert!(matches!(workspace.view, View::Settings(SettingsSection::Appearance)));
-        assert_eq!(workspace.notices.current().unwrap().text, "The sign-in code expired.");
+        assert_eq!(
+            workspace.notices.read(cx).current().unwrap().text,
+            "The sign-in code expired."
+        );
     });
 }
 
@@ -677,13 +680,13 @@ fn prompt_links_in_local_explain_the_account_requirement_without_waiting_for_sig
             "an initial link must not survive Local entry"
         );
         assert_eq!(
-            workspace.notices.current().map(|notice| notice.text.as_str()),
+            workspace.notices.read(cx).current().map(|notice| notice.text.as_str()),
             Some("Sign in to Nexus, then open the link again.")
         );
         let before = backend.calls.lock().unwrap().len();
         workspace.arrived(crate::links::Arrival::Link("nexus://new?prompt=old".into()), window, cx);
         assert_eq!(
-            workspace.notices.current().map(|notice| notice.text.as_str()),
+            workspace.notices.read(cx).current().map(|notice| notice.text.as_str()),
             Some("Sign in to Nexus, then open the link again.")
         );
         assert!(workspace.pending_links.is_empty());

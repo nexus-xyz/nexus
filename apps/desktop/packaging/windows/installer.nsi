@@ -97,7 +97,7 @@ Section "Install"
   ${If} $R2 != ""
     WriteRegStr HKCU "${RUN_KEY}" "${LOGIN_ITEM}" '${AUTOSTART}'
   ${EndIf}
-  ; nexus:// links (links.rs reads them from the arguments).
+  ; nexus:// links (services/links.rs reads them from the arguments).
   WriteRegStr HKCU "${SCHEME_KEY}" "" "URL:Nexus protocol"
   WriteRegStr HKCU "${SCHEME_KEY}" "URL Protocol" ""
   WriteRegStr HKCU "${SCHEME_KEY}\DefaultIcon" "" '"$INSTDIR\${EXE}",0'

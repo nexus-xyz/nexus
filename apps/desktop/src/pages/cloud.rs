@@ -68,6 +68,7 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
             confirm: None,
             busy: None,
             error: None,
+            error_at: ErrorAt::Page,
             code: None,
             signing_on: None,
             _subscription: subscription,
@@ -132,12 +133,33 @@ struct CloudPage {
     /// The action on its way: `save`, `remove`, `local` or `code`.
     busy: Option<&'static str>,
     error: Option<SharedString>,
+    /// Where `error` shows: under the GitHub step's buttons for a GitHub sign-in, else under the steps.
+    error_at: ErrorAt,
     /// GitHub's device code and its page, while a sign-in on a machine waits for it.
     code: Option<(String, String)>,
     /// The machine the GitHub sign-in runs on.
     signing_on: Option<String>,
     _subscription: Subscription,
     _changes: Task<()>,
+}
+
+/// Where the page shows its one error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ErrorAt {
+    /// Under the steps: a Claude change, a removal, or no cloud machines here.
+    Page,
+    /// Under the GitHub step's buttons, next to what failed: this computer's gh, or the code on a machine.
+    Github,
+}
+
+impl ErrorAt {
+    /// Where a failure of the action named `what` (a `CloudPage::busy` value) shows.
+    fn of(what: &str) -> ErrorAt {
+        match what {
+            "local" | "code" => ErrorAt::Github,
+            _ => ErrorAt::Page,
+        }
+    }
 }
 
 /// Runs `work` on the cloud machines' runtime, and hands its answer to `then` on the UI thread.
@@ -270,6 +292,7 @@ impl CloudPage {
                     self.signing_on = None;
                     self.busy = None;
                     self.error = login["error"].as_str().map(|error| error.to_string().into());
+                    self.error_at = ErrorAt::Github;
                 }
             }
         }
@@ -289,12 +312,13 @@ impl CloudPage {
         }
         let Some(cloud) = crate::cloud::get() else {
             self.error = Some(NOT_HERE.into());
+            self.error_at = ErrorAt::Page;
             cx.notify();
             return;
         };
         self.busy = Some(what);
         self.error = None;
-        on_runtime(cx, work(cloud), |this, done, _| {
+        on_runtime(cx, work(cloud), move |this, done, _| {
             this.busy = None;
             this.confirm = None;
             match done {
@@ -302,7 +326,10 @@ impl CloudPage {
                     this.account = Some(Ok(account));
                     this.replacing = false;
                 }
-                Err(error) => this.error = Some(error.into()),
+                Err(error) => {
+                    this.error = Some(error.into());
+                    this.error_at = ErrorAt::of(what);
+                }
             }
         });
         cx.notify();
@@ -369,10 +396,16 @@ impl CloudPage {
                     this.busy = None;
                     this.signing_on = None;
                     this.error = Some(error.into());
+                    this.error_at = ErrorAt::Github;
                 }
             },
         );
         cx.notify();
+    }
+
+    /// The error, when it belongs at `at`.
+    fn error_here(&self, at: ErrorAt) -> Option<SharedString> {
+        self.error.clone().filter(|_| self.error_at == at)
     }
 
     fn button(&self, id: &'static str, label: &'static str, primary: bool, palette: Palette) -> Stateful<Div> {
@@ -437,8 +470,8 @@ impl CloudPage {
                         v_flex()
                             .min_w(px(0.))
                             .gap(px(2.))
-                            .child(div().text_size(px(13.5)).text_color(palette.strong).child(title))
-                            .child(div().text_size(px(12.5)).text_color(palette.faint).child(summary)),
+                            .child(div().text_size(px(13.)).text_color(palette.strong).child(title))
+                            .child(div().text_size(px(12.)).text_color(palette.faint).child(summary)),
                     )
                     .child(h_flex().flex_none().gap(px(6.)).child(action)),
             )
@@ -454,10 +487,10 @@ impl CloudPage {
                     .min_w(px(0.))
                     .px(px(10.))
                     .py(px(6.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::tokens::radius::CONTROL))
                     .bg(palette.hover)
                     .font_family(ui::MONO)
-                    .text_size(px(12.5))
+                    .text_size(px(12.))
                     .text_color(palette.foreground)
                     .child(text),
             )
@@ -569,14 +602,19 @@ impl CloudPage {
                         .on_click(cx.listener(|this, _, _, cx| this.use_local_github(cx))),
                 )
                 .child(self.remove_button(Secret::Github, palette, cx));
-            return v_flex().child(Self::step(
-                2,
-                true,
-                "GitHub",
-                summary,
-                actions.into_any_element(),
-                palette,
-            ));
+            return v_flex()
+                .child(Self::step(
+                    2,
+                    true,
+                    "GitHub",
+                    summary,
+                    actions.into_any_element(),
+                    palette,
+                ))
+                .children(
+                    self.error_here(ErrorAt::Github)
+                        .map(|error| div().pl(px(32.)).child(ui::error_line(error, palette))),
+                );
         }
         let head = Self::step(
             2,
@@ -656,7 +694,11 @@ impl CloudPage {
                     palette,
                 ))
                 .child(Self::command("gh auth login", palette))
-                .child(buttons),
+                .child(buttons)
+                .children(
+                    self.error_here(ErrorAt::Github)
+                        .map(|error| ui::error_line(error, palette)),
+                ),
         )
     }
 
@@ -775,8 +817,7 @@ impl Render for CloudPage {
         }
         page = page
             .children(
-                self.error
-                    .clone()
+                self.error_here(ErrorAt::Page)
                     .map(|error| div().pt(px(8.)).child(ui::error_line(error, palette))),
             )
             .child(div().pt(px(16.)).child(ui::note(
@@ -806,6 +847,14 @@ impl Render for CloudPage {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn a_github_sign_in_error_shows_by_its_step() {
+        assert_eq!(ErrorAt::of("local"), ErrorAt::Github);
+        assert_eq!(ErrorAt::of("code"), ErrorAt::Github);
+        assert_eq!(ErrorAt::of("save"), ErrorAt::Page);
+        assert_eq!(ErrorAt::of("remove"), ErrorAt::Page);
+    }
 
     #[test]
     fn reads_what_the_nexus_app_set_up() {

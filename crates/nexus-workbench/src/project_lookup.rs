@@ -104,6 +104,16 @@ pub fn open_project<'a>(projects: &'a [Project], query: &str) -> Result<&'a Proj
     in_sight(find_project(projects, query)?)
 }
 
+/// Uses the first preferred spelling that resolves back to the project in the full list.
+pub(crate) fn start_with<'a>(all: &[Project], project: &'a Project, github: Option<&'a str>) -> &'a str {
+    [Some(project.name.as_str()), github, Some(project.path.as_str())]
+        .into_iter()
+        .flatten()
+        .filter(|candidate| !candidate.trim().is_empty())
+        .find(|candidate| open_project(all, candidate).is_ok_and(|found| found.id == project.id))
+        .unwrap_or(&project.id) // The lookup checks unique IDs first.
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

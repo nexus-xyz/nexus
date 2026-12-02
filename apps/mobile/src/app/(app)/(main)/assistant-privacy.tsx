@@ -1,6 +1,7 @@
-import { NEVER_TRAINS, PAUSE_BODY, PAUSE_TITLE, pausedLine, revokedText, revokeText, type AgentClient, type AgentPrivacyView } from "@nexus/kit";
+import { NEVER_TRAINS, PAUSE_TITLE, pausedLine, revokedText, revokeText, type AgentClient, type AgentPrivacyView } from "@nexus/kit";
 import { useEffect, useState } from "react";
 import { Alert } from "react-native";
+import { ERRANDS_ON } from "@/agent-errands";
 import { useAuth } from "@/auth";
 import { Blank, Empty, Footnote, Loading, Page, Row, Section } from "@/list";
 import { accountHead, clock, neverLine, pauseText, privacyFailed, shortList } from "@/privacy-words";
@@ -8,10 +9,13 @@ import { useToast } from "@/toast";
 
 type Read = { kind: "loading" } | { kind: "view"; view: AgentPrivacyView } | { kind: "off" } | { kind: "problem"; text: string };
 
+/** What Pause stops, naming only what the phone has: errands only in a build with them, and no watches. */
+const STOPS = ERRANDS_ON ? "Every errand, brief and message stops at once." : "Every brief and message stops at once.";
+
 /**
  * Account › Assistant › Privacy (A11): Pause and Resume, Revoke all access, and what Nexus can see per
- * account, as Nexus UI's Privacy view (`agent-privacy.tsx` there). Pause asks first, then stops every errand, watch,
- * brief and message. Revoke all names each link and account that ends, and the organization's accounts stay. Each
+ * account, as Nexus UI's Privacy view (`agent-privacy.tsx` there). Pause asks first, then stops what `STOPS` names.
+ * Revoke all names each link and account that ends, and the organization's accounts stay. Each
  * account lists what it reads, what it writes after you approve, and what it never does there. An agent API without
  * Privacy says so.
  */
@@ -80,7 +84,7 @@ function PrivacyPage({ agent }: { agent: AgentClient }) {
   };
 
   const askPause = () =>
-    Alert.alert(PAUSE_TITLE, PAUSE_BODY, [
+    Alert.alert(PAUSE_TITLE, `${STOPS} Nothing is deleted. Writes already made stay made.`, [
       { text: "Cancel", style: "cancel" },
       { text: "Pause", onPress: () => setPaused(true) },
     ]);
@@ -97,7 +101,7 @@ function PrivacyPage({ agent }: { agent: AgentClient }) {
           <Row label="Resume" tone="primary" disabled={working} onPress={() => setPaused(false)} />
         </Section>
       ) : (
-        <Section footer="Every errand, watch, brief and message stops at once. Nothing is deleted.">
+        <Section footer={`${STOPS} Nothing is deleted.`}>
           <Row label="Pause the Assistant" tone="primary" disabled={working} onPress={askPause} />
         </Section>
       )}

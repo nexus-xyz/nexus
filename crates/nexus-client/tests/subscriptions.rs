@@ -85,12 +85,13 @@ async fn a_timeout_is_an_error() {
 
 #[tokio::test]
 async fn an_unreachable_gateway_is_an_error() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    // Keep the port reserved without listening so parallel tests cannot claim it.
+    let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+    socket.bind("127.0.0.1:0".parse().expect("address")).expect("bind");
     let client = Client::new(ClientOptions::new(&format!(
         "http://{}",
-        listener.local_addr().expect("addr")
+        socket.local_addr().expect("addr")
     )));
-    drop(listener);
     let error = subscriptions_allowed(&client).await.expect_err("unreachable");
     assert!(error.contains(client.base()), "{error}");
     assert!(error.contains("unreachable"), "{error}");

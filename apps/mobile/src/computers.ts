@@ -12,6 +12,7 @@ import { computerJournal } from "./computer-journal";
 import { failureCause, PairingError, type FailureCause } from "./connection-errors";
 import { pendingApprovals, type PendingApproval } from "./pending-approvals";
 import { connectionSignal, RECONNECT_MS } from "./reconnect";
+import { shownError } from "./shown-error";
 
 /**
  * This phone as a sender to the person's computers. When Gateway vouches for the person's devices (`trust`
@@ -53,7 +54,7 @@ export function useComputers() {
       }));
       if (current.current !== owner) return;
       setState({ owner, computers: verified.filter((c): c is ComputerPresence => !!c), pending, serverTime: list.serverTime, at: Date.now(), gateway: trusts });
-    } catch (e) { if (current.current !== owner) return; setState((s) => ({ ...(s.owner === owner ? s : { owner, computers: [], pending: [], serverTime: 0, at: 0 }), ...(e instanceof PairingError ? { pending: [], gateway: e.trust === "gateway" } : {}), needsPairing: e instanceof PairingError, error: e instanceof CoreError && e.status === 404 ? "Update Nexus Gateway to connect computers from this phone." : e instanceof Error ? e.message : String(e) })); }
+    } catch (e) { if (current.current !== owner) return; setState((s) => ({ ...(s.owner === owner ? s : { owner, computers: [], pending: [], serverTime: 0, at: 0 }), ...(e instanceof PairingError ? { pending: [], gateway: e.trust === "gateway" } : {}), needsPairing: e instanceof PairingError, error: e instanceof CoreError && e.status === 404 ? "Update Nexus Gateway to connect computers from this phone." : e instanceof CoreError ? shownError(e) : e instanceof Error ? e.message : String(e) })); }
     finally { if (reading.current === owner) reading.current = undefined; }
   }, [core, gateway, owner]);
   useFocusEffect(useCallback(() => {
@@ -120,7 +121,8 @@ export function useComputerSession(computerId: string, threadId?: string) {
         setFailure(undefined);
         setHeld({ owner, session });
       } catch (e) {
-        if (active) setFailure({ owner, message: e instanceof Error ? e.message : String(e), cause: failureCause(e) });
+        // Gateway's words that send the person to pay become a fact (`shown-error.ts`); the app's own words stay.
+        if (active) setFailure({ owner, message: e instanceof CoreError ? shownError(e) : e instanceof Error ? e.message : String(e), cause: failureCause(e) });
       } finally {
         running = false;
         if (active && !resolved && AppState.currentState === "active") timer = setTimeout(() => void attempt(), RECONNECT_MS);

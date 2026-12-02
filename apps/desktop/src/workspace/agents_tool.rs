@@ -7,11 +7,13 @@ mod facts;
 
 mod crew_status;
 
+mod commands;
 mod loading;
 #[path = "crew_map.rs"]
 mod map;
 mod mini_map;
 mod model;
+mod needs_card;
 mod render;
 mod rows;
 mod side_chats;
@@ -36,10 +38,6 @@ pub(super) struct AgentsTool {
     crew: Option<Crew>,
     events: Arc<Vec<StoredEvent>>,
     folds: Arc<std::sync::Mutex<CrewFolder>>,
-    /// The session's plan, folded with its events (`nexus_workbench::plan_steps`).
-    plans: Arc<std::sync::Mutex<nexus_workbench::plan_steps::PlanFolder>>,
-    /// The plan has a step: the tab shows it, not "Nothing open" (`side_pane/nothing_open.rs`).
-    has_plan: bool,
     pub(super) summary: Option<ThreadSummary>,
     facts_open: std::collections::HashSet<&'static str>,
     side_chats: Vec<ThreadSummary>,
@@ -52,6 +50,8 @@ pub(super) struct AgentsTool {
     cursor: Option<String>,
     pub(super) focus: FocusHandle,
     show_finished: bool,
+    /// Every background command shows, not the first few (`commands.rs`).
+    show_all_commands: bool,
     collapsed: std::collections::HashSet<String>,
     arriving: std::collections::HashMap<String, Instant>,
     loading: bool,
@@ -94,8 +94,6 @@ impl AgentsTool {
             crew: None,
             events: Arc::new(vec![]),
             folds: Arc::new(std::sync::Mutex::new(CrewFolder::new(provider))),
-            plans: Default::default(),
-            has_plan: false,
             summary: None,
             facts_open: Default::default(),
             side_chats: vec![],
@@ -106,6 +104,7 @@ impl AgentsTool {
             cursor: None,
             focus: cx.focus_handle(),
             show_finished: false,
+            show_all_commands: false,
             collapsed: Default::default(),
             arriving: Default::default(),
             loading: false,
@@ -251,7 +250,6 @@ impl Workspace {
         state.loading = true;
         let old = state.events.clone();
         let folds = state.folds.clone();
-        let plans = state.plans.clone();
         let selected = state.selected.clone();
         let generation = state.generation;
         let epoch = state.epoch;
@@ -295,11 +293,6 @@ impl Workspace {
                     folds.crew().clone()
                 };
                 let crew = crew.with_linked_sessions(summary.as_ref(), &summaries);
-                let has_plan = {
-                    let mut plans = plans.lock().map_err(|_| "The plan could not be read.".to_string())?;
-                    plans.push(&new);
-                    !plans.plan().steps.is_empty()
-                };
                 let events = if new.is_empty() {
                     old
                 } else {
@@ -315,7 +308,7 @@ impl Workspace {
                     ),
                     None => None,
                 };
-                Ok::<_, String>((events, crew, has_plan, summary, side_chats, output))
+                Ok::<_, String>((events, crew, summary, side_chats, output))
             };
             read.await
         });
@@ -328,8 +321,7 @@ impl Workspace {
                 state.loading = false;
                 state.next = Instant::now() + every;
                 match result {
-                    Ok((events, crew, has_plan, summary, side_chats, output)) => {
-                        state.has_plan = has_plan;
+                    Ok((events, crew, summary, side_chats, output)) => {
                         let changed = !Arc::ptr_eq(&state.events, &events);
                         state.events = events;
                         let now = Instant::now();
@@ -584,10 +576,12 @@ impl Workspace {
             }
         } else if ["up", "down", "home", "end"].contains(&key) {
             let rows = model::folded_rows(crew, state.show_finished, state.cursor.as_deref(), &state.collapsed);
+            // The keys walk the rows on screen: a command folded under "N more" is skipped.
+            let commands = model::shown_commands(&rows.commands, state.show_all_commands, state.cursor.as_deref());
             let ids: Vec<_> = rows
                 .agents
                 .iter()
-                .chain(rows.commands.iter())
+                .chain(commands.shown.iter())
                 .map(|n| n.id.as_str())
                 .collect();
             let next = model::step(&ids, state.cursor.as_deref(), key);
@@ -760,7 +754,7 @@ mod navigation_tests;
 mod compact_tab_tests;
 
 #[cfg(test)]
-mod nothing_open_tests;
+mod overview_layout_tests;
 
 #[cfg(test)]
 mod overview_count_tests;

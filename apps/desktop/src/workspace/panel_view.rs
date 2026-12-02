@@ -287,7 +287,7 @@ impl Workspace {
         self.composer_focused = focused;
         let body = match self.auth {
             _ if self.panel_settings.is_some() => self.render_panel_settings(palette, cx).into_any_element(),
-            Auth::SignedIn if matches!(self.view, View::Chat) && self.entries.is_empty() && !self.opening => {
+            Auth::SignedIn if matches!(self.view, View::Chat) && self.entries.is_empty() && !self.chat_open.loading => {
                 self.render_panel_empty(palette, cx).into_any_element()
             }
             Auth::SignedIn => self.render_chat(palette, cx).into_any_element(),

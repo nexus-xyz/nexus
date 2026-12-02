@@ -174,6 +174,8 @@ fn fixture(cx: &mut TestAppContext, fold: bool) -> (Entity<Workspace>, &mut Visu
             sessions,
             empty_workspace: false,
         }];
+        // A project lists five sessions until "Show N more"; expand it so a far row sits below the scroll.
+        workspace.project_show_all.insert("p".into());
         if fold {
             workspace.folded_projects.insert("p".into());
         }

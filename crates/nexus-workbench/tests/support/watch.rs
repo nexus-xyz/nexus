@@ -291,8 +291,7 @@ pub fn budget_rows(events: &[StoredEvent]) -> usize {
     notices_where(events, |text| text == BUDGET_SPENT).len()
 }
 
-pub const BUDGET_SPENT: &str =
-    "More watched commands ended. The agent is not told about them until you send a message.";
+pub const BUDGET_SPENT: &str = "This session reached its wake-up limit for watched commands. Send a message to let watched commands wake it again.";
 
 /// Runs a watched command that exits at once, and returns the notices in the transcript once its notice arrived.
 /// Nexus delivers due notices one at a time, in the order the commands' ends were published (`ExitQueue`). So when

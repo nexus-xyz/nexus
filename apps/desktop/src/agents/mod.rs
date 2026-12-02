@@ -29,6 +29,12 @@ pub(crate) struct ServerSetup {
     pub how: &'static str,
 }
 
+/// An agent-specific usage note and whether its limits remain visible.
+pub(crate) struct PlanUsageDetails {
+    pub(crate) has_limit: bool,
+    pub(crate) note: String,
+}
+
 /// The trait every session agent implements, in `src/agents/<agent>.rs`. No method has a default body: a capability an
 /// agent lacks is a stated value.
 pub(crate) trait AgentUi: Sync {
@@ -36,8 +42,20 @@ pub(crate) trait AgentUi: Sync {
     fn short_name(&self) -> &'static str;
     /// The Stop button's tooltip while a turn runs (`interrupt.ts`'s `interruptTitle`).
     fn interrupt_title(&self) -> &'static str;
-    /// Whether Settings › Subscriptions reads its plan: it has a section there.
-    fn reads_plan(&self) -> bool;
+    /// The maker's mark beside the agent.
+    fn brand_slug(&self) -> &'static str;
+    /// The anchor for this agent's section in Settings.
+    fn settings_anchor(&self) -> &'static str;
+    /// A heading for agents with a dedicated usage section.
+    fn plan_usage_section_title(&self) -> Option<&'static str>;
+    /// The usage row opens even with no error or low limit.
+    fn plan_usage_starts_open(&self) -> bool;
+    /// Instructions to sign in outside Nexus from a plan usage surface.
+    fn plan_sign_in_note(&self) -> Option<&'static str>;
+    /// Usage copy and limit visibility specific to this agent.
+    fn plan_usage_details(&self, plan: &nexus_workbench::plans::PlanUsage, now: i64) -> Option<PlanUsageDetails>;
+    /// Where to check plan usage when the composer has no plan reader.
+    fn plan_usage_help(&self) -> Option<&'static str>;
     /// What to pick in its sign-in so the login bills the plan.
     fn sign_in_hint(&self) -> &'static str;
     /// Whether the sign-in card repeats [`AgentUi::sign_in_hint`] above the terminal command.
@@ -89,11 +107,16 @@ pub(crate) fn ui(agent: SessionAgent) -> &'static dyn AgentUi {
     }
 }
 
+#[cfg(all(test, feature = "grok"))]
+pub(crate) fn grok_for_test() -> SessionAgent {
+    SessionAgent::Grok
+}
+
 /// The agents Settings › Subscriptions reads, in the app's order.
 pub(crate) fn plan_agents() -> Vec<SessionAgent> {
     SessionAgent::ALL
         .into_iter()
-        .filter(|agent| ui(*agent).reads_plan())
+        .filter(|agent| nexus_workbench::harness::harness(*agent).reads_plan_usage())
         .collect()
 }
 
@@ -118,11 +141,29 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_page_reads_claude_codex_and_antigravity_in_order() {
+    fn the_plan_page_lists_the_agents_with_usage_in_order() {
         assert_eq!(
             plan_agents(),
-            [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Antigravity]
+            [
+                SessionAgent::Claude,
+                SessionAgent::Codex,
+                SessionAgent::Antigravity,
+                #[cfg(feature = "grok")]
+                SessionAgent::Grok,
+            ]
         );
+    }
+
+    #[test]
+    fn plans_without_a_reader_tell_people_where_to_check_usage() {
+        use nexus_workbench::harness::harness;
+
+        for agent in SessionAgent::ALL {
+            let harness = harness(agent);
+            if harness.plan_payer().is_some() && !harness.reads_plan_usage() {
+                assert!(crate::agents::ui(agent).plan_usage_help().is_some(), "{agent:?}");
+            }
+        }
     }
 
     #[test]

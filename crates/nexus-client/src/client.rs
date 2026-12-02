@@ -142,11 +142,21 @@ pub struct Answer<'a> {
 /// Sees every answer a client gets ([`Client::observed`]). Nexus Desktop watches for Gateway's refusal of its version
 /// (426 `desktop_revoked`) here, so no call site has to.
 #[derive(Clone)]
-pub struct Observer(Arc<dyn Fn(&Answer<'_>) + Send + Sync>);
+pub struct Observer(
+    Arc<dyn Fn(&Answer<'_>) + Send + Sync>,
+    Option<Arc<dyn Fn() + Send + Sync>>,
+);
 
 impl Observer {
     pub fn new(observe: impl Fn(&Answer<'_>) + Send + Sync + 'static) -> Observer {
-        Observer(Arc::new(observe))
+        Observer(Arc::new(observe), None)
+    }
+
+    /// Also tell `unreachable` when a call fails before Gateway answers at all (connection refused, no route, reset):
+    /// not a timeout, which a slow Gateway also causes.
+    pub fn on_unreachable(mut self, unreachable: impl Fn() + Send + Sync + 'static) -> Observer {
+        self.1 = Some(Arc::new(unreachable));
+        self
     }
 }
 
@@ -214,6 +224,16 @@ impl Client {
     pub fn observed(mut self, observer: Observer) -> Client {
         self.observer = Some(observer);
         self
+    }
+
+    /// Before any response: a send failure where the connection never came up (not a body or decode error after).
+    fn observe_failure(&self, error: &reqwest::Error) -> Error {
+        if error.is_connect()
+            && let Some(Observer(_, Some(unreachable))) = &self.observer
+        {
+            unreachable();
+        }
+        transport(error)
     }
 
     fn observe(&self, answer: Answer<'_>) {
@@ -370,7 +390,7 @@ impl Client {
                 }
                 Err(error) => {
                     if attempt + 1 >= attempts || !retry_transport(read, &error) {
-                        return Err(transport(&error));
+                        return Err(self.observe_failure(&error));
                     }
                     tokio::time::sleep(retry_delay(attempt, read, None)).await;
                     attempt += 1;
@@ -442,7 +462,7 @@ impl Client {
             .timeout(self.options.stream_timeout)
             .send()
             .await
-            .map_err(|error| transport(&error))?;
+            .map_err(|error| self.observe_failure(&error))?;
         let status = response.status().as_u16();
         let headers = header_pairs(response.headers());
         self.observe(Answer {

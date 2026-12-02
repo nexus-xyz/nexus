@@ -56,7 +56,6 @@ use nexus_workbench::{
 use serde_json::{Map, Value, json};
 
 use crate::app_socket::AppSocket;
-use crate::notify::Notifier as _;
 use crate::outside::OutsideAccess;
 use crate::owner::Refused;
 use crate::secret_request::GpuiSecrets;
@@ -768,6 +767,7 @@ impl CodeRunner {
             terminal: true,
             memory: nexus_agent_memory::Store::local().ok(),
             orchestration: settings.linked_limits(),
+            watch_notice_limit: settings.watch_notice_limit,
             subsessions: settings.subsessions_on(),
             subsessions_first_start: settings.subsessions().first_start,
             cross_agent_off: settings.subsessions().cross_agent_off,
@@ -950,6 +950,7 @@ impl CodeRunner {
             let _entered = runtime.enter();
             let config = Config {
                 scope: scope.to_string(),
+                watch_notice_limit: (loops.settings)().watch_notice_limit,
                 shell: shell(),
                 ..Config::default()
             };
@@ -2131,8 +2132,9 @@ struct GpuiHost {
     agent_models: Arc<RwLock<Vec<AgentInfo>>>,
     /// Where events go: the app's reader, which hands them to every window (`windows.rs`).
     events: Mutex<UnboundedSender<CodeEvent>>,
-    /// Each session's title, as its summary last said, for its notifications.
-    titles: Mutex<HashMap<String, String>>,
+    /// Each session's title and its agent and model (`notify::context`), as its summary last said, for its
+    /// notifications.
+    titles: Mutex<HashMap<String, (String, String)>>,
     /// Sub-agents' names, so an approval says which one asks.
     agents: crate::notify::AgentNames,
     /// The built-in server's socket: each run gets a credential for it at launch, which ends with the run.
@@ -2153,20 +2155,24 @@ impl GpuiHost {
                         .unbounded_send(CodeEvent::TurnEnded(event.thread_id.clone()));
                 }
                 let asker = self.agents.read(&event.thread_id, &event.event);
-                let Some(body) = crate::notify::message(&event.event, asker.as_deref()) else {
+                let Some(message) = crate::notify::message(&event.event, asker.as_deref()) else {
                     return;
                 };
-                let title = self
+                let (title, context) = self
                     .titles
                     .lock()
                     .ok()
                     .and_then(|titles| titles.get(&event.thread_id).cloned())
-                    .unwrap_or_else(|| "Code session".into());
-                crate::notify::GpuiNotifier.show(None, &event.thread_id, &title, &body);
+                    .unwrap_or_default();
+                // The title is filled in from the store: the session's name and project (`notify::headline`).
+                let body = crate::notify::body(&message, Some(&context));
+                let buttons = crate::notify::buttons(&event.event);
+                crate::notify::show_moment(None, &event.thread_id, &title, &body, buttons);
             }
             Emit::Thread(thread) => {
                 if let Ok(mut titles) = self.titles.lock() {
-                    titles.insert(thread.id.clone(), thread.title.clone());
+                    let context = crate::notify::context(thread);
+                    titles.insert(thread.id.clone(), (thread.title.clone(), context));
                 }
                 // The windows read the store, which never holds these: keep them for the reads.
                 crate::live_fields::noted(thread);
@@ -2351,6 +2357,10 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    fn allows_live_plan_usage(&self) -> bool {
+        true
+    }
+
     fn local_providers_opt_in(&self) -> &LocalProvidersOptIn {
         &self.local_providers_opt_in
     }
@@ -3742,6 +3752,25 @@ mod tests {
     /// The loops every `tick` on the default settings: no sweep rule on.
     fn quick(tick: Duration) -> Loops {
         loops(tick, Settings::default())
+    }
+
+    #[test]
+    fn apply_settings_updates_the_workbench_watch_notice_limit() {
+        let scope = format!("{GATEWAY}|org-watch-limit");
+        let data = store_with_a_missed_schedule("watch-limit", &scope);
+        let (runner, _events) = CodeRunner::start_in(data.clone(), GATEWAY, &scope, quick(Duration::from_secs(60)))
+            .expect("the store opens")
+            .expect("free, so taken");
+        let workbench = runner.api.workbench();
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(10));
+        let settings = Settings {
+            watch_notice_limit: nexus_workbench::WatchNoticeLimit::try_from(Some(25)).expect("valid cap"),
+            ..Settings::default()
+        };
+        runner.apply_settings(&settings);
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(25));
+        drop(runner);
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

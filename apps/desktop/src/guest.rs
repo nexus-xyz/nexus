@@ -34,9 +34,7 @@ pub fn token() -> Option<String> {
     if !cfg!(debug_assertions) {
         return None;
     }
-    std::env::var("NEXUS_DESKTOP_GUEST_TURNSTILE_TOKEN")
-        .ok()
-        .filter(|token| !token.trim().is_empty())
+    crate::services::config::guest_turnstile_token()
 }
 
 /// Nexus UI's challenge page at `site`: Turnstile's widget alone, empty unless Cloudflare needs the person.

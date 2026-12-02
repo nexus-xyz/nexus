@@ -51,6 +51,8 @@ pub(super) struct LibraryState {
     pub dialog_from_card: bool,
     /// A card's Share waits for the lists to read its page: the page's id.
     pub card_share_pending: Option<String>,
+    /// A card's More asked the lists to read again, for a page they did not have: the menu says so until they arrive.
+    pub card_menu_reading: bool,
 }
 
 impl LibraryState {
@@ -67,6 +69,7 @@ impl LibraryState {
             dialog_beside_page: false,
             dialog_from_card: false,
             card_share_pending: None,
+            card_menu_reading: false,
         }
     }
 }
@@ -77,7 +80,7 @@ impl Workspace {
             self.visit(Place::Library);
         }
         self.reset_chat();
-        self.view = View::Library;
+        self.set_view(View::Library);
         self.title = "Artifacts".into();
         // Artifacts opens ready to search.
         self.focus_page(window, cx);
@@ -103,6 +106,7 @@ impl Workspace {
             (Err(_), Some(Ok(_))) => {}
             (Err(error), _) => self.library.lists = Some(Err(error.into())),
         }
+        self.library.card_menu_reading = false;
         // The open page's ⋯ follows the lists: it appears for a page they now have, and goes with a deleted one.
         self.refresh_page_item();
     }
@@ -133,7 +137,7 @@ impl Workspace {
     }
 
     /// `/app/<org><path>`, Nexus UI's address of an organization's page.
-    fn org_path(&self, path: &str) -> String {
+    pub(in crate::workspace) fn org_path(&self, path: &str) -> String {
         match &self.account {
             Some(account) => format!("/app/{}{path}", account.org),
             None => format!("/app?next={path}"),
@@ -194,7 +198,7 @@ impl Workspace {
             .h(px(30.))
             .px(px(10.))
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .bg(palette.hover)
             .child(glyph(Lucide::Search, palette.faint))
             .child(
@@ -472,7 +476,7 @@ impl Workspace {
             .dropdown_caret(true)
             .h(px(30.))
             .px(px(10.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .bg(palette.hover)
             .text_size(px(13.))
             .text_color(if current == Kind::All {

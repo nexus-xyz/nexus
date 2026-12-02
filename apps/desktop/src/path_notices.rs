@@ -5,7 +5,7 @@
 //!
 //! - **One device for both apps.** The device token is the Nexus app's keychain entry (`<gateway>#notify-device`), so
 //!   either app registers the same device. Only one collects: this build runs the loop only while it owns the Code
-//!   sessions store ([`start`], `owner.rs`), as the cloud machines do. While the Nexus app runs, it collects.
+//!   sessions store ([`start`], `services/owner.rs`), as the cloud machines do. While the Nexus app runs, it collects.
 //! - **The sign-in** is the keychain's token for the Gateway, read again at each change ([`session_changed`]). An
 //!   organization switch answers a new token, so the key (the Gateway and the token's marker) changes with it.
 //! - **Sign-out** revokes the device before the token leaves the keychain ([`sign_out`], within the core's limit).

@@ -19,7 +19,7 @@ pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod cursor;
-mod grok;
+pub(crate) mod grok;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
 
@@ -69,6 +69,8 @@ pub struct PlanProbe {
 pub enum PlanDepth {
     /// The login and its usage limits, as Settings displays them.
     Limits,
+    /// Use the agent's cached reading if it normally starts an on-demand check.
+    CachedOnly,
     /// The plan tier, as the CLI sends it on a session open.
     TierOnly,
 }
@@ -296,6 +298,20 @@ pub trait Harness: Sync {
     fn offered_modes(&self) -> &'static [PermissionMode];
     /// The mode a new desktop Code session uses when the person has no saved choice.
     fn default_mode(&self) -> PermissionMode;
+    /// Whether `read_plan` supports `PlanDepth::Limits`. The composer checks this without creating a probe.
+    fn reads_plan_usage(&self) -> bool;
+    /// Whether this reader starts live checks only while its usage is visible.
+    fn reads_plan_on_demand(&self) -> bool;
+    /// Whether usage limits from this reader can inform a launch.
+    fn uses_plan_limits_for_launch(&self) -> bool;
+    /// Whether the plan reading can supplement the agent's launch sign-in state.
+    fn plan_reading_updates_login(&self) -> bool;
+    /// Whether a session must match its plan reading by the reported email.
+    fn plan_reading_matches_email(&self) -> bool;
+    /// Whether reports replace whole plans instead of merging individual limits.
+    fn reports_plan_snapshots(&self) -> bool;
+    /// Whether a local session can select this agent's subscription directly.
+    fn offers_local_plan(&self) -> bool;
     /// A plan probe, if the agent supports this depth. The probe starts when polled on a Tokio runtime.
     fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture>;
     /// The contract tier for a normalized plan name, if the agent reports tiers.
@@ -475,13 +491,14 @@ mod tests {
                 SessionAgent::Antigravity => (true, false, true),
                 SessionAgent::Nexus => (false, false, false),
                 #[cfg(feature = "grok")]
-                SessionAgent::Grok => (false, false, false),
+                SessionAgent::Grok => (true, false, false),
                 #[cfg(feature = "cursor")]
                 SessionAgent::Cursor => (false, false, false),
                 #[cfg(feature = "opencode")]
                 SessionAgent::Opencode => (false, false, false),
             };
             let harness = harness(agent);
+            assert_eq!(harness.reads_plan_usage(), limits, "{agent:?}");
             for (depth, expected) in [(PlanDepth::Limits, limits), (PlanDepth::TierOnly, tier)] {
                 let probe = PlanProbe {
                     program: PathBuf::new(),

@@ -6,8 +6,8 @@ export const docsSource = (ui: string, path?: string) =>
 
 /**
  * Where a link on a docs page goes: another docs page opens in the reader (`/docs?path=…`); any other page of the site
- * (`/app`, `/llms.txt`) on the site, in the in-app browser. Undefined for the rest (a full URL, `#anchor`), which the
- * Markdown renderer handles as in an answer.
+ * (`/app`, `/llms.txt`) on the site, in Safari (`open` in `markdown.tsx`, through `web-links.ts`). Undefined for the rest
+ * (a full URL, `#anchor`), which the Markdown renderer handles as in an answer.
  */
 export function docsLink(href: string, ui: string): string | undefined {
   const page = /^\/docs(?:\/([^#?]*?))?(?:\.md)?\/?(?:[#?].*)?$/.exec(href);

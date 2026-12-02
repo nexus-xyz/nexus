@@ -13,12 +13,12 @@ use std::sync::Mutex;
 
 /// A Gateway that vouches for the laptop and the phone, and lists the laptop's inboxes.
 struct Inbox {
-    devices: Value,
+    devices: Mutex<Value>,
     /// The device inbox.
     device: Mutex<Value>,
     /// Each thread's inbox. A thread with none answers 404, as an older Gateway without that read does.
     threads: Mutex<HashMap<String, Value>>,
-    /// Each command read, as path and query.
+    /// Each command read, as path and query, and each directory read.
     reads: Mutex<Vec<String>>,
 }
 
@@ -29,13 +29,13 @@ impl Inbox {
             url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
                 .into_owned()
                 .collect();
-        if path.ends_with("/code-commands") || path.ends_with("/commands") {
+        if path.ends_with("/code-commands") || path.ends_with("/commands") || path == "/v1/devices" {
             self.reads.lock().expect("reads").push(request.uri().to_string());
         }
         let not_found = (404, json!({ "code": "not_found" }));
         let (status, answer) = match (request.method().as_str(), path) {
             ("GET", "/v1/auth/whoami") => (200, json!({ "kind": "person", "userId": "ada", "tenantId": "acme" })),
-            ("GET", "/v1/devices") => (200, self.devices.clone()),
+            ("GET", "/v1/devices") => (200, self.devices.lock().expect("devices").clone()),
             ("GET", "/v1/devices/dev_laptop/code-commands") => (200, self.device.lock().expect("device").clone()),
             ("GET", path)
                 if path.starts_with("/v1/threads/")
@@ -45,6 +45,8 @@ impl Inbox {
                 let listed = self.threads.lock().expect("threads").get(thread).cloned();
                 listed.map_or(not_found, |listed| (200, listed))
             }
+            ("POST", path) if path.ends_with("/claim") => (200, json!({ "claimed": true })),
+            ("POST", path) if path.ends_with("/result") => (200, json!({})),
             _ => not_found,
         };
         Response::builder()
@@ -54,8 +56,16 @@ impl Inbox {
             .expect("response")
     }
 
+    /// Each command read, as path and query.
     fn reads(&self) -> Vec<String> {
-        self.reads.lock().expect("reads").clone()
+        let mut reads = self.reads.lock().expect("reads").clone();
+        reads.retain(|read| read != "/v1/devices");
+        reads
+    }
+
+    fn directory_reads(&self) -> usize {
+        let reads = self.reads.lock().expect("reads");
+        reads.iter().filter(|read| *read == "/v1/devices").count()
     }
 }
 
@@ -87,7 +97,9 @@ impl Fixture {
     async fn new() -> Fixture {
         let (laptop, phone) = (DeviceKey::generate(), DeviceKey::generate());
         let inbox = Arc::new(Inbox {
-            devices: json!({ "trust": "gateway", "devices": [row("dev_laptop", &laptop), row("dev_phone", &phone)] }),
+            devices: Mutex::new(
+                json!({ "trust": "gateway", "devices": [row("dev_laptop", &laptop), row("dev_phone", &phone)] }),
+            ),
             device: Mutex::new(json!({ "commands": [] })),
             threads: Mutex::default(),
             reads: Mutex::default(),
@@ -191,6 +203,92 @@ async fn a_thread_s_commands_come_from_its_own_inbox() {
     assert_eq!(
         fixture.inbox.reads(),
         [format!("/v1/threads/{mine}/commands?runnerDeviceId=dev_laptop")]
+    );
+}
+
+/// A command reads the directory once. The read verifies the sender, and the claim and the result reuse the id it
+/// verified for this device. Each read of commands verifies the directory again.
+#[tokio::test]
+async fn a_command_reads_the_directory_once() {
+    let fixture = Fixture::new().await;
+    let thread = uuid::Uuid::new_v4().to_string();
+    let sent = fixture.sent(&thread, "mine");
+    let id = sent["id"].as_str().expect("id").to_string();
+    fixture.thread_inbox(&thread, vec![sent]);
+    let before = fixture.inbox.directory_reads();
+    let commands = fixture.backend.control_thread_commands(&thread).await.expect("read");
+    assert_eq!(texts(&commands), ["mine"]);
+    assert!(fixture.backend.control_claim(&thread, &id).await.expect("claim"));
+    fixture
+        .backend
+        .control_finish(&thread, &id, true)
+        .await
+        .expect("result");
+    assert_eq!(fixture.inbox.directory_reads(), before + 1);
+    fixture.backend.control_thread_commands(&thread).await.expect("read");
+    assert_eq!(fixture.inbox.directory_reads(), before + 2);
+}
+
+/// A known id for this device does not delay a revocation: the next read leaves out the revoked phone's command. A
+/// directory that refuses this device forgets its id, so a claim checks again and fails.
+#[tokio::test]
+async fn a_revocation_takes_effect_at_the_next_read() {
+    let fixture = Fixture::new().await;
+    let thread = uuid::Uuid::new_v4().to_string();
+    let sent = fixture.sent(&thread, "mine");
+    let id = sent["id"].as_str().expect("id").to_string();
+    fixture.thread_inbox(&thread, vec![sent]);
+    let commands = fixture.backend.control_thread_commands(&thread).await.expect("read");
+    assert_eq!(texts(&commands), ["mine"]);
+    let laptop = fixture.inbox.devices.lock().expect("devices")["devices"][0].clone();
+    *fixture.inbox.devices.lock().expect("devices") = json!({ "trust": "gateway", "devices": [laptop] });
+    let commands = fixture.backend.control_thread_commands(&thread).await.expect("read");
+    assert!(commands.is_empty(), "the revoked phone's command does not open");
+    *fixture.inbox.devices.lock().expect("devices") = json!({ "trust": "gateway", "devices": [] });
+    assert!(fixture.backend.control_thread_commands(&thread).await.is_err());
+    assert!(fixture.backend.control_claim(&thread, &id).await.is_err());
+}
+
+/// A thread's read refuses as the device inbox does, against the directory read with it: a revoked phone's command
+/// comes back refused, its sender unverified, so the loop rejects it. An older Gateway's device inbox keeps the
+/// refused commands to the thread too.
+#[tokio::test]
+async fn a_thread_s_read_returns_the_commands_it_refuses() {
+    let fixture = Fixture::new().await;
+    let (mine, other) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    let sent = fixture.sent(&mine, "mine");
+    let id = sent["id"].as_str().expect("id").to_string();
+    fixture.thread_inbox(&mine, vec![sent.clone()]);
+    let opened = fixture.backend.control_thread_inbox(&mine).await.expect("read");
+    assert_eq!(texts(&opened.commands), ["mine"]);
+    assert!(opened.refused.is_empty());
+    let laptop = fixture.inbox.devices.lock().expect("devices")["devices"][0].clone();
+    *fixture.inbox.devices.lock().expect("devices") = json!({ "trust": "gateway", "devices": [laptop] });
+    let refused = fixture.backend.control_thread_inbox(&mine).await.expect("read");
+    assert!(refused.commands.is_empty(), "the revoked phone's command does not open");
+    let [one] = refused.refused.as_slice() else {
+        panic!("one refused command: {:?}", refused.refused);
+    };
+    assert_eq!(
+        (one.id.as_str(), one.thread_id.as_str(), one.reason, one.verified),
+        (
+            id.as_str(),
+            mine.as_str(),
+            crate::session_sync::control::Refusal::UnknownSender,
+            false
+        )
+    );
+    fixture.inbox.threads.lock().expect("threads").clear();
+    fixture.device_inbox(vec![fixture.sent(&other, "other"), sent]);
+    let fallback = fixture.backend.control_thread_inbox(&mine).await.expect("read");
+    assert_eq!(
+        fallback
+            .refused
+            .iter()
+            .map(|refused| refused.thread_id.as_str())
+            .collect::<Vec<_>>(),
+        [mine.as_str()],
+        "another thread's refused command stays out"
     );
 }
 

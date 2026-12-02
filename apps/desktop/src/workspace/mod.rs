@@ -124,6 +124,8 @@ mod new_code;
 pub(crate) mod nexus_sign_in;
 mod no_key;
 mod session_picker;
+#[cfg(test)]
+mod notify_allow_tests;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
 mod notice_host;
 mod opencode_rows;
@@ -135,6 +137,7 @@ mod outside_prompt;
 mod overlay;
 mod page_canvas;
 mod page_card;
+mod page_card_menu;
 mod page_header;
 mod page_loading;
 mod page_panel;
@@ -150,6 +153,7 @@ mod project_list;
 mod project_match;
 mod project_menu;
 mod project_menu_github;
+mod project_trust_menu;
 mod prompt_history;
 mod pull_card;
 mod pull_stack;
@@ -179,6 +183,7 @@ pub(crate) use first_connection::tests as first_connection_tests;
 #[cfg(test)]
 mod live_fields_tests;
 mod local_mode;
+mod offline_strip;
 mod onboarding;
 mod queue_drag;
 mod queue_hold;
@@ -271,7 +276,7 @@ use gpui_kit::*;
 use crate::backend::Backend;
 use crate::code::{CodeProject, CodeStore};
 use crate::code_run::{CodeEvent, CodeRunner};
-use crate::gateway::{Account, Event, SearchHit};
+use crate::gateway::{Account, Event};
 use crate::model::{Message, ModelChoice, SessionSummary};
 use crate::owner::Owner;
 use crate::palette::{Palette, ThemeChoice};
@@ -551,23 +556,14 @@ pub struct Workspace {
     composer_layout: composer::ComposerLayout,
     /// The floating composer's height, for the room under the transcript's end (`floating_dock.rs`).
     dock_height: floating_dock::DockHeight,
-    /// The prompt after a crash (`crash_prompt.rs`).
-    crash_prompt: crash_prompt::CrashPrompt,
-    /// The first start's question about usage data (`usage_prompt.rs`).
-    usage_prompt: usage_prompt::UsagePrompt,
-    /// Send Feedback… (`feedback_dialog.rs`).
-    feedback: feedback_dialog::FeedbackDialog,
-    /// A verified update's toast, in an app window (`update_toast.rs`).
-    update_toast: update_toast::UpdateToast,
-    /// The notice for a withdrawn build, in an app window (`revoked_notice.rs`).
-    revoked_notice: revoked_notice::RevokedNotice,
-    update_restart: update_restart::UpdateRestart,
-    /// The notice at the foot of the window, with Undo after an archive (`notice_host.rs`).
-    notices: notice_host::NoticeState,
-    notice_motion: crate::command_tray::Motion,
-    closing_notice: Option<nexus_desktop_core::notice::Notice<notice_host::NoticeDo>>,
+    /// The notice at the foot of the window, a view of its own (`notice_host.rs`).
+    notices: Entity<notice_host::NoticeHost>,
+    /// The other prompts over the window's content (`notice_host.rs`).
+    prompts: notice_host::Prompts,
     /// Projects the person folded in the sidebar.
     folded_projects: HashSet<String>,
+    /// Projects whose session list is expanded past the default five rows (`sidebar.rs`).
+    project_show_all: HashSet<String>,
     /// The person's own projects and where each chat is filed (`sidebar_groups.rs`).
     groups: sidebar_groups::GroupsState,
     project_hover_motion: HashMap<String, folder_motion::Transition>,
@@ -634,10 +630,8 @@ pub struct Workspace {
     entries: Vec<Entry>,
     /// The next entry's id, so an entry keeps its animation and hover group when others come and go.
     next_entry: usize,
-    opening: bool,
-    cached_chat: warm_chat::WarmChatRead,
-    /// Chats left keep their built messages, and the sidebar's are read ahead (`kept_chats.rs`).
-    kept_chats: kept_chats::KeptChats,
+    /// How the open chat's messages load: the loading flag, the warm read and the chats kept built (`warm_chat.rs`).
+    chat_open: warm_chat::ChatOpening,
     notice: Option<SharedString>,
     /// The next turn id and the visible answer. Detached chats retain their own turn ids.
     turn: u64,
@@ -645,21 +639,12 @@ pub struct Workspace {
     detached_chats: HashMap<u64, live_chat::DetachedChat>,
     gateway_account_authority: Option<crate::backend::ExecutionAuthority>,
     pending_account_authority: Option<crate::backend::ExecutionAuthority>,
-    chat_execution: Option<gateway_chat::Binding>,
-    chat_execution_at: Option<u64>,
-    /// What `entries` last showed of the run at `chat_execution_at`, so a token applies only what changed.
-    chat_projected: Option<gateway_chat::Projected>,
-    _chat_execution: Option<Subscription>,
+    /// The open chat's Gateway run (`gateway_chat`).
+    chat_run: gateway_chat::ChatRun,
     /// The window this workspace draws in, for work that starts where no `Window` is at hand (`gateway_chat`).
     window_handle: AnyWindowHandle,
-    /// A passive callback waits for an already requested draw while the selected chat awaits its first token.
-    first_token_armed: bool,
-    /// Rewind's confirmation or the editor, open on one of the person's messages (`chat_rewind.rs`), the last rewind
-    /// sent, whether it is an edit, and an edit's question until Gateway stores it.
-    chat_rewind: Option<chat_rewind::ChatRewind>,
-    rewind_ask: u64,
-    rewind_edit: bool,
-    edit_sent: Option<chat_rewind::EditSent>,
+    /// Rewind and editing a sent message (`chat_rewind.rs`).
+    chat_edits: chat_rewind::ChatEdits,
     /// Follow-ups queued while a chat answers (`chat_queue.rs`).
     chat_queue: chat_queue::ChatQueue,
     composer: Entity<TextareaState>,
@@ -714,15 +699,7 @@ pub struct Workspace {
     model_visible_rows: Vec<String>,
     model_scroll: ScrollHandle,
     /// The search palette's state ([`search`]).
-    palette_input: Entity<InputState>,
-    palette_query: String,
-    palette_cursor: usize,
-    palette_hits: Vec<SearchHit>,
-    /// The latest query's number; Gateway's results for older ones are dropped.
-    palette_seq: u64,
-    palette_searching: bool,
-    palette_failed: bool,
-    _palette_debounce: Option<Task<()>>,
+    palette: search::PaletteState,
     /// The artifact or page open in the Workbench's Artifacts tab (`page_panel.rs`).
     page: Option<page_panel::PagePanel>,
     /// Pages it showed lately, loaded but hidden, so going back to one is at once (`page_panel.rs`).
@@ -819,6 +796,8 @@ pub struct Workspace {
     plan_waiting: Vec<nexus_workbench::event::SessionAgent>,
     _plan_probe: Option<Task<()>>,
     plan_usage_host: Option<String>,
+    /// Whether the last probe permitted live checks for visible usage.
+    live_plan_probe_visible: bool,
     /// When the selected Antigravity session last changed, by its host's clock, as the last plan reading started; None
     /// when none was selected or its turn ran then.
     plan_usage_turn: Option<i64>,
@@ -877,6 +856,7 @@ impl Workspace {
         let sign_in_url = gateway.url().to_string();
         let update_toast = update_toast::UpdateToast::new(panel, cx);
         let revoked_notice = revoked_notice::RevokedNotice::new(panel, gateway.revoked(), cx);
+        let offline_strip = offline_strip::OfflineStrip::new(panel, cx);
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(PLACEHOLDER)
@@ -925,7 +905,7 @@ impl Workspace {
             cx.subscribe_in(&palette_input, window, |this, state, event: &InputEvent, _, cx| {
                 if let InputEvent::Change = event {
                     let query = state.read(cx).value().to_string();
-                    if query != this.palette_query {
+                    if query != this.palette.query {
                         this.palette_typed(query, cx);
                     }
                 }
@@ -975,6 +955,7 @@ impl Workspace {
         drafts::init(cx);
         subscriptions.push(cx.observe_global::<drafts::ComposerDrafts>(|_, cx| cx.notify()));
         subscriptions.push(cx.observe_global::<stash::PromptStash>(|_, cx| cx.notify()));
+        let notices = notice_host::NoticeHost::mount(&mut subscriptions, window, cx);
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
@@ -1234,16 +1215,10 @@ impl Workspace {
             claude_trust: Default::default(),
             composer_layout: Default::default(),
             dock_height: Default::default(),
-            crash_prompt: Default::default(),
-            usage_prompt: Default::default(),
-            feedback: Default::default(),
-            update_toast,
-            revoked_notice,
-            update_restart: Default::default(),
-            notices: Default::default(),
-            notice_motion: Default::default(),
-            closing_notice: None,
+            notices,
+            prompts: notice_host::Prompts::new(update_toast, revoked_notice, offline_strip),
             folded_projects: HashSet::new(),
+            project_show_all: HashSet::new(),
             groups: Default::default(),
             project_hover_motion: HashMap::new(),
             project_fold_motion: HashMap::new(),
@@ -1284,25 +1259,16 @@ impl Workspace {
             title: "New chat".into(),
             entries: Vec::new(),
             next_entry: 0,
-            opening: false,
-            cached_chat: Default::default(),
-            kept_chats: Default::default(),
+            chat_open: warm_chat::ChatOpening::default(),
             notice: None,
             turn: 0,
             asking: None,
             detached_chats: HashMap::new(),
             gateway_account_authority: None,
             pending_account_authority: None,
-            chat_execution: None,
-            chat_execution_at: None,
-            chat_projected: None,
-            _chat_execution: None,
+            chat_run: gateway_chat::ChatRun::default(),
             window_handle: window.window_handle(),
-            first_token_armed: false,
-            chat_rewind: None,
-            rewind_ask: 0,
-            rewind_edit: false,
-            edit_sent: None,
+            chat_edits: chat_rewind::ChatEdits::default(),
             chat_queue: chat_queue::ChatQueue::new(window, cx),
             composer,
             composer_empty: true,
@@ -1338,14 +1304,16 @@ impl Workspace {
             model_visible_rows: Vec::new(),
             model_scroll: ScrollHandle::new(),
             sidebar_filter,
-            palette_input,
-            palette_query: String::new(),
-            palette_cursor: 0,
-            palette_hits: Vec::new(),
-            palette_seq: 0,
-            palette_searching: false,
-            palette_failed: false,
-            _palette_debounce: None,
+            palette: search::PaletteState {
+                input: palette_input,
+                query: String::new(),
+                cursor: 0,
+                hits: Vec::new(),
+                seq: 0,
+                searching: false,
+                failed: false,
+                _debounce: None,
+            },
             page: None,
             kept_pages: Vec::new(),
             side: side_pane::SidePane::new(),
@@ -1412,6 +1380,7 @@ impl Workspace {
             plan_waiting: Vec::new(),
             _plan_probe: None,
             plan_usage_host: None,
+            live_plan_probe_visible: false,
             plan_usage_turn: None,
             plan_book_seen: 0,
             auto_route: Default::default(),
@@ -1519,6 +1488,7 @@ impl Workspace {
                             Event::OrgSettings(_) => account_gateway.load_org_settings(),
                             Event::Inbox(_) => account_gateway.load_inbox(),
                             Event::NotificationSettings(_) => account_gateway.load_notification_settings(),
+                            Event::MonthReport(_) => account_gateway.load_month_report(),
                             Event::Tokens(_) => account_gateway.list_tokens(),
                             Event::Notifications { .. } if matches!(self.view, View::Inbox) => self.reload_inbox(),
                             Event::Library(_) if matches!(self.view, View::Library) => {
@@ -1537,8 +1507,8 @@ impl Workspace {
                 }
             }
             Event::ChatRead { read, id, cached, chat } => {
-                if self.chat_execution_at.is_some() && self.chat_binding_current(cx) {
-                    let apply = self.cached_chat.receive(&id, read, cached);
+                if self.chat_run.at.is_some() && self.chat_binding_current(cx) {
+                    let apply = self.chat_open.read.receive(&id, read, cached);
                     if !cached && !matches!(apply, warm_chat::Apply::Ignore) {
                         if let Ok(chat) = &chat {
                             self.gateway_chat_metadata(&id, chat, cx);
@@ -1547,9 +1517,9 @@ impl Workspace {
                     return;
                 }
                 if self.current.as_deref() == Some(id.as_str()) && self.asking.is_none() {
-                    match self.cached_chat.receive(&id, read, cached) {
+                    match self.chat_open.read.receive(&id, read, cached) {
                         warm_chat::Apply::Replace => {
-                            self.opening = true;
+                            self.chat_open.loading = true;
                             self.handle(Event::Opened(chat), window, cx);
                         }
                         warm_chat::Apply::Metadata => {
@@ -1569,6 +1539,7 @@ impl Workspace {
                 self.drop_kept_pages();
                 // A new sign-in over an account, as another window's organization switch: nothing of the old one stays.
                 if self.account.is_some() {
+                    self.dismiss_delete_notice(cx);
                     self.leave_org();
                 }
                 if came_from_local {
@@ -1640,6 +1611,7 @@ impl Workspace {
                 self.gateway_account_authority = authority.filter(|authority| authority.current());
                 // Another organization with no `SignedIn` before it: leave the old one here, and read the new one's.
                 if self.account.as_ref().is_some_and(|before| before.org != account.org) {
+                    self.dismiss_delete_notice(cx);
                     self.leave_org();
                     self.org_pays_changed();
                     if let Some(account) = self.account_gateway() {
@@ -1720,11 +1692,21 @@ impl Workspace {
                 }
                 self.load_diff_comments();
                 // For checking a page without clicking to it: `NEXUS_OPEN_PAGE=settings/members nexus-desktop-gpui`,
-                // `code/new` for a new Code session, or `agent?c=<id>` for the Assistant on a conversation. Read once.
+                // `code/new` for a new Code session, `code/<id>` for one session, `inbox`, `artifacts`,
+                // `setup[/plan|/project]` for Set up Nexus at a step, or `agent?c=<id>` for the Assistant on a
+                // conversation. Read once.
                 let restored_primary = self.restore_primary_terminals(window, cx);
                 let page = launch.then(|| std::env::var("NEXUS_OPEN_PAGE").ok()).flatten();
                 match page {
                     Some(path) if path == "code/new" => self.open_new_code(window, cx),
+                    // `code/<session id>`: a Code session's transcript.
+                    Some(path) if path.starts_with("code/") => self.open_code(&path["code/".len()..], window, cx),
+                    Some(path) if path == "inbox" => self.open_inbox(window, cx),
+                    Some(path) if path == "artifacts" => self.open_library(window, cx),
+                    // Set up Nexus, as the person menu starts it, at a step: `setup`, `setup/plan`, `setup/project`.
+                    Some(path) if path == "setup" || path.starts_with("setup/") => {
+                        self.open_setup_at(&path, window, cx)
+                    }
                     // `pull/<session id>`: a Code session's pull request page.
                     Some(path) if path.starts_with("pull/") => self.open_pull(&path["pull/".len()..], window, cx),
                     // The Workbench's Browser with a tab per address: `browser?url=<a>&url=<b>`.
@@ -1745,7 +1727,8 @@ impl Workspace {
                     Some(path) if path.starts_with("palette?q=") => {
                         let query = path["palette?q=".len()..].to_string();
                         self.open_palette(window, cx);
-                        self.palette_input
+                        self.palette
+                            .input
                             .update(cx, |state, cx| state.set_value(query.clone(), window, cx));
                         self.palette_typed(query, cx);
                     }
@@ -1913,7 +1896,9 @@ impl Workspace {
             }
             // The chat is already open: Gateway's copy after a stream ended, for the answer's quiet line.
             Event::Opened(Ok(chat))
-                if self.current.as_deref() == Some(chat.id.as_str()) && !self.opening && !self.entries.is_empty() =>
+                if self.current.as_deref() == Some(chat.id.as_str())
+                    && !self.chat_open.loading
+                    && !self.entries.is_empty() =>
             {
                 if self.asking.is_none() && transcript::fill_meta(&mut self.entries, &chat.messages) {
                     cx.notify();
@@ -1924,20 +1909,20 @@ impl Workspace {
                 self.moved(&chat);
                 self.chat_archived = chat.archived;
                 // Back to a chat whose messages are as they were: its built entries again, not a new build.
-                if !self.kept_chats.matches(&chat.id, &chat.messages, &self.entries) {
-                    self.entries = match self.kept_chats.take(&chat.id, &chat.messages) {
+                if !self.chat_open.kept.matches(&chat.id, &chat.messages, &self.entries) {
+                    self.entries = match self.chat_open.kept.take(&chat.id, &chat.messages) {
                         Some(entries) => entries,
                         None => self.entries_from(chat.messages.clone(), cx),
                     };
                 }
-                self.kept_chats.shown(&chat.id, chat.messages, &self.entries);
-                self.opening = false;
+                self.chat_open.kept.shown(&chat.id, chat.messages, &self.entries);
+                self.chat_open.loading = false;
                 self.scroll.scroll_to_bottom();
                 self.measure_opened(&chat.id, window, cx);
             }
             Event::Opened(Ok(_)) => {}
             Event::Opened(Err(error)) => {
-                self.opening = false;
+                self.chat_open.loading = false;
                 self.notice = Some(error.into());
             }
             Event::Created { turn, id, title } if self.asking == Some(turn) => {
@@ -1958,7 +1943,7 @@ impl Workspace {
                 );
             }
             Event::Asked { turn, .. } if self.asking == Some(turn) => {
-                self.edit_sent.take_if(|sent| sent.turn == turn);
+                self.chat_edits.edit_sent.take_if(|sent| sent.turn == turn);
                 self.chat_question_stored(turn);
             }
             Event::Rewound { ask, outcome } => self.chat_rewound(ask, outcome, window, cx),
@@ -2026,16 +2011,16 @@ impl Workspace {
             Event::Searched { seq, results } if seq & sidebar_filter::SEQ_BIT != 0 => {
                 self.filter_searched(seq, results, cx)
             }
-            Event::Searched { seq, results } if seq == self.palette_seq => {
-                self.palette_searching = false;
+            Event::Searched { seq, results } if seq == self.palette.seq => {
+                self.palette.searching = false;
                 match results {
                     Ok(hits) => {
-                        self.palette_hits = hits;
-                        self.palette_failed = false;
+                        self.palette.hits = hits;
+                        self.palette.failed = false;
                     }
                     Err(_) => {
-                        self.palette_hits.clear();
-                        self.palette_failed = true;
+                        self.palette.hits.clear();
+                        self.palette.failed = true;
                     }
                 }
             }
@@ -2081,6 +2066,8 @@ impl Workspace {
             Event::Providers(Err(_)) if matches!(self.models_page.providers, Some(Ok(_))) => {}
             Event::Providers(providers) => self.models_page.providers = Some(providers),
             Event::NotificationSettings(channels) => self.channels_loaded(channels, cx),
+            Event::MonthReport(report) => self.settings.month_report.read(report),
+            Event::MonthReportSaved(report) => self.month_report_saved(report, cx),
             Event::Tokens(tokens) => self.tokens_loaded(tokens),
             Event::TokenCreated(made) => self.token_created(made, window, cx),
             Event::Created { .. }
@@ -2178,6 +2165,7 @@ impl Workspace {
         self.files_return = None;
         self.commands_return = None;
         self.discard_private_terminals(cx);
+        self.dismiss_delete_notice(cx);
         self.clear_navigation();
         self.settings.shell.positions.clear();
         self.leave_org();
@@ -2194,7 +2182,7 @@ impl Workspace {
         self.code_overview_loaded = false;
         self.code_error = None;
         self.code = None;
-        self.view = View::Chat;
+        self.set_view(View::Chat);
         self.models.clear();
         self.model = None;
         self.reset_chat();
@@ -2934,7 +2922,7 @@ impl Workspace {
             .filter(|title| !title.is_empty())
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
-        self.view = View::Code(CodeView::new(id.to_string(), window, cx));
+        self.set_view(View::Code(CodeView::new(id.to_string(), window, cx)));
         self.load_diff_comments();
         self.sync_draft(window, cx);
         // The session opens ready for typing, as a chat does.
@@ -3156,7 +3144,7 @@ impl Workspace {
         }
         self.reset_chat();
         self.native_page = Some((id, view));
-        self.view = View::Page(id);
+        self.set_view(View::Page(id));
         self.title = id.label().into();
         cx.notify();
     }
@@ -3211,25 +3199,30 @@ impl Workspace {
     }
 
     fn reset_chat(&mut self) {
-        self.kept_chats.leave(self.current.as_deref(), &mut self.entries);
-        self.cached_chat.clear();
+        self.clear_chat();
+        self.set_view(View::Chat);
+    }
+
+    /// What `reset_chat` leaves behind, without choosing the next view.
+    fn clear_chat(&mut self) {
+        self.chat_open.kept.leave(self.current.as_deref(), &mut self.entries);
+        self.chat_open.read.clear();
         self.launch_motion = Default::default();
         self.cancel_dictation();
         self.composer_note = None;
         if !self.detach_live_chat() {
             self.chat_queue_leave();
         }
-        self.view = View::Chat;
         self.current = None;
         self.chat_share = None;
         // One list serves every chat: a drag or a preview from the chat that closes must not carry over.
         self.chat_list.minimap = Default::default();
         self.title = SharedString::default();
         self.entries.clear();
-        self.chat_rewind = None;
-        self.rewind_edit = false;
-        self.edit_sent = None;
-        self.opening = false;
+        self.chat_edits.rewind = None;
+        self.chat_edits.rewind_edit = false;
+        self.chat_edits.edit_sent = None;
+        self.chat_open.loading = false;
         self.notice = None;
         self.suggestion = None;
         self.copied = None;
@@ -3321,8 +3314,8 @@ impl Workspace {
         let Some(turn) = self.next_gateway_turn(cx) else {
             return false;
         };
-        self.cached_chat.mutated(self.current.as_deref());
-        self.kept_chats.mutated();
+        self.chat_open.read.mutated(self.current.as_deref());
+        self.chat_open.kept.mutated();
         self.begin_launch_motion(cx);
         self.turn = turn;
         self.asking = Some(turn);
@@ -3349,7 +3342,7 @@ impl Workspace {
 
     /// Stop the answer where it is. What streamed stays, marked as stopped.
     fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.navigation_allowed() || (self.chat_execution.is_some() && !self.chat_binding_current(cx)) {
+        if !self.navigation_allowed() || (self.chat_run.binding.is_some() && !self.chat_binding_current(cx)) {
             return;
         }
         // In a sub-agent's view, Stop is that agent's.
@@ -3466,11 +3459,11 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let replace = self.opening || self.cached_chat.replacing(&id);
+        let replace = self.chat_open.loading || self.chat_open.read.replacing(&id);
         let Some(read) = account_gateway.open_session(id.clone()) else {
             return;
         };
-        self.cached_chat.dispatched(id, read, replace);
+        self.chat_open.read.dispatched(id, read, replace);
     }
 
     fn open(&mut self, session: &SessionSummary, window: &mut Window, cx: &mut Context<Self>) {
@@ -3485,7 +3478,7 @@ impl Workspace {
         self.moving = None;
         self.current = Some(session.id.clone());
         self.title = session.title.clone().into();
-        self.opening = true;
+        self.chat_open.loading = true;
         if self.resume_live_chat(Some(&session.id), window, cx) {
             return;
         }
@@ -4005,7 +3998,13 @@ impl Workspace {
                 cx.notify();
             }
             // Esc closes Rewind's confirmation, as the Nexus app's popover (the editor takes its own Esc).
-            "escape" if self.chat_rewind.as_ref().is_some_and(|open| open.editor.is_none()) => {
+            "escape"
+                if self
+                    .chat_edits
+                    .rewind
+                    .as_ref()
+                    .is_some_and(|open| open.editor.is_none()) =>
+            {
                 self.cancel_chat_rewind(window, cx);
                 cx.stop_propagation();
             }
@@ -4244,17 +4243,8 @@ impl Render for Workspace {
         let palette = Palette::for_choice(self.theme, window.appearance());
         let look = crate::frost::Look::now(&palette);
         cx.set_global(crate::pages::Theme(palette));
-        // A page left behind stops with it: its refresh timers end with the view.
-        if !matches!(self.view, View::Page(_)) {
-            self.native_page = None;
-        }
         // The Assistant's page stays, and knows whether the person looks at it.
         self.sync_assistant(cx);
-        // Settings' views stop with it too.
-        if !matches!(self.view, View::Settings(_)) {
-            self.settings.shell.account_ctx = None;
-            self.settings.shell.views.clear();
-        }
         // What the person looks at, so its session is not notified (`notify.rs`). A server's session goes by its
         // machine too, as a server's notifications name it.
         let on_screen = match &self.view {
@@ -4435,6 +4425,7 @@ impl Render for Workspace {
             .child(self.usage_listener(window))
             .child(crate::selection::release_ends_selection())
             .child(self.render_title_bar(side_head, side_maximized, show_navigation, palette, cx))
+            .children(self.render_offline_strip(palette))
             .child(div().flex_1().min_h(px(0.)).child(body))
             .when(
                 self.overlay.person_menu() || self.overlay.attach_menu() || self.overlay.mic_menu(),
@@ -4476,7 +4467,7 @@ impl Render for Workspace {
                     .flatten(),
             )
             .children(self.render_update_restart(palette, cx))
-            .children(self.render_notice(palette, cx))
+            .child(self.notices.clone())
             .children(self.render_file_picker())
             .children(self.render_crash_prompt(palette, cx))
             .children(self.render_usage_prompt(palette, cx))
@@ -4528,8 +4519,8 @@ impl Workspace {
             View::TeamSessions => self.render_team_sessions(palette, cx),
             View::Library => {
                 let sidebar = if self.sidebar_open { self.sidebar_room() } else { 0. };
-                // The Workbench beside it takes its own width (it is not maximized: the library would not show).
-                let side = if self.side.open { self.side_width(window) } else { 0. };
+                // The Workbench beside it takes its own width; as a drawer it floats over the library instead.
+                let side = self.side_room(window);
                 let width = f32::from(window.viewport_size().width) - sidebar - side;
                 self.render_library(width, palette, cx).into_any_element()
             }

@@ -20,6 +20,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
+use nexus_client::team as wire;
 use nexus_desktop_core::presence::{self, Member, Settings, Snapshot};
 use serde_json::json;
 use std::time::Duration;
@@ -294,7 +295,7 @@ impl Workspace {
                         && window.is_visible()
                         && !this.team_presence.disabled
                         && this.presence_activity() == activity)
-                        .then(|| account.request_detailed(Verb::Post, "/v1/presence".into(), Some(body(activity))))
+                        .then(|| account.request_detailed(Verb::Post, wire::PRESENCE.into(), Some(body(activity))))
                 }) else {
                     return;
                 };
@@ -327,19 +328,19 @@ impl Workspace {
                         let polls = this.team_presence.polls;
                         this.team_presence.polls = polls.wrapping_add(1);
                         let org = (polls % SETTINGS_EVERY == 0)
-                            .then(|| account.request_detailed(Verb::Get, "/v1/orgs/settings".into(), None));
+                            .then(|| account.request_detailed(Verb::Get, wire::ORG_SETTINGS.into(), None));
                         // Asked with the settings too, so the first poll that turns sessions on also fills Following.
                         let following = (this.team_presence.sessions || org.is_some())
-                            .then(|| account.request_detailed(Verb::Get, super::team_following::PATH.into(), None));
+                            .then(|| account.request_detailed(Verb::Get, wire::FOLLOWING.into(), None));
                         Some((
-                            account.request_detailed(Verb::Get, "/v1/presence".into(), None),
+                            account.request_detailed(Verb::Get, wire::PRESENCE.into(), None),
                             this.team_presence
                                 .show_online
                                 .is_none()
-                                .then(|| account.request_detailed(Verb::Get, "/v1/presence/settings".into(), None)),
+                                .then(|| account.request_detailed(Verb::Get, wire::PRESENCE_SETTINGS.into(), None)),
                             account.request_detailed(
                                 Verb::Post,
-                                "/v1/presence".into(),
+                                wire::PRESENCE.into(),
                                 Some(body(this.presence_activity())),
                             ),
                             this.team_presence.preference_revision,
@@ -468,7 +469,7 @@ impl Workspace {
         let Some(account) = self.account_gateway() else { return };
         let request = account.request_detailed(
             Verb::Put,
-            "/v1/presence/settings".into(),
+            wire::PRESENCE_SETTINGS.into(),
             Some(json!({"showOnline":show})),
         );
         cx.spawn(async move |this, cx| {
@@ -906,7 +907,7 @@ fn avatar(member: &Member, stack: bool, palette: Palette) -> Stateful<Div> {
                     .bottom(px(-4.))
                     .size(px(11.))
                     .rounded_full()
-                    .bg(rgb(0x30d158))
+                    .bg(crate::palette::Palette::online())
                     .border_2()
                     .border_color(palette.sidebar),
             )

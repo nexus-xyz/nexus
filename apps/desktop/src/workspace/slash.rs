@@ -12,6 +12,7 @@
 //! and `/name` alone shows it. `/rename` is the same command: it replaces Claude Code's own `/rename`, which the menu
 //! no longer lists (`REPLACED`).
 
+use crate::workspace::glass::FloatingGround;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::OverlaySlot;
 use std::cell::RefCell;
@@ -525,7 +526,8 @@ impl Workspace {
             Action::Terminal => self.pick_tool(Tool::Terminal, window, cx),
             Action::Status => self.show_connection(window, cx),
             Action::Model if session => self.open_dock_menu(Menu::Model, window, cx),
-            Action::Effort | Action::Permissions if session => self.open_dock_menu(Menu::Effort, window, cx),
+            Action::Effort if session => self.open_dock_menu(Menu::Effort, window, cx),
+            Action::Permissions if session => self.open_dock_menu(Menu::Mode, window, cx),
             Action::Model => self.open_launch_menu(LaunchMenu::Model, window, cx),
             Action::Effort | Action::Permissions => self.open_launch_menu(LaunchMenu::Model, window, cx),
             Action::Mcp => self.open_settings(SettingsSection::Page(crate::pages::PageId::Mcp), window, cx),
@@ -735,7 +737,7 @@ pub(super) fn render_menu<T: 'static>(
         .overflow_y_scroll()
         .p(px(5.))
         .rounded(px(12.))
-        .bg(palette.menu)
+        .floating_scroll_ground(12., palette.menu, &palette)
         .shadow(palette.pop_shadow(palette.border))
         .text_size(px(13.));
     let mut group = None;
@@ -1196,7 +1198,7 @@ mod tests {
                 for (command, menu) in [
                     ("model", Menu::Model),
                     ("effort", Menu::Effort),
-                    ("permissions", Menu::Effort),
+                    ("permissions", Menu::Mode),
                 ] {
                     workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
                     if let View::Code(view) = &mut workspace.view {

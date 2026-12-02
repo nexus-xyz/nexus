@@ -55,7 +55,7 @@ pub(super) fn crew_loading(p: Palette, reduce_motion: bool) -> AnyElement {
         .min_h(px(28.))
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
-        .child(div().flex_1().text_color(p.faint).child("Background tasks"))
+        .child(div().flex_1().text_color(p.faint).child("Agents"))
         .child(label);
     // The branch as `crew_branch` draws it: a 1px line down the left, a short tick to each row.
     let mut branch = v_flex()

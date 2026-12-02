@@ -174,7 +174,7 @@ Keys (Cmd on macOS, Ctrl on Windows and Linux):
 It also has the Inbox, the docs, the models catalog and the settings, drawn natively.
 The organization's admin pages (members, teams, billing and the rest) open in the browser.
 It includes a Workbench terminal and composer attachments (`src/side/terminal.rs` and `src/attachments.rs`).
-It applies the organization's managed policy through `nexus-desktop-core` (`src/managed.rs`).
+It applies the organization's managed policy through `nexus-desktop-core` (`src/services/managed.rs`).
 
 ## Run it
 
@@ -349,6 +349,8 @@ Nexus's releases also compile in the official OAuth client id as `NEXUS_DESKTOP_
 A build without it, such as one from source, signs in as the shared third-party client.
 A fork must also change `Channel::feed` in `crates/nexus-desktop-updates/src/lib.rs`, because the feed is hard-coded to
 `downloads.nexus.inc`.
+
+Before you add code, read [AGENTS.md](AGENTS.md) for the rules and [ARCHITECTURE.md](ARCHITECTURE.md) for the target shape.
 
 ## How it is built
 

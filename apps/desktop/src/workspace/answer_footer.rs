@@ -78,15 +78,15 @@ pub(super) fn words(model: Option<&str>, usd: Option<f64>, ended: Option<&str>) 
 }
 
 /// The quiet line under an answer, 12/16 faint. A turn that stopped or failed says so, `tip` (model, cost, time,
-/// tokens) on hover, `failed` in the danger ink. One that ended well has no words: its `tip` shows in their place
-/// while the answer is `hovered`, and keeps its place hidden, so nothing moves. No maker's mark: the composer's model
-/// button carries it.
+/// tokens) on hover, `failed` in the danger ink. One that ended well has no words: its `tip` fades in their place
+/// while the answer is hovered, with the rest of its footer (`frame`), and keeps its place hidden, so nothing moves.
+/// No maker's mark: the composer's model button carries it.
 pub(super) fn line(
     id: impl Into<ElementId>,
     words: String,
     tip: Option<SharedString>,
     failed: bool,
-    hovered: bool,
+    frame: Option<super::message_actions::Frame>,
     palette: Palette,
 ) -> Stateful<Div> {
     let quiet = words.is_empty();
@@ -101,13 +101,14 @@ pub(super) fn line(
         .text_size(px(12.))
         .line_height(px(16.))
         .text_color(if failed { palette.destructive } else { palette.faint })
-        .child(
-            div()
-                .min_w(px(0.))
-                .truncate()
-                .when(quiet && !hovered, |words| words.invisible())
-                .child(words),
-        )
+        .map(|line| {
+            let words = div().min_w(px(0.)).truncate().child(words);
+            if quiet {
+                line.child(super::message_actions::fade("answer-line-fade", words, frame))
+            } else {
+                line.child(words)
+            }
+        })
         .when_some(tip, |line, tip| {
             line.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         })

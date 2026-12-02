@@ -30,6 +30,27 @@ const SIGN_IN_INSET: f32 = ROW_INSET + APP_ICON + 16.;
 /// A sign-in's row, shorter than its app's: it has one line.
 const SIGN_IN_HEIGHT: f32 = 44.;
 
+/// What a new key's lifetime is, said before it is made. Gateway gives `api` keys no expiry:
+/// a key works until someone revokes it.
+const NEW_KEY_LIFETIME: &str = "Never expires";
+
+/// What Create key shows.
+#[derive(Debug, PartialEq, Eq)]
+enum CreateButton {
+    Creating,
+    /// Gateway refuses a key with no name, so the button waits for one.
+    NeedsName,
+    Ready,
+}
+
+fn create_button(creating: bool, named: bool) -> CreateButton {
+    match (creating, named) {
+        (true, _) => CreateButton::Creating,
+        (false, false) => CreateButton::NeedsName,
+        (false, true) => CreateButton::Ready,
+    }
+}
+
 /// One app's sign-ins: the tokens of one kind that carry one name.
 pub(super) struct App<'a> {
     /// What `SettingsState::open_apps` keeps for an opened app.
@@ -333,6 +354,7 @@ impl Workspace {
     /// The field that names a new key, and the button that makes it.
     fn render_create(&self, locked: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.settings;
+        let named = !state.token_label.read(cx).value().trim().is_empty();
         ui::card_frame(palette)
             .child(
                 ui::card_row()
@@ -353,14 +375,24 @@ impl Workspace {
                                     .child(Input::new(&state.token_label).appearance(false).disabled(locked)),
                             ),
                     )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(NEW_KEY_LIFETIME),
+                    )
                     .child(if locked {
                         ui::disabled_button("settings-create-key", "Create key", palette)
                             .debug_selector(|| "settings-create-key-locked".into())
-                    } else if state.creating {
-                        ui::disabled_button("settings-create-key", "Creating…", palette)
                     } else {
-                        ui::primary_button("settings-create-key", "Create key", palette)
-                            .on_click(cx.listener(|this, _, window, cx| this.create_token(window, cx)))
+                        match create_button(state.creating, named) {
+                            CreateButton::Creating => ui::disabled_button("settings-create-key", "Creating…", palette),
+                            CreateButton::NeedsName => {
+                                ui::disabled_button("settings-create-key", "Create key", palette)
+                            }
+                            CreateButton::Ready => ui::primary_button("settings-create-key", "Create key", palette)
+                                .on_click(cx.listener(|this, _, window, cx| this.create_token(window, cx))),
+                        }
                     }),
             )
             .into_any_element()
@@ -739,7 +771,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it brings gpui's own `test` attribute in with `gpui_kit::*`.
-    use super::{ApiToken, apps, dates, keys, short_day};
+    use super::{ApiToken, CreateButton, apps, create_button, dates, keys, short_day};
 
     fn token(id: &str, kind: &str, label: &str, created_at: &str, current: bool) -> ApiToken {
         ApiToken {
@@ -782,6 +814,14 @@ mod tests {
         assert_eq!(short_day("2026-11-12T22:18:36Z", 2026), "Nov 12");
         assert_eq!(short_day("2027-02-10T00:00:00Z", 2026), "Feb 10, 2027");
         assert_eq!(short_day("soon", 2026), "soon");
+    }
+
+    #[test]
+    fn create_key_waits_for_a_name() {
+        assert_eq!(create_button(false, false), CreateButton::NeedsName);
+        assert_eq!(create_button(false, true), CreateButton::Ready);
+        assert_eq!(create_button(true, true), CreateButton::Creating);
+        assert_eq!(create_button(true, false), CreateButton::Creating);
     }
 
     #[test]

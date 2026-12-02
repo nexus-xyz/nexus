@@ -1,7 +1,7 @@
 //! The encrypted, signed phone-command transport. The only plaintext sent back is delivery state.
 
 use super::*;
-use crate::session_sync::control::{Action, Command, MAX_COMMAND_BYTES, WAIT_MS};
+use crate::session_sync::control::{Action, Command, Inbox, MAX_COMMAND_BYTES, Refusal, Refused, WAIT_MS};
 use serde::Deserialize;
 
 const INVALID: &str = "phone control: the command is invalid or is not from a trusted device";
@@ -10,6 +10,101 @@ const MAX_COMMAND_LIFE_MS: i64 = 60_000;
 /// How far the phone's clock may run ahead of this one. Gateway allows the same (`CLOCK_SKEW_MS`), so the runner
 /// does not drop a command that Gateway accepted.
 const CLOCK_SKEW_MS: i64 = 30_000;
+/// How long a lease lasts. Gateway keeps one for at most a minute, by its own clock.
+const LEASE_MS: i64 = 45_000;
+/// How long an ended run's last lease lasts past Gateway's clock, beyond the trip there.
+const END_LEASE_MS: i64 = 1_000;
+/// The same, when Gateway's clock is not known, or Gateway found the first end already past.
+const END_LEASE_UNSURE_MS: i64 = 5_000;
+/// The furthest this computer follows Gateway's clock to judge leases and commands. A larger offset is reported on the
+/// Devices page, not followed: a Gateway that set its clock back could otherwise revive a command that expired long ago.
+const MAX_OFFSET_MS: i64 = 10 * 60_000;
+
+/// What one answer told of Gateway's clock (`serverTime`), against this computer's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reading {
+    /// Gateway's clock minus this computer's, at the middle of the trip.
+    offset: i64,
+    /// How long the answer took to come back.
+    trip: i64,
+}
+
+impl Reading {
+    /// The reading of an answer: `sent` and `received` by this computer's clock, `serverTime` by Gateway's. None when
+    /// the answer has no `serverTime` (an older Gateway).
+    fn of(answer: &Value, sent: i64, received: i64) -> Option<Reading> {
+        let server = answer.get("serverTime").and_then(Value::as_i64)?;
+        let trip = received.saturating_sub(sent).max(0);
+        Some(Reading {
+            offset: server.saturating_sub(sent.saturating_add(trip / 2)),
+            trip,
+        })
+    }
+}
+
+/// Gateway's clock, from the `serverTime` of its control answers, as the kit's `recordClockOffset` keeps it on the
+/// phone. Lease, presence and command expiry are judged by it (within [`MAX_OFFSET_MS`]), so a computer whose clock is
+/// off still looks online and still takes commands. An ended run's last lease uses the whole reading ([`Clock::end`]).
+/// An older Gateway sends no `serverTime`: this computer's clock is used.
+#[derive(Default)]
+pub(super) struct Clock {
+    /// The last answer that said.
+    reading: std::sync::Mutex<Option<Reading>>,
+    /// Gateway answered a control call since a lease it refused as malformed, so the next lease needs no read first.
+    current: AtomicBool,
+}
+
+impl Clock {
+    /// Gateway's clock now, for judging leases and commands.
+    pub(super) fn now(&self) -> i64 {
+        let followed = self.skew().filter(|offset| offset.abs() <= MAX_OFFSET_MS).unwrap_or(0);
+        crate::now_ms().saturating_add(followed)
+    }
+
+    /// Gateway's clock minus this computer's, as last measured.
+    pub(super) fn skew(&self) -> Option<i64> {
+        self.reading().map(|reading| reading.offset)
+    }
+
+    fn reading(&self) -> Option<Reading> {
+        *self.reading.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Keeps what `answer` tells, for a call sent and answered at `sent` and `received` by this computer's clock. An
+    /// answer without `serverTime` keeps the last reading.
+    fn record(&self, answer: &Value, sent: i64, received: i64) {
+        if let Some(reading) = Reading::of(answer, sent, received) {
+            *self.reading.lock().unwrap_or_else(|p| p.into_inner()) = Some(reading);
+        }
+        self.current.store(true, Ordering::SeqCst);
+    }
+
+    /// When an ended run's last lease lapses, by Gateway's clock, for a lease sent `now` by this computer's: a second
+    /// after it reaches Gateway. Without a reading, a little later by this computer's clock. It turns nothing on, so it
+    /// may follow any offset.
+    fn end(&self, now: i64) -> i64 {
+        match self.reading() {
+            Some(reading) => now
+                .saturating_add(reading.offset)
+                .saturating_add(reading.trip)
+                .saturating_add(END_LEASE_MS),
+            None => now.saturating_add(END_LEASE_UNSURE_MS),
+        }
+    }
+}
+
+/// Why [`open_command`] did not open a command.
+#[derive(Debug)]
+enum Unopened {
+    /// Not a queued command for this computer and thread. It is dropped, and never claimed.
+    Misrouted,
+    /// Addressed here, and refused. `verified`: the sender's signature verified.
+    Refused { reason: Refusal, verified: bool },
+}
+
+fn refuse(reason: Refusal, verified: bool) -> Unopened {
+    Unopened::Refused { reason, verified }
+}
 
 fn receipt_target_gone(error: &ClientError) -> bool {
     matches!(error, ClientError::Core(core) if matches!((core.status, core.code.as_deref()),
@@ -83,46 +178,62 @@ fn bytes(text: &str) -> Result<Vec<u8>> {
     Ok(decoded)
 }
 
-fn open_command(thread: &str, envelope: Envelope, trusted: &Trusted, device: &DeviceKey, now: i64) -> Result<Command> {
+/// Opens a command for `thread`, judged at `now` by Gateway's clock. The signature is checked before anything the
+/// sender chose, so a refusal says whether the person's own device sent it.
+fn open_command(
+    thread: &str,
+    envelope: Envelope,
+    trusted: &Trusted,
+    device: &DeviceKey,
+    now: i64,
+) -> std::result::Result<Command, Unopened> {
     if thread_path(&envelope.id).is_err()
         || envelope.thread_id != thread
         || envelope.runner_device_id != trusted.me.id
         || envelope.state != "queued"
-        || envelope.expires_at <= now
-        || envelope.expires_at > envelope.latest_expiry(now)
-        || envelope.sealed.len() > (MAX_COMMAND_BYTES + 64) * 4 / 3 + 4
-        || envelope.locked_key.len() > 512
     {
-        return Err(INVALID.into());
+        return Err(Unopened::Misrouted);
     }
-    let sender = trusted
+    if envelope.sealed.len() > (MAX_COMMAND_BYTES + 64) * 4 / 3 + 4 || envelope.locked_key.len() > 512 {
+        return Err(refuse(Refusal::Unreadable, false));
+    }
+    let signing = trusted
         .holders
         .iter()
         .find(|holder| holder.id == envelope.sender_device_id)
-        .ok_or(INVALID)?;
-    let signing = sender.keys.signing.ok_or(INVALID)?;
-    if !e2e::verify(&signing, &envelope.message(), &bytes(&envelope.signature)?) {
-        return Err(INVALID.into());
+        .and_then(|sender| sender.keys.signing)
+        .ok_or(refuse(Refusal::UnknownSender, false))?;
+    let signature = bytes(&envelope.signature).map_err(|_| refuse(Refusal::BadSignature, false))?;
+    if !e2e::verify(&signing, &envelope.message(), &signature) {
+        return Err(refuse(Refusal::BadSignature, false));
     }
-    let locked = bytes(&envelope.locked_key)?;
+    // One of the person's trusted devices signed everything below.
+    if envelope.expires_at <= now {
+        return Err(refuse(Refusal::Expired, true));
+    }
+    if envelope.expires_at > envelope.latest_expiry(now) {
+        return Err(refuse(Refusal::ClockOff, true));
+    }
+    let unreadable = |_| refuse(Refusal::Unreadable, true);
+    let locked = bytes(&envelope.locked_key).map_err(unreadable)?;
     let key = device
         .unlock_content_key(&envelope.id, 0, &trusted.me.id, &locked)
-        .map_err(|_| INVALID)?;
+        .map_err(|_| refuse(Refusal::Unreadable, true))?;
     let plaintext = key
-        .open_event(&envelope.id, 0, &bytes(&envelope.sealed)?)
-        .map_err(|_| INVALID)?;
+        .open_event(&envelope.id, 0, &bytes(&envelope.sealed).map_err(unreadable)?)
+        .map_err(|_| refuse(Refusal::Unreadable, true))?;
     if plaintext.len() > MAX_COMMAND_BYTES {
-        return Err(INVALID.into());
+        return Err(refuse(Refusal::Unreadable, true));
     }
-    let payload: Payload = serde_json::from_slice(&plaintext).map_err(|_| INVALID)?;
+    let payload: Payload = serde_json::from_slice(&plaintext).map_err(|_| refuse(Refusal::InvalidAction, true))?;
     // A waiting command is version 2 and says when it was sent; a command for an online computer is version 1.
     let sent_at = match (envelope.waits, payload.version, payload.sent_at) {
         (false, 1, None) => None,
         (true, 2, Some(sent_at)) => Some(sent_at),
-        _ => return Err(INVALID.into()),
+        _ => return Err(refuse(Refusal::WrongVersion, true)),
     };
     if payload.thread_id != thread || !payload.action.valid() {
-        return Err(INVALID.into());
+        return Err(refuse(Refusal::InvalidAction, true));
     }
     Ok(Command {
         id: envelope.id,
@@ -138,78 +249,170 @@ fn query_value(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
-/// The commands of one answer that open. Gateway lists at most 20. Each command that does not open is left out: it is
-/// not from a trusted device of this person, not for this computer, or not in time.
-fn open_listed(answer: &Value, trusted: &Trusted, device: &DeviceKey) -> Result<Vec<Command>> {
+/// The commands of one answer, checked against `trusted` at `now` by Gateway's clock. Gateway lists at most 20. Each
+/// command that opens is returned to run. A command this computer can name and that is addressed to it, but that does
+/// not open, is returned refused, with why: the loop rejects it, and the session says why. Anything else is dropped.
+fn open_listed(answer: &Value, trusted: &Trusted, device: &DeviceKey, now: i64) -> Result<Inbox> {
     let commands = answer.get("commands").and_then(Value::as_array).ok_or(INVALID_ANSWER)?;
     if commands.len() > 20 {
         return Err(INVALID_ANSWER.into());
     }
-    Ok(commands
-        .iter()
-        .filter_map(|value| {
-            let envelope: Envelope = serde_json::from_value(value.clone()).ok()?;
-            let thread = envelope.thread_id.clone();
-            if thread_path(&thread).is_err() {
-                return None;
-            }
-            open_command(&thread, envelope, trusted, device, crate::now_ms()).ok()
-        })
-        .collect())
+    let mut inbox = Inbox::default();
+    for value in commands {
+        let Ok(envelope) = serde_json::from_value::<Envelope>(value.clone()) else {
+            continue;
+        };
+        let thread = envelope.thread_id.clone();
+        if thread_path(&thread).is_err() {
+            continue;
+        }
+        let (id, expires_at) = (envelope.id.clone(), envelope.expires_at);
+        match open_command(&thread, envelope, trusted, device, now) {
+            Ok(command) => inbox.commands.push(command),
+            Err(Unopened::Refused { reason, verified }) => inbox.refused.push(Refused {
+                id,
+                thread_id: thread,
+                expires_at,
+                reason,
+                verified,
+            }),
+            Err(Unopened::Misrouted) => {}
+        }
+    }
+    Ok(inbox)
 }
 
 impl GatewayBackend {
+    /// Publishes this computer's lease for `thread`, its expiry by Gateway's clock ([`Clock::now`]). Before the first
+    /// lease, and after one Gateway refused as malformed, Gateway's clock is read first: a lease that this computer's
+    /// clock dates too far ahead is refused, and a refusal carries no clock.
     pub(super) async fn publish_control(&self, thread: &str, enabled: bool) -> Result<()> {
         thread_path(thread)?;
-        let trusted = self.directory().await?;
-        let expires_at = crate::now_ms() + 45_000;
-        let message = format!(
-            "nexus-code-control-v1\n{thread}\n{}\n{enabled}\n{expires_at}",
-            trusted.me.id
-        );
-        self.client
+        if !self.clock.current.load(Ordering::SeqCst) {
+            let sent = crate::now_ms();
+            if let Ok(answer) = self.client.get(&format!("/v1/threads/{thread}/control")).await {
+                self.clock.record(&answer, sent, crate::now_ms());
+            }
+        }
+        self.put_lease(thread, enabled, |clock, _| clock.now() + LEASE_MS)
+            .await?
+            .map_err(|error| refusal(&error))
+    }
+
+    /// An ended run's last lease: disabled, and it lapses a second after it reaches Gateway, so the phone reads the
+    /// session offline at once instead of "Remote control off". Gateway refuses an expiry it finds already past: a
+    /// slow trip gets one more try, a few seconds later.
+    pub(super) async fn end_control(&self, thread: &str) -> Result<()> {
+        match self.put_lease(thread, false, |clock, now| clock.end(now)).await? {
+            Err(ClientError::Core(core)) if core.status == 400 => self
+                .put_lease(thread, false, |clock, now| clock.end(now) + END_LEASE_UNSURE_MS)
+                .await?
+                .map_err(|error| refusal(&error)),
+            done => done.map_err(|error| refusal(&error)),
+        }
+    }
+
+    /// Signs and sends one lease, its expiry from `expires(clock, now)` just before it is sent, and keeps Gateway's
+    /// clock from the answer. The outer error is this computer's; the inner one is Gateway's answer.
+    ///
+    /// A recent verification names this device (`me`), as for a claim or a result. When this computer's own trust does
+    /// not verify, the lease says disabled, so the phone reads "Remote control off" and not "offline". That lease is
+    /// signed by this device's own key for its listed id, and turns nothing on: an enabled lease always needs a
+    /// verified directory.
+    async fn put_lease(
+        &self,
+        thread: &str,
+        enabled: bool,
+        expires: impl FnOnce(&Clock, i64) -> i64,
+    ) -> Result<std::result::Result<(), ClientError>> {
+        thread_path(thread)?;
+        let (runner, enabled) = match self.me().await {
+            Ok(me) => (me, enabled),
+            Err(error) => match self.own_device_id().await {
+                Ok(id) => (id, false),
+                Err(_) => return Err(error),
+            },
+        };
+        let sent = crate::now_ms();
+        let expires_at = expires(&self.clock, sent);
+        let message = format!("nexus-code-control-v1\n{thread}\n{runner}\n{enabled}\n{expires_at}");
+        let answer = self
+            .client
             .put(
                 &format!("/v1/threads/{thread}/control"),
                 json!({
-                    "runnerDeviceId":trusted.me.id,"enabled":enabled,"expiresAt":expires_at,
+                    "runnerDeviceId":runner,"enabled":enabled,"expiresAt":expires_at,
                     "signature":e2e::b64u(&self.device.sign(&message)),
                 }),
             )
-            .await
-            .map_err(|error| refusal(&error))?;
-        Ok(())
+            .await;
+        match &answer {
+            Ok(answer) => self.clock.record(answer, sent, crate::now_ms()),
+            // Gateway refuses an expiry it can't accept as malformed: the next lease reads its clock again first.
+            Err(ClientError::Core(core)) if core.status == 400 => self.clock.current.store(false, Ordering::SeqCst),
+            Err(_) => {}
+        }
+        Ok(answer.map(|_| ()))
     }
 
-    pub(super) async fn read_control(&self) -> Result<Vec<Command>> {
-        let trusted = self.directory().await?;
-        self.read_inbox(&trusted).await
+    /// Reads this computer's inbox: every thread's commands, opened or refused ([`open_listed`]).
+    pub(super) async fn read_control(&self) -> Result<Inbox> {
+        let (trusted, answer) = self
+            .directory_and(|me| format!("/v1/devices/{me}/code-commands"))
+            .await?;
+        open_listed(
+            &answer.map_err(|error| refusal(&error))?,
+            &trusted,
+            &self.device,
+            self.clock.now(),
+        )
     }
 
-    /// The device inbox: every thread's commands for this computer.
-    async fn read_inbox(&self, trusted: &Trusted) -> Result<Vec<Command>> {
+    /// The directory, verified again, and the answer to `GET path(me)`. With this device's id known, both are read at
+    /// once. The commands are still checked against the new directory, and read again if this device's id changed.
+    async fn directory_and(
+        &self,
+        path: impl Fn(&str) -> String,
+    ) -> Result<(Trusted, std::result::Result<Value, ClientError>)> {
+        let Some(known) = self.known_me() else {
+            let trusted = self.directory().await?;
+            let answer = self.client.get(&path(&trusted.me.id)).await;
+            return Ok((trusted, answer));
+        };
+        let early = path(&known);
+        let (trusted, answer) = tokio::join!(self.directory(), self.client.get(&early));
+        let trusted = trusted?;
+        if trusted.me.id == known {
+            return Ok((trusted, answer));
+        }
+        let answer = self.client.get(&path(&trusted.me.id)).await;
+        Ok((trusted, answer))
+    }
+
+    /// The device inbox: every thread's commands for this computer, checked against `trusted`.
+    async fn read_inbox(&self, trusted: &Trusted) -> Result<Inbox> {
         let answer = self
             .client
             .get(&format!("/v1/devices/{}/code-commands", trusted.me.id))
             .await
             .map_err(|error| refusal(&error))?;
-        open_listed(&answer, trusted, &self.device)
+        open_listed(&answer, trusted, &self.device, self.clock.now())
     }
 
-    /// One thread's commands for this computer (`GET /v1/threads/{thread}/commands`). Other threads' commands cannot
-    /// fill this read. An older Gateway that answers 404 gets the device inbox, kept to `thread`.
-    pub(super) async fn read_thread_control(&self, thread: &str) -> Result<Vec<Command>> {
+    /// One thread's commands for this computer (`GET /v1/threads/{thread}/commands`), opened or refused. Other threads'
+    /// commands cannot fill this read. An older Gateway that answers 404 gets the device inbox, kept to `thread`.
+    pub(super) async fn read_thread_control(&self, thread: &str) -> Result<Inbox> {
         thread_path(thread)?;
-        let trusted = self.directory().await?;
-        let path = format!(
-            "/v1/threads/{thread}/commands?runnerDeviceId={}",
-            query_value(&trusted.me.id)
-        );
-        match self.client.get(&path).await {
-            Ok(answer) => open_listed(&answer, &trusted, &self.device),
+        let (trusted, answer) = self
+            .directory_and(|me| format!("/v1/threads/{thread}/commands?runnerDeviceId={}", query_value(me)))
+            .await?;
+        match answer {
+            Ok(answer) => open_listed(&answer, &trusted, &self.device, self.clock.now()),
             Err(error) if not_found(&error) => {
-                let mut commands = self.read_inbox(&trusted).await?;
-                commands.retain(|command| command.thread_id == thread);
-                Ok(commands)
+                let mut inbox = self.read_inbox(&trusted).await?;
+                inbox.commands.retain(|command| command.thread_id == thread);
+                inbox.refused.retain(|refused| refused.thread_id == thread);
+                Ok(inbox)
             }
             Err(error) => Err(refusal(&error)),
         }
@@ -218,37 +421,35 @@ impl GatewayBackend {
     pub(super) async fn claim_control(&self, thread: &str, id: &str) -> Result<bool> {
         thread_path(thread)?;
         thread_path(id)?;
-        let trusted = self.directory().await?;
-        let message = format!("nexus-code-command-claim-v1\n{thread}\n{id}\n{}", trusted.me.id);
+        // The read that listed this command verified the directory a moment ago.
+        let me = self.me().await?;
+        let message = format!("nexus-code-command-claim-v1\n{thread}\n{id}\n{me}");
         let answer = self
             .client
             .post(
                 &format!("/v1/threads/{thread}/commands/{id}/claim"),
                 json!({
-                    "runnerDeviceId":trusted.me.id,"signature":e2e::b64u(&self.device.sign(&message)),
+                    "runnerDeviceId":me,"signature":e2e::b64u(&self.device.sign(&message)),
                 }),
             )
             .await
             .map_err(|error| refusal(&error))?;
         let claimed = answer.get("claimed").and_then(Value::as_bool).ok_or(INVALID_ANSWER)?;
-        Ok(claimed || held_by(&answer, &trusted.me.id))
+        Ok(claimed || held_by(&answer, &me))
     }
 
     pub(super) async fn finish_control(&self, thread: &str, id: &str, completed: bool) -> Result<()> {
         thread_path(thread)?;
         thread_path(id)?;
-        let trusted = self.directory().await?;
+        let me = self.me().await?;
         let state = if completed { "completed" } else { "rejected" };
-        let message = format!(
-            "nexus-code-command-result-v1\n{thread}\n{id}\n{}\n{state}",
-            trusted.me.id
-        );
+        let message = format!("nexus-code-command-result-v1\n{thread}\n{id}\n{me}\n{state}");
         match self
             .client
             .post(
                 &format!("/v1/threads/{thread}/commands/{id}/result"),
                 json!({
-                    "runnerDeviceId":trusted.me.id,"state":state,"signature":e2e::b64u(&self.device.sign(&message)),
+                    "runnerDeviceId":me,"state":state,"signature":e2e::b64u(&self.device.sign(&message)),
                 }),
             )
             .await
@@ -619,6 +820,90 @@ mod tests {
         );
     }
 
+    /// A command addressed here that does not open is refused with why, and says whether the person's own device signed
+    /// it. One for another computer is dropped: it is never claimed.
+    #[test]
+    fn a_refused_command_says_why_and_whether_its_sender_verified() {
+        let runner = DeviceKey::generate();
+        let phone = DeviceKey::generate();
+        let stranger = DeviceKey::generate();
+        let holder = |id: &str, device: &DeviceKey| Holder {
+            id: id.into(),
+            keys: Keys {
+                encryption: device.encryption_key(),
+                signing: Some(device.signing_key()),
+            },
+        };
+        let trusted = Trusted {
+            me: holder("dev_runner", &runner),
+            holders: vec![holder("dev_runner", &runner), holder("dev_phone", &phone)],
+        };
+        let thread = uuid::Uuid::new_v4().to_string();
+        let now = 1_000;
+        let outcome = |envelope: Envelope| match open_command(&thread, envelope, &trusted, &runner, now) {
+            Ok(_) => "opened".to_string(),
+            Err(Unopened::Misrouted) => "dropped".to_string(),
+            Err(Unopened::Refused { reason, verified }) => format!("{reason:?} {verified}"),
+        };
+        let signed = |mut envelope: Envelope| {
+            envelope.signature = e2e::b64u(&phone.sign(&envelope.message()));
+            envelope
+        };
+        let stop = json!({"version":1,"threadId":thread,"action":{"kind":"stop"}});
+        assert_eq!(outcome(command(&thread, &phone, &runner, stop.clone())), "opened");
+        assert_eq!(
+            outcome(command(&thread, &stranger, &runner, stop.clone())),
+            "BadSignature false"
+        );
+        let mut unknown = command(&thread, &phone, &runner, stop.clone());
+        unknown.sender_device_id = "dev_unknown".into();
+        assert_eq!(outcome(unknown), "UnknownSender false");
+        let mut expired = command(&thread, &phone, &runner, stop.clone());
+        expired.expires_at = now;
+        assert_eq!(outcome(signed(expired)), "Expired true");
+        let mut ahead = command(&thread, &phone, &runner, stop.clone());
+        ahead.expires_at = now + MAX_COMMAND_LIFE_MS + CLOCK_SKEW_MS + 1;
+        assert_eq!(outcome(signed(ahead)), "ClockOff true");
+        let shell = json!({"version":1,"threadId":thread,"action":{"kind":"shell","command":"rm -rf"}});
+        assert_eq!(outcome(command(&thread, &phone, &runner, shell)), "InvalidAction true");
+        let empty = json!({"version":1,"threadId":thread,"action":{"kind":"send","text":"  "}});
+        assert_eq!(outcome(command(&thread, &phone, &runner, empty)), "InvalidAction true");
+        let v2 = json!({"version":2,"threadId":thread,"sentAt":now,"action":{"kind":"stop"}});
+        assert_eq!(outcome(command(&thread, &phone, &runner, v2)), "WrongVersion true");
+        let mut garbled = command(&thread, &phone, &runner, stop.clone());
+        garbled.sealed = e2e::b64u(b"not a sealed command");
+        assert_eq!(outcome(signed(garbled)), "Unreadable true");
+        let mut elsewhere = command(&thread, &phone, &runner, stop.clone());
+        elsewhere.runner_device_id = "dev_other".into();
+        assert_eq!(outcome(signed(elsewhere)), "dropped");
+        let mut claimed = command(&thread, &phone, &runner, stop);
+        claimed.state = "claimed".into();
+        assert_eq!(outcome(claimed), "dropped");
+    }
+
+    #[test]
+    fn this_computer_follows_gateways_clock_within_ten_minutes_and_reports_any_skew() {
+        let clock = Clock::default();
+        let near = |expected: i64| (clock.now() - expected).abs() < 1_000;
+        assert_eq!(clock.skew(), None);
+        assert!(near(crate::now_ms()), "this computer's clock before Gateway says");
+        assert!(!clock.current.load(Ordering::SeqCst));
+        let local = crate::now_ms();
+        clock.record(&json!({"enabled":true,"serverTime":local + 120_000}), local, local);
+        assert_eq!(clock.skew(), Some(120_000));
+        assert!(near(crate::now_ms() + 120_000), "two minutes ahead, as Gateway is");
+        assert!(clock.current.load(Ordering::SeqCst));
+        // Half the round trip is taken as the way there.
+        clock.record(&json!({"serverTime":local + 120_000}), local - 400, local);
+        assert_eq!(clock.skew(), Some(120_200));
+        clock.record(&json!({"serverTime":local - 60 * 60_000}), local, local);
+        assert_eq!(clock.skew(), Some(-60 * 60_000), "reported");
+        assert!(near(crate::now_ms()), "an hour off is not followed");
+        // An older Gateway sends no `serverTime`: the last measurement stands.
+        clock.record(&json!({"enabled":true}), local, local);
+        assert_eq!(clock.skew(), Some(-60 * 60_000));
+    }
+
     #[test]
     fn a_phone_clock_up_to_the_skew_ahead_still_opens_and_a_past_expiry_does_not() {
         let runner = DeviceKey::generate();
@@ -660,5 +945,51 @@ mod tests {
             open_command(&thread, expiring(now - 1), &trusted, &runner, now).is_err(),
             "expired before now"
         );
+    }
+
+    /// Gateway takes a lease that expires after its own now, and at most 90 seconds ahead.
+    fn gateway_takes(expires_at: i64, gateway_now: i64) -> bool {
+        expires_at > gateway_now && expires_at <= gateway_now + 90_000
+    }
+
+    #[test]
+    fn an_ended_run_s_last_lease_lapses_a_second_after_it_reaches_gateway_by_gateway_s_clock() {
+        // This computer's clock runs 40 seconds behind Gateway's, and a trip takes 300 ms.
+        let (behind, trip) = (40_000, 300);
+        let sent = 1_000_000;
+        let clock = Clock::default();
+        clock.record(&json!({"serverTime": sent + behind + trip / 2}), sent, sent + trip);
+        assert_eq!(clock.reading(), Some(Reading { offset: behind, trip }));
+        let now = sent + 10_000;
+        let end = clock.end(now);
+        let arrives = now + behind + trip / 2;
+        assert!(gateway_takes(end, arrives), "Gateway takes it");
+        assert!(end - arrives <= END_LEASE_MS + trip, "and it lapses within a moment");
+        // By this computer's clock alone, the lease would already be past for Gateway.
+        assert!(!gateway_takes(Clock::default().end(now), arrives));
+
+        // A clock that runs ahead: the lease is still in Gateway's future, and short.
+        let ahead = Clock::default();
+        ahead.record(&json!({"serverTime": sent - 25_000}), sent, sent);
+        let end = ahead.end(now);
+        assert!(gateway_takes(end, now - 25_000));
+        assert!(end - (now - 25_000) <= END_LEASE_MS);
+    }
+
+    /// An ended run's last lease turns nothing on, so it follows an offset past the cap; leases and commands do not.
+    #[test]
+    fn the_end_lease_follows_any_offset_and_command_time_stays_capped() {
+        let sent = crate::now_ms();
+        let clock = Clock::default();
+        clock.record(&json!({"serverTime": sent + 60 * 60_000}), sent, sent);
+        assert_eq!(clock.end(sent), sent + 60 * 60_000 + END_LEASE_MS);
+        assert!((clock.now() - crate::now_ms()).abs() < 1_000);
+    }
+
+    #[test]
+    fn an_answer_without_gateway_s_clock_tells_none() {
+        assert_eq!(Reading::of(&json!({"enabled": false}), 1, 2), None);
+        assert_eq!(Reading::of(&json!({"serverTime": "soon"}), 1, 2), None);
+        assert_eq!(Clock::default().end(1_000), 1_000 + END_LEASE_UNSURE_MS);
     }
 }

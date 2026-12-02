@@ -159,6 +159,10 @@ impl GatewayBackend {
         self.note_trust(&answer);
         serde_json::from_value(answer["devices"].clone()).map_err(|_| INVALID.into())
     }
+    /// This device's id as Gateway lists it, whether or not its trust verifies here.
+    pub(super) async fn own_device_id(&self) -> Result<String> {
+        Ok(self.own_device().await?.1)
+    }
     async fn own_device(&self) -> Result<(Vec<DirectoryDevice>, String)> {
         let listed = self.listed().await?;
         let id = listed
@@ -251,7 +255,8 @@ impl Transport for GatewayBackend {
         Box::pin(async move {
             thread_path(&info.computer_id)?;
             let trusted = self.directory().await?;
-            let now = crate::now_ms();
+            // By Gateway's clock, as the lease is: a computer whose clock is off still shows online.
+            let now = self.clock.now();
             let expires = now + 45_000;
             let payload = |caps: &[&str]| {
                 let msg = message(
