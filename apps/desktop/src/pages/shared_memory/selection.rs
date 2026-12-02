@@ -45,7 +45,13 @@ impl Selection {
         selection
     }
 
-    pub fn write(&self, file: &Path) -> io::Result<()> {
+    pub fn write(&mut self, file: &Path) -> io::Result<()> {
+        let present = |path: &Path| !matches!(path.try_exists(), Ok(false));
+        self.added.retain(|_, folders| {
+            folders.retain(|folder| present(folder));
+            !folders.is_empty()
+        });
+        self.active.retain(|_, folder| present(folder));
         if let Some(folder) = file.parent() {
             std::fs::create_dir_all(folder)?;
         }
@@ -216,6 +222,34 @@ mod tests {
 
         saved.filter = Filter::Personal;
         assert!(checkouts.exchange_checkout(&saved).is_none());
+    }
+
+    #[test]
+    fn writing_selection_drops_deleted_folders_and_keeps_existing_ones() {
+        let temp = tempfile::tempdir().unwrap();
+        let existing = temp.path().join("existing");
+        let deleted = temp.path().join("deleted");
+        std::fs::create_dir(&existing).unwrap();
+        std::fs::create_dir(&deleted).unwrap();
+        let mut selection = Selection {
+            added: BTreeMap::from([
+                ("one".into(), BTreeSet::from([existing.clone(), deleted.clone()])),
+                ("two".into(), BTreeSet::from([deleted.clone()])),
+            ]),
+            active: BTreeMap::from([("one".into(), deleted.clone()), ("two".into(), deleted.clone())]),
+            ..Selection::default()
+        };
+
+        std::fs::remove_dir(&deleted).unwrap();
+        let file = temp.path().join("selection.json");
+        selection.write(&file).unwrap();
+
+        let saved = Selection::read(&file);
+        assert_eq!(
+            saved.added,
+            BTreeMap::from([("one".into(), BTreeSet::from([existing]))])
+        );
+        assert!(saved.active.is_empty());
     }
 
     #[test]
