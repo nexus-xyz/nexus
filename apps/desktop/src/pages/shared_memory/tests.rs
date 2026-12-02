@@ -208,6 +208,14 @@ fn entries_scroll_and_forget_all_requires_confirmation(cx: &mut TestAppContext) 
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
+    let switch = cx.debug_bounds("shared-memory-switch").expect("shared memory switch");
+    let import = cx.debug_bounds("memory-true-Codex").expect("import row");
+    let export = cx.debug_bounds("memory-false-Codex").expect("export row");
+    let filter = cx.debug_bounds("memory-filter-all").expect("entry filters");
+    assert!(switch.origin.y < import.origin.y);
+    assert!(import.origin.y < export.origin.y);
+    assert!(export.origin.y < filter.origin.y);
+
     let track = cx.debug_bounds("memory-entries-scrollbar").expect("visible scrollbar");
     cx.simulate_click(
         point(

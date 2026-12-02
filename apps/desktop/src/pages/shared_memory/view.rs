@@ -44,9 +44,9 @@ impl Render for SharedMemory {
             })
             .when(self.confirming_off, |page| page.child(self.turn_off(palette, cx)))
             .when(enabled, |page| {
-                page.child(self.entry_controls(palette, cx))
+                page.child(self.exchange_controls(palette, cx))
+                    .child(self.entry_controls(palette, cx))
                     .when_some(self.gone_repositories(palette, cx), |page, gone| page.child(gone))
-                    .child(self.exchange_controls(palette, cx))
             })
             .when(self.snapshot.skipped > 0, |page| {
                 page.child(ui::footnote(
@@ -115,6 +115,7 @@ impl SharedMemory {
                 label,
                 palette,
             )
+            .debug_selector(move || format!("memory-{importing}-{label}"))
             .when(!available, |button| button.opacity(0.5))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if available {
