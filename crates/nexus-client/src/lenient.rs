@@ -1,4 +1,5 @@
-//! Lenient reads of Gateway's answers, shared by the typed route modules ([`crate::connectors`], [`crate::team`]).
+//! Lenient reads of Gateway's answers, shared by the typed route modules ([`crate::billing`], [`crate::connectors`],
+//! [`crate::team`]).
 //!
 //! They read the way the desktop read the raw JSON with `.get()`: a field that is missing or has the wrong type reads
 //! as absent, a list that is not a list reads as empty, and a list item that is not an object is dropped. So an older or

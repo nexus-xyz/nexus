@@ -1,4 +1,5 @@
 use super::*;
+use nexus_client::billing as wire;
 
 impl BillingPage {
     // -------------------------------------------------------------- Changes
@@ -34,7 +35,7 @@ impl BillingPage {
         self.busy = Some(Busy::Topup);
         self.pays_note = None;
         self.steps(
-            vec![(Verb::Put, "/v1/billing/auto-topup".into(), body)],
+            vec![(Verb::Put, wire::AUTO_TOPUP.into(), body)],
             cx,
             |this, failure, cx| {
                 this.busy = None;
@@ -78,7 +79,7 @@ impl BillingPage {
         self.busy = Some(Busy::After);
         self.pays_note = None;
         self.steps(
-            vec![(Verb::Put, "/v1/billing/after-the-fact".into(), json!({ "enabled": on }))],
+            vec![(Verb::Put, wire::AFTER_THE_FACT.into(), json!({ "enabled": on }))],
             cx,
             |this, failure, cx| {
                 this.busy = None;
@@ -203,7 +204,7 @@ impl BillingPage {
             } else {
                 json!({ "enabled": false })
             };
-            (Verb::Put, "/v1/billing/auto-topup".to_string(), body)
+            (Verb::Put, wire::AUTO_TOPUP.to_string(), body)
         })
     }
 
@@ -226,11 +227,7 @@ impl BillingPage {
         let mut after_steps: Vec<(Verb, String, Value)> = self.auto_step(cx).into_iter().collect();
         let after_on = billing.after.as_ref().is_some_and(|after| after.enabled);
         if pay_after && !after_on {
-            after_steps.push((
-                Verb::Put,
-                "/v1/billing/after-the-fact".into(),
-                json!({ "enabled": true }),
-            ));
+            after_steps.push((Verb::Put, wire::AFTER_THE_FACT.into(), json!({ "enabled": true })));
         }
         let deferred = Deferred {
             pay_after,
@@ -242,15 +239,13 @@ impl BillingPage {
         cx.notify();
         fetch(
             cx,
-            self.ctx.gateway.request(
-                Verb::Post,
-                "/v1/billing/credits".into(),
-                Some(json!({ "amountUsd": typed })),
-            ),
+            self.ctx
+                .gateway
+                .request(Verb::Post, wire::CREDITS.into(), Some(json!({ "amountUsd": typed }))),
             move |this, answer, cx| {
                 this.busy = None;
-                let answer = match answer {
-                    Ok(answer) => answer,
+                let answer: wire::Purchase = match answer {
+                    Ok(answer) => wire::read(&answer),
                     Err(error) => {
                         this.panel_note = failed(&format!(
                             "The purchase didn't go through. Nothing was charged. {}",
@@ -259,11 +254,14 @@ impl BillingPage {
                         return;
                     }
                 };
-                match ui::text(&answer, "status") {
+                match answer.status.as_deref().unwrap_or("") {
                     "credited" => {
                         // Auto top-up and paying after the fact need the card the purchase used: it is on file now.
                         this.panel = None;
-                        this.top_note = done(format!("{} of credits added.", cents(&amount(&answer, "amountUsd"))));
+                        this.top_note = done(format!(
+                            "{} of credits added.",
+                            cents(answer.amount_usd.as_deref().unwrap_or("0"))
+                        ));
                         this.steps(after_steps, cx, |this, failure, cx| {
                             if let Some(error) = failure {
                                 this.pays_note = failed(&plain(&error));
@@ -277,10 +275,10 @@ impl BillingPage {
                         this.watch(WaitKind::Credits, before, deferred, cx);
                         this.top_note = done(format!(
                             "Stripe is taking the payment of {}. The credits show here once it clears.",
-                            cents(&amount(&answer, "amountUsd"))
+                            cents(answer.amount_usd.as_deref().unwrap_or("0"))
                         ));
                     }
-                    _ => match answer.get("url").and_then(Value::as_str) {
+                    _ => match answer.url.as_deref() {
                         Some(url) => {
                             crate::external_link::open(url, cx);
                             this.panel = None;
@@ -337,7 +335,7 @@ impl BillingPage {
         self.steps(
             vec![(
                 Verb::Put,
-                "/v1/billing/after-the-fact".into(),
+                wire::AFTER_THE_FACT.into(),
                 json!({ "enabled": enabled, "limitUsd": limit }),
             )],
             cx,
