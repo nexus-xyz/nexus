@@ -14,6 +14,7 @@ pub mod agent_conversations;
 pub mod agent_discover;
 pub mod agent_errands;
 pub mod agent_memory;
+pub mod agent_memory_import;
 pub mod agent_privacy;
 pub mod agent_proactivity;
 pub mod agent_projects;

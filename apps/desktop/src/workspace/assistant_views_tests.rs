@@ -1031,6 +1031,94 @@ fn show_password_asks_touch_id_and_hides_again(cx: &mut TestAppContext) {
     }
 }
 
+/// Import memory: a pasted answer is reviewed row by row (nothing kept by default), an older agent API's 404 reads as
+/// one line, a 201 closes the sheet with its bar, and Undo forgets the import.
+#[gpui_kit::test]
+fn memory_import_reviews_each_note_then_adds_and_undoes(cx: &mut TestAppContext) {
+    use nexus_desktop_core::agent_memory_import::{self as words, Decision, Origin, Way};
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, PageId::AgentMemory, cx)
+        .downcast::<MemoryPage>()
+        .expect("Memory");
+    let body = json!({ "savedModel": "auto", "controls": true, "notes": [
+        { "id": "n1", "text": "Aisle seats.", "createdAt": "2026-11-03T09:00:00Z", "audience": "dm", "kind": "preferences" }
+    ]});
+    answer(&backend, |call| *call == Call::Memory, 200, body.clone(), cx);
+
+    page.update_in(cx, |page, window, cx| {
+        page.open_import(window, cx);
+        page.choose_way(Way::Paste, cx);
+        page.paste_text(
+            "- Lives in Lisbon\n- Always reply in Spanish\n- Card 4111 1111 1111 1111\n- Aisle seats.",
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    page.update(cx, |page, cx| {
+        assert_eq!(page.importing().expect("open").found, 4);
+        page.review_paste(cx);
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        let import = page.importing().expect("open");
+        let rows = &import.prepared.rows;
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter().all(|row| row.decision == Decision::Undecided),
+            "never pre-kept"
+        );
+        assert!(rows[1].known, "Aisle seats. is already known");
+        assert_eq!(import.prepared.held, ["Always reply in Spanish"]);
+        assert_eq!(import.prepared.dropped, 1);
+    });
+
+    page.update_in(cx, |page, window, cx| {
+        page.decide(1, Decision::Keep, window, cx);
+        page.decide(0, Decision::Keep, window, cx);
+        page.send_import(window, cx);
+    });
+    cx.run_until_parked();
+    let rows = page.read_with(cx, |page, _| page.importing().expect("open").prepared.rows.clone());
+    let sent = Call::import_memory(Origin::Assistant, &rows).expect("one note kept");
+    assert_eq!(calls(&backend).last(), Some(&sent));
+    assert!(format!("{sent:?}").contains("Lives in Lisbon") && !format!("{sent:?}").contains("Aisle"));
+    answer(&backend, |call| *call == sent, 404, json!({ "error": "not_found" }), cx);
+    page.read_with(cx, |page, _| {
+        assert_eq!(
+            page.importing().expect("still open").said.as_deref(),
+            Some(words::NOT_AVAILABLE_TEXT)
+        );
+    });
+
+    let id = "imp_0b8e2a50-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+    page.update_in(cx, |page, window, cx| page.send_import(window, cx));
+    cx.run_until_parked();
+    let added = json!({ "import": { "id": id, "from": "assistant", "at": "2026-12-02T10:00:00Z" },
+        "added": [{ "id": "n2", "text": "Lives in Lisbon", "createdAt": "2026-12-02T10:00:00Z", "audience": "dm", "kind": "places",
+                    "source": { "kind": "imported", "from": "assistant", "import": id } }], "skipped": [] });
+    answer(&backend, |call| *call == sent, 201, added, cx);
+    page.read_with(cx, |page, _| {
+        assert!(page.importing().is_none(), "the sheet closes");
+        assert_eq!(
+            page.bar_text(),
+            Some("Added 1 note from another assistant. 1 held back, 1 dropped.")
+        );
+    });
+    assert_eq!(calls(&backend).last(), Some(&Call::Memory), "the view reads again");
+    answer(&backend, |call| *call == Call::Memory, 200, body, cx);
+
+    page.update_in(cx, |page, window, cx| page.undo_import(window, cx));
+    let undo = Call::forget_import(id).expect("an import's undo");
+    assert_eq!(calls(&backend).last(), Some(&undo));
+    answer(&backend, |call| *call == undo, 200, json!({ "forgotten": 1 }), cx);
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.bar_text(), Some("Removed 1 imported note."));
+    });
+}
+
 /// Settings search finds Passwords and payments and Privacy under Account › Assistant.
 #[test]
 fn settings_search_finds_the_assistants_vault_and_privacy() {
