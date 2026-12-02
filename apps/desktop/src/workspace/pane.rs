@@ -142,17 +142,23 @@ impl Render for Pane {
                 // The sidebar is a view of its own (`sidebar.rs`).
                 Region::Sidebar => div().into_any_element(),
                 // A row the size of the pane, so a view that grows with `flex_1` fills it.
-                Region::Center => div()
-                    .flex()
-                    .size_full()
-                    .child(workspace.render_center(palette, window, cx))
-                    .into_any_element(),
+                Region::Center => {
+                    crate::measure::renders::main();
+                    div()
+                        .flex()
+                        .size_full()
+                        .child(workspace.render_center(palette, window, cx))
+                        .into_any_element()
+                }
                 // A column the size of the pane, so the transcript's `flex_1` fills it.
-                Region::ChatTranscript => v_flex()
-                    .size_full()
-                    .child(workspace.render_chat_scroll(palette, cx))
-                    .child(redraw_when_followed(&workspace.chat_list.list))
-                    .into_any_element(),
+                Region::ChatTranscript => {
+                    crate::measure::renders::chat();
+                    v_flex()
+                        .size_full()
+                        .child(workspace.render_chat_scroll(palette, cx))
+                        .child(redraw_when_followed(&workspace.chat_list.list))
+                        .into_any_element()
+                }
                 Region::CodeTranscript => match &workspace.view {
                     View::Code(view) => v_flex()
                         .size_full()

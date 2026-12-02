@@ -4170,6 +4170,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _timed = crate::measure::renders::workspace();
         self.sync_model_rows();
         // The transcript's pane is cached: a focus set while drawing draws it again on the next frame.
         if self.sync_agent_focus() {

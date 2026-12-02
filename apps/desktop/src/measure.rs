@@ -172,3 +172,180 @@ pub fn finish() {
         write(metrics);
     }
 }
+
+/// How many times the window's views draw, and how long `Workspace::render` takes: a cheap count, on in a debug build
+/// and while measuring. A send starts a count ([`renders::reply_started`]); the frame after the one that draws its
+/// answer logs it at info level ("renders: one streamed reply ..."). With the layout dump on (the polish tools) every
+/// burst of frames is logged too, once the window has not drawn for 300 ms ("renders: burst ..."), so a hover or a
+/// fold gets its own line. GPUI draws every view above a changed one, so `Workspace` draws on every frame; the counts of
+/// the cached views say whether a frame reused them.
+pub mod renders {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// The counts of one span of frames.
+    struct Tally {
+        workspace: u64,
+        chat: u64,
+        main: u64,
+        sidebar: u64,
+        /// How long each `Workspace::render` took, in microseconds.
+        workspace_us: Vec<u32>,
+        last: Option<Instant>,
+    }
+
+    impl Tally {
+        const EMPTY: Tally = Tally {
+            workspace: 0,
+            chat: 0,
+            main: 0,
+            sidebar: 0,
+            workspace_us: Vec::new(),
+            last: None,
+        };
+
+        fn summary(&mut self) -> String {
+            self.workspace_us.sort_unstable();
+            let total: u64 = self.workspace_us.iter().map(|&us| u64::from(us)).sum();
+            format!(
+                "Workspace {} times ({:.2} ms in its render, p50 {:.2} ms, p95 {:.2} ms a frame), the chat transcript \
+                 {}, the main area {} and the sidebar {}",
+                self.workspace,
+                total as f64 / 1000.0,
+                percentile(&self.workspace_us, 50) as f64 / 1000.0,
+                percentile(&self.workspace_us, 95) as f64 / 1000.0,
+                self.chat,
+                self.main,
+                self.sidebar
+            )
+        }
+    }
+
+    /// The `p`th percentile of sorted `values` (nearest rank), 0 when empty.
+    fn percentile(values: &[u32], p: usize) -> u32 {
+        if values.is_empty() {
+            return 0;
+        }
+        let rank = (p * values.len()).div_ceil(100).max(1);
+        values[rank - 1]
+    }
+
+    static REPLY_COUNTING: AtomicBool = AtomicBool::new(false);
+    static BURSTS: AtomicBool = AtomicBool::new(false);
+    static REPLY: Mutex<Tally> = Mutex::new(Tally::EMPTY);
+    static BURST: Mutex<Tally> = Mutex::new(Tally::EMPTY);
+
+    fn enabled() -> bool {
+        cfg!(debug_assertions) || super::on()
+    }
+
+    fn count(add: impl Fn(&mut Tally)) {
+        if REPLY_COUNTING.load(Ordering::Relaxed)
+            && let Ok(mut tally) = REPLY.lock()
+        {
+            add(&mut tally);
+        }
+        if BURSTS.load(Ordering::Relaxed)
+            && let Ok(mut tally) = BURST.lock()
+        {
+            add(&mut tally);
+            tally.last = Some(Instant::now());
+        }
+    }
+
+    fn counting() -> bool {
+        REPLY_COUNTING.load(Ordering::Relaxed) || BURSTS.load(Ordering::Relaxed)
+    }
+
+    /// Times one `Workspace::render`: hold it for the whole render.
+    pub struct WorkspaceRender(Option<Instant>);
+
+    impl Drop for WorkspaceRender {
+        fn drop(&mut self) {
+            if let Some(start) = self.0 {
+                let us = u32::try_from(start.elapsed().as_micros()).unwrap_or(u32::MAX);
+                count(|tally| {
+                    tally.workspace += 1;
+                    tally.workspace_us.push(us);
+                });
+            }
+        }
+    }
+
+    /// `Workspace::render` runs: it is counted and timed when the returned guard drops.
+    #[must_use]
+    pub fn workspace() -> WorkspaceRender {
+        WorkspaceRender(counting().then(Instant::now))
+    }
+
+    /// The chat's transcript drew.
+    pub fn chat() {
+        count(|tally| tally.chat += 1);
+    }
+
+    /// The sidebar drew.
+    pub fn sidebar() {
+        count(|tally| tally.sidebar += 1);
+    }
+
+    /// The main area's pane drew.
+    pub fn main() {
+        count(|tally| tally.main += 1);
+    }
+
+    /// A message was sent: count from zero.
+    pub fn reply_started() {
+        if enabled()
+            && let Ok(mut tally) = REPLY.lock()
+        {
+            *tally = Tally::EMPTY;
+            REPLY_COUNTING.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The reply is drawn: log the counts and stop counting.
+    pub fn reply_ended() {
+        if REPLY_COUNTING.swap(false, Ordering::Relaxed)
+            && let Ok(mut tally) = REPLY.lock()
+        {
+            log::info!("renders: one streamed reply drew {}", tally.summary());
+        }
+    }
+
+    /// Log every burst of frames from now on (a debug build with the layout dump on): a thread checks every 100 ms
+    /// whether the window has rested for 300 ms since it last drew.
+    pub fn report_bursts() {
+        if !enabled() || BURSTS.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let spawned = std::thread::Builder::new().name("render-bursts".into()).spawn(|| {
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                let Ok(mut tally) = BURST.lock() else { return };
+                if tally.last.is_some_and(|last| last.elapsed() >= Duration::from_millis(300)) {
+                    log::info!("renders: burst drew {}", tally.summary());
+                    *tally = Tally::EMPTY;
+                }
+            }
+        });
+        if let Err(error) = spawned {
+            log::warn!("renders: no burst thread: {error}");
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::percentile;
+
+        #[test]
+        fn percentile_is_the_nearest_rank() {
+            assert_eq!(percentile(&[], 50), 0);
+            assert_eq!(percentile(&[7], 95), 7);
+            assert_eq!(percentile(&[1, 2, 3, 4], 50), 2);
+            assert_eq!(percentile(&[1, 2, 3, 4], 95), 4);
+            let hundred: Vec<u32> = (1..=100).collect();
+            assert_eq!(percentile(&hundred, 95), 95);
+        }
+    }
+}

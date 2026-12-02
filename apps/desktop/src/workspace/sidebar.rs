@@ -260,6 +260,7 @@ impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         super::pane::drawn::record(super::pane::Region::Sidebar);
+        crate::measure::renders::sidebar();
         let Some(workspace) = self.workspace.upgrade() else {
             return div().into_any_element();
         };
