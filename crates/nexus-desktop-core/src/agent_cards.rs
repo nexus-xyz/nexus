@@ -332,7 +332,8 @@ pub fn write_choices(message: &Message) -> Choices {
         return Choices::default();
     };
     // A payment always asks: the card never offers Approve for a write that always asks, whatever `inChat` says.
-    // The agent API's tier is the real control; this is the second lock.
+    // The agent API's tier is the real control. This only decides what the card draws: a decision sent some other way
+    // is not re-checked here.
     let always_asks = asks.as_ref().is_some_and(asks_always);
     let offered_in_chat = in_chat.as_deref() == Some("approve-or-decline");
     let approve = offered_in_chat && !always_asks;

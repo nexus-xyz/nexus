@@ -404,11 +404,17 @@ pub fn approval_card<V: Decides>(view: &V, id: usize, approval: Approval, cx: &m
         let rows = approval.rows_for(editing.is_some());
         let text = approval.text.clone().filter(|_| editing.is_none());
         let expired = approval.minutes_left.is_some_and(|minutes| minutes <= 0);
-        let expiry = approval.minutes_left.map(cards::write_expiry_text);
         let phase = view.decisions().phase(&approval.card).cloned();
+        // Once decided, the card says how it ended and no longer counts down.
+        let expiry = approval
+            .minutes_left
+            .map(cards::write_expiry_text)
+            .filter(|_| !matches!(phase, Some(Phase::Ended(_))));
+        // A send has no tier line: with nothing to show, there is no header row, and so no blank strip above the summary.
+        let show_head = always_asks || approval.edited || expiry.is_some();
         let card_body = card(palette)
             .when(always_asks, |card| card.border_color(palette.strong.opacity(0.5)))
-            .child(
+            .children(show_head.then(|| {
                 h_flex()
                     .gap(px(6.))
                     .when(always_asks, |head| {
@@ -420,10 +426,8 @@ pub fn approval_card<V: Decides>(view: &V, id: usize, approval: Approval, cx: &m
                         meta(format!("{lead}{}", cards::WRITE_EDITED_LABEL), palette)
                     }))
                     .child(div().flex_1())
-                    .when(!matches!(phase, Some(Phase::Ended(_))), |head| {
-                        head.children(expiry.map(|expiry| meta(expiry, palette)))
-                    }),
-            )
+                    .children(expiry.map(|expiry| meta(expiry, palette)))
+            }))
             .child(body(approval.summary.clone(), palette).font_weight(FontWeight::MEDIUM))
             .children(rows.into_iter().map(|(label, value)| {
                 h_flex()
