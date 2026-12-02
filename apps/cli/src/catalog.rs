@@ -1243,6 +1243,11 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ),
     ("devices revoke --yes", "Revoke without asking"),
     (
+        "devices serve --install",
+        "Start it at login from now on, and now: a launchd agent on macOS, a systemd user unit on Linux. Not on Windows",
+    ),
+    ("devices serve --uninstall", "Stop it, and no longer start it at login"),
+    (
         "devices org-key --fingerprint",
         "Confirm your org's recovery key without a prompt: the fingerprint computed from your vault",
     ),
@@ -2999,13 +3004,15 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "devices",
-            "nexus devices [list|pair|revoke|org-key|control|trust] [--json]",
-            "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here",
+            "nexus devices [list|pair|revoke|org-key|control|trust|serve|phone|folders] [--json]",
+            "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here. With serve, your phone starts sessions on this computer without the desktop app",
             &[
                 "nexus devices pair",
                 "nexus devices",
                 "nexus devices control",
                 "nexus devices trust gateway",
+                "nexus devices folders add ~/code/app",
+                "nexus devices serve --install",
                 "nexus devices revoke dev_…",
             ],
         )

@@ -269,6 +269,16 @@ pub trait Host: Send + Sync + 'static {
     }
     /// A local setup action changed device availability; retry a failed backend without discarding a ready one.
     fn refresh_session_sync(&self) {}
+    /// Whether this host answers the phone for its computer now. False while another runner answers here (the desktop
+    /// app beside a CLI's service): the presence then says phone control is off, and no request is taken.
+    fn serves_computer(&self) -> bool {
+        true
+    }
+    /// Whether another runner reads this device's command inbox too (a CLI's own `nexus claude` runs). Then only
+    /// commands for this store's own threads are claimed, and the others are left to their runner.
+    fn shares_device_inbox(&self) -> bool {
+        false
+    }
 
     /// An opaque sign-in identity for session-choice preferences. None always asks and cannot remember choices.
     fn session_choice_identity(&self) -> Option<String> {
@@ -1782,9 +1792,26 @@ fn conversation_block(mut lines: Vec<String>) -> String {
 impl Workbench {
     /// Opens the workbench over `store`. Sessions that were busy when the app last stopped are marked interrupted.
     pub fn new(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
+        let workbench = Self::open(store, host, config, true)?;
+        workbench.recover()?;
+        Ok(workbench)
+    }
+
+    /// Opens the workbench over `store` beside the process that owns it, for a short task such as connecting a phone
+    /// (`nexus devices phone`). It recovers nothing, so the owner's running sessions and commands stay as they are. It
+    /// starts no agent.
+    pub fn attach(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
+        Self::open(store, host, config, false)
+    }
+
+    fn open(store: Store, host: Arc<dyn Host>, config: Config, owner: bool) -> Result<Workbench> {
         let reader = store.reader();
         let store = Arc::new(Mutex::new(store));
-        let terminals = terminal::Terminals::with_store(store.clone())?;
+        let terminals = if owner {
+            terminal::Terminals::with_store(store.clone())?
+        } else {
+            terminal::Terminals::default()
+        };
         terminals.context(&config.scope, host.session_choice_identity());
         let workbench = Workbench {
             inner: Arc::new(Inner {
@@ -1838,7 +1865,6 @@ impl Workbench {
                 Workbench { inner }.deliver_terminal_watch(entry);
             }
         }));
-        workbench.recover()?;
         Ok(workbench)
     }
 

@@ -672,6 +672,14 @@ The phone can also open the scanner from **Run on**.
 Opening the newly connected computer from there brings the unsent text draft.
 The phone controls the session. Files and tools stay on the computer, which runs the agent.
 
+A computer with only the `nexus` CLI answers the phone the same way while `nexus devices serve` runs.
+Its Phone control switch is `nexus devices control`. When Gateway trusts every device you sign in on, it needs no scan.
+When your organization approves new devices, run `nexus devices phone` on the computer, scan its QR code with
+**Connect a computer**, and approve the phone in the terminal by its code: only phones connected this way reach it.
+The phone starts sessions only in the folders added there with `nexus devices folders add`.
+`nexus devices serve --install` starts it at login on macOS and Linux. It waits while the desktop app answers the
+phone on that computer.
+
 Use **Copy connection link** if the phone cannot scan the QR code.
 For desktop-to-desktop linking, start both desktop apps with `NEXUS_REMOTE_PAIRING_PREVIEW=1` first.
 On a second desktop, paste that link in **Settings → Devices → Other computers**.

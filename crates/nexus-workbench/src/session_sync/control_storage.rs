@@ -189,6 +189,45 @@ impl Store {
             .map_err(sql)
     }
 
+    /// Remote control scoped to the granted devices, as a phone's approval through the pairing preview scopes it: under
+    /// approvals, only a device in `code_control_device_grants` may control this computer. Turning it on keeps it scoped.
+    pub(crate) fn set_granted_control(&self, identity: &Identity, enabled: bool) -> Result<()> {
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        tx.execute(
+            "insert into code_control_pairing_mode(scope,owner,scoped) values(?1,?2,1)
+             on conflict(scope,owner) do update set scoped=1",
+            params![identity.scope, identity.user],
+        )
+        .map_err(sql)?;
+        if self.control_enabled(identity)? != enabled || self.control_choice(identity)? != Some(enabled) {
+            set_enabled_in(&tx, &identity.scope, &identity.user, enabled)?;
+        }
+        tx.commit().map_err(sql)
+    }
+
+    /// The devices granted control of this computer, oldest first.
+    pub(crate) fn control_grants(&self, identity: &Identity) -> Result<Vec<String>> {
+        let mut query = self
+            .db
+            .prepare("select device_id from code_control_device_grants where scope=?1 and owner=?2 order by rowid")
+            .map_err(sql)?;
+        let rows = query
+            .query_map(params![identity.scope, identity.user], |row| row.get(0))
+            .map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    /// Takes `device_id`'s grant back. Answers whether it had one.
+    pub(crate) fn control_revoke(&self, identity: &Identity, device_id: &str) -> Result<bool> {
+        self.db
+            .execute(
+                "delete from code_control_device_grants where scope=?1 and owner=?2 and device_id=?3",
+                params![identity.scope, identity.user, device_id],
+            )
+            .map(|removed| removed > 0)
+            .map_err(sql)
+    }
+
     pub(crate) fn set_control_enabled(&self, identity: &Identity, enabled: bool) -> Result<()> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         if enabled {

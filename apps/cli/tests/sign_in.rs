@@ -223,6 +223,15 @@ fn login(home: &Home, url: &str) -> (i32, String, String) {
     home.nexus(&["auth", "login", "--url", url, "--no-browser"])
 }
 
+/// `nexus devices control --json` on a computer where `nexus devices serve` is neither installed nor running.
+fn control_json(enabled: bool, trust: &str) -> Value {
+    json!({
+        "enabled": enabled,
+        "trust": trust,
+        "serve": { "installed": false, "running": false, "folders": 0 },
+    })
+}
+
 #[test]
 fn under_gateway_trust_signing_in_registers_this_computer_and_phone_control_is_on() {
     let fake = Fake::new("gateway");
@@ -232,6 +241,10 @@ fn under_gateway_trust_signing_in_registers_this_computer_and_phone_control_is_o
     assert_eq!(code, 0, "{out} {err}");
     assert!(out.contains("Signed in to acme"), "{out}");
     assert!(out.contains("This computer is a trusted device."), "{out}");
+    // One line suggests the phone's way in. Nothing is installed.
+    assert!(out.contains("run `nexus devices serve --install`"));
+    assert!(!home.path().join("Library/LaunchAgents").exists());
+    assert!(!home.path().join(".config/systemd").exists());
     assert_eq!(fake.registrations(), 1);
     assert!(home.has_key());
     let registered = fake.devices.lock().expect("devices")[0].clone();
@@ -247,12 +260,12 @@ fn under_gateway_trust_signing_in_registers_this_computer_and_phone_control_is_o
     // Phone control is on with no step, and an explicit off sticks.
     assert_eq!(
         home.json(&["devices", "control", "--json"]),
-        json!({ "enabled": true, "trust": "gateway" })
+        control_json(true, "gateway")
     );
     home.nexus(&["devices", "control", "off"]);
     assert_eq!(
         home.json(&["devices", "control", "--json"]),
-        json!({ "enabled": false, "trust": "gateway" })
+        control_json(false, "gateway")
     );
     // `pair` has nothing left to do and does not wait.
     let paired = home.json(&["devices", "pair", "--json"]);
@@ -273,16 +286,17 @@ fn under_approvals_signing_in_registers_nothing_and_points_to_pairing() {
         "{out}"
     );
     assert_eq!(fake.registrations(), 0);
+    assert!(!out.contains("nexus devices serve"));
     assert!(!home.has_key(), "the keychain is not touched under approvals");
     // Phone control stays off until the person turns it on.
     assert_eq!(
         home.json(&["devices", "control", "--json"]),
-        json!({ "enabled": false, "trust": "approvals" })
+        control_json(false, "approvals")
     );
     home.nexus(&["devices", "control", "on"]);
     assert_eq!(
         home.json(&["devices", "control", "--json"]),
-        json!({ "enabled": true, "trust": "approvals" })
+        control_json(true, "approvals")
     );
     // There is no Gateway trust to opt in to.
     let (code, _, err) = home.nexus(&["devices", "trust", "gateway"]);
@@ -475,7 +489,7 @@ fn a_computer_that_relied_on_approvals_follows_gateway_trust_only_after_it_opts_
     // Phone control follows the trust this computer follows: approvals, so off.
     assert_eq!(
         home.json(&["devices", "control", "--json"]),
-        json!({ "enabled": false, "trust": "approvals" })
+        control_json(false, "approvals")
     );
     let (code, out, _) = home.nexus(&["devices", "control"]);
     assert_eq!(code, 0);
@@ -486,6 +500,6 @@ fn a_computer_that_relied_on_approvals_follows_gateway_trust_only_after_it_opts_
     assert_eq!(opted["registration"], "trusted");
     assert_eq!(
         home.json(&["devices", "control", "--json"]),
-        json!({ "enabled": true, "trust": "gateway" })
+        control_json(true, "gateway")
     );
 }

@@ -31,10 +31,11 @@ A trusted computer syncs `nexus claude` and `nexus codex` sessions unless `NEXUS
 Under Gateway's device trust, signing in trusts it and Phone control is on. Under approvals, run `nexus devices pair`; Phone control is off.
 `nexus devices control on|off` changes it.
 
-- With it on, the phone can send a message to a `nexus claude` or `nexus codex` session, stop its turn and answer its approvals.
-- The person keeps using the agent in the terminal. An approval shows in both places, and the first answer wins.
-- If this cannot start, the agent runs as before, and one line says that the phone only reads the session.
-- While the person has unsent text in Claude Code, a phone's message is refused. A closed terminal reads as offline.
+- With it on, the phone can message a terminal session, stop its turn and answer approvals.
+- An approval shows in the terminal and on the phone; the first answer wins.
+- If this cannot start, the agent runs as before; one line says the phone only reads it.
+- Unsent text in Claude Code refuses a phone's message. A closed terminal reads as offline.
+- Without the desktop app, `nexus devices serve` starts phone sessions in `nexus devices folders`; under approvals, only for `nexus devices phone` phones.
 
 ## Roles
 
