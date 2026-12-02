@@ -536,7 +536,7 @@ mod tests {
     #[test]
     fn the_unit_sets_the_machines_display_only_when_it_has_one() {
         let run = |display: Option<&str>| {
-            let mut sh = std::process::Command::new("/bin/sh");
+            let mut sh = nexus_workbench::process::command("/bin/sh");
             sh.args([
                 "-c",
                 &DISPLAY_THEN_SERVE.replace("exec \"$1\" serve", "echo \"[$DISPLAY]\""),
