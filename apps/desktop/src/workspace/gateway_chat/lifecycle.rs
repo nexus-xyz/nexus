@@ -5,7 +5,7 @@ impl Workspace {
     pub(in crate::workspace) fn revoke_gateway_chat(&mut self) {
         if let Some(binding) = self.chat_run.binding.take() {
             binding.revoke();
-            self.asking = None;
+            self.chat_turns.asking = None;
             self.chat_queue.queues = Queues::default();
             self.chat_queue.sent = None;
             self.chat_queue.editing = None;

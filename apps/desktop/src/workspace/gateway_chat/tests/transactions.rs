@@ -75,7 +75,7 @@ fn actual_submit_next_guard_refusal_recovers_consumed_payload_only_in_original_s
     cx.run_until_parked();
     assert!(probe.asks().is_empty());
     assert_original(&workspace, cx, &receipt, "guard draft");
-    workspace.read_with(cx, |workspace, _| assert!(workspace.asking.is_none()));
+    workspace.read_with(cx, |workspace, _| assert!(workspace.chat_turns.asking.is_none()));
 }
 #[gpui_kit::test]
 fn actual_submit_pinned_transport_refusal_finalizes_optimistic_answer_and_recovers_files(cx: &mut TestAppContext) {
@@ -90,7 +90,7 @@ fn actual_submit_pinned_transport_refusal_finalizes_optimistic_answer_and_recove
     assert!(probe.asks().is_empty());
     assert_original(&workspace, cx, &receipt, "dispatch draft");
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.asking.is_none());
+        assert!(workspace.chat_turns.asking.is_none());
         let answer = workspace.entries.last().expect("optimistic refused answer");
         assert!(answer.stopped);
         assert!(!answer.streaming);
@@ -183,7 +183,7 @@ fn actual_edit_dispatch_refusal_restores_old_scope_beneath_newer_text_and_files(
     });
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, cx| {
-        assert!(workspace.asking.is_none());
+        assert!(workspace.chat_turns.asking.is_none());
         assert!(workspace.chat_edits.edit_sent.is_none());
         let (draft, _) = fixture_submission_state(&receipt, cx);
         assert_eq!(draft.text, "newer text\n\nedit payload");
@@ -249,7 +249,7 @@ fn actual_send_now_epoch_refusal_discards_private_queue_but_keeps_original_scope
     assert_eq!(probe.asks().len(), 1);
     assert_original(&workspace, cx, &receipt, "explicit Send now");
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.asking.is_none());
+        assert!(workspace.chat_turns.asking.is_none());
         assert!(workspace.chat_queue.sent.is_none());
         assert!(workspace.chat_queue.queues.get("a").is_none());
         let binding = workspace.chat_run.binding.as_ref().expect("sticky revoked owner");

@@ -159,7 +159,7 @@ fn first_token_hooks_stop_on_failure_and_refuse_revoked_authority(cx: &mut TestA
     );
     native.simulate_frame_request(RequestFrameOptions::default());
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.asking.is_none());
+        assert!(workspace.chat_turns.asking.is_none());
         assert!(!workspace.chat_run.first_token_armed);
     });
     let asked = ask(&workspace, cx, &probe, "Next question");
@@ -167,7 +167,7 @@ fn first_token_hooks_stop_on_failure_and_refuse_revoked_authority(cx: &mut TestA
     delta(&probe, &asked, "revoked text");
     native.simulate_frame_request(RequestFrameOptions::default());
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.asking.is_none());
+        assert!(workspace.chat_turns.asking.is_none());
         assert!(!workspace.chat_run.first_token_armed);
         assert!(workspace.entries.last().expect("answer").streamed.is_empty());
     });
@@ -206,7 +206,7 @@ fn waiting_for_a_first_token_keeps_an_idle_reduced_motion_window_parked_and_stop
         native.simulate_scheduled_frame();
     }
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.asking.is_none());
+        assert!(workspace.chat_turns.asking.is_none());
         assert!(!workspace.chat_run.first_token_armed);
     });
     assert_eq!(probe.stops(), vec![(asked.side, asked.turn)]);

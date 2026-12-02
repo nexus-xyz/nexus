@@ -114,7 +114,7 @@ impl Workspace {
         };
         // Share shows on a saved chat with messages; while an answer streams it stays in place, dimmed, so nothing
         // jumps when the answer ends.
-        let streaming = self.asking.is_some();
+        let streaming = self.chat_turns.asking.is_some();
         h_flex()
             .flex_1()
             .min_w(px(0.))

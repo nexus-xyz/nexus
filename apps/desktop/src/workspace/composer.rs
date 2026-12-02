@@ -434,7 +434,7 @@ impl Workspace {
         let agent_view = self.focused_agent().is_some();
         let busy = match agent_view {
             true => self.focused_agent_stop().is_some(),
-            false => self.asking.is_some() || self.code_running(),
+            false => self.chat_turns.asking.is_some() || self.code_running(),
         };
         let activity = self.composer_activity();
         let home = matches!(self.view, View::NewCode);
@@ -778,7 +778,7 @@ impl Workspace {
                 false,
                 view.working_since,
             ),
-            View::Chat => activity_of(false, None, Start::None, self.asking.is_some(), None),
+            View::Chat => activity_of(false, None, Start::None, self.chat_turns.asking.is_some(), None),
             _ => None,
         }
     }
@@ -912,7 +912,7 @@ impl Workspace {
                 } else {
                     tr("Reply to the agent")
                 }
-            } else if self.asking.is_some() {
+            } else if self.chat_turns.asking.is_some() {
                 tr("Queue a follow-up while this answers")
             } else if self.current.is_some() {
                 tr("Reply")

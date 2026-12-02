@@ -156,7 +156,11 @@ impl Workspace {
 
     /// The chat Move here offers: the app window's, unless the panel shows it already or an answer is coming in.
     fn movable(&self) -> Option<&SessionSummary> {
-        movable(self.main_chat.as_ref(), self.current.as_deref(), self.asking.is_some())
+        movable(
+            self.main_chat.as_ref(),
+            self.current.as_deref(),
+            self.chat_turns.asking.is_some(),
+        )
     }
 
     /// Move here continues the app window's chat in the panel.
@@ -237,7 +241,7 @@ impl Workspace {
         self.overlay.close_panel_menu();
         self.panel_settings = None;
         // A question on its way keeps its chat.
-        if self.asking.is_none() {
+        if self.chat_turns.asking.is_none() {
             self.new_chat(window, cx);
         }
         cx.notify();

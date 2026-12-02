@@ -634,10 +634,8 @@ pub struct Workspace {
     /// How the open chat's messages load: the loading flag, the warm read and the chats kept built (`warm_chat.rs`).
     chat_open: warm_chat::ChatOpening,
     notice: Option<SharedString>,
-    /// The next turn id and the visible answer. Detached chats retain their own turn ids.
-    turn: u64,
-    asking: Option<u64>,
-    detached_chats: HashMap<u64, live_chat::DetachedChat>,
+    /// The next turn id, the visible answer and the chats kept running off screen (`live_chat.rs`).
+    chat_turns: live_chat::ChatTurns,
     gateway_account_authority: Option<crate::backend::ExecutionAuthority>,
     pending_account_authority: Option<crate::backend::ExecutionAuthority>,
     /// The open chat's Gateway run (`gateway_chat`).
@@ -1264,9 +1262,7 @@ impl Workspace {
             next_entry: 0,
             chat_open: warm_chat::ChatOpening::default(),
             notice: None,
-            turn: 0,
-            asking: None,
-            detached_chats: HashMap::new(),
+            chat_turns: live_chat::ChatTurns::default(),
             gateway_account_authority: None,
             pending_account_authority: None,
             chat_run: gateway_chat::ChatRun::default(),
@@ -1454,7 +1450,7 @@ impl Workspace {
         if self.handle_detached_chat(&event, cx) {
             return;
         }
-        if live_chat::event_turn(&event) == self.asking && self.asking.is_some() {
+        if live_chat::event_turn(&event) == self.chat_turns.asking && self.chat_turns.asking.is_some() {
             live_chat::update_entries(&mut self.entries, &event, cx);
         }
         // A delta changes only the answer's text: the sidebar and the tray menu stay as they are.
@@ -1501,7 +1497,7 @@ impl Workspace {
                             // The open page's ⋯ waits on the lists too.
                             Event::Library(_) if self.page.is_some() => self.reload_library(),
                             Event::ChatRead { id, .. }
-                                if self.current.as_deref() == Some(id.as_str()) && self.asking.is_none() =>
+                                if self.current.as_deref() == Some(id.as_str()) && self.chat_turns.asking.is_none() =>
                             {
                                 self.read_chat(id)
                             }
@@ -1520,7 +1516,7 @@ impl Workspace {
                     }
                     return;
                 }
-                if self.current.as_deref() == Some(id.as_str()) && self.asking.is_none() {
+                if self.current.as_deref() == Some(id.as_str()) && self.chat_turns.asking.is_none() {
                     match self.chat_open.read.receive(&id, read, cached) {
                         warm_chat::Apply::Replace => {
                             self.chat_open.loading = true;
@@ -1904,7 +1900,7 @@ impl Workspace {
                     && !self.chat_open.loading
                     && !self.entries.is_empty() =>
             {
-                if self.asking.is_none() && transcript::fill_meta(&mut self.entries, &chat.messages) {
+                if self.chat_turns.asking.is_none() && transcript::fill_meta(&mut self.entries, &chat.messages) {
                     cx.notify();
                 }
             }
@@ -1929,7 +1925,7 @@ impl Workspace {
                 self.chat_open.loading = false;
                 self.notice = Some(error.into());
             }
-            Event::Created { turn, id, title } if self.asking == Some(turn) => {
+            Event::Created { turn, id, title } if self.chat_turns.asking == Some(turn) => {
                 let draft_owner = self.draft_owner(cx);
                 self.chat_queue_named(&id);
                 self.current = Some(id.clone());
@@ -1946,12 +1942,12 @@ impl Workspace {
                     },
                 );
             }
-            Event::Asked { turn, .. } if self.asking == Some(turn) => {
+            Event::Asked { turn, .. } if self.chat_turns.asking == Some(turn) => {
                 self.chat_edits.edit_sent.take_if(|sent| sent.turn == turn);
                 self.chat_question_stored(turn);
             }
             Event::Rewound { ask, outcome } => self.chat_rewound(ask, outcome, window, cx),
-            Event::Delta { turn, .. } if self.asking == Some(turn) => {
+            Event::Delta { turn, .. } if self.chat_turns.asking == Some(turn) => {
                 self.measure_delta(turn);
                 // Follow the answer only while the reader is at the bottom; scrolling up to read stays put.
                 let follow = transcript::near_bottom(&self.scroll);
@@ -1959,24 +1955,24 @@ impl Workspace {
                     self.scroll.scroll_to_bottom();
                 }
             }
-            Event::WritingPage { turn } if self.asking == Some(turn) => {
+            Event::WritingPage { turn } if self.chat_turns.asking == Some(turn) => {
                 // The page opens on its own when the answer ends: start the web engine meanwhile.
                 crate::web::warm();
             }
-            Event::SearchingWeb { turn } if self.asking == Some(turn) => {}
+            Event::SearchingWeb { turn } if self.chat_turns.asking == Some(turn) => {}
             Event::OrgSettings(settings) => {
                 if settings.is_some() {
                     self.choices.org_settings = settings;
                     self.capture_gateway_choices(cx);
                 }
             }
-            Event::Answered { turn, page, .. } if self.asking == Some(turn) => {
+            Event::Answered { turn, page, .. } if self.chat_turns.asking == Some(turn) => {
                 // As Nexus UI: a page the answer wrote opens in the Workbench's Artifacts tab, or moves it to its new
                 // version.
                 if let Some(page) = &page {
                     self.open_page_block(page, true, cx);
                 }
-                self.asking = None;
+                self.chat_turns.asking = None;
                 // Once, read-only: the stored message has the model, cost and tokens the stream did not carry.
                 if let Some(id) = self.current.clone() {
                     self.read_chat(id);
@@ -1993,8 +1989,8 @@ impl Workspace {
                 self.measure_answered(turn, true, window, cx);
                 self.chat_answer_ended(turn, nexus_workbench::chat_queue::Outcome::Complete, cx);
             }
-            Event::AnswerFailed { turn, error } if self.asking == Some(turn) => {
-                self.asking = None;
+            Event::AnswerFailed { turn, error } if self.chat_turns.asking == Some(turn) => {
+                self.chat_turns.asking = None;
                 // A missing key: the answer is asked again once the key lands (`no_key.rs`).
                 self.hold_chat_for_key(&error, cx);
                 // A refusal can change what Nexus pays: the notice over the composer reads it again.
@@ -2007,7 +2003,7 @@ impl Workspace {
             }
             Event::Suggested { session, suggestion } => {
                 // Only for the chat still open, and only while nothing is asked or typed.
-                if self.current.as_deref() == Some(session.as_str()) && self.asking.is_none() {
+                if self.current.as_deref() == Some(session.as_str()) && self.chat_turns.asking.is_none() {
                     self.suggestion = Some(suggestion.into());
                 }
             }
@@ -3320,8 +3316,8 @@ impl Workspace {
         self.chat_open.read.mutated(self.current.as_deref());
         self.chat_open.kept.mutated();
         self.begin_launch_motion(cx);
-        self.turn = turn;
-        self.asking = Some(turn);
+        self.chat_turns.turn = turn;
+        self.chat_turns.asking = Some(turn);
         self.notice = None;
         self.suggestion = None;
         self.overlay.close_model_menu();
@@ -3363,7 +3359,7 @@ impl Workspace {
         if self.stop_gateway_chat(window, cx) {
             return;
         }
-        let Some(turn) = self.asking.take() else {
+        let Some(turn) = self.chat_turns.asking.take() else {
             return;
         };
         if let Some(account) = self.account_gateway() {
@@ -3397,7 +3393,7 @@ impl Workspace {
 
     /// Ask the question of a failed answer again, in place of both.
     fn retry(&mut self, cx: &mut Context<Self>) {
-        if self.asking.is_some() || self.entries.len() < 2 {
+        if self.chat_turns.asking.is_some() || self.entries.len() < 2 {
             return;
         }
         if !self.ensure_gateway_execution(cx) {

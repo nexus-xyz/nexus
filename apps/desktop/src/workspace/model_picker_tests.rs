@@ -839,15 +839,15 @@ fn an_organization_switch_stops_the_open_chats_running_answer(cx: &mut TestAppCo
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx);
     workspace.update_in(cx, |workspace, _, cx| {
-        workspace.turn += 1;
-        workspace.asking = Some(workspace.turn);
+        workspace.chat_turns.turn += 1;
+        workspace.chat_turns.asking = Some(workspace.chat_turns.turn);
         workspace.entries = vec![
             crate::workspace::Entry::user(1, "question".into()),
             crate::workspace::Entry::answer(2, "half an", true, cx),
         ];
         workspace.cancel_live_chats();
         let answer = workspace.entries.last().expect("the answer stays on screen");
-        assert!(workspace.asking.is_none());
+        assert!(workspace.chat_turns.asking.is_none());
         assert!(!answer.streaming, "the answer must not keep showing Thinking");
         assert!(answer.stopped, "the answer shows as stopped, as after Stop");
         assert_eq!(answer.streamed, "half an", "what streamed stays");

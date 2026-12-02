@@ -842,7 +842,9 @@ impl Workspace {
                                             actions(last)
                                                 .flex_none()
                                                 .when(done, |row| row.child(copy))
-                                                .when(done && last && self.asking.is_none(), |row| row.child(again))
+                                                .when(done && last && self.chat_turns.asking.is_none(), |row| {
+                                                    row.child(again)
+                                                })
                                                 .when(entry.stopped, |row| {
                                                     row.child(
                                                         div()

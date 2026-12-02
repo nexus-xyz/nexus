@@ -74,7 +74,7 @@ pub(super) fn incoming(prompt: &RestoredPrompt) -> Vec<Incoming> {
 impl Workspace {
     /// Whether an answer or a rewind runs, so Rewind and Edit wait (`session-view.tsx`'s `busy`).
     pub(super) fn chat_busy(&self) -> bool {
-        self.asking.is_some() || self.chat_edits.rewind.as_ref().is_some_and(|open| open.busy)
+        self.chat_turns.asking.is_some() || self.chat_edits.rewind.as_ref().is_some_and(|open| open.busy)
     }
 
     fn entry_of(&self, entry: usize) -> Option<&Entry> {
@@ -286,12 +286,12 @@ impl Workspace {
         let mut rejected = false;
         if edit {
             let refused = self.gateway_payload_submission(&text, &draft);
-            if self.asking.is_none()
+            if self.chat_turns.asking.is_none()
                 && self.ensure_gateway_execution(cx)
                 && self.try_ask(text.clone(), draft.clone(), cx)
             {
                 self.chat_edits.edit_sent = Some(EditSent {
-                    turn: self.turn,
+                    turn: self.chat_turns.turn,
                     text,
                     draft,
                 });

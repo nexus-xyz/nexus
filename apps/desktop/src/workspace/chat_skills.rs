@@ -23,7 +23,7 @@ pub(super) struct SkillsState {
 
 impl Workspace {
     fn chat_skill_token(&self, cx: &App) -> Option<Token> {
-        if !matches!(self.view, View::Chat) || self.asking.is_some() {
+        if !matches!(self.view, View::Chat) || self.chat_turns.asking.is_some() {
             return None;
         }
         let input = self.composer.read(cx);
