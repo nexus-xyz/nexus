@@ -43,12 +43,33 @@ The desktop app draws its interface on the GPU with [GPUI](https://www.gpui.rs),
 
 ## Install
 
-**Desktop app.** Download a package for your platform from the [download page](https://nexus.inc/download).
+**Desktop app.** Download a package for your platform from the [download page](https://nexus.inc/download),
+or install it with one command.
+
+On macOS or Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/packaging/install/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/packaging/install/install.ps1 | iex
+```
+
+The command installs the latest stable release and checks its SHA-256. Run it again to update.
 
 **Command line.** Install the `nexus` command on macOS or Linux:
 
 ```sh
 curl -fsSL https://nexus.inc/install.sh | bash
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://api.nexus.inc/install.ps1 | iex
 ```
 
 **Phone.** [The mobile app](#the-mobile-app) is in `apps/mobile`, and you can build it from this repository.
