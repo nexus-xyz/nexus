@@ -397,7 +397,7 @@ fn hand_off_opens_a_new_session_draft_and_records_the_step(cx: &mut TestAppConte
     assert!(workspace.read_with(cx, |workspace, _| matches!(workspace.view, View::NewCode)));
     workspace.read_with(cx, |workspace, cx| {
         assert_eq!(
-            workspace.composer.read(cx).value().to_string(),
+            workspace.composer.text.read(cx).value().to_string(),
             "Continue my errand in this session.\n\nGoal: Dinner Friday"
         );
     });

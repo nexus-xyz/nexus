@@ -134,7 +134,7 @@ impl Workspace {
             // session's start keeps its own text (its Try again and Edit).
             if !up.view.starts_with("draft-") && !up.text.trim().is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(up.text));
-                self.composer_note = Some("The files did not send; the message's text is on the clipboard.".into());
+                self.composer.note = Some("The files did not send; the message's text is on the clipboard.".into());
             }
             return;
         }
@@ -149,13 +149,15 @@ impl Workspace {
         }
         self.draft = ahead(kept(up.draft), std::mem::take(&mut self.draft));
         // What was typed since stays, under the message's text.
-        let typed = self.composer.read(cx).value().to_string();
+        let typed = self.composer.text.read(cx).value().to_string();
         if let Some(value) = restored(&up.text, &typed) {
-            self.composer.update(cx, |state, cx| state.set_value(value, window, cx));
-            self.composer_empty = false;
+            self.composer
+                .text
+                .update(cx, |state, cx| state.set_value(value, window, cx));
+            self.composer.empty = false;
         }
         if matches!(outcome, Outcome::Cancelled(_)) {
-            self.composer_note = Some(CANCELLED.into());
+            self.composer.note = Some(CANCELLED.into());
         }
     }
 
@@ -176,7 +178,7 @@ impl Workspace {
             && outcome != Outcome::Uploaded
         {
             if !matches!(outcome, Outcome::Cancelled(_)) {
-                self.composer_note = Some(error.into());
+                self.composer.note = Some(error.into());
             }
             return;
         }
@@ -185,17 +187,19 @@ impl Workspace {
             if !text.trim().is_empty() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
-            self.composer_note =
+            self.composer.note =
                 Some(format!("{error} The message was not sent; its text is on the clipboard.").into());
             return;
         }
         self.draft = ahead(kept(attachments), std::mem::take(&mut self.draft));
-        let typed = self.composer.read(cx).value().to_string();
+        let typed = self.composer.text.read(cx).value().to_string();
         if let Some(value) = restored(&text, &typed) {
-            self.composer.update(cx, |state, cx| state.set_value(value, window, cx));
-            self.composer_empty = false;
+            self.composer
+                .text
+                .update(cx, |state, cx| state.set_value(value, window, cx));
+            self.composer.empty = false;
         }
-        self.composer_note = Some(format!("{error} The message was not sent; it is back in the composer.").into());
+        self.composer.note = Some(format!("{error} The message was not sent; it is back in the composer.").into());
     }
 
     /// The sent message's files, over the composer, while they go up.
@@ -310,8 +314,9 @@ mod tests {
             workspace.view = View::Code(CodeView::new("thread-1".into(), window, cx));
             workspace
                 .composer
+                .text
                 .update(cx, |state, cx| state.set_value("the next one", window, cx));
-            workspace.composer_empty = false;
+            workspace.composer.empty = false;
             workspace.uploading = Some(super::Uploading {
                 view: "thread-1".into(),
                 text: "look at these logs".into(),
@@ -324,7 +329,7 @@ mod tests {
             workspace.upload_ended(Outcome::Cancelled(1), window, cx);
 
             assert_eq!(
-                workspace.composer.read(cx).value().to_string(),
+                workspace.composer.text.read(cx).value().to_string(),
                 "look at these logs\n\nthe next one"
             );
             assert_eq!(workspace.draft.files.len(), 1, "the file is back too");

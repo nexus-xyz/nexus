@@ -171,10 +171,11 @@ impl Workspace {
     fn pick_review(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.code_form.review.number = Some(number);
         self.overlay.close_launch_menu();
-        if self.composer_empty {
+        if self.composer.empty {
             self.composer
+                .text
                 .update(cx, |state, cx| state.set_value("Review this pull request", window, cx));
-            self.composer_empty = false;
+            self.composer.empty = false;
         }
         self.focus_composer(window, cx);
         cx.notify();

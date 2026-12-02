@@ -357,6 +357,48 @@ pub(super) fn stop_ring(id: &'static str, tone: Hsla, still: bool, palette: Pale
         )
 }
 
+/// What the composer holds: its text, whether that is empty and focused, the note over it, its measured layout, the
+/// conversation it serves, its placeholder, the attaches still being read and the model panel it opens. `Workspace`
+/// has one, `composer`.
+pub(super) struct ComposerState {
+    /// The text box.
+    pub(super) text: Entity<gpui_kit::component::input::TextareaState>,
+    pub(super) empty: bool,
+    /// Whether the text box has focus.
+    pub(super) focused: bool,
+    /// A line over the text: a failed send, a budget, a bad attachment, or what this build lacks.
+    pub(super) note: Option<SharedString>,
+    pub(super) layout: ComposerLayout,
+    /// Which conversation the composer serves, by the times it changed hands (`reset_chat`): the id of the rows over
+    /// its text, so each conversation's rows draw at rest when it opens and animate only for its own changes.
+    pub(super) owner: u64,
+    /// The placeholder as last set, to set it only when it changes.
+    pub(super) placeholder: SharedString,
+    /// How many attaches are still being read.
+    pub(super) attaching: usize,
+    /// The model panel the composer's model chip opens (`model_menu.rs`).
+    pub(super) picker: super::model_menu::ModelPicker,
+}
+
+impl ComposerState {
+    pub(super) fn new(
+        text: Entity<gpui_kit::component::input::TextareaState>,
+        search: Entity<gpui_kit::component::input::InputState>,
+    ) -> Self {
+        ComposerState {
+            text,
+            empty: true,
+            focused: false,
+            note: None,
+            layout: ComposerLayout::default(),
+            owner: 0,
+            placeholder: PLACEHOLDER.into(),
+            attaching: 0,
+            picker: super::model_menu::ModelPicker::new(search),
+        }
+    }
+}
+
 /// Container breakpoints, based on this composer's measured width.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct ComposerLayout {
@@ -393,11 +435,11 @@ impl Workspace {
     pub(super) fn render_composer(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         // Dragged files go to the side chat while it shows: its composer draws the outline then (`show_file_drag`).
         let dragging = self.file_drag && !self.side_chat_takes_drop();
-        let focused = self.composer_focused || dragging;
+        let focused = self.composer.focused || dragging;
         // Focused, or with files dragged over the window, the ring turns from the hairline to a neutral ink.
         let note = self
             .composer_mic_note()
-            .or_else(|| self.composer_note.clone())
+            .or_else(|| self.composer.note.clone())
             .or_else(|| self.draft_problem(cx));
         // A Code session's agent and model are the session's own: no attach or chat model chip, but the session's own
         // model and effort chips (`code_dock.rs`), and Stop while it runs. Enter still queues a message then.
@@ -430,7 +472,7 @@ impl Workspace {
         let remove: Rc<dyn Fn(u64, &mut Window, &mut App)> = Rc::new(move |id, _, cx| {
             let _ = workspace.update(cx, |this, cx| {
                 this.draft.remove(id);
-                this.composer_note = None;
+                this.composer.note = None;
                 cx.notify();
             });
         });
@@ -459,7 +501,7 @@ impl Workspace {
         };
         // On a new session's background the box is frosted glass over the art (`backdrop.rs`).
         let frosted = self.frosted();
-        let layout = self.composer_layout;
+        let layout = self.composer.layout;
         let measured_workspace = cx.weak_entity();
         let box_ = composer_shell(frosted, palette)
             .child(
@@ -470,8 +512,8 @@ impl Workspace {
                             let workspace = measured_workspace.clone();
                             cx.defer(move |cx| {
                                 let _ = workspace.update(cx, |this, cx| {
-                                    if this.composer_layout != next {
-                                        this.composer_layout = next;
+                                    if this.composer.layout != next {
+                                        this.composer.layout = next;
                                         cx.notify();
                                     }
                                 });
@@ -499,7 +541,7 @@ impl Workspace {
             // passes to another one, a session opens with its rows at rest, not opening or closing from the last one's.
             .child(
                 v_flex()
-                    .id(ElementId::NamedInteger("composer-rows".into(), self.composer_owner))
+                    .id(ElementId::NamedInteger("composer-rows".into(), self.composer.owner))
                     .w_full()
                     .child(section("composer-plans-off", self.render_plans_off(palette, cx)))
                     .child(section(
@@ -555,7 +597,7 @@ impl Workspace {
                     ))
                     .child(motion::reveal(
                         "composer-attaching",
-                        self.attaching > 0,
+                        self.composer.attaching > 0,
                         Some(
                             div()
                                 .pt(px(10.))
@@ -570,7 +612,7 @@ impl Workspace {
             // The text sits 16px in and 14px down, as the Nexus app's: the text area keeps 10px and 8px of its own, so
             // 6px here. 62px tall at least puts the toolbar's middle 90px down, where the Nexus app's is.
             .child(
-                composer_input(Textarea::new(&self.composer).appearance(false).on_paste(paste))
+                composer_input(Textarea::new(&self.composer.text).appearance(false).on_paste(paste))
                     .id("composer-text")
                     .when_some(
                         match &self.view {
@@ -699,7 +741,7 @@ impl Workspace {
             }))
             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
                 if action.shift && !action.secondary && matches!(this.view, View::Code(_) | View::NewCode) {
-                    let composer = this.composer.read(cx);
+                    let composer = this.composer.text.read(cx);
                     let range = composer.selected_range();
                     let at = if range.is_empty() {
                         composer.cursor()..composer.cursor()
@@ -709,7 +751,7 @@ impl Workspace {
                     if let Some(edit) =
                         nexus_workbench::markdown_newline::markdown_newline(&composer.value(), at.start, at.end)
                     {
-                        this.composer.update(cx, |state, cx| {
+                        this.composer.text.update(cx, |state, cx| {
                             state.set_selected_range(edit.range, cx);
                             state.replace(edit.insert, window, cx);
                             state.set_selected_range(edit.caret..edit.caret, cx);
@@ -829,7 +871,7 @@ impl Workspace {
             )
             .into_any_element()
         };
-        let narrow = self.composer_layout.control_icons;
+        let narrow = self.composer.layout.control_icons;
         // The label stays English in `Activity` (it is `Copy`, and tests read it); it is translated here, where shown.
         let label = tr(activity.label);
         let tip = label.clone();
@@ -898,7 +940,7 @@ impl Workspace {
         let (taken, after, folders) = attachments::take(target, files);
         // The draft they were dropped on, even if another session is open when they are read.
         let owner = self.draft_owner(cx);
-        self.attaching += 1;
+        self.composer.attaching += 1;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let mut prepared = cx
@@ -907,9 +949,9 @@ impl Workspace {
                 .await;
             prepared.errors.extend(folders);
             let _ = this.update(cx, |this, cx| {
-                this.attaching -= 1;
+                this.composer.attaching -= 1;
                 let problem = this.merge_attachments(owner, prepared, cx).or(after);
-                this.composer_note = problem.map(Into::into);
+                this.composer.note = problem.map(Into::into);
                 cx.notify();
             });
         })
@@ -939,9 +981,10 @@ impl Workspace {
                 PLACEHOLDER.into()
             }
         });
-        if self.placeholder != placeholder {
-            self.placeholder = placeholder.clone();
+        if self.composer.placeholder != placeholder {
+            self.composer.placeholder = placeholder.clone();
             self.composer
+                .text
                 .update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
         }
     }
@@ -1034,7 +1077,7 @@ impl Workspace {
             .map(|item| attachments::pasted(&item).files)
             .unwrap_or_default();
         if files.is_empty() {
-            self.composer_note = Some(tr("The clipboard has no images or files to attach"));
+            self.composer.note = Some(tr("The clipboard has no images or files to attach"));
             cx.notify();
         } else {
             self.attach(files, cx);
@@ -1042,11 +1085,11 @@ impl Workspace {
     }
 
     pub(super) fn composer_send_enabled(&self) -> bool {
-        (!self.composer_empty
+        (!self.composer.empty
             || !self.draft.is_empty()
             || !self.pending_diff_comments().is_empty()
             || !self.pending_replies().is_empty())
-            && self.attaching == 0
+            && self.composer.attaching == 0
             && !self.start_blocked()
             && self.budget_line().is_none()
     }
@@ -1084,8 +1127,9 @@ impl Workspace {
 
     /// Queue (`.wb-composer-queue`): a filled 28px pill with the list glyph, faded while there is nothing to queue.
     fn render_queue(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let enabled =
-            (!self.composer_empty || !self.draft.is_empty()) && self.attaching == 0 && self.budget_line().is_none();
+        let enabled = (!self.composer.empty || !self.draft.is_empty())
+            && self.composer.attaching == 0
+            && self.budget_line().is_none();
         let now = if cfg!(target_os = "macos") {
             "⌘↩"
         } else {

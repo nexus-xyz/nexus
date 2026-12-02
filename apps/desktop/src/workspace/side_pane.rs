@@ -1248,17 +1248,17 @@ impl Workspace {
 
     /// Text from the browser for the message: after what is typed, on its own lines.
     fn add_to_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.composer.read(cx).value().to_string();
+        let typed = self.composer.text.read(cx).value().to_string();
         let value = if typed.trim().is_empty() {
             text.to_string()
         } else {
             format!("{}\n\n{text}", typed.trim_end())
         };
-        self.composer.update(cx, |state, cx| {
+        self.composer.text.update(cx, |state, cx| {
             state.set_value(value.clone(), window, cx);
             state.focus(window, cx);
         });
-        self.composer_empty = value.trim().is_empty();
+        self.composer.empty = value.trim().is_empty();
         cx.notify();
     }
 
@@ -1820,7 +1820,7 @@ impl Workspace {
         self.side.open = false;
         self.side.maximized = false;
         self.side.plus_menu = false;
-        self.composer.update(cx, |input, cx| input.focus(window, cx));
+        self.composer.text.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -1941,7 +1941,7 @@ impl Workspace {
                 };
                 let key = self.side.browser_key();
                 if self.side.parked_browsers.iter().any(|saved| saved.session == key) {
-                    self.composer_note = Some("This browser is waiting for its original local source.".into());
+                    self.composer.note = Some("This browser is waiting for its original local source.".into());
                 } else {
                     let _ = self.make_browser(key, url, window, cx);
                 }

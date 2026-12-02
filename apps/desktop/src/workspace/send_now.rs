@@ -27,7 +27,7 @@ impl Workspace {
     /// Sends the composer's message to the Code session, `queued` for after its turn or into it, unless it is a slash
     /// command run here.
     pub(super) fn submit_code_as(&mut self, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = self.composer.read(cx).value().trim().to_string();
+        let prompt = self.composer.text.read(cx).value().trim().to_string();
         if self.pending_diff_comments().is_empty()
             && self.pending_replies().is_empty()
             && self.slash_submit(&prompt, window, cx)
@@ -43,7 +43,7 @@ impl Workspace {
             return false;
         }
         self.sync_draft(window, cx);
-        let typed = !self.composer.read(cx).value().trim().is_empty()
+        let typed = !self.composer.text.read(cx).value().trim().is_empty()
             || !self.draft.is_empty()
             || !self.pending_diff_comments().is_empty()
             || !self.pending_replies().is_empty();

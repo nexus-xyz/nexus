@@ -824,7 +824,7 @@ impl Workspace {
             return;
         };
         runs.approve(thread, request, decision, message, suggestion, answers);
-        self.composer_note = None;
+        self.composer.note = None;
         if let Some(dock) = self.dock_mut() {
             dock.menu = None;
         }
@@ -871,7 +871,7 @@ impl Workspace {
             mode,
             super::code_title::code_meter::permissions(agent, mode),
         );
-        self.composer_note = None;
+        self.composer.note = None;
         cx.notify();
     }
 
@@ -1137,7 +1137,7 @@ impl Workspace {
         if !crate::canon_preview::shift_tab_modes() {
             return false;
         }
-        let composer = self.composer.read(cx);
+        let composer = self.composer.text.read(cx);
         if composer.cursor() != 0 || !composer.selected_range().is_empty() {
             return false;
         }
@@ -1639,7 +1639,7 @@ impl Workspace {
                                 "code-effort-chip",
                                 effort_label.clone(),
                                 open == Some(Menu::Effort),
-                                self.composer_layout.control_icons,
+                                self.composer.layout.control_icons,
                                 Lucide::Brain,
                                 palette,
                             )
@@ -1682,7 +1682,7 @@ impl Workspace {
                             session.agent,
                             shown.mode,
                             open == Some(Menu::Mode),
-                            self.composer_layout.control_icons,
+                            self.composer.layout.control_icons,
                             shown.waiting_mode,
                             palette,
                         )
@@ -2192,7 +2192,7 @@ impl Workspace {
         if let Some(line) = self.render_card_limit(palette, cx) {
             return line;
         }
-        match &self.composer_note {
+        match &self.composer.note {
             Some(note) => div()
                 .text_size(px(13.))
                 .text_color(palette.destructive)

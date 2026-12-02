@@ -397,10 +397,10 @@ impl Workspace {
     /// The "/" word at the caret and the rows for it. Inside a message the rows are the agent's commands only, and none
     /// is refused: the word goes to the agent as text, not as a command.
     fn slash_rows(&self, cx: &App) -> Option<(SlashAt, Vec<SlashCommand>)> {
-        if !self.composer_focused || !matches!(self.view, View::Code(_) | View::NewCode) {
+        if !self.composer.focused || !matches!(self.view, View::Code(_) | View::NewCode) {
             return None;
         }
-        let composer = self.composer.read(cx);
+        let composer = self.composer.text.read(cx);
         let slash = self.slash.word(
             &composer.value(),
             composer.cursor(),
@@ -429,7 +429,7 @@ impl Workspace {
         if self.slash_matches(cx).is_none() {
             return false;
         }
-        self.slash.dismiss(self.composer.read(cx).value().to_string());
+        self.slash.dismiss(self.composer.text.read(cx).value().to_string());
         cx.notify();
         true
     }
@@ -451,15 +451,21 @@ impl Workspace {
     /// Put "/name " in place of the "/" word at the caret, or say why the command can't run.
     fn slash_complete(&mut self, command: &SlashCommand, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(reason) = command.reason {
-            self.composer_note = Some(reason.into());
+            self.composer.note = Some(reason.into());
             cx.notify();
             return;
         }
         let Some((slash, _)) = self.slash_rows(cx) else {
             return;
         };
-        mention::put_token(&self.composer, &slash.at, &format!("/{}", command.name), window, cx);
-        self.composer_empty = false;
+        mention::put_token(
+            &self.composer.text,
+            &slash.at,
+            &format!("/{}", command.name),
+            window,
+            cx,
+        );
+        self.composer.empty = false;
         self.slash.picked();
         cx.notify();
     }
@@ -469,7 +475,7 @@ impl Workspace {
     pub(super) fn slash_submit(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(question) = super::side_chat::side_question(prompt) {
             if !matches!(self.view, View::Code(_)) {
-                self.composer_note = Some("Start a session first.".into());
+                self.composer.note = Some("Start a session first.".into());
                 cx.notify();
             } else {
                 self.create_side_chat((!question.is_empty()).then(|| question.to_string()), window, cx);
@@ -479,7 +485,7 @@ impl Workspace {
         match submission(prompt, &self.slash_list()) {
             Submission::Text => false,
             Submission::Refused(reason) => {
-                self.composer_note = Some(reason.into());
+                self.composer.note = Some(reason.into());
                 cx.notify();
                 true
             }
@@ -492,26 +498,32 @@ impl Workspace {
                         .compact_instructions_refusal
                 });
                 if let Some(refusal) = refusal {
-                    self.composer_note = Some(refusal.into());
+                    self.composer.note = Some(refusal.into());
                 } else {
-                    self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-                    self.composer_empty = true;
+                    self.composer
+                        .text
+                        .update(cx, |state, cx| state.set_value("", window, cx));
+                    self.composer.empty = true;
                     self.session_command(Action::Compact, Some(instructions), cx);
                 }
                 cx.notify();
                 true
             }
             Submission::Name(name) => {
-                self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-                self.composer_empty = true;
-                self.composer_note = None;
+                self.composer
+                    .text
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.composer.empty = true;
+                self.composer.note = None;
                 self.name_session(name, cx);
                 true
             }
             Submission::Action(action) => {
-                self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-                self.composer_empty = true;
-                self.composer_note = None;
+                self.composer
+                    .text
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.composer.empty = true;
+                self.composer.note = None;
                 self.run_slash_action(action, window, cx);
                 true
             }
@@ -535,7 +547,7 @@ impl Workspace {
             Action::SideChat => self.create_side_chat(None, window, cx),
             Action::Compact | Action::Restart => self.session_command(action, None, cx),
             Action::Name => {
-                self.composer_note = Some(match self.code_session() {
+                self.composer.note = Some(match self.code_session() {
                     Some(session) => name_note(session.name.as_deref()).into(),
                     None => "Start a session first.".into(),
                 });
@@ -548,7 +560,7 @@ impl Workspace {
     /// as the runner's error under the composer, and the store keeps the old name.
     fn name_session(&mut self, name: String, cx: &mut Context<Self>) {
         let Some(session) = self.code_session() else {
-            self.composer_note = Some("Start a session first.".into());
+            self.composer.note = Some("Start a session first.".into());
             cx.notify();
             return;
         };
@@ -565,10 +577,13 @@ impl Workspace {
 
     /// A stale model popup must not take Enter or arrows from a slash command in the composer.
     pub(super) fn prepare_slash_key(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if matches!(self.view, View::Code(_) | View::NewCode) && self.composer.focus_handle(cx).is_focused(window) && {
-            let composer = self.composer.read(cx);
-            slash_at(&composer.value(), composer.cursor()).is_some()
-        } {
+        if matches!(self.view, View::Code(_) | View::NewCode)
+            && self.composer.text.focus_handle(cx).is_focused(window)
+            && {
+                let composer = self.composer.text.read(cx);
+                slash_at(&composer.value(), composer.cursor()).is_some()
+            }
+        {
             self.dismiss_slash_popups(cx);
         }
     }
@@ -585,12 +600,12 @@ impl Workspace {
     /// Slash and palette commands use the same validated local/service/server API.
     fn session_command(&mut self, action: Action, instructions: Option<String>, cx: &mut Context<Self>) {
         let Some(session) = self.code_session() else {
-            self.composer_note = Some("Start a session first.".into());
+            self.composer.note = Some("Start a session first.".into());
             cx.notify();
             return;
         };
         if action == Action::Compact && (self.code_running() || !session.compact) {
-            self.composer_note =
+            self.composer.note =
                 Some("Wait for the turn to finish and resume an agent with compaction support.".into());
             cx.notify();
             return;
@@ -615,7 +630,7 @@ impl Workspace {
                 .unwrap_or_else(|_| Err("The command's answer was lost.".into()));
             let _ = this.update(cx, |this, cx| {
                 if this.code_session().is_some_and(|session| session.id == id) {
-                    this.composer_note = result.err().map(Into::into);
+                    this.composer.note = result.err().map(Into::into);
                     cx.notify();
                 }
             });
@@ -1098,16 +1113,17 @@ mod tests {
         workspace.update_in(cx, |workspace, window, cx| {
             // Shown alone: the name the session has.
             assert!(workspace.slash_submit("/name", window, cx));
-            assert_eq!(workspace.composer_note.as_deref(), Some("This session is named alpha."));
-            workspace.composer_note = None;
+            assert_eq!(workspace.composer.note.as_deref(), Some("This session is named alpha."));
+            workspace.composer.note = None;
             assert!(workspace.slash_submit("/rename", window, cx));
-            assert_eq!(workspace.composer_note.as_deref(), Some("This session is named alpha."));
+            assert_eq!(workspace.composer.note.as_deref(), Some("This session is named alpha."));
             // Taken: never a prompt, and the update goes to the store.
             workspace
                 .composer
+                .text
                 .update(cx, |input, cx| input.set_value("/name taken", window, cx));
             assert!(workspace.slash_submit("/name taken", window, cx));
-            assert!(workspace.composer.read(cx).value().is_empty());
+            assert!(workspace.composer.text.read(cx).value().is_empty());
         });
         let refusal = loop {
             if let CodeEvent::Failed(error) = next() {
@@ -1116,7 +1132,7 @@ mod tests {
         };
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.on_code_events(vec![CodeEvent::Failed(refusal)], window, cx);
-            let note = workspace.composer_note.as_deref().unwrap_or_default().to_string();
+            let note = workspace.composer.note.as_deref().unwrap_or_default().to_string();
             assert!(note.contains("taken by"), "the store's refusal shows: {note}");
         });
         assert_eq!(
@@ -1144,9 +1160,9 @@ mod tests {
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.view = View::NewCode;
             for prompt in ["/name", "/name beta"] {
-                workspace.composer_note = None;
+                workspace.composer.note = None;
                 assert!(workspace.slash_submit(prompt, window, cx));
-                assert_eq!(workspace.composer_note.as_deref(), Some("Start a session first."));
+                assert_eq!(workspace.composer.note.as_deref(), Some("Start a session first."));
             }
         });
         assert_eq!(name_of(&store), None);
@@ -1205,13 +1221,13 @@ mod tests {
                         view.dock.menu = Some(Menu::Model);
                     }
                     let prompt = format!("/{command}");
-                    workspace.composer.update(cx, |input, cx| {
+                    workspace.composer.text.update(cx, |input, cx| {
                         input.set_value(prompt.clone(), window, cx);
                         input.focus(window, cx);
                     });
                     // The global key interceptor runs before the text area's Enter action.
                     workspace.on_keystroke(&Keystroke::parse("enter").unwrap(), window, cx);
-                    assert_eq!(workspace.composer.read(cx).value().as_ref(), prompt);
+                    assert_eq!(workspace.composer.text.read(cx).value().as_ref(), prompt);
                     assert!(workspace.slash_submit(&prompt, window, cx));
                     if let View::Code(view) = &workspace.view {
                         assert_eq!(view.dock.menu, Some(menu));
@@ -1220,7 +1236,7 @@ mod tests {
                         // The model panel holds the effort and the permissions too.
                         assert_eq!(workspace.overlay.launch_menu(), Some(LaunchMenu::Model));
                     }
-                    assert!(workspace.composer.read(cx).value().is_empty());
+                    assert!(workspace.composer.text.read(cx).value().is_empty());
                     assert_eq!(workspace.draft.files[0].bytes.as_slice(), b"keep this attachment");
                 }
             }

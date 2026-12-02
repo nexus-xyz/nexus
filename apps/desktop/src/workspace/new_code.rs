@@ -788,9 +788,9 @@ impl Workspace {
         if !matches!(self.view, View::NewCode) || self.groups.pending.is_some() {
             return;
         }
-        let untouched = self.composer.read(cx).value().trim().is_empty()
+        let untouched = self.composer.text.read(cx).value().trim().is_empty()
             && self.draft.is_empty()
-            && self.attaching == 0
+            && self.composer.attaching == 0
             && self.overlay.launch_menu().is_none();
         let plain = self.new_session_plain();
         if untouched && self.code_form.plain != plain {
@@ -967,6 +967,7 @@ impl Workspace {
             ));
         }
         self.composer
+            .text
             .update(cx, |state, cx| state.set_value(prompt, window, cx));
         self.link_note = LinkNote::new(notes, missing);
         self.focus_composer(window, cx);
@@ -1516,7 +1517,7 @@ impl Workspace {
     }
 
     pub(super) fn close_launch_menu(&mut self, cx: &mut Context<Self>) {
-        self.who_pays_open = None;
+        self.composer.picker.who_pays_open = None;
         if self.overlay.close_launch_menu().is_some() {
             cx.notify();
         }
@@ -1738,7 +1739,7 @@ impl Workspace {
             .w_full()
             .px(px(4.))
             .gap(px(2.))
-            .when(self.composer_layout.control_icons, |line| line.flex_wrap())
+            .when(self.composer.layout.control_icons, |line| line.flex_wrap())
             // What and where sit together; the workspace follows.
             .child(project_chip)
             .children(branch_chip)
@@ -2094,7 +2095,7 @@ impl Workspace {
     /// An agent that can't run here is a row under the models, in the panel's "not set up" fold.
     pub(super) fn render_launch_right(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.code_form;
-        let compact = self.composer_layout.chat_icons;
+        let compact = self.composer.layout.chat_icons;
         let models = self.agent_catalog(form.agent);
         // The picked model, else the one Default runs ("Opus 5.5 · Default"), else the agent while its models are read.
         let model: SharedString = if let Some(model) = form.selected_server_model() {
@@ -2500,8 +2501,8 @@ impl Workspace {
             self.launch_picker_ready(),
             self.nexus_session_agent(),
             &self.code_form.favorites(),
-            &self.model_query,
-            self.model_browse,
+            &self.composer.picker.query,
+            self.composer.picker.browse,
         )
     }
 
@@ -2512,12 +2513,12 @@ impl Workspace {
     /// The calm panel's "All models" row, after the favorites: the cursor is on it.
     pub(super) fn cursor_on_all_models(&self) -> bool {
         let panel = self.launch_panel();
-        panel.calm && self.model_cursor == panel.rows.len()
+        panel.calm && self.composer.picker.cursor == panel.rows.len()
     }
 
     /// "All models": the panel lists every model, by source.
     pub(super) fn browse_all_models(&mut self, cx: &mut Context<Self>) {
-        self.model_browse = true;
+        self.composer.picker.browse = true;
         self.sync_model_rows();
         cx.notify();
     }
@@ -2632,7 +2633,7 @@ impl Workspace {
             self.refresh_picker_harness(cx);
         }
         self.reset_model_search(window, cx);
-        self.model_browse = false;
+        self.composer.picker.browse = false;
         let (agent, model) = self.picked_pair();
         let server_models = self.session_pick().is_none() && self.code_form.server_models().is_some();
         let picked = LaunchRow {
@@ -2643,8 +2644,8 @@ impl Workspace {
                 self.listed_pick(agent, model.as_deref())
             },
         };
-        self.model_cursor = self.launch_rows().iter().position(|row| *row == picked).unwrap_or(0);
-        self.model_cursor_on_open = true;
+        self.composer.picker.cursor = self.launch_rows().iter().position(|row| *row == picked).unwrap_or(0);
+        self.composer.picker.cursor_on_open = true;
         self.reveal_model_cursor();
     }
 
@@ -2703,7 +2704,7 @@ impl Workspace {
         let plain = self.chat_picker();
         let panel = self.launch_panel();
         let (rows, starred, calm) = (panel.rows, panel.starred, panel.calm);
-        let searching = !self.model_query.trim().is_empty();
+        let searching = !self.composer.picker.query.trim().is_empty();
         let heading = |text: SharedString| {
             div()
                 .flex_none()
@@ -2783,7 +2784,7 @@ impl Workspace {
                 last = Some(source);
             }
             let runs_by = (source == super::code_picker::Source::Plans).then(|| label(row.agent));
-            let cursor = ix == self.model_cursor;
+            let cursor = ix == self.composer.picker.cursor;
             let picked = self.launch_row_picked(row, session.as_ref());
             let shortcut = favorite.then_some(ix).filter(|ix| *ix < 9).map(|ix| {
                 let key = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
@@ -2802,8 +2803,8 @@ impl Workspace {
                     .text_size(px(13.))
                     .when(cursor, |item| item.bg(palette.menu_hover))
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if this.model_cursor != ix {
-                            this.model_cursor = ix;
+                        if this.composer.picker.cursor != ix {
+                            this.composer.picker.cursor = ix;
                             cx.notify();
                         }
                     }))
@@ -2838,7 +2839,7 @@ impl Workspace {
         }
         // Calm: "All models" opens the browse groups.
         if calm {
-            let cursor = self.model_cursor == rows.len();
+            let cursor = self.composer.picker.cursor == rows.len();
             list = list.child(
                 h_flex()
                     .id("launch-all-models")
@@ -2853,7 +2854,7 @@ impl Workspace {
                     .when(cursor, |item| item.bg(palette.menu_hover))
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
                         if !this.cursor_on_all_models() {
-                            this.model_cursor = this.launch_rows().len();
+                            this.composer.picker.cursor = this.launch_rows().len();
                             cx.notify();
                         }
                     }))
@@ -2888,7 +2889,7 @@ impl Workspace {
             .child("↑↓ move")
             .child(enter)
             .child("esc close");
-        let detail = match rows.get(self.model_cursor) {
+        let detail = match rows.get(self.composer.picker.cursor) {
             Some(row) if plain && row.agent == SessionAgent::Nexus => {
                 Some(self.render_gateway_detail(row.clone(), palette, cx))
             }
@@ -2943,7 +2944,7 @@ impl Workspace {
                                         div()
                                             .flex_1()
                                             .text_size(px(13.))
-                                            .child(Input::new(&self.model_search).appearance(false)),
+                                            .child(Input::new(&self.composer.picker.search).appearance(false)),
                                     ),
                             )
                             .child(
@@ -2955,7 +2956,7 @@ impl Workspace {
                                         list.id("launch-model-list")
                                             .size_full()
                                             .overflow_y_scroll()
-                                            .track_scroll(&self.model_scroll),
+                                            .track_scroll(&self.composer.picker.scroll),
                                     )
                                     .child(bottom_fade(palette.menu)),
                             )

@@ -726,7 +726,7 @@ impl Workspace {
             let agent = self.code_form.agent;
             let project = self.code_form.project.clone();
             let model = self.code_form.model.clone();
-            let text = self.composer.read(cx).value();
+            let text = self.composer.text.read(cx).value();
             let prepared = self.compose_code_prompt(&prompt);
             let attachment_ids: Vec<_> = self.draft.all().map(|item| item.id).collect();
             let server_model = self.code_form.selected_server_model().map(str::to_owned);
@@ -749,7 +749,7 @@ impl Workspace {
                         && this.code_form.project == project
                         && this.code_form.model == model
                         && this.code_form.selected_server_model() == server_model.as_deref()
-                        && this.composer.read(cx).value() == text
+                        && this.composer.text.read(cx).value() == text
                         && this.compose_code_prompt(&prompt) == prepared
                         && this.draft.all().map(|item| item.id).eq(attachment_ids)
                     {
@@ -803,7 +803,7 @@ impl Workspace {
                             // The context row still reads No project.
                             this.code_form.project = None;
                         }
-                        Err(error) => this.composer_note = Some(error.into()),
+                        Err(error) => this.composer.note = Some(error.into()),
                     }
                     cx.notify();
                 })
@@ -822,7 +822,7 @@ impl Workspace {
         if prompt.is_empty() && self.draft.is_empty() {
             return;
         }
-        if self.attaching > 0 {
+        if self.composer.attaching > 0 {
             return;
         }
         // A used-up budget holds the message: its line says why, and it sends once the budget is raised.
@@ -832,7 +832,7 @@ impl Workspace {
         }
         // One send of files in pieces at a time, as the Nexus app's composer (`uploads.rs`).
         if self.uploading() {
-            self.composer_note = Some("Files are still sending. Wait, or cancel them.".into());
+            self.composer.note = Some("Files are still sending. Wait, or cancel them.".into());
             cx.notify();
             return;
         }
@@ -844,7 +844,7 @@ impl Workspace {
             }
             // A missing key holds the message: its setup line says what to do, and it sends once the key lands.
             if !self.hold_for_key(cx) {
-                self.composer_note = Some("Resolve the session setup item above before sending.".into());
+                self.composer.note = Some("Resolve the session setup item above before sending.".into());
             }
             cx.notify();
             return;
@@ -853,7 +853,7 @@ impl Workspace {
         // A new cloud session starts on a machine of its own (`cloud_view.rs`).
         if matches!(self.view, View::NewCode) && self.cloud_ui.on {
             if self.code_form.starting.is_some() {
-                self.composer_note = Some("The last session is still starting.".into());
+                self.composer.note = Some("The last session is still starting.".into());
                 cx.notify();
                 return;
             }
@@ -861,9 +861,11 @@ impl Workspace {
             if self.start_cloud(prompt, window, cx) {
                 self.diff_comments.remove(super::diff_comments::NEW_CODE_DRAFT);
                 self.save_diff_comments();
-                self.composer_note = None;
-                self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-                self.composer_empty = true;
+                self.composer.note = None;
+                self.composer
+                    .text
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.composer.empty = true;
                 self.draft_submitted(submitted, window, cx);
             }
             cx.notify();
@@ -872,7 +874,7 @@ impl Workspace {
         // A cloud session still starting: the message waits behind the first (`cloud_view.rs`).
         if self.starting_cloud().is_some() {
             if self.starting_cloud().is_some_and(|start| start.waiting.is_full()) {
-                self.composer_note = Some(super::cloud_view::waiting_full_note().into());
+                self.composer.note = Some(super::cloud_view::waiting_full_note().into());
                 cx.notify();
                 return;
             }
@@ -882,9 +884,11 @@ impl Workspace {
                 let id = view.id.clone();
                 self.replies_sent(&id);
             }
-            self.composer_note = None;
-            self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-            self.composer_empty = true;
+            self.composer.note = None;
+            self.composer
+                .text
+                .update(cx, |state, cx| state.set_value("", window, cx));
+            self.composer.empty = true;
             self.draft_submitted(submitted, window, cx);
             cx.notify();
             return;
@@ -907,13 +911,13 @@ impl Workspace {
         if matches!(self.auth, super::Auth::SignedIn)
             && self.code_session().is_some_and(|session| session.saved_provider)
         {
-            self.composer_note = Some("Sign out to continue on this provider".into());
+            self.composer.note = Some("Sign out to continue on this provider".into());
             cx.notify();
             return;
         }
         let new = match &self.view {
             View::Code(view) if view.pending.is_some() => {
-                self.composer_note = Some("The session is still starting.".into());
+                self.composer.note = Some("The session is still starting.".into());
                 cx.notify();
                 return;
             }
@@ -935,19 +939,19 @@ impl Workspace {
             }
             View::NewCode => {
                 if self.code_form.starting.is_some() {
-                    self.composer_note = Some("The last session is still starting.".into());
+                    self.composer.note = Some("The last session is still starting.".into());
                     cx.notify();
                     return;
                 }
                 let Some(project_id) = self.code_form.project.clone() else {
                     // The project menu opens as the way on, and the note links to it (`place_links.rs`).
                     self.open_project_menu(window, cx);
-                    self.composer_note = Some(super::place_links::NO_PROJECT.into());
+                    self.composer.note = Some(super::place_links::NO_PROJECT.into());
                     cx.notify();
                     return;
                 };
                 if self.code_form.review.on && self.code_form.review.number.is_none() {
-                    self.composer_note = Some("Choose the pull request to review, under Review a pull request.".into());
+                    self.composer.note = Some("Choose the pull request to review, under Review a pull request.".into());
                     cx.notify();
                     return;
                 }
@@ -964,9 +968,11 @@ impl Workspace {
             self.start_pending(new, submitted.as_ref(), window, cx);
         }
         self.upload_view();
-        self.composer_note = None;
-        self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-        self.composer_empty = true;
+        self.composer.note = None;
+        self.composer
+            .text
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.composer.empty = true;
         self.draft_submitted(submitted, window, cx);
         cx.notify();
     }
@@ -1091,8 +1097,9 @@ impl Workspace {
         self.draft = pending.new.attachments;
         let text = pending.new.text;
         self.composer
+            .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer_empty = text.trim().is_empty();
+        self.composer.empty = text.trim().is_empty();
         self.focus_composer(window, cx);
         cx.notify();
     }
@@ -1960,11 +1967,12 @@ impl Workspace {
 
     /// Put a message back in the composer, under anything already typed (`edit-prompt.ts`'s `withRestored`).
     pub(super) fn put_back(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.composer.read(cx).value().to_string();
+        let draft = self.composer.text.read(cx).value().to_string();
         let text = restored_draft(&draft, prompt);
         self.composer
+            .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer_empty = text.trim().is_empty();
+        self.composer.empty = text.trim().is_empty();
         self.focus_composer(window, cx);
     }
 
@@ -2077,7 +2085,7 @@ impl Workspace {
                             &mut this.draft,
                             crate::attachments::restored_images(&thread, seq, &images),
                         );
-                        this.composer_note = Some(error.into());
+                        this.composer.note = Some(error.into());
                         this.refresh_code(cx);
                     }
                     Err(error) => {
@@ -2457,7 +2465,7 @@ impl Workspace {
         let id = view.id.clone();
         match self.runs(&id) {
             Some(runs) => runs.send(id, message, Default::default(), true),
-            None => self.composer_note = Some(self.read_only_note()),
+            None => self.composer.note = Some(self.read_only_note()),
         }
         cx.notify();
     }
@@ -2619,7 +2627,7 @@ impl Workspace {
             return;
         }
         if self.code_form.starting.is_some() {
-            self.composer_note = Some("The last session is still starting.".into());
+            self.composer.note = Some("The last session is still starting.".into());
             cx.notify();
             return;
         }

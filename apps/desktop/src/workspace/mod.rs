@@ -556,10 +556,6 @@ pub struct Workspace {
     readiness: start_readiness::Readiness,
     /// The New session question about a project's own Claude settings (`claude_trust.rs`).
     claude_trust: claude_trust::Asks,
-    composer_layout: composer::ComposerLayout,
-    /// Which conversation the composer serves, by the times it changed hands (`reset_chat`): the id of the rows over
-    /// its text, so each conversation's rows draw at rest when it opens and animate only for its own changes.
-    composer_owner: u64,
     /// The height of the area Code sessions draw in, kept across sessions (`command_tray::Pane`).
     code_pane: crate::command_tray::Pane,
     /// The floating composer's height, for the room under the transcript's end (`floating_dock.rs`).
@@ -626,15 +622,12 @@ pub struct Workspace {
     chat_edits: chat_rewind::ChatEdits,
     /// Follow-ups queued while a chat answers (`chat_queue.rs`).
     chat_queue: chat_queue::ChatQueue,
-    composer: Entity<TextareaState>,
-    composer_empty: bool,
-    /// Whether the composer has focus.
-    composer_focused: bool,
+    /// The composer: its text, the notes and layout it shows and the model panel it opens (`composer.rs`).
+    composer: composer::ComposerState,
     /// The composer's slash menu (`slash.rs`).
     slash: slash::SlashState,
     /// A line over the composer's text: dictation's notice or problem, or a note on what this build lacks.
     mic_note: Option<SharedString>,
-    composer_note: Option<SharedString>,
     /// The images and files attached in the composer (`attachments.rs`), how many attaches are still being read, and
     /// whether files from outside are being dragged over the window.
     draft: crate::attachments::Draft,
@@ -649,30 +642,17 @@ pub struct Workspace {
     diff_comments: HashMap<String, Vec<nexus_workbench::diff_comment::DiffComment>>,
     /// Passages of answers and their replies waiting over a Code session's composer (`stacked_replies.rs`).
     replies: stacked_replies::Replies,
-    attaching: usize,
     /// A sent message's files while they go up in pieces (`uploads.rs`).
     uploading: Option<uploads::Uploading>,
     file_drag: bool,
     dictation: MicState,
     /// A next prompt Gateway suggested after the last answer: the composer's placeholder, and Tab takes it.
     suggestion: Option<SharedString>,
-    /// The composer's placeholder as last set, to set it only when it changes.
-    placeholder: SharedString,
     models: Vec<ModelChoice>,
     /// The free start's price cap per million output tokens, for an owner: the model menu marks what it pays for.
     free_start_max: Option<f64>,
     /// `None` is Auto.
     model: Option<ModelChoice>,
-    /// The model panel's search, whether it browses every model (P32's All models), and the row under the cursor.
-    model_search: Entity<InputState>,
-    model_query: String,
-    model_browse: bool,
-    model_cursor: usize,
-    model_cursor_on_open: bool,
-    /// The model panel row whose Who pays select is open; `None` when it is closed.
-    who_pays_open: Option<new_code::LaunchRow>,
-    model_visible_rows: Vec<String>,
-    model_scroll: ScrollHandle,
     /// The search palette's state ([`search`]).
     /// The artifact or page open in the Workbench's Artifacts tab (`page_panel.rs`).
     page: Option<page_panel::PagePanel>,
@@ -847,8 +827,8 @@ impl Workspace {
                         let empty = state.read(cx).value().trim().is_empty();
                         // A sleeping cloud machine starts waking at the first key, before the message is sent.
                         this.wake_on_typing(!empty);
-                        if empty != this.composer_empty {
-                            this.composer_empty = empty;
+                        if empty != this.composer.empty {
+                            this.composer.empty = empty;
                             cx.notify();
                         }
                     }
@@ -857,12 +837,15 @@ impl Workspace {
             ),
             cx.subscribe_in(&model_search, window, |this, state, event: &InputEvent, _, cx| {
                 if let InputEvent::Change = event
-                    && picker_navigation::query_changed(&mut this.model_query, state.read(cx).value().as_ref())
+                    && picker_navigation::query_changed(
+                        &mut this.composer.picker.query,
+                        state.read(cx).value().as_ref(),
+                    )
                 {
-                    this.model_cursor = 0;
-                    this.model_cursor_on_open = false;
-                    this.model_visible_rows.clear();
-                    this.model_scroll.set_offset(point(px(0.), px(0.)));
+                    this.composer.picker.cursor = 0;
+                    this.composer.picker.cursor_on_open = false;
+                    this.composer.picker.visible_rows.clear();
+                    this.composer.picker.scroll.set_offset(point(px(0.), px(0.)));
                     this.reveal_model_cursor();
                     cx.notify();
                 }
@@ -1171,8 +1154,6 @@ impl Workspace {
             launch_motion: Default::default(),
             readiness: Default::default(),
             claude_trust: Default::default(),
-            composer_layout: Default::default(),
-            composer_owner: 0,
             code_pane: Default::default(),
             dock_height: Default::default(),
             notices,
@@ -1213,12 +1194,9 @@ impl Workspace {
             window_handle: window.window_handle(),
             chat_edits: chat_rewind::ChatEdits::default(),
             chat_queue: chat_queue::ChatQueue::new(window, cx),
-            composer,
-            composer_empty: true,
-            composer_focused: false,
+            composer: composer::ComposerState::new(composer, model_search),
             slash: Default::default(),
             mic_note: None,
-            composer_note: None,
             draft: Default::default(),
             draft_at: None,
             draft_revision: 0,
@@ -1227,23 +1205,13 @@ impl Workspace {
             draft_text: SharedString::default(),
             diff_comments: HashMap::new(),
             replies: stacked_replies::Replies::new(window, cx),
-            attaching: 0,
             uploading: None,
             file_drag: false,
             dictation: MicState::new(),
             suggestion: None,
-            placeholder: PLACEHOLDER.into(),
             models: Vec::new(),
             free_start_max: None,
             model: None,
-            model_search,
-            model_query: String::new(),
-            model_browse: false,
-            model_cursor: 0,
-            model_cursor_on_open: false,
-            who_pays_open: None,
-            model_visible_rows: Vec::new(),
-            model_scroll: ScrollHandle::new(),
             sidebar: sidebar::SidebarFrame {
                 view: sidebar,
                 open: !panel,
@@ -1959,7 +1927,7 @@ impl Workspace {
                 if self.library_opening.take().is_some() {
                     self.library.note = Some(note);
                 } else {
-                    self.composer_note = Some(note);
+                    self.composer.note = Some(note);
                 }
             }
             Event::Library(lists) => {
@@ -2784,10 +2752,10 @@ impl Workspace {
                         match start {
                             Some(start) => {
                                 self.keep_failed_start(&start, window, cx);
-                                self.composer_note =
+                                self.composer.note =
                                     Some(format!("{error} Your messages are kept in New session.").into());
                             }
-                            None => self.composer_note = Some(error.into()),
+                            None => self.composer.note = Some(error.into()),
                         }
                     }
                 }
@@ -2797,7 +2765,7 @@ impl Workspace {
                     if let View::Code(view) = &mut self.view {
                         view.dock.acting.clear();
                     }
-                    self.composer_note = Some(error.into());
+                    self.composer.note = Some(error.into());
                 }
             }
         }
@@ -3136,12 +3104,12 @@ impl Workspace {
     /// What `reset_chat` leaves behind, without choosing the next view.
     fn clear_chat(&mut self) {
         // The composer passes to another conversation: its rows start at rest there.
-        self.composer_owner = self.composer_owner.wrapping_add(1);
+        self.composer.owner = self.composer.owner.wrapping_add(1);
         self.chat_open.kept.leave(self.current.as_deref(), &mut self.entries);
         self.chat_open.read.clear();
         self.launch_motion = Default::default();
         self.cancel_dictation();
-        self.composer_note = None;
+        self.composer.note = None;
         if !self.detach_live_chat() {
             self.chat_queue_leave();
         }
@@ -3187,18 +3155,18 @@ impl Workspace {
             self.submit_code_as(!now, window, cx);
             return;
         }
-        let prompt = self.composer.read(cx).value().trim().to_string();
+        let prompt = self.composer.text.read(cx).value().trim().to_string();
         let prompt = nexus_workbench::diff_comment::prompt_text(self.pending_diff_comments(), &prompt);
         let chat = matches!(self.view, View::Chat);
         if (prompt.is_empty() && self.draft.is_empty())
-            || self.attaching > 0
+            || self.composer.attaching > 0
             || !chat
             || !matches!(self.auth, Auth::SignedIn)
         {
             return;
         }
         if let Some(problem) = crate::attachments::chat_problem(&self.draft) {
-            self.composer_note = Some(problem.into());
+            self.composer.note = Some(problem.into());
             cx.notify();
             return;
         }
@@ -3208,16 +3176,18 @@ impl Workspace {
             return;
         }
         if !self.ensure_gateway_execution(cx) {
-            self.composer_note = Some("Wait for the current account to finish loading before sending.".into());
+            self.composer.note = Some("Wait for the current account to finish loading before sending.".into());
             cx.notify();
             return;
         }
         let submitted = self.gateway_draft_submission(cx);
         let refused = submitted.clone();
         self.cancel_dictation();
-        self.composer_note = None;
-        self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-        self.composer_empty = true;
+        self.composer.note = None;
+        self.composer
+            .text
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.composer.empty = true;
         let attachments = std::mem::take(&mut self.draft);
         self.draft_submitted(submitted, window, cx);
         let accepted = if self.chat_busy() {
@@ -3375,7 +3345,7 @@ impl Workspace {
         if self.connection_open() {
             window.focus(&self.focus, cx);
         } else {
-            self.composer.update(cx, |state, cx| state.focus(window, cx));
+            self.composer.text.update(cx, |state, cx| state.focus(window, cx));
         }
     }
 
@@ -3706,7 +3676,7 @@ impl Workspace {
                 self.detach_browser(window, cx)
             };
             if let Err(error) = moved {
-                self.composer_note = Some(error.into());
+                self.composer.note = Some(error.into());
             }
             cx.stop_propagation();
             cx.notify();
@@ -3742,9 +3712,9 @@ impl Workspace {
         }
         // Mod+Backspace in the empty message box deletes the session, as the Nexus app's (`emptyBox`); with text in it,
         // or in another box, the key deletes text.
-        if self.composer_empty
+        if self.composer.empty
             && self.on_code_screen()
-            && self.composer.focus_handle(cx).is_focused(window)
+            && self.composer.text.focus_handle(cx).is_focused(window)
             && crate::key_bindings::pressed("delete-session", keystroke)
         {
             self.on_delete_session(&session_keys::DeleteSession, window, cx);
@@ -3802,7 +3772,10 @@ impl Workspace {
             return;
         }
         if (launch_model || session_picker) && plain {
-            if local_picker && key == "enter" && !self.model_search.read(cx).focus_handle(cx).is_focused(window) {
+            if local_picker
+                && key == "enter"
+                && !self.composer.picker.search.read(cx).focus_handle(cx).is_focused(window)
+            {
                 return; // Enter activates the focused local provider or model.
             }
             self.sync_model_rows();
@@ -3814,13 +3787,14 @@ impl Workspace {
             let count = rows.len() + missing.len() + usize::from(panel.calm);
             match key {
                 "up" | "down" => {
-                    self.model_cursor = picker_navigation::step(self.model_cursor, count, key == "down");
+                    self.composer.picker.cursor =
+                        picker_navigation::step(self.composer.picker.cursor, count, key == "down");
                     self.reveal_model_cursor();
                 }
                 "right" if panel.calm && self.cursor_on_all_models() => self.browse_all_models(cx),
                 "enter" if panel.calm && self.cursor_on_all_models() => self.browse_all_models(cx),
                 "enter" => {
-                    if let Some(row) = rows.get(self.model_cursor).cloned() {
+                    if let Some(row) = rows.get(self.composer.picker.cursor).cloned() {
                         self.pick_model_row(row, window, cx);
                     } else if let Some(row) = self.missing_at_cursor(rows.len(), &missing) {
                         self.pick_missing_row(row, window, cx);
@@ -3976,13 +3950,13 @@ impl Workspace {
                 self.open_in_app(cx);
                 cx.stop_propagation();
             }
-            "tab" if plain && self.composer_empty && self.composer.focus_handle(cx).is_focused(window) => {
+            "tab" if plain && self.composer.empty && self.composer.text.focus_handle(cx).is_focused(window) => {
                 if let Some(suggestion) = self.suggestion.take() {
-                    self.composer.update(cx, |state, cx| {
+                    self.composer.text.update(cx, |state, cx| {
                         state.set_value(suggestion.clone(), window, cx);
                         state.focus(window, cx);
                     });
-                    self.composer_empty = false;
+                    self.composer.empty = false;
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -4211,8 +4185,8 @@ impl Render for Workspace {
         if self.file_drag && !cx.has_active_drag() {
             self.show_file_drag(false, cx);
         }
-        let focused = self.composer.focus_handle(cx).is_focused(window);
-        self.composer_focused = focused;
+        let focused = self.composer.text.focus_handle(cx).is_focused(window);
+        self.composer.focused = focused;
         self.settle_new_session(window, cx);
         self.sync_backdrop_motion(palette, window, cx);
         // The motion runs on a screen without a Workbench too, so a pane closed there has settled when the person

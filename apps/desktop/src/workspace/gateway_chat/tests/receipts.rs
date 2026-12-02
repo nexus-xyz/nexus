@@ -114,6 +114,7 @@ fn failed_edit_send_restores_once_beneath_newer_text_and_files_after_primary_reo
     workspace.update_in(cx, |workspace, window, cx| {
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("newer text", window, cx));
         workspace.draft.files.push(file(2, "newer.txt"));
         workspace.sync_draft(window, cx);
@@ -138,7 +139,7 @@ fn failed_edit_send_restores_once_beneath_newer_text_and_files_after_primary_reo
     });
     cx.run_until_parked();
     fresh.read_with(cx, |workspace, cx| {
-        let text = workspace.composer.read(cx).value().to_string();
+        let text = workspace.composer.text.read(cx).value().to_string();
         assert!(text.starts_with("newer text"));
         assert_eq!(text.matches("submitted edit").count(), 1);
         assert_eq!(
@@ -177,6 +178,7 @@ fn accepted_edit_receipt_cannot_be_overwritten_by_immediate_close_snapshot(cx: &
     let saved = workspace.update_in(cx, |workspace, window, cx| {
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("later", window, cx));
         workspace.sync_draft(window, cx);
         let saved = workspace.retain_primary_terminals(cx).expect("primary");
@@ -192,7 +194,7 @@ fn accepted_edit_receipt_cannot_be_overwritten_by_immediate_close_snapshot(cx: &
     });
     cx.run_until_parked();
     fresh.read_with(cx, |workspace, cx| {
-        assert_eq!(workspace.composer.read(cx).value().as_ref(), "later")
+        assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "later")
     });
     assert_eq!(probe.asks().len(), 1);
 }
@@ -264,6 +266,7 @@ fn parked_created_receipt_promotes_its_snapshot_once_without_stealing_reused_hom
     workspace.update_in(cx, |workspace, window, cx| {
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("old pending draft", window, cx));
         workspace.sync_draft(window, cx);
     });
@@ -279,6 +282,7 @@ fn parked_created_receipt_promotes_its_snapshot_once_without_stealing_reused_hom
         workspace.new_chat(window, cx);
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("new Home draft", window, cx));
         workspace.sync_draft(window, cx);
     });
@@ -293,12 +297,12 @@ fn parked_created_receipt_promotes_its_snapshot_once_without_stealing_reused_hom
     fresh.update_in(cx, |workspace, window, cx| {
         workspace.sync_draft(window, cx);
         assert!(workspace.current.is_none());
-        assert_eq!(workspace.composer.read(cx).value().as_ref(), "new Home draft");
+        assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "new Home draft");
         workspace.open(&chat("old-chat"), window, cx);
-        assert_eq!(workspace.composer.read(cx).value().as_ref(), "old pending draft");
+        assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "old pending draft");
         workspace.new_chat(window, cx);
         workspace.sync_draft(window, cx);
-        assert_eq!(workspace.composer.read(cx).value().as_ref(), "new Home draft");
+        assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "new Home draft");
     });
     assert_eq!(probe.asks().len(), 1);
 }

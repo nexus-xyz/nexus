@@ -168,7 +168,7 @@ impl Workspace {
         let current = current_team(&account.teams, chosen, default);
         let label: SharedString = current.map_or("Team".into(), |team| team.name.clone().into());
         let open = self.overlay.team_menu();
-        let compact = self.composer_layout.chat_icons;
+        let compact = self.composer.layout.chat_icons;
         let full_label: SharedString = format!("Team: {label}").into();
         let chip = h_flex()
             .id("team-chip")

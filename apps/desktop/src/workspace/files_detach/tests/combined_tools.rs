@@ -129,7 +129,7 @@ fn files_native_return_after_source_close_keeps_browser_alive_then_both_share_th
     let (browser_window, detached_browser, _, files_window, detached_files) =
         detach_both(&workspace, &source, page, cx);
     let weak_workspace = workspace.downgrade();
-    let weak_composer = workspace.read_with(cx, |workspace, _| workspace.composer.downgrade());
+    let weak_composer = workspace.read_with(cx, |workspace, _| workspace.composer.text.downgrade());
     workspace.update_in(cx, |_, window, _| window.remove_window());
     cx.cx.update(|_| drop(workspace));
     cx.run_until_parked();

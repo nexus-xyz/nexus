@@ -260,7 +260,7 @@ impl Workspace {
         };
         let idle = matches!(self.view, super::View::Chat)
             && self.current.is_none()
-            && self.composer.read(cx).value().trim().is_empty();
+            && self.composer.text.read(cx).value().trim().is_empty();
         if waiting.scope != self.code_scope || !idle {
             return;
         }

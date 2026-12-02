@@ -74,11 +74,11 @@ fn press(
 ) -> Value {
     calls.lock().unwrap().clear();
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.composer.update(cx, |state, cx| {
+        workspace.composer.text.update(cx, |state, cx| {
             state.set_value(text, window, cx);
             state.focus(window, cx);
         });
-        workspace.composer_empty = text.is_empty();
+        workspace.composer.empty = text.is_empty();
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.simulate_keystrokes(keys);
@@ -123,7 +123,7 @@ fn enter_queues_and_send_now_sends_into_the_turn(cx: &mut TestAppContext) {
     );
     workspace.read_with(cx, |workspace, cx| {
         assert_eq!(
-            workspace.composer.read(cx).value().as_ref(),
+            workspace.composer.text.read(cx).value().as_ref(),
             "",
             "Send now's keys type no new line"
         );
