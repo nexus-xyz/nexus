@@ -473,12 +473,16 @@ impl AuditPage {
                 this.permissions = parse_permissions(&answer);
             }
         });
-        super::read(cx, gateway.query("/v1/teams?tree=1".into()), |this, answer, _| {
-            // Without teams the Team filter is not shown, as on the web.
-            if let Ok(answer) = answer {
-                this.teams = parse_teams(&answer);
-            }
-        });
+        super::read(
+            cx,
+            gateway.query(nexus_client::org_teams::TREE.into()),
+            |this, answer, _| {
+                // Without teams the Team filter is not shown, as on the web.
+                if let Ok(answer) = answer {
+                    this.teams = parse_teams(&answer);
+                }
+            },
+        );
         page.read(cx);
         page
     }

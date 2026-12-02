@@ -191,14 +191,9 @@ pub fn maker_name(maker: &str) -> String {
     }
 }
 
-/// Models with a newer pickable version of the same line (`olderModels`): they fold under "Older models". A line is
-/// the id with its first version number taken out: `claude-opus-4-5` and `claude-opus-5-5`.
-pub fn older_models(models: &[ModelChoice]) -> std::collections::HashSet<String> {
-    let lines: Vec<(&str, bool)> = models.iter().map(|model| (model.id.as_str(), model.usable)).collect();
-    older_ids(&lines)
-}
-
-/// [`older_models`] over ids and whether each is usable, for lists of another shape (the Models catalog).
+/// Models with a newer pickable version of the same line (`olderModels`), by id and whether each is usable: the Models
+/// catalog folds them under "Older models". A line is the id with its first version number taken out:
+/// `claude-opus-4-5` and `claude-opus-5-5`.
 pub fn older_ids(models: &[(&str, bool)]) -> std::collections::HashSet<String> {
     let version = |id: &str| -> (String, Vec<u64>) {
         let start = id.find(|c: char| c.is_ascii_digit());
@@ -670,7 +665,8 @@ mod tests {
             model("anthropic/claude-opus-4-5"),
             model("openai/gpt-5"),
         ];
-        let older = older_models(&models);
+        let lines: Vec<(&str, bool)> = models.iter().map(|model| (model.id.as_str(), model.usable)).collect();
+        let older = older_ids(&lines);
         assert!(older.contains("anthropic/claude-opus-4-5"));
         assert_eq!(older.len(), 1);
         assert_eq!(provider_of("claude-haiku-5-5"), "anthropic");

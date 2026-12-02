@@ -325,6 +325,31 @@ patch or delete it.
 environment, with Nexus's signing keys and store accounts. A run by hand with `rehearsal` builds an unsigned Android
 release and publishes nothing. Pull requests build an unsigned debug APK (`.github/workflows/mobile.yml`).
 
+### Release on request
+
+A person with write access can ask for a release. No admin pushes the tag.
+
+1. Raise `VERSION` and `app.json`'s version in a pull request, and merge it.
+2. Open Actions → mobile-release → Run workflow, on `main`. Keep `track` at `internal`. Turn `dry_run` off.
+3. The run makes the tag `mobile-v<VERSION>` on that commit of `main`, and starts the release on the tag.
+4. A reviewer of the `mobile-release` environment approves that second run. It builds and uploads.
+
+With `dry_run` on, which is the default, the run is the rehearsal: no tag, no secret, nothing published.
+
+The run refuses a version whose tag exists. A version is released once, so raise `VERSION` for the next one.
+When a release fails after its tag exists, run the workflow by hand on the tag, with `dry_run` off.
+The run refuses that too when the tag has a GitHub release, which the last job of a release makes.
+
+A request needs one setting. The ruleset "release tags" lets only an admin create a `mobile-v*` tag, and the
+run's token is not an admin. Until the ruleset lets that token create the tag, a request fails at the tag and
+builds nothing. An admin of the repository changes the ruleset: move `refs/tags/mobile-v*` to a ruleset that
+keeps "restrict updates", "restrict deletions" and "block force pushes", and has no "restrict creations".
+After that, a person with write access can also push the tag by hand. The environment's approval is the gate
+in both cases.
+
+The second run is started by the workflow, not by the person who asked. So the environment's "prevent
+self-review" does not stop a reviewer who asked from approving that run. The first run's summary names who asked.
+
 ## Checks
 
 Custom haptics confirm navigation, model and segmented selections, chat controls, long presses and visible
@@ -646,6 +671,14 @@ Turn on **Remote control** to allow incoming commands from your trusted devices.
 The phone can also open the scanner from **Run on**.
 Opening the newly connected computer from there brings the unsent text draft.
 The phone controls the session. Files and tools stay on the computer, which runs the agent.
+
+A computer with only the `nexus` CLI answers the phone the same way while `nexus devices serve` runs.
+Its Phone control switch is `nexus devices control`. When Gateway trusts every device you sign in on, it needs no scan.
+When your organization approves new devices, run `nexus devices phone` on the computer, scan its QR code with
+**Connect a computer**, and approve the phone in the terminal by its code: only phones connected this way reach it.
+The phone starts sessions only in the folders added there with `nexus devices folders add`.
+`nexus devices serve --install` starts it at login on macOS and Linux. It waits while the desktop app answers the
+phone on that computer.
 
 Use **Copy connection link** if the phone cannot scan the QR code.
 For desktop-to-desktop linking, start both desktop apps with `NEXUS_REMOTE_PAIRING_PREVIEW=1` first.

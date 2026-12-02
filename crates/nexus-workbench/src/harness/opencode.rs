@@ -40,6 +40,8 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("OpenCode"),
     sign_in: None,
     subscription_auth: None,
+    #[cfg(feature = "grok")]
+    plan_usage: None,
     sign_in_help: Cow::Borrowed("Configure a provider with `opencode auth login` in a terminal"),
     gateway_provider: Some("nexus"),
     meta: || json!({}),
@@ -232,6 +234,30 @@ impl Harness for Opencode {
     }
 
     fn reads_plan_usage(&self) -> bool {
+        false
+    }
+
+    fn reads_plan_on_demand(&self) -> bool {
+        false
+    }
+
+    fn uses_plan_limits_for_launch(&self) -> bool {
+        true
+    }
+
+    fn plan_reading_updates_login(&self) -> bool {
+        true
+    }
+
+    fn plan_reading_matches_email(&self) -> bool {
+        true
+    }
+
+    fn reports_plan_snapshots(&self) -> bool {
+        false
+    }
+
+    fn offers_local_plan(&self) -> bool {
         false
     }
 

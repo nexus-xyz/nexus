@@ -541,6 +541,11 @@ impl Pane {
         Some(Call::Intro)
     }
 
+    /// The first open's read is still on its way: the empty state waits for it.
+    pub fn intro_pending(&self) -> bool {
+        self.intro_reading.as_ref().is_some_and(|reading| !reading.finished)
+    }
+
     /// The first open to draw: while the chat is empty.
     pub fn first_open(&self) -> Option<&Intro> {
         self.intro.as_ref().filter(|_| self.empty())
@@ -916,7 +921,7 @@ mod tests {
         let (pane, call) = Pane::new(None);
         assert!(pane.empty());
         assert_eq!(call, None);
-        assert_eq!(placeholder(&pane), "Hand off anything, / for skills, @ for context");
+        assert_eq!(placeholder(&pane), "Delegate anything, / for skills, @ for context");
         let (pane, call) = Pane::new(Some("c1"));
         assert!(pane.loading && !pane.empty());
         assert_eq!(
@@ -958,7 +963,7 @@ mod tests {
         assert_eq!(pane.conversation.as_deref(), Some("c1"));
         assert!(matches!(&pane.entries[..], [Entry::User(text), Entry::Agent(messages)]
             if text == "hi" && matches!(&messages[0], Message::Answer { text, .. } if text == "Done.")));
-        assert_eq!(placeholder(&pane), "Hand off anything, / for skills, @ for context");
+        assert_eq!(placeholder(&pane), "Delegate anything, / for skills, @ for context");
         // The follow-up asks in the same conversation.
         let Some(Call::Ask { body }) = pane.ask("and?", started) else {
             panic!("asks")
@@ -1220,6 +1225,7 @@ mod tests {
         let (mut pane, _) = Pane::new(None);
         assert_eq!(pane.intro_call(), Some(Call::Intro));
         assert_eq!(pane.intro_call(), None, "read once");
+        assert!(pane.intro_pending(), "the empty state waits for the read");
         assert_eq!(
             Call::Intro.request(),
             (nexus_client::Method::GET, "/agent/intro".to_string(), None)
@@ -1232,6 +1238,7 @@ mod tests {
         assert_eq!(pane.intro_chunk(Chunk::Data(INTRO.as_bytes().to_vec())), None);
         assert_eq!(pane.intro_chunk(Chunk::End), Some(Call::IntroSeen));
         assert_eq!(pane.intro_chunk(Chunk::End), None, "seen once");
+        assert!(!pane.intro_pending(), "the read is over");
         let intro = pane.first_open().expect("the first open");
         assert_eq!(intro.starters, ["Summarise my inbox", "Track my packages"]);
         assert!(intro.accounts && intro.discover);

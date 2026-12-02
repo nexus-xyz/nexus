@@ -30,7 +30,7 @@ impl Workspace {
 
     fn waits_first_token(&self) -> bool {
         matches!(self.view, super::super::View::Chat)
-            && self.asking.is_some()
+            && self.chat_turns.asking.is_some()
             && self
                 .entries
                 .last()

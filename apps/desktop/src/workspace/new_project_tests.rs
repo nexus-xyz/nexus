@@ -567,6 +567,102 @@ fn a_press_outside_a_picker_closes_it(cx: &mut TestAppContext) {
     }
 }
 
+/// The people picker stays open while the person picks, and says what is picked; Done closes it.
+#[gpui_kit::test]
+fn picking_keeps_the_people_picker_open_until_done(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "create-pick", cx);
+    open(&workspace, &backend, cx);
+    click(cx, "new-project-add-people");
+    draw(cx);
+    let before = (
+        cx.debug_bounds("new-project"),
+        cx.debug_bounds("new-project-candidate-u3"),
+    );
+    click(cx, "new-project-candidate-t1");
+    draw(cx);
+    assert_eq!(
+        (
+            cx.debug_bounds("new-project"),
+            cx.debug_bounds("new-project-candidate-u3")
+        ),
+        before,
+        "a pick changes neither the dialog nor the checklist under the pointer"
+    );
+    click(cx, "new-project-candidate-u3");
+    assert_eq!(
+        picker(&workspace, cx),
+        Some(Picker::People),
+        "a pick keeps the picker open"
+    );
+    let dialog = dialog(&workspace, cx);
+    dialog.read_with(cx, |dialog, _| {
+        assert_eq!(dialog.members.len(), 2);
+        assert_eq!(dialog.picked_summary(), "platform and 1 person");
+    });
+    // A second press on a picked row takes it off.
+    click(cx, "new-project-candidate-u3");
+    dialog.read_with(cx, |dialog, _| assert_eq!(dialog.picked_summary(), "platform"));
+    click(cx, "new-project-people-done");
+    assert_eq!(picker(&workspace, cx), None);
+    assert!(drawn(cx, "new-project-member-t1"));
+}
+
+/// Everyone adds each person of the organization once, with its one role; the creator and the organization's owners
+/// and admins are not written (they are admins of every project already).
+#[gpui_kit::test]
+fn everyone_adds_each_person_once_with_its_role(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "create-everyone", cx);
+    open(&workspace, &backend, cx);
+    type_name(&workspace, "Checkout", cx);
+    click(cx, "new-project-add-people");
+    click(cx, "new-project-candidate-u3");
+    click(cx, "new-project-candidate-everyone");
+    click(cx, "new-project-people-done");
+    assert!(drawn(cx, "new-project-member-everyone"));
+    assert!(
+        !drawn(cx, "new-project-member-u3"),
+        "Everyone holds the person picked before"
+    );
+    let dialog = dialog(&workspace, cx);
+    dialog.update_in(cx, |dialog, _, cx| {
+        dialog.set_everyone_role(crate::models::project_create::MemberRole::Admin, cx)
+    });
+    submit(&workspace, cx);
+    write(&backend, PROBE_PATH, made("chk", "Checkout"), cx);
+    let joined = write(&backend, &member("chk", "user", "u3"), Ok(json!({})), cx);
+    assert_eq!(joined.body, Some(json!({"role": "admin"})));
+    let members: Vec<String> = project_writes(&backend)
+        .into_iter()
+        .filter(|path| path.contains("/members/"))
+        .collect();
+    assert!(
+        members.is_empty(),
+        "one write per person, none for p1 or u2: {members:?}"
+    );
+}
+
+/// Clear drops every pick, Everyone and teams alike; the creator stays.
+#[gpui_kit::test]
+fn clear_drops_every_pick(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "create-clear", cx);
+    open(&workspace, &backend, cx);
+    assert!(!drawn(cx, "new-project-clear-people"), "nothing to clear yet");
+    click(cx, "new-project-add-people");
+    click(cx, "new-project-candidate-t1");
+    click(cx, "new-project-candidate-everyone");
+    click(cx, "new-project-people-done");
+    click(cx, "new-project-clear-people");
+    let dialog = dialog(&workspace, cx);
+    dialog.read_with(cx, |dialog, _| {
+        assert!(dialog.members.is_empty() && dialog.everyone.is_none());
+    });
+    assert!(!drawn(cx, "new-project-member-everyone"));
+    assert!(drawn(cx, "new-project-you"));
+}
+
 /// Every part of the dialog, drawn: a part that sets a second hover style panics only when drawn.
 #[gpui_kit::test]
 fn every_state_of_the_dialog_draws(cx: &mut TestAppContext) {

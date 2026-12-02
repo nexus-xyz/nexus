@@ -116,7 +116,7 @@ impl Workspace {
             && if anchor.in_title {
                 matches!(&self.view, View::Code(view) if view.id == anchor.id)
             } else {
-                self.sidebar_open
+                self.sidebar.open
             };
         if same_place && connected {
             window.focus(&anchor.handle, cx);
@@ -226,6 +226,7 @@ impl Workspace {
         let selected = matches!(&self.view, View::Code(open) if open.id == session.id);
         // Deleted: the row leaves, or comes back when the delete failed (`row_exit.rs`).
         let exit = self
+            .sidebar
             .row_exits
             .frame(&session.id, std::time::Instant::now(), cx.reduce_motion());
         let menu_open = self
@@ -313,7 +314,7 @@ impl Workspace {
         let gateway_here = self
             .gateway_view(cx)
             .and_then(|gateway| gateway.session_here(&session.id));
-        let picked = self.sidebar_filter.picked.has(&session.id);
+        let picked = self.sidebar.filter.picked.has(&session.id);
         let mark_slot = if picked {
             super::sidebar::picked_mark(palette)
         } else {
@@ -543,8 +544,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let now = code::now_ms();
-        let open = self.open_aside.contains(&group);
+        let open = self.sidebar.open_aside.contains(&group);
         let expansion = self
+            .sidebar
             .aside_fold_motion
             .get(&group)
             .copied()
@@ -552,12 +554,13 @@ impl Workspace {
         let head = self
             .history_head(group.label(), icon, Some(sessions.len()), open, palette, cx)
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.open_aside.remove(&group) {
-                    this.open_aside.insert(group);
+                if !this.sidebar.open_aside.remove(&group) {
+                    this.sidebar.open_aside.insert(group);
                 }
-                let open = this.open_aside.contains(&group);
+                let open = this.sidebar.open_aside.contains(&group);
                 // The same fold as a project's sessions (`render_projects`).
-                this.aside_fold_motion
+                this.sidebar
+                    .aside_fold_motion
                     .entry(group)
                     .or_insert_with(|| super::folder_motion::Transition::settled(if open { 0. } else { 1. }))
                     .retarget(if open { 1. } else { 0. }, motion::UI_LONG);
@@ -565,7 +568,7 @@ impl Workspace {
             }));
         // While it folds shut, it keeps its rows until the motion ends. Each row is one ROW tall, less
         // what a deleted one has folded (`row_exit.rs`).
-        let height = self.row_exits.height(
+        let height = self.sidebar.row_exits.height(
             sessions
                 .iter()
                 .map(|session| (session.id.as_str(), super::session_tree::row_height(session))),
@@ -1010,7 +1013,13 @@ impl Workspace {
                             None
                         }
                         Some((_, Ok(plans))) => {
-                            let signed: Vec<_> = plans.iter().filter(|plan| plan.signed_in).collect();
+                            let signed: Vec<_> = plans
+                                .iter()
+                                .filter(|plan| {
+                                    plan.signed_in
+                                        && nexus_workbench::harness::harness(plan.agent).allows_subscription_fork()
+                                })
+                                .collect();
                             if signed.is_empty() && !self.plan_waiting.is_empty() {
                                 Some("Checking subscriptions…")
                             } else if signed.is_empty() {
@@ -1322,7 +1331,7 @@ impl Workspace {
             .session_by_id(&id)
             .map(|session| session.title.clone())
             .unwrap_or_default();
-        self.row_exits.start(&id, std::time::Instant::now());
+        self.sidebar.row_exits.start(&id, std::time::Instant::now());
         let answer = runs.call(
             "wb_thread_delete",
             serde_json::json!({
@@ -1347,7 +1356,8 @@ impl Workspace {
                         this.show_notice(text, None, row_exit::DELETED_STAY, cx);
                     }
                     Err(error) => {
-                        this.row_exits
+                        this.sidebar
+                            .row_exits
                             .bring_back(&id, std::time::Instant::now(), cx.reduce_motion());
                         if !discard_uncommitted
                             && error == nexus_workbench::api::WORKTREE_DELETE_CONFIRMATION_REQUIRED

@@ -1,4 +1,4 @@
-//! The Assistant in the window: the kept page, its sidebar row's states, the palette's Hand off and the thread's send
+//! The Assistant in the window: the kept page, its sidebar row's states, the palette's Delegate and the thread's send
 //! states, on the production Workspace with a fixture backend that answers the agent API from the test.
 use super::super::navigation::test_backend::BackendProbe;
 use super::super::search::Target;
@@ -37,7 +37,7 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = account(false);
     workspace.accept_navigation_identity(&account, cx);
-    workspace.account = Some(account);
+    workspace.org_scope.account = Some(account);
     // An agent API, as `NEXUS_AGENTS_API_URL` or the setting gives one.
     workspace.agent = true;
     workspace
@@ -163,14 +163,14 @@ fn the_row_breathes_counts_unread_replies_and_says_needs_you(cx: &mut TestAppCon
     workspace.update(cx, |workspace, cx| {
         let mut other = account(true);
         other.org = "org-b".into();
-        workspace.account = Some(other);
+        workspace.org_scope.account = Some(other);
         workspace.assistant_account(cx);
         assert!(workspace.assistant.kept.is_none());
         assert_eq!(workspace.assistant.row, RowState::default());
     });
 }
 
-/// A21·e: over typed text the palette's first row is Hand off, with ⌘J; choosing it, or Cmd+J in the field, opens
+/// A21·e: over typed text the palette's first row is Delegate, with ⌘J; choosing it, or Cmd+J in the field, opens
 /// the Assistant and sends the text.
 #[gpui_kit::test]
 fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
@@ -182,7 +182,7 @@ fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
         workspace.palette_typed("dinner".into(), cx);
         let rows = workspace.palette_rows(cx);
         assert!(matches!(&rows[0].target, Target::HandOff(text) if text == "dinner"));
-        assert_eq!(rows[0].title.as_ref(), "Hand off “dinner”");
+        assert_eq!(rows[0].title.as_ref(), "Delegate “dinner”");
         assert_eq!(rows[0].keys.as_ref().map(|keys| keys.as_ref()), Some(ASSISTANT_HINT));
         // A scope keeps to its own rows.
         workspace.palette_typed(">dinner".into(), cx);
@@ -215,7 +215,7 @@ fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
         r#"{"message":"book nopa","stream":true,"conversation":"c1"}"#
     );
 
-    // Without the Assistant there is no Hand off.
+    // Without the Assistant there is no Delegate.
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.agent = false;
         workspace.open_palette(window, cx);
@@ -686,7 +686,7 @@ fn a_switch_lands_on_the_same_assistant_view_and_back_returns(cx: &mut TestAppCo
         assert!(!workspace.land_after_switch(window, cx), "still the old account");
         let mut personal = account(true);
         personal.org = "me".into();
-        workspace.account = Some(personal);
+        workspace.org_scope.account = Some(personal);
         assert!(workspace.land_after_switch(window, cx));
         assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)));
         let (back, view) = workspace.accounts.back_target().expect("a way back");

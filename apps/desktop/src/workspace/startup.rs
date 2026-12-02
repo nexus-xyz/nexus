@@ -42,9 +42,9 @@ impl Workspace {
             Auth::SignedIn if card_before => {
                 self.sign_in_collapse = None;
                 // A first sign-in goes on to onboarding; the sidebar opens when it ends (`onboarding.rs`).
-                if !self.onboarding_after_sign_in() && self.sidebar_open {
+                if !self.onboarding_after_sign_in() && self.sidebar.open {
                     // The sidebar's own open animation (`render_sidebar`), from no width to its width.
-                    self.sidebar_toggles += 1;
+                    self.sidebar.toggles += 1;
                 }
             }
             Auth::SignedIn => {
@@ -79,7 +79,7 @@ impl Workspace {
             .id("startup-shell")
             .size_full()
             // The rows lie on the sidebar card (`render_sidebar_card`), the page on the window's ground.
-            .when(self.sidebar_open, |shell| {
+            .when(self.sidebar.open, |shell| {
                 shell.child(
                     div()
                         .h_full()
@@ -136,7 +136,7 @@ impl Workspace {
             .relative()
             .size_full()
             .child(page)
-            .when(self.sidebar_open, |stack| stack.child(sidebar))
+            .when(self.sidebar.open, |stack| stack.child(sidebar))
             .into_any_element()
     }
 }

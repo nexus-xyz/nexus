@@ -69,7 +69,8 @@ pub(super) fn add_key(provider: &str) -> Fix {
 
 impl Workspace {
     fn org_label(&self) -> String {
-        self.account
+        self.org_scope
+            .account
             .as_ref()
             .map(|account| account.org_name.clone())
             .unwrap_or_default()

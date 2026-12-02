@@ -141,6 +141,9 @@ pub struct CodeProject {
     pub machine: Option<String>,
     /// When it was added (ms since 1970): its place in the sidebar, the newest first.
     pub added_at: i64,
+    /// The empty workspace (`~/nexus`) a session with no project runs in ([`is_empty_workspace`]). It is not a project
+    /// to the person: its sessions are listed with the others in no project (Recent), and no picker offers it.
+    pub empty_workspace: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1108,6 +1111,22 @@ pub fn archived_projects(projects: Vec<nexus_workbench::event::Project>) -> Vec<
     archived
 }
 
+/// Whether a project at `path` is the empty workspace a session with no project runs in (`wb_project_default`): a
+/// folder named `nexus` right in a home folder (`/home/<name>`, `/Users/<name>`, `/root` or `C:\Users\<name>`), on this
+/// computer, a server or a cloud machine alike. A repository cloned there (it has a remote) stays a project.
+pub fn is_empty_workspace(path: &str, remotes: &[String]) -> bool {
+    if !remotes.is_empty() {
+        return false;
+    }
+    let parts: Vec<&str> = path.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
+    match parts.as_slice() {
+        ["root", "nexus"] => true,
+        ["home" | "Users", _, "nexus"] => true,
+        [drive, users, _, "nexus"] => drive.ends_with(':') && users.eq_ignore_ascii_case("users"),
+        _ => false,
+    }
+}
+
 /// `projects` with their sessions out of `threads`, in [`project_order`] with their sessions in [`place_order`];
 /// archived ones left out. `machine`: the server they are on (None: this computer).
 pub fn group(
@@ -1144,6 +1163,7 @@ pub fn group(
         .into_iter()
         .filter(|project| !project.archived)
         .map(|project| CodeProject {
+            empty_workspace: is_empty_workspace(&project.path, &project.remotes),
             sessions: sessions.remove(&project.id).unwrap_or_default(),
             id: project.id,
             name: project.name,
@@ -1910,6 +1930,24 @@ fn place_page(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_empty_workspace_is_nexus_right_in_a_home_folder_with_no_remote() {
+        use super::is_empty_workspace;
+        let none: &[String] = &[];
+        assert!(is_empty_workspace("/home/ana/nexus", none));
+        assert!(is_empty_workspace("/Users/ana/nexus/", none));
+        assert!(is_empty_workspace("/root/nexus", none));
+        assert!(is_empty_workspace(r"C:\Users\ana\nexus", none));
+        assert!(!is_empty_workspace("/home/ana/code/nexus", none));
+        assert!(!is_empty_workspace("/home/ana/nexus-apps", none));
+        assert!(!is_empty_workspace("/srv/ana/nexus", none));
+        // A repository cloned at ~/nexus stays a project.
+        assert!(!is_empty_workspace(
+            "/home/ana/nexus",
+            &["git@github.com:org/nexus.git".to_string()]
+        ));
+    }
+
     #[test]
     fn setup_updates_keep_one_row_before_the_queued_user_message() {
         let setup = |status: &str, output: &str, exit: Option<i32>| {

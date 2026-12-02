@@ -2571,6 +2571,23 @@ pub(super) fn icon_button(id: impl Into<ElementId>, icon: Lucide, palette: Palet
 /// The model in the composer's toolbar: the `maker`'s mark, then the name as plain text in the bright ink, no chevron,
 /// as a new session's. The effort follows it, fainter, so the two read as one phrase ("Opus 5.5 Medium").
 pub(super) fn chip(id: &'static str, maker: &str, label: SharedString, open: bool, palette: Palette) -> Stateful<Div> {
+    chip_with_mark(
+        id,
+        super::model_menu::maker_mark(maker, 14., palette),
+        label,
+        open,
+        palette,
+    )
+}
+
+/// [`chip`] with any mark before the name (Auto's sparkle).
+pub(super) fn chip_with_mark(
+    id: &'static str,
+    mark: AnyElement,
+    label: SharedString,
+    open: bool,
+    palette: Palette,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
         .role(Role::Button)
@@ -2578,11 +2595,7 @@ pub(super) fn chip(id: &'static str, maker: &str, label: SharedString, open: boo
         .h(px(26.))
         .px(px(3.))
         .gap(px(5.))
-        .child(
-            div()
-                .flex_none()
-                .child(super::model_menu::maker_mark(maker, 14., palette)),
-        )
+        .child(div().flex_none().child(mark))
         .rounded(px(6.))
         .text_size(px(13.))
         .text_color(palette.foreground)

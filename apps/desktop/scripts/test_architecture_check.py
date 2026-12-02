@@ -65,6 +65,46 @@ class Tests(unittest.TestCase):
         self.assertEqual(counts["top_level_modules"], 1)
         self.assertEqual(violations, [])
 
+    def test_env_names_skip_config_and_tests(self):
+        root = make({
+            "services/config.rs": 'const A: &str = "NEXUS_IN_CONFIG";',
+            "workspace/a.rs": 'x("NEXUS_ONE"); y("NEXUS_ONE"); z("NEXUS_IN_CONFIG");',
+            "workspace/b.rs": 'x("NEXUS_TWO");',
+            "workspace/b_tests.rs": 'x("NEXUS_ONLY_TESTED");',
+            "workspace/tests.rs": 'x("NEXUS_ALSO_TESTED");',
+        })
+        counts, _ = ac.count(root)
+        self.assertEqual(counts["nexus_env_names"], 3)  # NEXUS_ONE, NEXUS_IN_CONFIG (read outside config), NEXUS_TWO
+
+    def test_moving_a_read_into_config_lowers_the_count(self):
+        before = make({"workspace/a.rs": 'x("NEXUS_ONE");'})
+        after = make({"workspace/a.rs": "x(config::one());", "services/config.rs": 'const A: &str = "NEXUS_ONE";'})
+        self.assertEqual(ac.count(before)[0]["nexus_env_names"], 1)
+        self.assertEqual(ac.count(after)[0]["nexus_env_names"], 0)
+
+    def test_new_items_ignore_line_shifts(self):
+        old = {"v1_path_literals": [("/v1/a", "p.rs", 3)], "nexus_env_names": [("NEXUS_A", "p.rs", 1)]}
+        now = {"v1_path_literals": [("/v1/a", "p.rs", 9), ("/v1/b", "p.rs", 10)], "nexus_env_names": [("NEXUS_A", "q.rs", 2)]}
+        self.assertEqual(ac.new_items("v1_path_literals", now["v1_path_literals"], old), [("/v1/b", "p.rs", 10)])
+        self.assertEqual(ac.new_items("nexus_env_names", now["nexus_env_names"], old), [])
+        self.assertEqual(ac.new_items("v1_path_literals", now["v1_path_literals"], None), [])
+
+    def test_growth_names_what_is_new(self):
+        root = make({"workspace/mod.rs": STRUCT})
+        counts, _ = ac.count(root)
+        old = {k: [] for k in counts}
+        old["workspace_fields"] = [("a", "apps/desktop/src/workspace/mod.rs", 5), ("b", "apps/desktop/src/workspace/mod.rs", 8)]
+        orig = ac.base_items
+        ac.base_items = lambda desktop: old
+        try:
+            code, out = run(root, {**counts, "workspace_fields": 2})
+        finally:
+            ac.base_items = orig
+        self.assertEqual(code, 1)
+        self.assertIn("mod.rs:", out)
+        self.assertIn("new field `c` in Workspace", out)
+        self.assertIn("raise the baseline in this PR", out)
+
     def test_layer_violation(self):
         root = make({"ui/button.rs": "use std::fmt;\nuse crate::workspace::Workspace;\n", "models/m.rs": "use crate::ui::X;"})
         _, violations = ac.count(root)

@@ -75,7 +75,8 @@ pub(super) struct PageCard {
 impl Workspace {
     /// Whether the person is an owner or admin of the organization: the Library's actions depend on it.
     pub(super) fn org_admin(&self) -> bool {
-        self.account
+        self.org_scope
+            .account
             .as_ref()
             .is_some_and(|a| matches!(a.role.as_str(), "owner" | "admin"))
     }

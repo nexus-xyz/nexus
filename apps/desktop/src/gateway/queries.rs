@@ -362,9 +362,9 @@ mod tests {
             .expect("runtime");
         let (gateway, _) = Gateway::at(runtime.handle().clone(), "http://127.0.0.1:9");
         gateway.set_token(Some("test-token".into()));
-        let version = gateway.read_version(&gateway.client(), "/v1/billing");
+        let version = gateway.read_version(&gateway.client(), nexus_client::billing::SUMMARY);
         let before = version.epoch.load(Ordering::SeqCst);
-        let answer = runtime.block_on(gateway.request_typed(Verb::Post, "/v1/billing/confirm-payment", None));
+        let answer = runtime.block_on(gateway.request_typed(Verb::Post, nexus_client::billing::CONFIRM_PAYMENT, None));
         assert!(answer.is_err(), "nothing listens there");
         // The write moved Billing's reads on, so a saved `/v1/billing` is not shown as current.
         assert!(version.epoch.load(Ordering::SeqCst) > before);

@@ -233,9 +233,7 @@ pub fn start(
         show(cx);
         // For checking more windows without key presses: `NEXUS_GPUI_WINDOWS=2` opens two at start. Debug builds only.
         if cfg!(debug_assertions)
-            && let Some(more) = std::env::var("NEXUS_GPUI_WINDOWS")
-                .ok()
-                .and_then(|count| count.parse::<usize>().ok())
+            && let Some(more) = crate::services::config::gpui_windows()
         {
             for _ in 1..more.min(8) {
                 new_window(cx);
@@ -667,6 +665,14 @@ pub fn app_workspaces(cx: &App) -> Vec<Entity<Workspace>> {
         .iter()
         .map(|open| open.workspace.clone())
         .collect()
+}
+
+/// A notification's "Allow once": the first app window that runs `thread_id` allows `request_id`, and no window comes
+/// forward. False when none runs it.
+pub fn allow_notified(cx: &App, thread_id: &str, request_id: &str) -> bool {
+    app_workspaces(cx)
+        .iter()
+        .any(|workspace| workspace.read(cx).allow_notified(thread_id, request_id))
 }
 
 /// Whether the windows are up: the panel needs them.

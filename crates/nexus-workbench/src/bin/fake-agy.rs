@@ -128,6 +128,9 @@ fn main() {
         match message.get("method").and_then(Value::as_str) {
             Some("initialize") if grok => {
                 let mut methods = vec![json!({"id": "grok.com"})];
+                if folder.join("billing-auth-required").exists() {
+                    methods[0]["required"] = json!(true);
+                }
                 if std::env::var_os("FAKE_GROK_CACHED_LOGIN").is_some() {
                     methods.insert(0, json!({"id":"cached_token"}));
                 }
@@ -135,8 +138,38 @@ fn main() {
                     methods.push(json!({"id": "xai.api_key"}));
                 }
                 say(answer(
-                    json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}, "authMethods": methods}),
+                    json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}, "agentInfo": {"version": "1.0.97-fixture"}, "authMethods": methods}),
                 ));
+            }
+            Some("_x.ai/billing") if grok => {
+                append("billing", "request");
+                let mode = std::fs::read_to_string(folder.join("billing-mode")).unwrap_or_default();
+                if mode.trim() == "quiet" {
+                    say(update(
+                        json!({"sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"Own turn"}}),
+                    ));
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while !folder.join("quiet-reply").exists() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+                match mode.trim() {
+                    "hang" => {}
+                    "auth" => say(
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Authentication required"}}),
+                    ),
+                    "missing" => {
+                        say(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}))
+                    }
+                    "failed" => say(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32001,"message":"Failed"}})),
+                    "malformed" => say(answer(json!({"config":"wrong"}))),
+                    mode => say(answer(json!({
+                        "config": {"creditUsagePercent": 9.0,
+                            "currentPeriod": {"type":"USAGE_PERIOD_TYPE_WEEKLY","end":if mode == "expired" { "1970-01-01T00:00:01Z" } else { "2099-12-03T20:05:30.101+00:00" }},
+                            "isUnifiedBillingUser":true},
+                        "subscription_tier":"Free"
+                    }))),
+                }
             }
             Some("initialize") => say(answer(
                 json!({ "protocolVersion": 1, "agentInfo": { "name": "fake agy", "version": "0.0.0-fake" } }),

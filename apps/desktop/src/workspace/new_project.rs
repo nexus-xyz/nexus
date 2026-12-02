@@ -8,14 +8,16 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use serde_json::Value;
 
 use crate::models::gateway_projects::ProjectsGateway;
+use crate::models::local_clone::{Cloner, LocalClones, git_cloner};
 use crate::models::project_create::{
-    Access, Candidate, Draft, LinkedRepo, MemberPick, MemberRole, Owner, access, parse_linked, parse_people,
+    Access, Candidate, Draft, LinkedRepo, MemberPick, MemberRole, Owner, Subject, access, parse_linked, parse_people,
     parse_teams,
 };
 use crate::models::projects_mode::ProjectsMode;
@@ -110,6 +112,8 @@ pub(super) struct NewProjectDialog {
     pub owner: Owner,
     pub repos: Vec<LinkedRepo>,
     pub members: Vec<MemberPick>,
+    /// Everyone in the organization is picked, with this role (`new_project_people.rs`).
+    pub everyone: Option<MemberRole>,
     pub picker: Option<Picker>,
     /// The member whose role menu is open, by id.
     pub role_menu: Option<String>,
@@ -124,6 +128,14 @@ pub(super) struct NewProjectDialog {
     pub chosen_folder: Option<PathBuf>,
     /// Local mode: why the folder could not be made, under the Folder field.
     pub folder_error: Option<SharedString>,
+    /// Local mode: the picked repositories' clones into the folder, once "Make it on this computer" starts them
+    /// (`new_project_clone.rs`).
+    pub clones: Option<LocalClones>,
+    /// What clones a repository: git, or a test's stand-in.
+    pub cloner: Cloner,
+    /// Git's last word on the running clone, for its chip.
+    pub(super) clone_seen: Arc<Mutex<Option<(String, Option<u8>)>>>,
+    pub(super) clone_task: Option<Task<()>>,
     /// The repositories the person's GitHub sign-in reads, by `owner/name` (`Cloud::repos`): None until known.
     seen: Option<Result<Vec<String>, SharedString>>,
     pub mode: Entity<ProjectsMode>,
@@ -197,6 +209,7 @@ impl NewProjectDialog {
             owner: Owner::Company,
             repos: Vec::new(),
             members: Vec::new(),
+            everyone: None,
             picker: None,
             role_menu: None,
             linked: Load::Loading,
@@ -206,6 +219,10 @@ impl NewProjectDialog {
             opened: cx.background_executor().now(),
             chosen_folder: None,
             folder_error: None,
+            clones: None,
+            cloner: git_cloner(),
+            clone_seen: Arc::default(),
+            clone_task: None,
             seen,
             mode,
             gateway,
@@ -254,7 +271,7 @@ impl NewProjectDialog {
 
     /// Forget the save and give the focus back, unless it saves. True when the dialog may go.
     fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.mode.update(cx, |mode, _| mode.drop_create()) {
+        if self.cloning() || !self.mode.update(cx, |mode, _| mode.drop_create()) {
             return false;
         }
         if let Some(restore) = self.restore.take() {
@@ -325,9 +342,10 @@ impl NewProjectDialog {
         cx.notify();
     }
 
-    /// Add a person or a team as a member, or take them off.
+    /// Add a person or a team as a member, or take them off. The picker stays open for the next one. A person is
+    /// already in Everyone while it is picked.
     pub fn toggle_member(&mut self, who: Candidate, cx: &mut Context<Self>) {
-        if self.locked(cx) {
+        if self.locked(cx) || (self.everyone.is_some() && who.subject == Subject::Person) {
             return;
         }
         if self.picked_member(&who.id) {
@@ -337,7 +355,6 @@ impl NewProjectDialog {
                 who,
                 role: MemberRole::Member,
             });
-            self.picker = None;
         }
         cx.notify();
     }
@@ -359,8 +376,9 @@ impl NewProjectDialog {
     }
 
     /// The fields stay as they are while the save runs and once the project is made.
+    /// No field changes: a save runs, or the clones started (their folder and repositories are set).
     pub fn locked(&self, cx: &App) -> bool {
-        self.mode.read(cx).create_locked()
+        self.mode.read(cx).create_locked() || self.clones.is_some()
     }
 
     /// `full_name`'s access for the person (`project_create::access`).
@@ -417,14 +435,20 @@ impl NewProjectDialog {
         .detach();
     }
 
-    /// "Make it on this computer": the window adds the folder as a Code project (`DialogEvent::MakeHere`). Repositories,
-    /// the owner and people wait for cloud projects; nothing is sent to the Gateway.
+    /// "Make it on this computer": the picked repositories are cloned into the folder first (`new_project_clone.rs`),
+    /// then the window adds the folder as a Code project (`DialogEvent::MakeHere`). The owner and people wait for cloud
+    /// projects; nothing is sent to the Gateway.
     pub fn make_here(&mut self, cx: &mut Context<Self>) {
-        if !self.can_make_here(cx) {
+        if !self.can_make_here(cx) || self.clones.is_some() {
             return;
         }
-        if let Some(folder) = self.folder(cx) {
+        let Some(folder) = self.folder(cx) else {
+            return;
+        };
+        if self.repos.is_empty() {
             cx.emit(DialogEvent::MakeHere(folder));
+        } else {
+            self.start_clones(folder, cx);
         }
     }
 
@@ -473,7 +497,7 @@ impl NewProjectDialog {
             name: self.name.read(cx).value().trim().to_string(),
             owner: self.owner,
             repos: self.repos.clone(),
-            members: self.members.clone(),
+            members: self.draft_members(),
         };
         let (personal_org, org, gateway) = (self.who.personal_org, self.who.org.clone(), self.gateway.clone());
         self.mode

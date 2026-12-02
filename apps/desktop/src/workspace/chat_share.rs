@@ -44,15 +44,16 @@ pub(super) struct ChatShare {
 
 impl Workspace {
     pub(super) fn open_chat_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.view, View::Chat) || self.entries.is_empty() || self.asking.is_some() {
+        if !matches!(self.view, View::Chat) || self.entries.is_empty() || self.chat_turns.asking.is_some() {
             return;
         }
         let Some(session) = self.current.clone() else {
             return;
         };
         let Some(gateway) = self.account_gateway() else { return };
-        let personal = self.account.as_ref().is_some_and(|a| a.personal);
+        let personal = self.org_scope.account.as_ref().is_some_and(|a| a.personal);
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|a| a.org_name.clone())
@@ -144,9 +145,13 @@ impl ChatShare {
         self.busy = true;
         self.problem = None;
         let session = self.gateway.request(Verb::Get, path(&self.session), None);
-        let policy = self.gateway.request(Verb::Get, "/v1/orgs/settings".into(), None);
+        let policy = self
+            .gateway
+            .request(Verb::Get, nexus_client::team::ORG_SETTINGS.into(), None);
         let me = self.gateway.request(Verb::Get, "/v1/tenants/me".into(), None);
-        let teams = self.gateway.request(Verb::Get, "/v1/teams".into(), None);
+        let teams = self
+            .gateway
+            .request(Verb::Get, nexus_client::org_teams::TEAMS.into(), None);
         let people = self.gateway.request(Verb::Get, "/v1/orgs/members".into(), None);
         cx.spawn_in(window, async move |this, cx| {
             let (session, policy, me, teams, people) = futures::join!(session, policy, me, teams, people);

@@ -105,22 +105,22 @@ impl Workspace {
             modifiers.control
         };
         if chord {
-            self.sidebar_filter.picked.toggle(id);
+            self.sidebar.filter.picked.toggle(id);
         } else if modifiers.shift {
             let order = self.drawn_code_ids();
             let open = match &self.view {
                 View::Code(open) => Some(open.id.clone()),
                 _ => None,
             };
-            self.sidebar_filter.picked.range(id, &order, open.as_deref());
+            self.sidebar.filter.picked.range(id, &order, open.as_deref());
         } else {
-            let picked = &mut self.sidebar_filter.picked;
+            let picked = &mut self.sidebar.filter.picked;
             picked.ids.clear();
             picked.snooze_open = false;
             picked.anchor = Some(id.to_string());
             return false;
         }
-        self.sidebar_filter.picked.snooze_open = false;
+        self.sidebar.filter.picked.snooze_open = false;
         cx.notify();
         true
     }
@@ -141,13 +141,23 @@ impl Workspace {
     /// The Code sessions in the order the sidebar draws them (folded projects' rows are not drawn, so never picked).
     pub(super) fn drawn_code_ids(&self) -> Vec<String> {
         let now = crate::code::now_ms();
+        // Recent is drawn above the projects: its sessions with no project come first, newest first.
+        let first = |mut loose: Vec<&crate::code::CodeSession>| -> Vec<String> {
+            loose.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
+            loose.into_iter().map(|session| session.id.clone()).collect()
+        };
         if self.filtering() {
             // A search draws the same repository groups, and folds nothing.
-            return drawn_order(self.filter_kept().projects, &HashSet::new());
+            let kept = self.filter_kept();
+            return first(kept.loose)
+                .into_iter()
+                .chain(drawn_order(kept.projects, &HashSet::new()))
+                .collect();
         }
         let listed = self
             .projects
             .iter()
+            .filter(|project| !project.empty_workspace)
             .map(|project| {
                 // The open session stays in its project while it is on screen, as the sidebar keeps it.
                 let active = project
@@ -161,21 +171,25 @@ impl Workspace {
                 (project, active)
             })
             .collect();
-        drawn_order(listed, &self.folded_projects)
+        first(self.loose_sessions())
+            .into_iter()
+            .chain(drawn_order(listed, &self.sidebar.folded_projects))
+            .collect()
     }
 
     /// Esc lets go of the picked rows, unless an overlay or a title field is open (Esc closes that first).
     pub(super) fn picked_escape(&mut self, cx: &mut Context<Self>) -> bool {
         // Picks whose sessions are gone (deleted since, or another organization's) show no bar: they never take an Esc.
         let gone: Vec<String> = self
-            .sidebar_filter
+            .sidebar
+            .filter
             .picked
             .ids
             .iter()
             .filter(|id| self.session_by_id(id).is_none())
             .cloned()
             .collect();
-        let picked = &mut self.sidebar_filter.picked;
+        let picked = &mut self.sidebar.filter.picked;
         for id in &gone {
             picked.ids.remove(id);
         }
@@ -193,7 +207,8 @@ impl Workspace {
 
     /// The picked sessions that still exist (deleted since, or another organization's, drop out), in no order.
     fn picked_sessions(&self) -> Vec<&crate::code::CodeSession> {
-        self.sidebar_filter
+        self.sidebar
+            .filter
             .picked
             .ids
             .iter()
@@ -202,8 +217,8 @@ impl Workspace {
     }
 
     fn clear_picked(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_filter.picked.ids.clear();
-        self.sidebar_filter.picked.snooze_open = false;
+        self.sidebar.filter.picked.ids.clear();
+        self.sidebar.filter.picked.snooze_open = false;
         cx.notify();
     }
 
@@ -250,7 +265,7 @@ impl Workspace {
         if count == 0 {
             return None;
         }
-        let snooze_open = self.sidebar_filter.picked.snooze_open;
+        let snooze_open = self.sidebar.filter.picked.snooze_open;
         // Icon buttons with a tooltip: "N selected" keeps the room in a 244px bar.
         let button = |id: &'static str, icon: Lucide, label: SharedString, tip: bool| {
             div()
@@ -295,7 +310,7 @@ impl Workspace {
                         }),
                 )
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.sidebar_filter.picked.snooze_open = false;
+                    this.sidebar.filter.picked.snooze_open = false;
                     cx.notify();
                 }));
             div().absolute().bottom(px(40.)).left_0().child(
@@ -336,9 +351,9 @@ impl Workspace {
                             button("bulk-snooze", Lucide::AlarmClock, tr("Snooze"), !snooze_open).menu_trigger(
                                 snooze_open,
                                 cx,
-                                |this| this.sidebar_filter.picked.snooze_open,
+                                |this| this.sidebar.filter.picked.snooze_open,
                                 |this, _, cx| {
-                                    let picked = &mut this.sidebar_filter.picked;
+                                    let picked = &mut this.sidebar.filter.picked;
                                     picked.snooze_open = !picked.snooze_open;
                                     cx.notify();
                                 },
@@ -392,6 +407,7 @@ mod tests {
             sessions: Vec::new(),
             machine: machine.map(String::from),
             added_at: 0,
+            empty_workspace: false,
         }
     }
 

@@ -67,6 +67,16 @@ pub(super) fn unreported_plan_note(agent: SessionAgent) -> String {
     text
 }
 
+/// What to show when the selected subscription has no signed-in account.
+pub(super) fn no_signed_in_note(source: Source) -> String {
+    if let Source::Plan(agent) = source
+        && let Some(note) = crate::agents::ui(agent).plan_sign_in_note()
+    {
+        return note.into();
+    }
+    format!("No signed-in {} plan for this session's account.", source.name())
+}
+
 impl Workspace {
     pub(super) fn toggle_usage_meter(&mut self, cx: &mut Context<Self>) {
         self.toggle_overlay(Overlay::UsageMeter);
@@ -148,9 +158,10 @@ impl Workspace {
     fn nexus_budget(&self, palette: Palette) -> AnyElement {
         let head = header("Nexus Gateway", None, None, palette);
         let card = self
+            .org_scope
             .spend
             .as_ref()
-            .and_then(|spend| sidebar_budget::card(spend, self.own_budget.as_ref()));
+            .and_then(|spend| sidebar_budget::card(spend, self.org_scope.own_budget.as_ref()));
         let Some(card) = card else {
             return v_flex()
                 .gap(px(8.))
@@ -223,13 +234,7 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
             );
         }
         PlanRead::NotReported(agent) => return note(title, unreported_plan_note(agent), palette),
-        PlanRead::Read(None) => {
-            return note(
-                title,
-                format!("No signed-in {name} plan for this session's account."),
-                palette,
-            );
-        }
+        PlanRead::Read(None) => return note(title, no_signed_in_note(source), palette),
         PlanRead::Read(Some(plan)) => plan,
     };
     // A Google Cloud sign-in is no Google AI plan: its badge names the project.
@@ -241,6 +246,12 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
     let head = header(&title, plan.email.as_deref(), plan.plan.as_deref(), palette);
     if let Some(error) = &plan.error {
         return note_with(head, format!("Could not read your {name} plan usage: {error}"), palette);
+    }
+    let usage = crate::agents::ui(plan.agent).plan_usage_details(plan, now);
+    if let Some(ref detail) = usage
+        && !detail.has_limit
+    {
+        return note_with(head, detail.note.clone(), palette);
     }
     let rows: Vec<AnyElement> = plan
         .limits
@@ -259,6 +270,11 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
         .gap(px(12.))
         .child(head)
         .children(rows)
+        .children(
+            usage
+                .filter(|detail| !detail.note.is_empty())
+                .map(|detail| quiet(detail.note, palette)),
+        )
         .children(banked(plan, palette))
         .into_any_element()
 }
@@ -388,12 +404,15 @@ mod tests {
         for agent in [
             SessionAgent::Cursor,
             #[cfg(feature = "grok")]
-            SessionAgent::Grok,
+            crate::agents::grok_for_test(),
         ] {
             assert!(matches!(
                 composer_plan_source(agent, Via::Subscription, None),
-                Some((Source::Plan(payer), Some(PlanRead::NotReported(reader))))
-                    if payer == agent && reader == agent
+                Some((Source::Plan(payer), read)) if payer == agent
+                    && match agent {
+                        SessionAgent::Cursor => matches!(read, Some(PlanRead::NotReported(SessionAgent::Cursor))),
+                        _ => read.is_none(),
+                    }
             ));
             assert!(matches!(
                 composer_plan_source(agent, Via::Nexus, None),

@@ -146,6 +146,12 @@ impl AgentFiles {
             }
             env.insert(key, value);
         }
+        // A cloud machine copies this folder to Nexus, so the person keeps its files after the machine sleeps.
+        if crate::cloud::CloudFile::load(&self.root.join(CLOUD_FILE)).is_some()
+            && let Some(folder) = crate::outputs::folder()
+        {
+            env.insert(crate::outputs::ENV.to_string(), folder.to_string_lossy().into_owned());
+        }
         let servers = self.mcp_servers();
         match agent.coding() {
             Some(nexus_client::agent_entries::Agent::Claude) => {

@@ -257,6 +257,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
             machine: None,
             added_at: 0,
             sessions: vec![session("a", 3), session("b", 2), session("c", 1)],
+            empty_workspace: false,
         }];
         cx.notify();
     });

@@ -9,6 +9,7 @@
 //! - [`server`]: the hello, the requests and the pushed events. [`client`]: the same from the other end.
 //! - [`cloud`]: a cloud machine's heartbeat to Gateway, which decides when the machine sleeps.
 //! - [`cloud_history`]: a cloud machine's session history, sent to Gateway.
+//! - [`outputs`]: a cloud machine's outputs folder, copied to Nexus's storage so its files outlive the machine.
 //! - [`relay`]: a cloud machine's line out to Gateway, which the desktop app reaches it through (no SSH).
 //!   [`provision`]: the app's setup of the machine on each connection (`host_provision`).
 //! - [`session_sync`]: the server as a trusted device, and its sessions synced, encrypted, through Gateway.
@@ -27,12 +28,14 @@ pub mod gateway;
 pub mod local;
 pub mod local_sync;
 pub mod mcp;
+pub mod outputs;
 pub mod provision;
 pub mod relay;
 pub mod server;
 pub mod service;
 pub mod session_runner;
 pub mod session_sync;
+pub mod setup_check;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -463,6 +466,15 @@ pub async fn serve_as(
         .is_none()
         .then(|| tokio::spawn(cloud_history::begin(log, paths.cloud(), paths.credentials())));
 
+    // A cloud machine's outputs folder, copied to Nexus as files appear, so the person downloads them later.
+    let outputs = local.is_none().then(|| {
+        tokio::spawn(outputs::begin(
+            paths.cloud(),
+            paths.credentials(),
+            paths.dir.join("outputs.json"),
+        ))
+    });
+
     // A cloud machine's line out to Gateway. A server without `cloud.json` looks for one every 2 seconds: the cloud provider may write
     // the file after the host starts, and the app waits only 30 seconds for the machine to come online.
     let line_out = local.is_none().then(|| {
@@ -517,6 +529,9 @@ pub async fn serve_as(
     }
     if let Some(history) = history {
         history.abort();
+    }
+    if let Some(outputs) = outputs {
+        outputs.abort();
     }
     if let Some(setup) = setup {
         setup.abort();

@@ -214,12 +214,11 @@ impl Workspace {
     pub(super) fn pick_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_launch_menu();
         self.cloud_ui.on = true;
-        self.code_form.plain = false;
         // The project picked on this computer goes to the cloud with its repository, or the one that had no copy here.
-        let here = self
-            .code_form
-            .project
-            .as_deref()
+        // No project stays so: only the machine changes.
+        let here = (!self.code_form.plain)
+            .then_some(self.code_form.project.as_deref())
+            .flatten()
             .and_then(|id| self.projects.iter().find(|project| project.id == id))
             .and_then(super::repo_groups::cloud_repo_of);
         self.cloud_ui.missing_on = None;
@@ -232,7 +231,8 @@ impl Workspace {
         }
         // With no repository yet, the project menu opens under its chip, with the GitHub repositories: the next thing
         // to pick.
-        if self.cloud_ui.repo.is_none() {
+        // No project is a choice of its own: it needs no repository.
+        if self.cloud_ui.repo.is_none() && !self.code_form.plain {
             self.toggle_launch_menu(LaunchMenu::Project, window, cx);
         }
         cx.notify();
@@ -309,13 +309,13 @@ impl Workspace {
         };
         self.cloud_ui.repos = None;
         // An answer for the organization before a switch is dropped: the list is the new organization's.
-        let org = self.account.as_ref().map(|account| account.org.clone());
+        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
         on_runtime(
             window,
             cx,
             async move { cloud.repos(None).await },
             move |this, repos, _, _| {
-                if this.account.as_ref().map(|account| account.org.clone()) == org {
+                if this.org_scope.account.as_ref().map(|account| account.org.clone()) == org {
                     this.cloud_ui.repos = Some(repos.map_err(SharedString::from));
                 }
             },
@@ -358,7 +358,8 @@ impl Workspace {
                 Some(words::unavailable_line(account.availability.reason.as_deref()).into())
             }
             Some(Ok(_)) if !self.cloud_missing().is_empty() => Some("Finish setting up Cloud first.".into()),
-            Some(Ok(_)) if self.cloud_ui.repo.is_none() => Some(PICK_FIRST.into()),
+            // No project starts on an empty workspace: only a session in a project needs its repository.
+            Some(Ok(_)) if self.cloud_ui.repo.is_none() && !self.code_form.plain => Some(PICK_FIRST.into()),
             Some(Ok(_)) => None,
         }
     }
@@ -397,6 +398,7 @@ impl Workspace {
     /// computer" in every state, as the setup card has it.
     fn render_cloud_blocked(&self, blocker: &Blocker, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.org_name.clone())
@@ -552,8 +554,11 @@ impl Workspace {
             cx.notify();
             return false;
         }
-        let Some(repo) = self.cloud_ui.repo.clone() else {
-            return false;
+        // No project: no repository, so nothing is cloned (`cloud::start_session`).
+        let repo = match self.cloud_ui.repo.clone() {
+            _ if self.code_form.plain => String::new(),
+            Some(repo) => repo.url,
+            None => return false,
         };
         // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
         let mut attachments = std::mem::take(&mut self.draft);
@@ -575,7 +580,7 @@ impl Workspace {
         };
         let start = CloudStart {
             request_id: uuid::Uuid::new_v4().to_string(),
-            repo: repo.url,
+            repo,
             new: new.clone(),
             waiting: Waiting::default(),
             cloning: Default::default(),
@@ -661,7 +666,8 @@ impl Workspace {
             return;
         };
         self.cloud_ui.on = true;
-        self.cloud_ui.repo = Some(CloudRepo {
+        self.code_form.plain = kept.repo.trim().is_empty();
+        self.cloud_ui.repo = (!self.code_form.plain).then(|| CloudRepo {
             name: kept.repo.clone(),
             url: kept.repo,
             private: false,

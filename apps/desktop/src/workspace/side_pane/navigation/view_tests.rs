@@ -464,7 +464,7 @@ fn navigation_controls_stay_inside_the_workbench_and_hidden_activity_stays_in_co
     workspace.update_in(cx, |this, _, cx| {
         let palette = cx.global::<crate::pages::Theme>().0;
         for sidebar_open in [true, false] {
-            this.sidebar_open = sidebar_open;
+            this.sidebar.open = sidebar_open;
             this.side.open = false;
             assert!(this.render_navigation(palette, cx).is_none());
             assert!(this.render_background_workbench(palette, cx).is_none());

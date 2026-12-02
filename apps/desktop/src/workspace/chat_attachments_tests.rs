@@ -199,7 +199,11 @@ struct AccountGuard {
 impl AccountGuard {
     fn assert_current(&self, workspace: &Workspace) {
         assert!(matches!(workspace.auth, Auth::SignedIn));
-        let account = workspace.account.as_ref().expect("actual Account read accepted");
+        let account = workspace
+            .org_scope
+            .account
+            .as_ref()
+            .expect("actual Account read accepted");
         assert_eq!(account.org, "attachment-org");
         assert_eq!(account.person_id.as_deref(), Some("attachment-person"));
         assert_eq!(workspace.gateway.marker().as_deref(), Some(self.marker.as_str()));
@@ -344,7 +348,10 @@ fn unavailable_attachments_keep_available_files_and_block_incomplete_retries(cx:
         this.retry(cx);
         authority.assert_current(this);
         assert!(server.messages.lock().expect("message requests").is_empty());
-        assert!(this.asking.is_none(), "a pending read must not send a text-only retry");
+        assert!(
+            this.chat_turns.asking.is_none(),
+            "a pending read must not send a text-only retry"
+        );
         assert_eq!(this.entries.len(), 2);
     });
     wait_for(&server, &workspace, cx, |this| {
@@ -363,7 +370,10 @@ fn unavailable_attachments_keep_available_files_and_block_incomplete_retries(cx:
         this.retry(cx);
         authority.assert_current(this);
         assert!(server.messages.lock().expect("message requests").is_empty());
-        assert!(this.asking.is_none(), "unavailable files must not be silently omitted");
+        assert!(
+            this.chat_turns.asking.is_none(),
+            "unavailable files must not be silently omitted"
+        );
         assert_eq!(this.entries.len(), 2);
     });
     server.fail_file.store(false, Ordering::SeqCst);
@@ -389,7 +399,7 @@ fn unavailable_attachments_keep_available_files_and_block_incomplete_retries(cx:
         assert_eq!(this.entries[0].attachments.files.len(), 1);
         authority.assert_current(this);
         this.retry(cx);
-        assert!(this.asking.is_some());
+        assert!(this.chat_turns.asking.is_some());
         assert_eq!(this.entries[0].attachments.images.len(), 1);
         assert_eq!(this.entries[0].attachments.files.len(), 1);
     });
@@ -397,7 +407,9 @@ fn unavailable_attachments_keep_available_files_and_block_incomplete_retries(cx:
         !server.messages.lock().expect("message requests").is_empty()
     });
     // Consume the fake server's terminal refusal before dropping the test scheduler.
-    wait_for(&server, &workspace, cx, |workspace| workspace.asking.is_none());
+    wait_for(&server, &workspace, cx, |workspace| {
+        workspace.chat_turns.asking.is_none()
+    });
     workspace.read_with(cx, |workspace, _| {
         // Writes advance cache revision, but never change the authenticated epoch or credential.
         assert_eq!(workspace.gateway.marker().as_deref(), Some(authority.marker.as_str()));
@@ -494,7 +506,7 @@ fn attachment_results_follow_a_chat_that_keeps_running_after_navigation(cx: &mut
         delayed(&mut entry, &epoch, cx);
         this.entries = vec![entry];
         this.current = Some("saved chat".into());
-        this.asking = Some(1);
+        this.chat_turns.asking = Some(1);
         assert!(this.detach_live_chat());
         this.current = Some("other chat".into());
         this.entries = vec![super::Entry::user(2, "Other prompt".into())];

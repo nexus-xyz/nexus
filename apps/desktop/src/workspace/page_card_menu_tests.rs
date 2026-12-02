@@ -21,6 +21,21 @@ fn more_lists_its_rows_in_their_groups() {
     );
 }
 
+/// Before the Library has the page, the menu shows its usual rows, Open in browser first, and says why the rest wait.
+#[test]
+fn before_the_library_has_the_page_the_rows_wait_with_a_reason() {
+    assert_eq!(super::WAITING[0], Action::Browser, "the one row that works comes first");
+    assert!(super::WAITING.len() > 1, "never a menu of one row");
+    assert_eq!(super::waiting_line(true, false), "Reading your Library…");
+    assert_eq!(
+        super::waiting_line(true, true),
+        "Reading your Library…",
+        "a new read is under way"
+    );
+    assert!(super::waiting_line(false, true).starts_with("Couldn't read your Library."));
+    assert!(super::waiting_line(false, false).starts_with("Not in your Library yet."));
+}
+
 /// The groups run open it, link to it, its file, then what ends it.
 #[test]
 fn the_groups_run_from_opening_to_ending() {

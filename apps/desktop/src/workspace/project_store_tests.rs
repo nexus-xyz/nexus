@@ -58,6 +58,7 @@ fn folder(id: &str, remote: Option<&str>, pinned: bool) -> CodeProject {
         sessions: Vec::new(),
         machine: None,
         added_at: 1,
+        empty_workspace: false,
     }
 }
 
@@ -86,7 +87,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<BackendFixture>, 
 fn read(workspace: &Entity<Workspace>, account: Account, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects_account_read(&account, cx);
-        workspace.account = Some(account);
+        workspace.org_scope.account = Some(account);
         cx.notify();
     });
     cx.run_until_parked();
@@ -447,8 +448,8 @@ fn a_hidden_project_waits_under_archived_and_comes_back(cx: &mut TestAppContext)
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects = vec![folder("l-pay", Some("https://github.com/acme/payments"), false)];
         workspace.hide_gateway_project("pay", true, cx);
-        workspace.archived_open = true;
-        workspace.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
+        workspace.sidebar.archived_open = true;
+        workspace.sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
         workspace.archived_chats = Some(Ok(Vec::new()));
     });
     assert!(!drawn(cx, "project-gw:pay"));
@@ -469,8 +470,8 @@ fn every_new_part_draws_in_both_modes(cx: &mut TestAppContext) {
                 folder("l-web", Some("https://github.com/acme/web"), false),
                 folder("l-notes", None, false),
             ];
-            workspace.archived_open = true;
-            workspace.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
+            workspace.sidebar.archived_open = true;
+            workspace.sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
             workspace.archived_chats = Some(Ok(Vec::new()));
             cx.notify();
         });

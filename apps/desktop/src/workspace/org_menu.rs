@@ -202,8 +202,8 @@ impl Workspace {
         self.new_chat(window, cx);
         // Nor its projects, payer, chats or lists (`org_scope.rs`): New session picks from them before the new store's
         // read lands.
-        self.leave_org();
-        let leaving = self.account.as_ref().map(|account| account.org.clone());
+        self.leave_org(cx);
+        let leaving = self.org_scope.account.as_ref().map(|account| account.org.clone());
         account_gateway.switch_org_keeping(
             org.id.clone(),
             leaving,

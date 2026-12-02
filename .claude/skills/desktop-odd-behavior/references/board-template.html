@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Odd behavior: SURFACE NAME</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* A snapshot of apps/desktop/src/{palette,frost,ui/tokens,motion}.rs. Check each value against the code before use. */
+:root {
+  --see-through: 40; /* @tweak range 0 100 5 "See-through" */
+
+  /* ui/tokens.rs */
+  --r-inline: 4px; --r-control: 6px; --r-card: 10px; --r-modal: 12px; --r-composer: 16px; --r-pill: 9999px;
+  --r-row: 8px; --r-group: 14px; --r-menu: 12px; --row-h: 32px; --control-h: 28px; --head-h: 44px;
+  --sidebar-w: 256px; --inset: 8px; --panel-r: 12px; --focus-w: 2px; --menu-min-w: 240px;
+
+  /* motion.rs */
+  --d-ui: 160ms; --d-ui-exit: 120ms; --d-ui-long: 200ms; --d-panel: 280ms; --d-menu-in: 160ms; --d-menu-out: 100ms;
+  --d-hover: 150ms; --d-collapse: 180ms; --d-pop: 260ms; --d-slow: 600ms; --d-pulse: 2400ms; --d-breathe: 3200ms;
+  --ease-out: cubic-bezier(.16, 1, .3, 1); --ease-standard: cubic-bezier(.4, 0, .2, 1);
+  --ease-back-out: cubic-bezier(.34, 1.56, .64, 1); --ease-rise: cubic-bezier(.2, .7, .2, 1);
+
+  /* type (pages/ui.rs, DM Sans 14 body, 13.5 labels, 12 meta) */
+  --font: "DM Sans", system-ui, sans-serif; --mono: "Geist Mono", ui-monospace, monospace;
+  --t-body: 14px; --t-label: 13.5px; --t-meta: 12px;
+
+  /* state tones, same in both themes */
+  --status-info: #0A84FF; --status-running: #30D158; --status-waiting: #FFD60A; --status-failed: #FF453A;
+  --success: #6FD5B0; --route-1: #68CCF5; --route-2: #F1AD71; --route-3: #6FD5B0; --route-4: #A9B8FF; --route-5: #DCA7EC;
+}
+
+/* palette.rs, light (Opaque) */
+.light {
+  --background: #FBFBFC; --sidebar: #F2F2F4; --raised: #FFFFFF; --hover: #00000009; --selected: #0000000D;
+  --foreground: #1C1C1E; --secondary: #2C2C2E; --text-2: #5C5C60; --text-3: #676767; --icon: #6E6E73;
+  --border: #DCDCDF; --primary: #111113; --primary-fg: #FFFFFF; --destructive: #961C27; --warning: #C79A00;
+  --focus-ring: #111113; --strong: #111113; --bubble: #0000000D; --menu: #FAFAFBF7; --menu-hover: #0000000D;
+  --pop: #FFFFFF; --thumb: #DCDCE0; --control: #EDEDED; --scrim: #0000001F; --working: #1D8FCB; --waiting: #B07800;
+  --pop-ring: 0 0 0 1px rgba(0,0,0,.06);
+  --pop-shadow: 0 12px 32px -12px rgba(0,0,0,.18), 0 2px 6px -2px rgba(0,0,0,.06);
+  color-scheme: light;
+}
+
+/* palette.rs, dark (Opaque) */
+.dark {
+  --background: #18181A; --sidebar: #1C1C1E; --raised: #323236; --hover: #FFFFFF0D; --selected: #FFFFFF14;
+  --foreground: #F2F2F4; --secondary: #E5E5EA; --text-2: #A1A1A6; --text-3: #919191; --icon: #8E8E93;
+  --border: #2E2E30; --primary: #F2F2F4; --primary-fg: #111113; --destructive: #FF8A84; --warning: #FFD60A;
+  --focus-ring: #F5F5F7; --strong: #FFFFFF; --bubble: #FFFFFF14; --menu: #28282CF7; --menu-hover: #FFFFFF14;
+  --pop: #323236; --thumb: #3A3A3D; --control: #313133; --scrim: #18181A80; --working: #68CCF5; --waiting: #FFC53D;
+  --pop-ring: 0 0 0 1px transparent;
+  --pop-shadow: 0 16px 40px -12px rgba(0,0,0,.7), 0 2px 6px -2px rgba(0,0,0,.4);
+  color-scheme: dark;
+}
+
+/* frost.rs Tiers: the surfaces a see-through window swaps in. Text and state tones stay. */
+.light.frost { --background: rgba(255,255,255,.35); --sidebar: rgba(0,0,0,.035); --raised: rgba(255,255,255,.72);
+  --menu: rgba(250,250,251,.95); --pop: rgba(250,250,251,.95); --control: rgba(0,0,0,.05); --thumb: rgba(0,0,0,.10);
+  --border: rgba(0,0,0,.10); }
+.light.glass { --background: rgba(255,255,255,.22); --sidebar: rgba(0,0,0,.035); --raised: rgba(255,255,255,.45);
+  --menu: rgba(250,250,251,.92); --pop: rgba(250,250,251,.92); --control: rgba(0,0,0,.05); --thumb: rgba(0,0,0,.10);
+  --border: rgba(0,0,0,.10); }
+.dark.frost { --background: rgba(0,0,0,.14); --sidebar: rgba(255,255,255,.04); --raised: rgba(255,255,255,.06);
+  --menu: rgba(40,40,44,.96); --pop: rgba(40,40,44,.96); --control: rgba(255,255,255,.08); --thumb: rgba(255,255,255,.13);
+  --border: rgba(255,255,255,.08); }
+.dark.glass { --background: rgba(0,0,0,.10); --sidebar: rgba(255,255,255,.04); --raised: rgba(255,255,255,.05);
+  --menu: rgba(40,40,44,.93); --pop: rgba(40,40,44,.93); --control: rgba(255,255,255,.08); --thumb: rgba(255,255,255,.13);
+  --border: rgba(255,255,255,.08); }
+
+body { margin: 0; font-family: var(--font); background: #0E0E10; }
+.row { display: flex; gap: 64px; align-items: flex-start; }
+
+/* A board's window. Frost and Glass lie on the stand-in wallpaper with a 16 px blur (blur 50). */
+.window { position: relative; width: 100%; height: 100%; overflow: hidden; font-size: var(--t-body);
+  color: var(--foreground); background: var(--background); }
+.frost, .glass { background: transparent; }
+.frost::before, .glass::before { content: ""; position: absolute; inset: -32px; z-index: 0;
+  background: radial-gradient(60% 80% at 20% 20%, #5B7DB1, transparent), radial-gradient(50% 70% at 80% 70%, #C98A5B, transparent),
+    linear-gradient(135deg, #2A3B55, #6B4A3A); filter: blur(16px); }
+.frost > .ground, .glass > .ground { position: absolute; inset: 0; z-index: 1; background: var(--background); }
+.window > .content { position: relative; z-index: 2; height: 100%; }
+
+.sidebar { position: absolute; top: var(--inset); bottom: var(--inset); left: var(--inset); width: var(--sidebar-w);
+  border-radius: var(--panel-r); background: var(--sidebar); box-shadow: 0 0 0 1px var(--border); }
+.menu { min-width: var(--menu-min-w); border-radius: var(--r-menu); background: var(--menu); padding: 4px;
+  box-shadow: inset 0 0 0 1px var(--border), var(--pop-shadow); }
+.menu-row { height: var(--row-h); display: flex; align-items: center; gap: 8px; padding: 0 8px;
+  border-radius: var(--r-row); font-size: var(--t-label); }
+.menu-row:hover { background: var(--menu-hover); }
+.caption { font-size: var(--t-meta); color: var(--text-3); margin-top: 12px; max-width: 720px; }
+
+.arrive { animation: arrive var(--d-ui) var(--ease-out) both; }
+@keyframes arrive { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+
+<!-- Row 1: current and proposal. Rebuild the current state from the screenshot with the tokens above. -->
+<div class="row">
+  <section data-artboard="Current" data-id="C1" data-status="superseded" data-width="1440" data-height="900">
+    <div class="window dark frost" data-layer="window">
+      <div class="ground"></div>
+      <div class="content">
+        <div class="sidebar" data-layer="sidebar"></div>
+        <!-- the odd element as it is today -->
+      </div>
+    </div>
+  </section>
+  <section data-artboard="Proposed" data-id="P1" data-status="proposed" data-width="1440" data-height="900">
+    <div class="window dark frost" data-layer="window">
+      <div class="ground"></div>
+      <div class="content">
+        <div class="sidebar" data-layer="sidebar"></div>
+        <!-- the fix, built from the app's parts -->
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- Row 2: variants of P1, only when there is a real choice.
+<div class="row">
+  <section data-artboard="Proposed, variant A" data-id="P1a" data-status="proposed" data-variant-of="P1"
+    data-note="One line on what this variant tries" data-width="1440" data-height="900">…</section>
+</div>
+-->
+
+<!-- Condition rows: wrap each group in <section data-page="Light">, "Dark", "Opaque", "Glass", "States". -->
+
+</body>
+</html>

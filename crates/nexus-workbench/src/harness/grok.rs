@@ -15,13 +15,21 @@ use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{McpServer, Values};
 
+pub(crate) const AUTH: crate::acp::SubscriptionAuth = crate::acp::SubscriptionAuth {
+    required: "grok.com",
+    optional: &["cached_token"],
+};
+
+pub(crate) fn stdio_args() -> Vec<String> {
+    vec!["agent".into(), "--no-leader".into(), "stdio".into()]
+}
+
 pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("Grok"),
     sign_in: None,
-    subscription_auth: Some(crate::acp::SubscriptionAuth {
-        required: "grok.com",
-        optional: &["cached_token"],
-    }),
+    subscription_auth: Some(AUTH),
+    #[cfg(feature = "grok")]
+    plan_usage: Some(crate::plans::grok::from_acp),
     sign_in_help: Cow::Borrowed("Run `grok login` in a terminal"),
     gateway_provider: None,
     meta: || json!({}),
@@ -54,7 +62,7 @@ fn mode_id(mode: PermissionMode) -> Option<&'static str> {
 
 impl Harness for Grok {
     fn args(&self, _start: &Start, _run: &RunFacts) -> Vec<String> {
-        vec!["agent".into(), "--no-leader".into(), "stdio".into()]
+        stdio_args()
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
@@ -151,11 +159,45 @@ impl Harness for Grok {
     }
 
     fn reads_plan_usage(&self) -> bool {
+        cfg!(feature = "grok")
+    }
+
+    fn reads_plan_on_demand(&self) -> bool {
+        true
+    }
+
+    fn uses_plan_limits_for_launch(&self) -> bool {
         false
     }
 
-    fn read_plan(&self, _probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {
-        None
+    fn plan_reading_updates_login(&self) -> bool {
+        false
+    }
+
+    fn plan_reading_matches_email(&self) -> bool {
+        false
+    }
+
+    fn reports_plan_snapshots(&self) -> bool {
+        true
+    }
+
+    fn offers_local_plan(&self) -> bool {
+        true
+    }
+
+    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
+        #[cfg(feature = "grok")]
+        match depth {
+            PlanDepth::Limits => Some(Box::pin(crate::plans::grok::read_live(probe))),
+            PlanDepth::CachedOnly => Some(Box::pin(crate::plans::grok::read(probe.env))),
+            PlanDepth::TierOnly => None,
+        }
+        #[cfg(not(feature = "grok"))]
+        {
+            let _ = (probe, depth);
+            None
+        }
     }
 
     fn plan_tier(&self, _name: &str) -> Option<&'static str> {

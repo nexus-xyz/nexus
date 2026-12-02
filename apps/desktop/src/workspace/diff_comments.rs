@@ -17,7 +17,7 @@ impl Workspace {
         if self.editing_local_code() {
             Some(nexus_workbench::session_scope::SessionScope::local_text().into())
         } else {
-            serde_json::to_string(&(self.code_scope.as_ref()?, &self.account.as_ref()?.email)).ok()
+            serde_json::to_string(&(self.code_scope.as_ref()?, &self.org_scope.account.as_ref()?.email)).ok()
         }
     }
 

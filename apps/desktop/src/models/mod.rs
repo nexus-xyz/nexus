@@ -2,6 +2,7 @@
 //! through its own methods. Models never reach into `workspace`, `features`, `pages` or `side`.
 
 pub(crate) mod gateway_projects;
+pub(crate) mod local_clone;
 pub(crate) mod project_create;
 pub(crate) mod project_import;
 pub(crate) mod project_store;

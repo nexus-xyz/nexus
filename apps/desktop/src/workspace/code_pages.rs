@@ -74,7 +74,7 @@ impl Workspace {
             self.side.pending_pages.remove(id);
         }
 
-        let path = match self.account.as_ref().map(|account| account.org.clone()) {
+        let path = match self.org_scope.account.as_ref().map(|account| account.org.clone()) {
             Some(org) => format!("/app/{org}/pages/{id}"),
             None => format!("/app?next=/pages/{id}"),
         };

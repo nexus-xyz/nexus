@@ -279,6 +279,7 @@ mod tests {
             error: None,
             google_cloud: false,
             unavailable: false,
+            source: crate::plans::PlanSource::Live,
             fetched_at: None,
         }
     }

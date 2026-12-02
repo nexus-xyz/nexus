@@ -327,7 +327,6 @@ impl Workspace {
             return;
         }
         self.overlay.close_attach_menu();
-        self.overlay.close_model_menu();
         self.open_overlay(Overlay::MicMenu);
         self.dictation.microphones = None;
         let listing = cx.background_executor().spawn(async { crate::microphones::list() });

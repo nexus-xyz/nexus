@@ -213,7 +213,7 @@ impl Workspace {
         let query = project_match::normalize(self.repo_query());
         let searching = !query.is_empty();
         let found = |text: &str| project_match::find(&query, text);
-        let plain = matches!(self.view, View::Chat);
+        let plain = self.new_plain();
         let cloud = self.cloud_ui.on && !plain;
         let picked_key = if cloud {
             self.cloud_ui.repo.as_ref()
@@ -415,10 +415,15 @@ impl Workspace {
         }
         match pick {
             ProjectPick::NoProject => {
+                // Only the context row changes: the machine and the model stay picked.
                 self.overlay.close_launch_menu();
                 self.code_form.plain = true;
+                self.groups.pending = None;
                 self.code_form.remember();
-                self.new_chat(window, cx);
+                if !matches!(self.view, View::NewCode) {
+                    self.new_plain_session(window, cx);
+                }
+                cx.notify();
             }
             ProjectPick::Own(id) => self.pick_own_project(id, window, cx),
             ProjectPick::Repo(ids) => self.pick_repo_project(ids, window, cx),

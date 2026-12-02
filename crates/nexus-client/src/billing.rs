@@ -11,6 +11,7 @@ use serde::de::{DeserializeOwned, Deserializer};
 use serde_json::Value;
 
 use crate::lenient::{lenient, objects};
+use crate::url::segment;
 
 /// `GET`: the organization's balance, how it pays and what it costs. Owners only.
 pub const SUMMARY: &str = "/v1/billing";
@@ -99,18 +100,6 @@ fn money<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D
         Value::Number(number) => Some(number.to_string()),
         _ => None,
     })
-}
-
-/// A path segment: every byte but RFC 3986's unreserved characters percent-encoded.
-fn segment(text: &str) -> String {
-    let mut out = String::new();
-    for byte in text.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

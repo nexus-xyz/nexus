@@ -23,7 +23,7 @@ pub(super) struct SkillsState {
 
 impl Workspace {
     fn chat_skill_token(&self, cx: &App) -> Option<Token> {
-        if !matches!(self.view, View::Chat) || self.asking.is_some() {
+        if !matches!(self.view, View::Chat) || self.chat_turns.asking.is_some() {
             return None;
         }
         let input = self.composer.read(cx);
@@ -44,7 +44,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let Some(account) = &self.account else {
+        let Some(account) = &self.org_scope.account else {
             return;
         };
         let scope = format!(
@@ -216,6 +216,7 @@ impl Workspace {
                 let scope = match skill.scope.as_deref() {
                     Some("org") => "organization".to_string(),
                     Some("team") => self
+                        .org_scope
                         .account
                         .iter()
                         .flat_map(|account| account.teams.iter())

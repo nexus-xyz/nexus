@@ -117,6 +117,7 @@ impl<'a> GatewayGroups<'a> {
                 sessions: Vec::new(),
                 machine: None,
                 added_at: 0,
+                empty_workspace: false,
             })
             .collect()
     }

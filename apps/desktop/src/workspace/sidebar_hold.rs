@@ -311,7 +311,7 @@ fn pointer(inside: &Cell<bool>, now: bool, workspace: &WeakEntity<Workspace>, cx
 impl Workspace {
     /// Whether the sidebar holds its rows: the pointer is on its card, one of its menus is open, or a drag goes on.
     pub(super) fn sidebar_held(&self, cx: &App) -> bool {
-        self.sidebar_hold.inside.get()
+        self.sidebar.hold.inside.get()
             || cx.has_active_drag()
             || match &self.overlay {
                 Some(
@@ -336,7 +336,8 @@ impl Workspace {
         let dragged = self.groups.groups.session_order(project);
         let held = self.sidebar_held(cx);
         let shown = self
-            .sidebar_hold
+            .sidebar
+            .hold
             .order(project, &current, dragged, held, now, cx.reduce_motion());
         let by_id: HashMap<&str, &'a CodeSession> = tree
             .iter()

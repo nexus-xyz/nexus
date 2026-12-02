@@ -1427,6 +1427,21 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                     ctx.io.out("");
                     if let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key) {
                         ctx.io.out(&line);
+                        // Under Gateway's trust the phone can reach this computer now: one line says how it starts
+                        // sessions here. Nothing is installed.
+                        let trusted = matches!(
+                            &registered,
+                            Ok(crate::this_computer::Registered {
+                                registration: crate::this_computer::Registration::Trusted { trust, .. },
+                                ..
+                            }) if !trust.waits_for_opt_in()
+                        );
+                        if let Some(hint) = trusted
+                            .then(|| crate::devices_serve::sign_in_hint(ctx, style))
+                            .flatten()
+                        {
+                            ctx.io.out(&hint);
+                        }
                         ctx.io.out("");
                     }
                     ctx.io.out(&format!(

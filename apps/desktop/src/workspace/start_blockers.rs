@@ -157,6 +157,7 @@ impl Workspace {
         let plan_only = super::new_code::plan_only(agent);
         let local_only = nexus_workbench::harness::harness(agent).session_features().local_only;
         let organization = self
+            .org_scope
             .account
             .as_ref()
             .map_or("your organization", |account| account.org_name.as_str());
@@ -772,7 +773,7 @@ mod tests {
             assert!(!workspace.code_form.api_once);
             assert_eq!(workspace.code_form.effective_via(), Via::Subscription);
             // Leaving the organization drops the old sign-in's preview.
-            workspace.leave_org();
+            workspace.leave_org(cx);
             assert!(workspace.auto_route.answer.is_none());
 
             // "Auto · any agent" still asking which agent runs: the send waits for the answer.

@@ -27,11 +27,11 @@ use super::super::client::Pages;
 use super::super::{dmabuf, ring};
 use super::{ON, turn_off};
 
-/// The environment variable that gives the host its end of the socket, by descriptor number.
-pub(in crate::web) const FD_ENV: &str = "NEXUS_WEB_GPU_FD";
-/// The environment variable that names the app's GPU (its Vulkan UUID, in hex), for the host's ring device. Unset:
-/// no ring. `NEXUS_WEB_RING=0` in the app's environment leaves it unset.
-pub(in crate::web) const UUID_ENV: &str = "NEXUS_WEB_GPU_UUID";
+// The environment variable that gives the host its end of the socket, by descriptor number.
+pub(in crate::web) use crate::services::config::WEB_GPU_FD as FD_ENV;
+// The environment variable that names the app's GPU (its Vulkan UUID, in hex), for the host's ring device. Unset:
+// no ring. `NEXUS_WEB_RING=0` in the app's environment leaves it unset.
+pub(in crate::web) use crate::services::config::WEB_GPU_UUID as UUID_ENV;
 /// How long the host waits for the app to copy a frame. A frame not copied by then is dropped, and the next is sent.
 const ACK_WAIT: Duration = Duration::from_millis(100);
 /// A header's slot when the frame is Chromium's own buffer, not a ring's.
@@ -317,7 +317,7 @@ struct Returns {
 
 /// Take the socket the app passed down, if it did, and start the ring's device. Called once, at the host's start.
 pub(in crate::web) fn host_start() {
-    let Some(fd) = std::env::var(FD_ENV).ok().and_then(|fd| fd.parse::<RawFd>().ok()) else {
+    let Some(fd) = crate::services::config::web_gpu_fd().and_then(|fd| fd.parse::<RawFd>().ok()) else {
         return;
     };
     // SAFETY: the app passed this descriptor to this process for this use alone. Chromium's helper processes must not
@@ -337,7 +337,7 @@ pub(in crate::web) fn host_start() {
     {
         return;
     }
-    let uuid = std::env::var(UUID_ENV).ok().and_then(|hex| parse_uuid(&hex));
+    let uuid = crate::services::config::web_gpu_uuid().and_then(|hex| parse_uuid(&hex));
     *HOST_END.lock().expect("gpu frames") = Some(HostEnd {
         socket,
         seq: 0,
@@ -367,7 +367,7 @@ pub(in crate::web) fn host_start() {
 /// The app's GPU, for [`UUID_ENV`]: `None` when the ring is turned off (`NEXUS_WEB_RING=0`) or the device is not
 /// Vulkan.
 pub(in crate::web) fn ring_gpu() -> Option<String> {
-    if std::env::var("NEXUS_WEB_RING").is_ok_and(|value| value == "0") {
+    if crate::services::config::web_ring_is_off() {
         return None;
     }
     let (device, _) = gpui_wgpu::shared_device()?;

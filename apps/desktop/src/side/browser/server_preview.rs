@@ -272,10 +272,9 @@ mod tests {
         assert_eq!(forward, None);
 
         // A forward to a port where nothing listens: the check reaches this computer's port, and names the server's.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .map(|address| address.port())
-            .expect("a free port");
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket.bind("127.0.0.1:0".parse().expect("address")).expect("bind");
+        let closed = socket.local_addr().expect("bound address").port();
         let opener: Opener = Arc::new(move |_| Box::pin(async move { Ok(closed) }));
         let (probe, forward) = super::probe(opener, "http://localhost:3000/a".into()).await;
         assert_eq!(probe.url, "http://localhost:3000/a");

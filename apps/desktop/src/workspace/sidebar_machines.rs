@@ -218,7 +218,7 @@ impl Workspace {
 
     fn render_cloud_project(&self, project: CloudProject<'_>, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let id = format!("cloud-repo:{}", project.key);
-        let folded = self.folded_projects.contains(&id);
+        let folded = self.sidebar.folded_projects.contains(&id);
         let head = h_flex()
             .id(SharedString::from(id.clone()))
             .h(px(ROW))
@@ -230,8 +230,8 @@ impl Workspace {
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.folded_projects.remove(&id) {
-                    this.folded_projects.insert(id.clone());
+                if !this.sidebar.folded_projects.remove(&id) {
+                    this.sidebar.folded_projects.insert(id.clone());
                 }
                 cx.notify();
             }))
@@ -386,7 +386,7 @@ impl Workspace {
         let needs_update = matches!(server.status, nexus_remote::machine::Status::NeedsUpdate { .. });
         let (retry_id, new_id) = (server.id.clone(), server.id.clone());
         // While a pressed Retry's attempt runs, the line keeps the reason it was pressed for and its icon spins.
-        let retrying = self.server_retries.get(&server.id);
+        let retrying = self.sidebar.server_retries.get(&server.id);
         let retry = view.action == Some(Action::Retry) || retrying.is_some();
         let detail = match retrying {
             Some(retrying) => retrying.detail.clone(),
@@ -411,7 +411,8 @@ impl Workspace {
                             .tooltip(|window, cx| Tooltip::new(tr("Retry")).build(window, cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if crate::machines::get().reconnect(&retry_id).is_ok() {
-                                    this.server_retries
+                                    this.sidebar
+                                        .server_retries
                                         .insert(retry_id.clone(), ServerRetry::new(retry_detail.clone()));
                                 }
                                 cx.notify();

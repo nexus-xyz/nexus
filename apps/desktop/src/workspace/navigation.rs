@@ -29,7 +29,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope = self.account.as_ref().map(|account| {
+        let scope = self.org_scope.account.as_ref().map(|account| {
             (
                 self.gateway.url().to_string(),
                 account.org.clone(),

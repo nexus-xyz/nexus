@@ -1549,6 +1549,17 @@ impl Api {
         tokio::spawn(async move { api.run_cloud_setup(start).await });
     }
 
+    /// The project's saved setup script, run instead of the primary's `.agents/setup` (a setup check's machine).
+    /// nexus-host sets it before [`Api::begin_cloud_setup`].
+    pub fn set_cloud_setup_script(&self, script: Option<String>) {
+        self.setup.set_script(script);
+    }
+
+    /// The primary's folder, and whether its clone stands, once the machine's setup chose it.
+    pub fn cloud_setup_folder(&self) -> Option<(PathBuf, bool)> {
+        self.setup.folder().map(|folder| (folder, self.setup.kept_clone()))
+    }
+
     /// Gives the repository's `.agents/resume` the agent's environment (`env` answers None while the person's
     /// credentials are not on the machine). nexus-host sets it before [`Api::begin_cloud_setup`].
     pub fn set_cloud_resume_env(&self, env: cloud_setup::ResumeEnv) {

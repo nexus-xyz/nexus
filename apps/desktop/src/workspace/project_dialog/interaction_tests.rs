@@ -260,9 +260,9 @@ fn signed_out_project_add_lists_folders_from_the_picker_and_dialog(cx: &mut Test
     workspace.update_in(cx, |workspace, _, cx| workspace.add_project(cx));
     cx.simulate_path_prompt_response(|_| Some(Vec::new()));
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert_eq!(
-            workspace.notices.list.current().unwrap().text,
+            workspace.notices.read(cx).current().unwrap().text,
             "Add a project: The picker returned no local folder."
         );
     });

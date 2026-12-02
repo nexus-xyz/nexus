@@ -36,6 +36,7 @@ pub mod connections;
 pub mod design_systems;
 pub mod device_key;
 pub mod devices;
+pub mod devices_serve;
 pub mod error;
 pub mod exports;
 pub mod images;

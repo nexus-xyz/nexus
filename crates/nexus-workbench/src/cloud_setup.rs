@@ -21,6 +21,9 @@
 //! ([`LeftOut`]), and the rest go on. The primary is the project, the agent's working folder, and `.agents/setup` runs
 //! from it once, with the others already there.
 //!
+//! A setup check's machine may be given the project's own setup script, saved in Nexus ([`Setup::set_script`]). It
+//! replaces the primary's `.agents/setup` for that run: it is written there after the clone and runs the same way.
+//!
 //! `idle` means the machine has no setup of its own: no `cloud.json` setup (the feature is off, or the person's GitHub
 //! access was not proven), an older host, or Gateway withdrew the grant. The apps then clone as before.
 
@@ -158,6 +161,8 @@ struct Inner {
     siblings: Vec<Sibling>,
     sibling_paths: Vec<PathBuf>,
     left_out: Vec<LeftOut>,
+    /// The project's saved setup script, run instead of the primary's own `.agents/setup`.
+    script: Option<String>,
 }
 
 /// The machine's setup: one per host. Cloned, it is the same.
@@ -258,6 +263,20 @@ impl Setup {
 
     pub(crate) fn siblings(&self) -> Vec<Sibling> {
         self.inner().siblings.clone()
+    }
+
+    /// The project's saved setup script, which replaces the primary's `.agents/setup`. Set before [`Setup::claim`].
+    pub fn set_script(&self, script: Option<String>) {
+        self.inner().script = script.filter(|script| !script.trim().is_empty());
+    }
+
+    fn script(&self) -> Option<String> {
+        self.inner().script.clone()
+    }
+
+    /// The primary's folder once chosen.
+    pub fn folder(&self) -> Option<PathBuf> {
+        self.inner().path.clone()
     }
 
     /// The folders of the other repositories cloned beside the primary.
@@ -699,8 +718,34 @@ fn run_with(
         }
     };
     setup.setting_up(&dest);
+    if let Some(script) = setup.script() {
+        install_script(&dest, &script)?;
+    }
     agents(&dest, &setup.sibling_folders())?;
     Ok(dest)
+}
+
+/// Writes the project's saved setup script as the primary's `.agents/setup`, executable. A script with no `#!` line
+/// runs with `sh`. Written from another process, so no file handle of this one is open when it runs.
+fn install_script(dest: &Path, script: &str) -> Result<(), String> {
+    let body = if script.starts_with("#!") {
+        script.to_string()
+    } else {
+        format!("#!/bin/sh\n{script}")
+    };
+    let folder = dest.join(".agents");
+    std::fs::create_dir_all(&folder).map_err(|error| format!("Could not write the project's setup script: {error}"))?;
+    let file = dest.join(clone::AGENTS_SETUP);
+    let written = crate::process::command("sh")
+        .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &body])
+        .arg(&file)
+        .status()
+        .is_ok_and(|status| status.success());
+    if written {
+        Ok(())
+    } else {
+        Err("Could not write the project's setup script.".into())
+    }
 }
 
 /// Clones the project's other repository `repo` beside the primary, with `auth` or why it has none.
@@ -788,6 +833,26 @@ mod tests {
             .status()
             .is_ok_and(|status| status.success());
         assert!(ok, "could not write the script");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_script_replaces_the_repositorys_own_setup() {
+        let home = dir("saved-script");
+        let repo = home.join("web");
+        std::fs::create_dir_all(repo.join(".git")).unwrap_or_else(|e| panic!("{e}"));
+        script(&repo, "#!/bin/sh\necho theirs\n");
+        install_script(&repo, "echo ours > ran").unwrap_or_else(|e| panic!("{e}"));
+        let written = std::fs::read_to_string(repo.join(clone::AGENTS_SETUP)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(written, "#!/bin/sh\necho ours > ran");
+        install_script(&repo, "#!/usr/bin/env bash\ntrue").unwrap_or_else(|e| panic!("{e}"));
+        let written = std::fs::read_to_string(repo.join(clone::AGENTS_SETUP)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(written, "#!/usr/bin/env bash\ntrue");
+        let setup = Setup::default();
+        setup.set_script(Some("  ".into()));
+        assert_eq!(setup.script(), None);
+        setup.set_script(Some("make".into()));
+        assert_eq!(setup.script().as_deref(), Some("make"));
     }
 
     #[cfg(unix)]

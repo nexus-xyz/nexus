@@ -13,6 +13,19 @@ pub fn enc(text: &str) -> String {
     out
 }
 
+/// A path segment with every byte but RFC 3986's unreserved characters (`A-Z a-z 0-9 - _ . ~`) percent-encoded, as
+/// the desktop's pages always encoded theirs. It keeps `!*'()` encoded, which [`enc`] leaves as they are.
+pub fn segment(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 /// A query string (`?a=1&b=2`, form-encoded as `URLSearchParams`) from the set, non-empty values.
 pub fn search(query: &[(&str, Option<String>)]) -> String {
     let Ok(mut url) = reqwest::Url::parse("http://query.invalid/") else {
@@ -43,6 +56,7 @@ mod tests {
     fn encodes_paths_and_queries_as_the_browser_does() {
         assert_eq!(enc("a b/c@d"), "a%20b%2Fc%40d");
         assert_eq!(enc("it's(ok)"), "it's(ok)");
+        assert_eq!(segment("it's(ok) a~b.c_d-e"), "it%27s%28ok%29%20a~b.c_d-e");
         assert_eq!(
             search(&[("a", Some("x y".into())), ("b", None), ("c", Some(String::new()))]),
             "?a=x+y"

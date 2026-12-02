@@ -25,7 +25,7 @@ fn waiting(palette: Palette) -> Hsla {
 impl Workspace {
     /// While the free start pays the next call, the highest output price it pays for: the model menu marks those models.
     pub(super) fn free_start_cap(&self) -> Option<f64> {
-        let spend = self.spend.as_ref()?;
+        let spend = self.org_scope.spend.as_ref()?;
         pay_notice::free_start_pays(spend)
             .then_some(self.free_start_max)
             .flatten()
@@ -33,12 +33,12 @@ impl Workspace {
 
     /// The quiet line's share, for its meter (`pay_notice::line_share`).
     fn pay_line_share(&self) -> Option<i64> {
-        pay_notice::line_share(self.spend.as_ref()?)
+        pay_notice::line_share(self.org_scope.spend.as_ref()?)
     }
 
     fn pay_notice(&self) -> Option<PayNotice> {
         let now = chrono::Utc::now().timestamp_millis();
-        pay_notice::notice(self.spend.as_ref()?, now)
+        pay_notice::notice(self.org_scope.spend.as_ref()?, now)
     }
 
     pub(super) fn render_pay_notice(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {

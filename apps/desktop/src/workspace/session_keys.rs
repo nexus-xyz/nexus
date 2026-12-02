@@ -130,11 +130,15 @@ impl Workspace {
     pub(super) fn jump_order(&self) -> Vec<String> {
         let now = crate::code::now_ms();
         let open = self.open_session();
-        let listed: Vec<(&CodeProject, Vec<&CodeSession>)> = if self.filtering() {
-            self.filter_kept().projects
+        // Recent is drawn above the projects: its sessions with no project come first.
+        let (loose, listed): (Vec<&CodeSession>, Vec<(&CodeProject, Vec<&CodeSession>)>) = if self.filtering() {
+            let kept = self.filter_kept();
+            (kept.loose, kept.projects)
         } else {
-            self.projects
+            let listed = self
+                .projects
                 .iter()
+                .filter(|project| !project.empty_workspace)
                 .map(|project| {
                     let sessions = project
                         .sessions
@@ -146,7 +150,8 @@ impl Workspace {
                         .collect();
                     (project, sessions)
                 })
-                .collect()
+                .collect();
+            (self.loose_sessions(), listed)
         };
         let machines: Vec<&str> = self
             .servers
@@ -154,7 +159,13 @@ impl Workspace {
             .map(|server| server.id.as_str())
             .chain(self.cloud_machines.iter().map(|machine| machine.id.as_str()))
             .collect();
-        sidebar_order(&listed, &machines)
+        let mut loose = loose;
+        loose.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
+        loose
+            .into_iter()
+            .map(|session| session.id.clone())
+            .chain(sidebar_order(&listed, &machines))
+            .collect()
     }
 
     fn jump(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -509,6 +520,7 @@ pub(super) mod tests {
             sessions: sessions.iter().map(|id| session(id)).collect(),
             machine: machine.map(Into::into),
             added_at: 0,
+            empty_workspace: false,
         }
     }
 

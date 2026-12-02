@@ -70,7 +70,7 @@ fn real_primary_park_retires_old_view_without_revoking_moved_execution(cx: &mut 
         let saved = crate::windows::take_primary_terminals(window.window_handle().window_id(), &identity, cx)
             .expect("actual registry parked owner");
         assert!(workspace.apply_primary_retained(saved, window, cx));
-        assert_eq!(workspace.asking, Some(a.turn));
+        assert_eq!(workspace.chat_turns.asking, Some(a.turn));
         assert_eq!(workspace.entries.last().expect("fresh answer").streamed, "while closed");
         workspace.stop(window, cx);
     });

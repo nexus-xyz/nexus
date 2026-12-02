@@ -63,10 +63,11 @@ fn event_text(event: &Opened) -> Option<(&'static str, String)> {
 }
 impl Workspace {
     fn team_session_owner(&self, session: &Session) -> String {
-        self.team_presence
+        self.org_scope
+            .team_presence
             .own
             .iter()
-            .chain(self.team_presence.members.iter())
+            .chain(self.org_scope.team_presence.members.iter())
             .find(|member| member.user_id == session.person_id)
             .map(|member| presence::display_name(member).to_string())
             .unwrap_or_else(|| "A teammate".into())
@@ -74,8 +75,8 @@ impl Workspace {
     pub(in crate::workspace) fn render_team_sessions(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if let Some(why) = off_note(
             self.team_scope().is_some(),
-            self.team_presence.disabled,
-            self.team_presence.sessions,
+            self.org_scope.team_presence.disabled,
+            self.org_scope.team_presence.sessions,
         ) {
             return div()
                 .p(px(24.))
@@ -88,7 +89,7 @@ impl Workspace {
                 ))
                 .into_any_element();
         }
-        let viewer = &self.team_presence.viewer;
+        let viewer = &self.org_scope.team_presence.viewer;
         let transcript = &viewer.transcript;
         let mut head = h_flex()
             .gap(px(12.))
@@ -121,6 +122,7 @@ impl Workspace {
                     .child(title),
             );
             let self_id = self
+                .org_scope
                 .account
                 .as_ref()
                 .and_then(|account| account.user_id.as_deref())
@@ -241,6 +243,7 @@ impl Workspace {
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
                         let before = this
+                            .org_scope
                             .team_presence
                             .viewer
                             .transcript

@@ -30,7 +30,7 @@ thread_local! {
 /// Whether this build runs the watchdog: a debug build, or `NEXUS_UI_WATCHDOG=1`.
 fn wanted() -> bool {
     static WANTED: OnceLock<bool> = OnceLock::new();
-    *WANTED.get_or_init(|| cfg!(debug_assertions) || std::env::var("NEXUS_UI_WATCHDOG").is_ok_and(|value| value == "1"))
+    *WANTED.get_or_init(|| cfg!(debug_assertions) || crate::services::config::ui_watchdog_is_on())
 }
 
 /// Labelled work on the UI thread: a stall names the longest one that ran during it. Hold it for the work's length.

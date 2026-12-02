@@ -47,6 +47,7 @@ impl Workspace {
         };
         if !identity.matches_credential(self.gateway.url(), self.gateway.marker().as_deref())
             || self
+                .org_scope
                 .account
                 .as_ref()
                 .and_then(|account| self.current_identity(account))
@@ -106,7 +107,7 @@ impl Workspace {
         })
     }
     pub(in crate::workspace) fn mark_gateway_revoked(&mut self, cx: &mut Context<Self>) {
-        self.asking = None;
+        self.chat_turns.asking = None;
         self.chat_queue.queues = Queues::default();
         self.chat_queue.sent = None;
         if let Some(entry) = self.entries.last_mut().filter(|entry| entry.streaming) {
@@ -145,10 +146,10 @@ impl Workspace {
         let binding = self.chat_run.binding.as_ref().expect("current chat execution").clone();
         let choices = self.chat_choices();
         let draft = self.detach_draft();
-        let key = self.chat_run.at.unwrap_or(self.turn);
+        let key = self.chat_run.at.unwrap_or(self.chat_turns.turn);
         let run = Run {
             key,
-            turn: self.turn,
+            turn: self.chat_turns.turn,
             id: self.current.clone(),
             title: self.title.clone(),
             entries: self.entries.iter().map(Message::capture).collect(),
@@ -296,7 +297,7 @@ impl Workspace {
                 run.edit = edit;
             }
         }
-        self.asking = None;
+        self.chat_turns.asking = None;
         self.chat_queue.sent = None;
         self.chat_queue.editing = None;
         self.chat_run.projected = None;
@@ -377,7 +378,7 @@ impl Workspace {
         let shown_before = (
             self.sessions.len(),
             self.current.clone(),
-            self.asking,
+            self.chat_turns.asking,
             self.title.clone(),
             self.entries.len(),
         );
@@ -396,8 +397,8 @@ impl Workspace {
             let old_id = self.current.clone();
             self.current = run.id.clone();
             self.title = run.title;
-            self.asking = run.running.then_some(run.turn);
-            self.turn = run.turn;
+            self.chat_turns.asking = run.running.then_some(run.turn);
+            self.chat_turns.turn = run.turn;
             self.model = run.model;
             self.choices.team = Some(run.choices.team.unwrap_or_default());
             self.choices.web_search = run.web_search_flag;
@@ -472,7 +473,7 @@ impl Workspace {
                 == (
                     self.sessions.len(),
                     self.current.clone(),
-                    self.asking,
+                    self.chat_turns.asking,
                     self.title.clone(),
                     self.entries.len(),
                 )

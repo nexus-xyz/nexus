@@ -103,6 +103,7 @@ impl Workspace {
         let form = &self.code_form;
         let agent = row.agent;
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.org_name.clone())

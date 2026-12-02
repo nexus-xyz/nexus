@@ -107,7 +107,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         workspace.runner = None;
         workspace.auth = Auth::SignedIn;
         workspace.view = View::Chat;
-        workspace.sidebar_open = true;
+        workspace.sidebar.open = true;
         workspace.onboarding.leave();
         workspace
     });
@@ -124,6 +124,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
                 sessions: Vec::new(),
                 machine: (id == "remote").then(|| "build-server".into()),
                 added_at: 0,
+                empty_workspace: false,
             })
             .collect();
         workspace.servers = vec![crate::machines::ServerView {

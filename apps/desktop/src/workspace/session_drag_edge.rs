@@ -57,34 +57,38 @@ impl Workspace {
     /// Whether `place` is folded now: a project folded by hand, or a group closed.
     fn folded(&self, place: &Place) -> bool {
         match place {
-            Place::Project(lead) => self.folded_projects.contains(lead),
-            Place::Aside(group) => !self.open_aside.contains(group),
-            Place::Archived => !self.archived_open,
+            Place::Project(lead) => self.sidebar.folded_projects.contains(lead),
+            Place::Aside(group) => !self.sidebar.open_aside.contains(group),
+            Place::Archived => !self.sidebar.archived_open,
         }
     }
 
     /// The drag's target changed: if it rests over a folded group, that group opens after [`SPRING`], unless the
     /// pointer leaves it first. Any other target lets go of the spring.
     pub(super) fn arm_spring(&mut self, cx: &mut Context<Self>) {
-        let armed = self
-            .session_drag
-            .phase_over()
-            .and_then(|(key, target)| spring(target, |place| self.folded(place)).map(|place| (key.to_string(), place)));
-        self.session_drag.spring = armed.map(|(key, place)| {
+        let armed =
+            self.sidebar.session_drag.phase_over().and_then(|(key, target)| {
+                spring(target, |place| self.folded(place)).map(|place| (key.to_string(), place))
+            });
+        self.sidebar.session_drag.spring = armed.map(|(key, place)| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SPRING).await;
                 let opened = this.update(cx, |this, cx| {
-                    let still = this.session_drag.phase_over().is_some_and(|(over, _)| over == key);
+                    let still = this
+                        .sidebar
+                        .session_drag
+                        .phase_over()
+                        .is_some_and(|(over, _)| over == key);
                     if still && cx.has_active_drag() {
                         if this.folded(&place) {
                             this.unfold(&place, cx);
                         }
                         if place == Place::Aside(crate::code::Aside::Snoozed) {
-                            this.session_drag.presets = Some(crate::snooze::presets(chrono::Local::now()));
+                            this.sidebar.session_drag.presets = Some(crate::snooze::presets(chrono::Local::now()));
                             cx.notify();
                         }
                     }
-                    this.session_drag.spring = None;
+                    this.sidebar.session_drag.spring = None;
                 });
                 if let Err(error) = opened {
                     eprintln!("nexus-desktop-gpui: a folded group could not spring open: {error}");
@@ -97,23 +101,25 @@ impl Workspace {
     fn unfold(&mut self, place: &Place, cx: &mut Context<Self>) {
         match place {
             Place::Project(lead) => {
-                self.folded_projects.remove(lead);
-                self.project_fold_motion
+                self.sidebar.folded_projects.remove(lead);
+                self.sidebar
+                    .project_fold_motion
                     .entry(lead.clone())
                     .or_insert_with(|| super::folder_motion::Transition::settled(0.))
                     .retarget(1., motion::UI_LONG);
             }
             Place::Aside(group) => {
-                self.open_aside.insert(*group);
-                self.aside_fold_motion
+                self.sidebar.open_aside.insert(*group);
+                self.sidebar
+                    .aside_fold_motion
                     .entry(*group)
                     .or_insert_with(|| super::folder_motion::Transition::settled(0.))
                     .retarget(1., motion::UI_LONG);
             }
             Place::Archived => {
-                self.archived_open = true;
+                self.sidebar.archived_open = true;
                 self.load_archived(cx);
-                self.archived_fold_motion.retarget(1., motion::UI_LONG);
+                self.sidebar.archived_fold_motion.retarget(1., motion::UI_LONG);
             }
         }
         cx.notify();
@@ -122,7 +128,7 @@ impl Workspace {
     /// The pointer moved during a session drag, at `position`, over the list in `bounds`. Near the list's edge, it
     /// scrolls until the pointer moves away, the drag ends, or the list can go no further.
     pub(super) fn drag_near_edge(&mut self, position: Point<Pixels>, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
-        if self.session_drag.drag(cx).is_none() {
+        if self.sidebar.session_drag.drag(cx).is_none() {
             return;
         }
         let across = position.x >= bounds.left() && position.x <= bounds.right();
@@ -135,20 +141,20 @@ impl Workspace {
         } else {
             0.
         };
-        self.session_drag.scroll_speed = speed;
-        if speed == 0. || self.session_drag.scroll.is_some() {
+        self.sidebar.session_drag.scroll_speed = speed;
+        if speed == 0. || self.sidebar.session_drag.scroll.is_some() {
             return;
         }
-        self.session_drag.scroll = Some(cx.spawn(async move |this, cx| {
+        self.sidebar.session_drag.scroll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(SCROLL_FRAME).await;
                 let going = this.update(cx, |this, cx| {
-                    let speed = this.session_drag.scroll_speed;
+                    let speed = this.sidebar.session_drag.scroll_speed;
                     if speed == 0. || !cx.has_active_drag() {
-                        this.session_drag.scroll = None;
+                        this.sidebar.session_drag.scroll = None;
                         return false;
                     }
-                    let handle = &this.sidebar_filter.scroll;
+                    let handle = &this.sidebar.filter.scroll;
                     let offset = handle.offset();
                     let max = f32::from(handle.max_offset().y);
                     let next = scrolled(f32::from(offset.y), speed, max);
@@ -157,6 +163,7 @@ impl Workspace {
                         // The rows moved under a still pointer: the target it was over is no longer under it, and
                         // GPUI says where it is only when it moves again.
                         let over = this
+                            .sidebar
                             .session_drag
                             .phase_over()
                             .map(|(key, target)| (key.to_string(), target.clone()));

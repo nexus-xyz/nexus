@@ -12,24 +12,41 @@ use std::rc::Rc;
 
 use super::gateway_groups::GatewayGroups;
 use super::projects_mode::Cloud;
-use super::{View, Workspace, inbox_view};
+use super::{View, Workspace, inbox_view, team_presence};
 use crate::gateway::Account;
 use crate::models::gateway_projects::ProjectsGateway;
 use crate::models::projects_mode::{self, ProjectsEvent, ProjectsMode};
 use gpui_kit::{App, Context, Entity, Subscription};
 
+/// What a window holds for the organization it shows: who is signed in there, who pays and what was spent, and the
+/// team. `leave_org` forgets all of it except `had_account`.
+#[derive(Default)]
+pub(super) struct OrgScope {
+    /// Who is signed in and in which organization (`GET /v1/tenants/me`).
+    pub(super) account: Option<Account>,
+    /// This window has had an account before: a later sign-in (another Gateway or organization) may open the last
+    /// place again, as a launch's first window does ([`last_place::landing`]).
+    pub(super) had_account: bool,
+    pub(super) team_presence: team_presence::TeamPresence,
+    /// `GET /v1/spend` as last read, for the composer's pay notice (`pay_notice.rs`).
+    pub(super) spend: Option<serde_json::Value>,
+    /// `GET /v1/people/me/budget` as last read: an owner's or admin's own month, for the sidebar's budget card.
+    pub(super) own_budget: Option<serde_json::Value>,
+}
+
 impl Workspace {
     /// Forget everything this window read for the organization it shows. Its chats' answers stop; what streamed stays on
-    /// screen. Navigation and the open view stay: each way out decides where the window goes.
-    pub(super) fn leave_org(&mut self) {
+    /// screen. Navigation and the open view stay: each way out decides where the window goes. A delete question at the
+    /// foot of the window is its own view: this takes it away first.
+    pub(super) fn leave_org(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_delete_notice(cx);
         self.cancel_live_chats();
-        self.dismiss_delete_notice();
         self.chat_share = None;
         self.forget_org_pays();
         // Auto's preview and its pending answer were the old sign-in's.
         self.auto_route = Default::default();
         self.free_start_max = None;
-        self.account = None;
+        self.org_scope.account = None;
         // No organization's picks until the next one is entered: a pick made meanwhile is not saved under this one.
         crate::pages::subscriptions::leave_org();
         self.settings.clear_account();
@@ -46,7 +63,7 @@ impl Workspace {
         self.archived_chats = None;
         self.inbox = 0;
         self.inbox_state = inbox_view::InboxState::new();
-        self.team_presence = Default::default();
+        self.org_scope.team_presence = Default::default();
         self.chat_skills = Default::default();
         self.library.lists = None;
         // An artifact or a chat still opening answers for the old organization, and is dropped: nothing waits on it.
@@ -97,7 +114,7 @@ impl Workspace {
             runner.load_access();
         }
         self.refresh_code(cx);
-        if self.archived_open {
+        if self.sidebar.archived_open {
             self.load_archived(cx);
         }
         match self.view {
@@ -134,7 +151,8 @@ impl Workspace {
 
     /// The organization's name as the person reads it.
     pub(super) fn org_shown(&self) -> String {
-        self.account
+        self.org_scope
+            .account
             .as_ref()
             .map(|account| {
                 if account.org_name.is_empty() {
@@ -148,12 +166,12 @@ impl Workspace {
 
     /// Whether the account is a personal organization (its projects are only the person's).
     pub(super) fn personal_org(&self) -> bool {
-        self.account.as_ref().is_some_and(|account| account.personal)
+        self.org_scope.account.as_ref().is_some_and(|account| account.personal)
     }
 
     /// Who opens New project, for its dialog (`new_project::Who`).
     pub(super) fn project_who(&self) -> super::new_project::Who {
-        let account = self.account.as_ref();
+        let account = self.org_scope.account.as_ref();
         super::new_project::Who {
             org: self.org_shown(),
             personal_org: self.personal_org(),
@@ -297,7 +315,7 @@ impl Workspace {
 
     /// How the project cloud parts are drawn (`projects_mode.rs`); `None` with no account in Local mode.
     pub(super) fn project_cloud(&self, cx: &App) -> Option<Cloud> {
-        Cloud::of(self.account.as_ref(), self.projects_mode.read(cx).mode())
+        Cloud::of(self.org_scope.account.as_ref(), self.projects_mode.read(cx).mode())
     }
 }
 

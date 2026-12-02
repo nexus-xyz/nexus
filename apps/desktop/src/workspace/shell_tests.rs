@@ -24,6 +24,11 @@ fn on_chat(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |workspace, _| matches!(workspace.view, View::Chat))
 }
 
+/// Whether the window shows New session, the one screen a new session starts on.
+fn on_new_session(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    workspace.read_with(cx, |workspace, _| matches!(workspace.view, View::NewCode))
+}
+
 /// A runner for the window to hold, so the account read below does not start the app's own (`org_scope_tests.rs`).
 fn hold_test_runner(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> std::path::PathBuf {
     let id = uuid::Uuid::new_v4().simple().to_string();
@@ -42,7 +47,7 @@ fn settings_and_check_for_updates_open_the_windows_settings_not_the_panel(cx: &m
     tray(&workspace, cx, Command::Settings);
     assert!(on_computer(&workspace, cx));
     tray(&workspace, cx, Command::NewChat);
-    assert!(on_chat(&workspace, cx));
+    assert!(on_new_session(&workspace, cx));
     tray(&workspace, cx, Command::CheckForUpdates);
     assert!(on_computer(&workspace, cx));
 }
@@ -92,16 +97,15 @@ fn check_for_updates_uses_the_open_window_after_the_first_one_closes(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn new_chat_leaves_the_open_chat_for_a_new_one(cx: &mut TestAppContext) {
+fn new_chat_opens_new_session(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();
     let (workspace, cx) = fixture(cx, &probe);
     tray(&workspace, cx, Command::Settings);
     tray(&workspace, cx, Command::NewChat);
-    assert!(on_chat(&workspace, cx));
     assert!(
-        workspace.read_with(cx, |workspace, _| workspace.current.is_none()),
-        "a new chat"
+        on_new_session(&workspace, cx),
+        "one New session screen, with or without a project"
     );
 }
 
@@ -115,7 +119,7 @@ fn a_window_still_signing_in_does_the_row_once_its_account_arrives(cx: &mut Test
     cx.executor().allow_parking();
     let (workspace, cx) = fixture(cx, &probe);
     let _data = hold_test_runner(&workspace, cx);
-    workspace.update(cx, |workspace, _| workspace.account = None);
+    workspace.update(cx, |workspace, _| workspace.org_scope.account = None);
     tray(&workspace, cx, Command::Settings);
     assert!(on_chat(&workspace, cx), "nothing to show without the account");
     assert!(workspace.read_with(cx, |workspace, _| workspace.tray_pending.is_some()));
@@ -175,9 +179,9 @@ fn tray_feedback_explains_why_an_account_is_needed_in_local_and_signed_out(cx: &
     for auth in [super::Auth::SignedOut { error: None }, super::Auth::Local] {
         workspace.update(cx, |workspace, _| workspace.auth = auth);
         tray(&workspace, cx, Command::Feedback);
-        workspace.read_with(cx, |workspace, _| {
+        workspace.read_with(cx, |workspace, cx| {
             assert_eq!(
-                workspace.notices.list.current().unwrap().text,
+                workspace.notices.read(cx).current().unwrap().text,
                 "Sign in to send feedback."
             );
             use super::overlay::OverlaySlot as _;

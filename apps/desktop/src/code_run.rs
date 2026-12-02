@@ -56,7 +56,6 @@ use nexus_workbench::{
 use serde_json::{Map, Value, json};
 
 use crate::app_socket::AppSocket;
-use crate::notify::Notifier as _;
 use crate::outside::OutsideAccess;
 use crate::owner::Refused;
 use crate::secret_request::GpuiSecrets;
@@ -1778,6 +1777,12 @@ impl CodeRunner {
         })
     }
 
+    /// The empty workspace (`~/nexus`) as a project, made when missing: where a session with no project runs on this
+    /// computer (`wb_project_default`). Answers its id.
+    pub fn default_project(&self) -> futures::channel::oneshot::Receiver<Result<String, String>> {
+        self.ask(move |api| async move { api.project_default().await.map(|project| project.id) })
+    }
+
     /// The folders in `path` on this computer, for Add a project's folder field (`wb_dirs`).
     pub fn dirs(
         &self,
@@ -2169,7 +2174,8 @@ impl GpuiHost {
                     .unwrap_or_default();
                 // The title is filled in from the store: the session's name and project (`notify::headline`).
                 let body = crate::notify::body(&message, Some(&context));
-                crate::notify::GpuiNotifier.show(None, &event.thread_id, &title, &body);
+                let buttons = crate::notify::buttons(&event.event);
+                crate::notify::show_moment(None, &event.thread_id, &title, &body, buttons);
             }
             Emit::Thread(thread) => {
                 if let Ok(mut titles) = self.titles.lock() {
@@ -2359,6 +2365,10 @@ fn with_saved_owner(
 }
 
 impl Host for GpuiHost {
+    fn allows_live_plan_usage(&self) -> bool {
+        true
+    }
+
     fn local_providers_opt_in(&self) -> &LocalProvidersOptIn {
         &self.local_providers_opt_in
     }

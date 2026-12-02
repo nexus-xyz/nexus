@@ -63,7 +63,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<BackendFixture>) 
 fn read(workspace: &Entity<Workspace>, account: Account, cx: &mut TestAppContext) {
     workspace.update(cx, |workspace, cx| {
         workspace.projects_account_read(&account, cx);
-        workspace.account = Some(account);
+        workspace.org_scope.account = Some(account);
     });
     cx.run_until_parked();
 }

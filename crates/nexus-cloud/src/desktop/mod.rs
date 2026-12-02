@@ -48,6 +48,7 @@
 //! Nothing here takes a UI toolkit ([`CloudEnv`]), so the tests drive the same code against the fake Gateway (over the
 //! fake boat server) and a local sshd (desktop-gpui's src/cloud/tests.rs).
 
+pub mod files;
 pub mod gateway;
 pub mod history;
 
@@ -1559,6 +1560,25 @@ impl Cloud {
         let page = gateway.gateway()?.history(id, thread, page, limit).await?;
         self.inner.still(owner)?;
         Ok(page)
+    }
+
+    /// Cloud session `session`'s files, from Gateway. It reads Gateway only: a sleeping machine stays asleep.
+    pub async fn files(&self, session: &str) -> Result<files::SessionFiles, String> {
+        let owner = self.inner.owner()?;
+        let gateway = self.inner.provider(owner)?;
+        let files = gateway.gateway()?.files(session).await?;
+        self.inner.still(owner)?;
+        Ok(files)
+    }
+
+    /// A short-lived link that downloads file `file` of cloud session `session`, from Gateway. It never wakes the
+    /// machine.
+    pub async fn file_link(&self, session: &str, file: &str) -> Result<String, String> {
+        let owner = self.inner.owner()?;
+        let gateway = self.inner.provider(owner)?;
+        let link = gateway.gateway()?.file_link(session, file).await?;
+        self.inner.still(owner)?;
+        Ok(link)
     }
 
     /// The provider's link to `port` (it carries a token: anyone holding it gets in).

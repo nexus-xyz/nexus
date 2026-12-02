@@ -11,7 +11,7 @@
 //! row for each project. A session on this computer runs its
 //! project commands from here ("Run <name>"), and Edit project commands opens Settings › Worktrees.
 //!
-//! With typed text and the Assistant here, the first row hands the text off to Nexus (brand v5 A21·e): "Hand off
+//! With typed text and the Assistant here, the first row hands the text off to Nexus (brand v5 A21·e): "Delegate
 //! “<text>”", with ⌘J (Ctrl+J), which does the same from the field.
 
 use crate::workspace::glass::FloatingGround;
@@ -655,7 +655,7 @@ impl Workspace {
         }
         groups.retain(|(_, rows)| !rows.is_empty());
         groups.sort_by(|a, b| b.0.total_cmp(&a.0));
-        // Hand off comes first, whatever else matches: Enter or Cmd+J sends the text to Nexus.
+        // Delegate comes first, whatever else matches: Enter or Cmd+J sends the text to Nexus.
         let mut rows: Vec<Row> = self.hand_off_row().into_iter().collect();
         // Then New errand with the same text (A23·e), with ⇧⌘J.
         rows.extend(self.new_errand_row());
@@ -670,13 +670,13 @@ impl Workspace {
             .then(|| text.to_string())
     }
 
-    /// The palette's first row over typed text (A21·e): "Hand off “dinner”", with ⌘J.
+    /// The palette's first row over typed text (A21·e): "Delegate “dinner”", with ⌘J.
     fn hand_off_row(&self) -> Option<Row> {
         let text = self.hand_off_text()?;
         Some(Row {
             group: "Assistant".into(),
             icon: Lucide::ArrowUpRight,
-            title: format!("Hand off “{text}”").into(),
+            title: format!("Delegate “{text}”").into(),
             sub: None,
             keys: Some(super::sidebar::ASSISTANT_HINT.into()),
             target: Target::HandOff(text),
@@ -796,7 +796,7 @@ impl Workspace {
                 };
                 let mut rows = Vec::new();
                 if !self.entries.is_empty() {
-                    if self.asking.is_none() {
+                    if self.chat_turns.asking.is_none() {
                         rows.push(chat_row(
                             Lucide::Share,
                             "Share chat",
@@ -1390,7 +1390,7 @@ impl Workspace {
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| this.palette_open_row(target.clone(), window, cx)))
                     .child(if hand_off {
-                        // Hand off is Nexus's: its mark, as the sidebar's Assistant row.
+                        // Delegate is Nexus's: its mark, as the sidebar's Assistant row.
                         svg()
                             .path(crate::assets::APP_MARK)
                             .size(px(16.))
@@ -1428,7 +1428,7 @@ impl Workspace {
                                 )
                             }),
                     )
-                    // Keys and ages as plain faint text; rows that open the browser end with ↗. Hand off
+                    // Keys and ages as plain faint text; rows that open the browser end with ↗. Delegate
                     // shows its keys as caps, as its board does (A21·e).
                     .when_some(row.keys.clone(), |item, keys| {
                         if hand_off {

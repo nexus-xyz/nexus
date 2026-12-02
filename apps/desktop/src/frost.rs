@@ -310,7 +310,7 @@ fn os_reduces_transparency() -> bool {
 /// The sandbox's stand-in for a desktop that blurs (see the module's doc).
 pub fn preview() -> bool {
     static PREVIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *PREVIEW.get_or_init(|| std::env::var_os("NEXUS_FROST_PREVIEW").is_some_and(|value| value == "1"))
+    *PREVIEW.get_or_init(|| crate::services::config::frost_preview_is_on())
 }
 
 /// The background a main window asks the platform for: blurred, or clear when the Blur is 0.

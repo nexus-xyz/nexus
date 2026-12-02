@@ -129,6 +129,8 @@ impl Workspace {
             p,
             cx,
         ));
+        // The cost's split by who spent it, under the one place the total shows.
+        body = body.children(self.cost_bar(summary.cost_usd, p));
         if state.facts_open.contains("Session") {
             let via = match summary.via {
                 nexus_workbench::event::Via::Subscription => crate::pages::subscriptions::plan_payer(summary.agent),

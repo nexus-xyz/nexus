@@ -63,12 +63,12 @@ impl Workspace {
         if self.is_local() {
             return;
         }
-        let text = match self.notices.feedback.text.clone() {
+        let text = match self.prompts.feedback.text.clone() {
             Some(text) => text,
             None => {
-                let kind = self.notices.feedback.kind;
+                let kind = self.prompts.feedback.kind;
                 let text = cx.new(|cx| TextareaState::new(window, cx).placeholder(kind.placeholder()).rows(6));
-                self.notices.feedback._subscription = Some(cx.subscribe_in(
+                self.prompts.feedback._subscription = Some(cx.subscribe_in(
                     &text,
                     window,
                     |this, state, event: &InputEvent, window, cx| match event {
@@ -79,22 +79,22 @@ impl Workspace {
                                 state.update(cx, |state, cx| state.set_value(cut, window, cx));
                             }
                             let value = state.read(cx).value();
-                            this.notices.feedback.chars = value.chars().count();
-                            this.notices.feedback.empty = value.trim().is_empty();
+                            this.prompts.feedback.chars = value.chars().count();
+                            this.prompts.feedback.empty = value.trim().is_empty();
                             cx.notify();
                         }
                         InputEvent::PressEnter { secondary: true, .. } => this.send_feedback(window, cx),
                         _ => {}
                     },
                 ));
-                self.notices.feedback.text = Some(text.clone());
-                self.notices.feedback.empty = true;
+                self.prompts.feedback.text = Some(text.clone());
+                self.prompts.feedback.empty = true;
                 text
             }
         };
         self.open_overlay(Overlay::Feedback);
-        self.notices.feedback.sent = false;
-        self.notices.feedback.problem = None;
+        self.prompts.feedback.sent = false;
+        self.prompts.feedback.problem = None;
         text.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
@@ -105,8 +105,8 @@ impl Workspace {
     }
 
     fn pick_feedback_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
-        self.notices.feedback.kind = kind;
-        if let Some(text) = &self.notices.feedback.text {
+        self.prompts.feedback.kind = kind;
+        if let Some(text) = &self.prompts.feedback.text {
             text.update(cx, |state, cx| state.set_placeholder(kind.placeholder(), window, cx));
         }
         cx.notify();
@@ -114,7 +114,7 @@ impl Workspace {
 
     /// The screen the person is on, as Nexus UI's route for it (`feedback::screen_of`): never a chat's title or id.
     fn feedback_screen(&self) -> Option<String> {
-        let org = self.account.as_ref().map(|account| account.org.clone())?;
+        let org = self.org_scope.account.as_ref().map(|account| account.org.clone())?;
         let path = match &self.view {
             View::Chat if self.current.is_some() => format!("/app/{org}/sessions/:id"),
             View::Chat => format!("/app/{org}"),
@@ -140,35 +140,35 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let Some(text) = self.notices.feedback.text.clone() else {
+        let Some(text) = self.prompts.feedback.text.clone() else {
             return;
         };
         let message = text.read(cx).value().to_string();
-        if self.notices.feedback.busy || message.trim().is_empty() || self.account.is_none() {
+        if self.prompts.feedback.busy || message.trim().is_empty() || self.org_scope.account.is_none() {
             return;
         }
-        let kind = self.notices.feedback.kind;
+        let kind = self.prompts.feedback.kind;
         let screen = self.feedback_screen();
-        self.notices.feedback.busy = true;
-        self.notices.feedback.problem = None;
+        self.prompts.feedback.busy = true;
+        self.prompts.feedback.problem = None;
         cx.notify();
         let gateway = account_gateway.clone();
-        self.notices.feedback._task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.prompts.feedback._task = Some(cx.spawn_in(window, async move |this, cx| {
             // The OS version is read once, off the UI thread.
             let os_version = cx.background_spawn(async { crate::crash::os_version() }).await;
             let body = feedback::body(kind, &message, screen, &os_version);
             let sent = gateway.request(Verb::Post, ENDPOINT.into(), Some(body)).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.notices.feedback.busy = false;
+                this.prompts.feedback.busy = false;
                 match sent {
                     Ok(_) => {
-                        this.notices.feedback.sent = true;
+                        this.prompts.feedback.sent = true;
                         text.update(cx, |state, cx| state.set_value("", window, cx));
-                        this.notices.feedback.chars = 0;
-                        this.notices.feedback.empty = true;
+                        this.prompts.feedback.chars = 0;
+                        this.prompts.feedback.empty = true;
                     }
                     Err(error) => {
-                        this.notices.feedback.problem =
+                        this.prompts.feedback.problem =
                             Some(feedback::failure(&error, "Feedback and crash reports").into())
                     }
                 }
@@ -179,7 +179,7 @@ impl Workspace {
 
     /// The dialog over the window, while it is open.
     pub(super) fn render_feedback(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let state = &self.notices.feedback;
+        let state = &self.prompts.feedback;
         if !self.overlay.feedback() {
             return None;
         }
@@ -227,7 +227,7 @@ impl Workspace {
                 }
             }));
         let dialog = if state.sent {
-            let email = self.account.as_ref().map(|account| account.email.as_str());
+            let email = self.org_scope.account.as_ref().map(|account| account.email.as_str());
             dialog
                 .child(head(feedback::SENT_TITLE))
                 .child(note(feedback::sent_note(email)))
@@ -239,7 +239,7 @@ impl Workspace {
                 )
         } else {
             let text = state.text.as_ref()?;
-            let can_send = !state.busy && !state.empty && self.account.is_some();
+            let can_send = !state.busy && !state.empty && self.org_scope.account.is_some();
             let send_label = if state.busy { "Sending…" } else { "Send" };
             dialog
                 .child(head(feedback::TITLE))
@@ -303,7 +303,7 @@ impl Workspace {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
-                            if !this.notices.feedback.busy {
+                            if !this.prompts.feedback.busy {
                                 this.close_feedback(cx);
                             }
                         }),

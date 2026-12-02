@@ -1,0 +1,32 @@
+# The desktop app's architecture ratchet (apps/desktop/scripts/architecture_check.py). Python only, so it reports in
+# seconds and does not wait for the Rust jobs. When a count grows, the log lists what is new and where it should go.
+name: architecture
+
+on:
+  pull_request:
+    paths: ["apps/desktop/**", ".github/workflows/architecture.yml"]
+  push:
+    branches: [main]
+    paths: ["apps/desktop/**", ".github/workflows/architecture.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: architecture-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ratchet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Two commits of history: the check compares with the parent, which on a pull request is the base branch.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Tests
+        run: python3 -m unittest apps/desktop/scripts/test_architecture_check.py
+      - name: Ratchet
+        run: python3 apps/desktop/scripts/architecture_check.py

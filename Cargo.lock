@@ -5816,6 +5816,7 @@ dependencies = [
  "nexus-remote",
  "nexus-workbench",
  "nix 0.31.3",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.11.1",

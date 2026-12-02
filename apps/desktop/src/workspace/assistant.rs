@@ -127,12 +127,12 @@ fn save(scope: &str, marks: &Marks) {
 impl Workspace {
     /// The account the Assistant belongs to: this Gateway, the organization and the person.
     pub(super) fn assistant_scope(&self) -> Option<String> {
-        self.assistant_scope_of(&self.account.as_ref()?.org)
+        self.assistant_scope_of(&self.org_scope.account.as_ref()?.org)
     }
 
     /// The scope of the same person's Assistant at another organization (`org` is its `Account::org`).
     fn assistant_scope_of(&self, org: &str) -> Option<String> {
-        let account = self.account.as_ref()?;
+        let account = self.org_scope.account.as_ref()?;
         let person = account
             .person_id
             .as_deref()
@@ -265,7 +265,7 @@ impl Workspace {
             return Some(kept.page.clone());
         }
         let ctx = self.page_ctx(cx)?;
-        let label: SharedString = match &self.account {
+        let label: SharedString = match &self.org_scope.account {
             Some(account) if account.personal => "Personal".into(),
             Some(account) => account.org_name.clone().into(),
             None => "Personal".into(),
@@ -274,10 +274,11 @@ impl Workspace {
         let conversation = conversation.or_else(|| self.assistant.marks.conversation.clone());
         let person = crate::pages::agent::Person {
             first_name: self
+                .org_scope
                 .account
                 .as_ref()
                 .and_then(|account| nexus_desktop_core::agent_cards::first_name_of(&account.name)),
-            personal: self.account.as_ref().is_none_or(|account| account.personal),
+            personal: self.org_scope.account.as_ref().is_none_or(|account| account.personal),
         };
         let reactions = self.assistant.marks.reactions.clone();
         let page = crate::pages::agent::build(ctx, conversation, label, person, reactions, window, cx);
@@ -336,7 +337,7 @@ impl Workspace {
         }
     }
 
-    /// The palette's Hand off (A21·e), or Cmd+J over typed text: the Assistant opens and sends `text`.
+    /// The palette's Delegate (A21·e), or Cmd+J over typed text: the Assistant opens and sends `text`.
     pub(super) fn hand_off(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.open_agent(None, window, cx);
         if !matches!(self.view, View::Page(PageId::Agent)) {
@@ -370,8 +371,9 @@ impl Workspace {
         };
         let this = cx.entity().downgrade();
         let moves = crate::pages::assistant_views::Moves {
-            personal: self.account.as_ref().is_none_or(|account| account.personal),
+            personal: self.org_scope.account.as_ref().is_none_or(|account| account.personal),
             person: self
+                .org_scope
                 .account
                 .as_ref()
                 .map(|account| account.name.trim().to_string())
@@ -414,7 +416,7 @@ impl Workspace {
             project: (id == PageId::AgentErrands)
                 .then(|| self.assistant.project_next.take())
                 .flatten(),
-            organization: self.account.as_ref().map(|account| {
+            organization: self.org_scope.account.as_ref().map(|account| {
                 if account.personal {
                     "Personal".to_string()
                 } else {

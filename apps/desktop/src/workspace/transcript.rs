@@ -330,8 +330,10 @@ impl Workspace {
             .sync_open(&self.entries, open, self.chat_open.loading, &self.notice);
         let chat = v_flex().flex_1().min_w(px(0.)).h_full();
         if empty {
-            // A new chat: the launch head and the composer together in the middle, as the Nexus app's new session with
-            // No project picked (`new_code.rs`).
+            // An empty Gateway chat: the launch head and the composer together in the middle. New session (`new_code.rs`)
+            // is the only way in from the app now; this stays for the panel and the history's first place.
+            // TODO: move the open Gateway chat's transcript and composer into `code_view.rs`, then delete
+            // this branch, `session_picker.rs` and `Workspace::new_chat`.
             let heading = self.render_launch_head(palette).into_any_element();
             // The art behind the window marks this screen, and its "Background" button is last, over the column, so it
             // takes its clicks.
@@ -482,7 +484,7 @@ impl Workspace {
     /// other link opens in the browser.
     fn link_opener(&self) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
         let gateway = self.account_gateway();
-        let org = self.account.as_ref().map(|account| account.org.clone());
+        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
         move |href, _, _, cx| match crate::library::page_link(href) {
             Some(id) if let Some(gateway) = &gateway => {
                 let path = match &org {
@@ -503,7 +505,7 @@ impl Workspace {
             return;
         };
         let id = page.page_id.clone();
-        let path = match self.account.as_ref().map(|account| account.org.clone()) {
+        let path = match self.org_scope.account.as_ref().map(|account| account.org.clone()) {
             Some(org) => format!("/app/{org}/pages/{id}"),
             None => format!("/app?next=/pages/{id}"),
         };
@@ -842,7 +844,9 @@ impl Workspace {
                                             actions(last)
                                                 .flex_none()
                                                 .when(done, |row| row.child(copy))
-                                                .when(done && last && self.asking.is_none(), |row| row.child(again))
+                                                .when(done && last && self.chat_turns.asking.is_none(), |row| {
+                                                    row.child(again)
+                                                })
                                                 .when(entry.stopped, |row| {
                                                     row.child(
                                                         div()

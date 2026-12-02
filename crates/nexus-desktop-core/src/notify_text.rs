@@ -11,7 +11,7 @@ pub const UNTITLED: &str = "Untitled session";
 /// A title's session part longer than this is cut, so the project still shows.
 const TITLE_CHARS: usize = 60;
 /// A command, a question or an error longer than this is cut: the body shows two lines at most.
-const ASK_CHARS: usize = 120;
+pub(crate) const ASK_CHARS: usize = 120;
 /// A path longer than this keeps its end: the file name says the most.
 const PATH_CHARS: usize = 80;
 

@@ -115,7 +115,11 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
                         dir: None,
                         cwd: None,
                     },
-                    nexus_workbench::harness::PlanDepth::Limits,
+                    if nexus_workbench::harness::harness(agent).reads_plan_on_demand() {
+                        nexus_workbench::harness::PlanDepth::CachedOnly
+                    } else {
+                        nexus_workbench::harness::PlanDepth::Limits
+                    },
                 )
             })
             .collect();

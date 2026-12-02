@@ -38,7 +38,7 @@ impl Workspace {
         let scope = if local_only {
             ReadinessScope::Local
         } else if matches!(self.auth, Auth::SignedIn)
-            && let Some(account) = &self.account
+            && let Some(account) = &self.org_scope.account
         {
             ReadinessScope::Account(format!("{}:{}", self.gateway.url(), account.org))
         } else {
@@ -128,7 +128,7 @@ impl Workspace {
     /// The used-up budget's line for a send that pays through Gateway (`gateway`), or None when nothing blocks it. A
     /// side chat asks for its own payer (`side_chat/budget.rs`).
     pub(super) fn budget_line_for(&self, gateway: bool) -> Option<String> {
-        let account = self.account.as_ref()?;
+        let account = self.org_scope.account.as_ref()?;
         if self.readiness.scope != ReadinessScope::Account(format!("{}:{}", self.gateway.url(), account.org)) {
             return None;
         }
@@ -136,7 +136,10 @@ impl Workspace {
             return None;
         }
         self.readiness.budget.line(
-            self.account.as_ref().map_or("", |account| account.org_name.as_str()),
+            self.org_scope
+                .account
+                .as_ref()
+                .map_or("", |account| account.org_name.as_str()),
             self.budget_day().as_deref(),
         )
     }
@@ -152,14 +155,14 @@ impl Workspace {
     /// Tests: the readiness snapshot reads as this account's.
     #[cfg(test)]
     pub(super) fn readiness_for_this_account(&mut self) {
-        if let Some(account) = &self.account {
+        if let Some(account) = &self.org_scope.account {
             self.readiness.scope = ReadinessScope::Account(format!("{}:{}", self.gateway.url(), account.org));
         }
     }
 
     /// The readiness snapshot is this account's.
     pub(super) fn readiness_current(&self) -> bool {
-        self.account.as_ref().is_some_and(|account| {
+        self.org_scope.account.as_ref().is_some_and(|account| {
             self.readiness.scope == ReadinessScope::Account(format!("{}:{}", self.gateway.url(), account.org))
         })
     }

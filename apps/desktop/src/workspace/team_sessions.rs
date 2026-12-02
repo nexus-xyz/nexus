@@ -80,10 +80,10 @@ impl Workspace {
     fn viewer_active(&self, scope: &Option<Scope>, incarnation: Uuid) -> bool {
         self.team_scope() == *scope
             && scope.is_some()
-            && self.team_presence.sessions
-            && !self.team_presence.disabled
+            && self.org_scope.team_presence.sessions
+            && !self.org_scope.team_presence.disabled
             && matches!(self.view, View::TeamSessions)
-            && self.team_presence.viewer.transcript.incarnation == incarnation
+            && self.org_scope.team_presence.viewer.transcript.incarnation == incarnation
     }
 
     fn team_viewer_visible(
@@ -100,19 +100,22 @@ impl Workspace {
             return true;
         }
         self.leave_team_session(cx);
-        if self.team_presence.viewer.suspend(scope, incarnation) {
-            self.team_presence.refresh_following();
+        if self.org_scope.team_presence.viewer.suspend(scope, incarnation) {
+            self.org_scope.team_presence.refresh_following();
             cx.notify();
         }
         false
     }
 
     pub(super) fn open_team_sessions(&mut self, person: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.team_scope().is_none() || !self.team_presence.sessions || self.team_presence.disabled {
+        if self.team_scope().is_none()
+            || !self.org_scope.team_presence.sessions
+            || self.org_scope.team_presence.disabled
+        {
             return;
         }
         self.leave_team_session(cx);
-        self.team_presence.viewer = Viewer {
+        self.org_scope.team_presence.viewer = Viewer {
             person,
             scope: self.team_scope(),
             ..Default::default()
@@ -123,12 +126,15 @@ impl Workspace {
     }
 
     pub(super) fn open_team_session(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.team_scope().is_none() || !self.team_presence.sessions || self.team_presence.disabled {
+        if self.team_scope().is_none()
+            || !self.org_scope.team_presence.sessions
+            || self.org_scope.team_presence.disabled
+        {
             return;
         }
         self.leave_team_session(cx);
         let scope = self.team_scope();
-        let viewer = &mut self.team_presence.viewer;
+        let viewer = &mut self.org_scope.team_presence.viewer;
         viewer.scope = scope;
         viewer.poll = None;
         viewer.stream = None;
@@ -148,7 +154,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let viewer = &self.team_presence.viewer;
+        let viewer = &self.org_scope.team_presence.viewer;
         if self.team_scope() != viewer.scope {
             return;
         }
@@ -168,37 +174,37 @@ impl Workspace {
 
     pub(super) fn sync_team_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let eligible = self.team_scope().is_some()
-            && self.team_presence.sessions
-            && !self.team_presence.disabled
+            && self.org_scope.team_presence.sessions
+            && !self.org_scope.team_presence.disabled
             && matches!(self.view, View::TeamSessions);
         if !eligible {
-            if self.team_presence.viewer.poll.is_some() {
+            if self.org_scope.team_presence.viewer.poll.is_some() {
                 self.leave_team_session(cx);
             }
-            self.team_presence.viewer = Viewer::default();
+            self.org_scope.team_presence.viewer = Viewer::default();
             return;
         }
         if !window.is_visible() {
             let scope = self.team_scope();
-            let incarnation = self.team_presence.viewer.transcript.incarnation;
+            let incarnation = self.org_scope.team_presence.viewer.transcript.incarnation;
             // A hidden render is optional: async wakes call the same guard below.
-            if self.team_presence.viewer.poll.is_some()
-                || self.team_presence.viewer.stream.is_some()
-                || self.team_presence.viewer.read.is_some()
-                || self.team_presence.viewer.older.is_some()
-                || self.team_presence.viewer.following.is_some()
+            if self.org_scope.team_presence.viewer.poll.is_some()
+                || self.org_scope.team_presence.viewer.stream.is_some()
+                || self.org_scope.team_presence.viewer.read.is_some()
+                || self.org_scope.team_presence.viewer.older.is_some()
+                || self.org_scope.team_presence.viewer.following.is_some()
             {
                 self.team_viewer_visible(&scope, incarnation, false, cx);
             }
             return;
         }
         let scope = self.team_scope();
-        if self.team_presence.viewer.scope.is_none() {
-            self.team_presence.viewer.scope = scope.clone();
+        if self.org_scope.team_presence.viewer.scope.is_none() {
+            self.org_scope.team_presence.viewer.scope = scope.clone();
         }
-        let incarnation = self.team_presence.viewer.transcript.incarnation;
-        if self.team_presence.viewer.poll.is_none() {
-            self.team_presence.viewer.poll = Some(cx.spawn_in(window, async move |this, cx| {
+        let incarnation = self.org_scope.team_presence.viewer.transcript.incarnation;
+        if self.org_scope.team_presence.viewer.poll.is_none() {
+            self.org_scope.team_presence.viewer.poll = Some(cx.spawn_in(window, async move |this, cx| {
                 let mut tick = 0u64;
                 loop {
                     let Ok(Some((list, settings, header, beat))) = this.update_in(cx, |this, window, cx| {
@@ -207,7 +213,7 @@ impl Workspace {
                         let refresh = tick % 5 == 0;
                         tick = tick.wrapping_add(1);
                         if refresh { this.read_team_session(None, window, cx); }
-                        let viewer = &this.team_presence.viewer;
+                        let viewer = &this.org_scope.team_presence.viewer;
                         let path = wire::team_threads(viewer.person.as_deref());
                         let thread = viewer.transcript.selected.as_ref();
                         Some((refresh.then(||account.request_detailed(Verb::Get,path,None)),
@@ -228,13 +234,13 @@ impl Workspace {
                             None => false,
                         };
                         if stopped {
-                            this.team_presence.sessions=false;
-                            this.team_presence.following.clear();
-                            this.team_presence.viewer=Viewer::default();
+                            this.org_scope.team_presence.sessions=false;
+                            this.org_scope.team_presence.following.clear();
+                            this.org_scope.team_presence.viewer=Viewer::default();
                             cx.notify(); return;
                         }
-                        let self_id=this.account.as_ref().and_then(|account|account.user_id.as_deref()).unwrap_or_default();
-                        let viewer=&mut this.team_presence.viewer;
+                        let self_id=this.org_scope.account.as_ref().and_then(|account|account.user_id.as_deref()).unwrap_or_default();
+                        let viewer=&mut this.org_scope.team_presence.viewer;
                         viewer.watchers.prune();
                         match list {
                             Some(Ok(value))=>match serde_json::from_value::<List>(value) {
@@ -269,7 +275,7 @@ impl Workspace {
     }
 
     fn start_team_stream(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let viewer = &self.team_presence.viewer;
+        let viewer = &self.org_scope.team_presence.viewer;
         if viewer.stream.is_some() || viewer.transcript.connection == Connection::Unavailable {
             return;
         }
@@ -278,7 +284,7 @@ impl Workspace {
         };
         let scope = self.team_scope();
         let incarnation = viewer.transcript.incarnation;
-        self.team_presence.viewer.stream = Some(cx.spawn_in(window, async move |this, cx| {
+        self.org_scope.team_presence.viewer.stream = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 let Ok(Some(Some(mut stream))) = this.update_in(cx, |this, window, cx| {
                     if !this.team_viewer_visible(&scope, incarnation, window.is_visible(), cx) {
@@ -286,7 +292,7 @@ impl Workspace {
                     }
                     let stream = this.account_gateway()?.session_stream(&thread);
                     if stream.is_none() {
-                        this.team_presence.viewer.stream = None;
+                        this.org_scope.team_presence.viewer.stream = None;
                     }
                     Some(stream)
                 }) else {
@@ -297,7 +303,7 @@ impl Workspace {
                         if !this.team_viewer_visible(&scope, incarnation, window.is_visible(), cx) {
                             return false;
                         }
-                        let viewer = &mut this.team_presence.viewer;
+                        let viewer = &mut this.org_scope.team_presence.viewer;
                         match news {
                             News::Open => {
                                 viewer.stream_live = true;
@@ -350,9 +356,9 @@ impl Workspace {
                     if !this.team_viewer_visible(&scope, incarnation, window.is_visible(), cx) {
                         return false;
                     }
-                    this.team_presence.viewer.stream_live = false;
-                    this.team_presence.viewer.transcript.connection = Connection::Reconnecting;
-                    this.team_presence.viewer.watchers = Default::default();
+                    this.org_scope.team_presence.viewer.stream_live = false;
+                    this.org_scope.team_presence.viewer.transcript.connection = Connection::Reconnecting;
+                    this.org_scope.team_presence.viewer.watchers = Default::default();
                     cx.notify();
                     true
                 }) else {
@@ -367,7 +373,7 @@ impl Workspace {
     }
 
     fn read_team_session(&mut self, before: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
-        let viewer = &self.team_presence.viewer;
+        let viewer = &self.org_scope.team_presence.viewer;
         if viewer.transcript.connection == Connection::Unavailable
             || (if before.is_some() {
                 viewer.older.is_some()
@@ -384,7 +390,7 @@ impl Workspace {
             return;
         };
         let Some(runner) = &self.runner else {
-            self.team_presence.viewer.transcript.note = Some(view::NOT_CONNECTED);
+            self.org_scope.team_presence.viewer.transcript.note = Some(view::NOT_CONNECTED);
             return;
         };
         // Re-read locked pages: a team key may arrive without changing the event sequence.
@@ -412,14 +418,14 @@ impl Workspace {
         let scope = self.team_scope();
         let incarnation = viewer.transcript.incarnation;
         if retry_locked {
-            self.team_presence.viewer.retry_cursor = read_before;
+            self.org_scope.team_presence.viewer.retry_cursor = read_before;
         }
         let task=cx.spawn_in(window,async move |this,cx| {
             let answer=answer.await.unwrap_or_else(|_|Err("Reader disconnected.".into()));
             let _=this.update_in(cx,|this,window,cx| {
-                if !this.team_viewer_visible(&scope,incarnation,window.is_visible(),cx)||!this.team_presence.viewer.transcript.current(&ticket){return;}
-                let self_id=this.account.as_ref().and_then(|account|account.user_id.as_deref()).unwrap_or_default();
-                let viewer=&mut this.team_presence.viewer;
+                if !this.team_viewer_visible(&scope,incarnation,window.is_visible(),cx)||!this.org_scope.team_presence.viewer.transcript.current(&ticket){return;}
+                let self_id=this.org_scope.account.as_ref().and_then(|account|account.user_id.as_deref()).unwrap_or_default();
+                let viewer=&mut this.org_scope.team_presence.viewer;
                 if before.is_some(){viewer.older=None;}else{viewer.read=None;}
                 let mut catch_up = false;
                 match answer {
@@ -436,9 +442,9 @@ impl Workspace {
             });
         });
         if before.is_some() {
-            self.team_presence.viewer.older = Some(task);
+            self.org_scope.team_presence.viewer.older = Some(task);
         } else {
-            self.team_presence.viewer.read = Some(task);
+            self.org_scope.team_presence.viewer.read = Some(task);
         }
     }
 
@@ -446,14 +452,19 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let viewer = &self.team_presence.viewer;
+        let viewer = &self.org_scope.team_presence.viewer;
         if viewer.following.is_some() || viewer.transcript.connection == Connection::Unavailable {
             return;
         }
         let Some(session) = &viewer.transcript.session else {
             return;
         };
-        let Some(self_id) = self.account.as_ref().and_then(|account| account.user_id.as_ref()) else {
+        let Some(self_id) = self
+            .org_scope
+            .account
+            .as_ref()
+            .and_then(|account| account.user_id.as_ref())
+        else {
             return;
         };
         if session.person_id == *self_id {
@@ -467,13 +478,13 @@ impl Workspace {
         );
         let scope = self.team_scope();
         let incarnation = viewer.transcript.incarnation;
-        self.team_presence.viewer.following = Some(cx.spawn_in(window, async move |this, cx| {
+        self.org_scope.team_presence.viewer.following = Some(cx.spawn_in(window, async move |this, cx| {
             let answer = request.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if !this.team_viewer_visible(&scope, incarnation, window.is_visible(), cx) {
                     return;
                 }
-                let viewer = &mut this.team_presence.viewer;
+                let viewer = &mut this.org_scope.team_presence.viewer;
                 viewer.following = None;
                 match answer {
                     Ok(value) => {
@@ -492,7 +503,7 @@ impl Workspace {
                     Err(_) => viewer.transcript.note = Some("Following could not be changed. Try again."),
                 }
                 // Refresh the shared sidebar through its existing poll, without manufacturing a second list.
-                this.team_presence.refresh_following();
+                this.org_scope.team_presence.refresh_following();
                 cx.notify();
             });
         }));

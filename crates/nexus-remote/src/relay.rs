@@ -301,10 +301,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_port_is_a_network_error() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
-        let port = listener.local_addr().map(|a| a.port()).unwrap_or(1);
-        drop(listener);
-        let failed = dial(&format!("ws://127.0.0.1:{port}/x"), &[]).await;
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket.bind("127.0.0.1:0".parse().expect("address")).expect("bind");
+        let address = socket.local_addr().expect("bound address");
+        let failed = dial(&format!("ws://{address}/x"), &[]).await;
         assert!(failed.is_err_and(|e| e.status.is_none() && e.heals()));
     }
 }

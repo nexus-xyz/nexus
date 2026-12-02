@@ -616,12 +616,12 @@ mod tests {
     /// coordinator makes it ready, and only then is Restart to Update offered. An announcement alone cannot offer it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_verified_update_from_a_feed_is_offered_for_restart() {
-        let release = std::env::var_os("NEXUS_GPUI_UPDATE_RELEASE")
+        let release = crate::services::config::gpui_update_release()
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| {
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/nexus-desktop-updates/fixtures")
             });
-        let version = std::env::var("NEXUS_GPUI_UPDATE_VERSION").unwrap_or_else(|_| "1.0.0".into());
+        let version = crate::services::config::gpui_update_version().unwrap_or_else(|| "1.0.0".into());
         let (folder, pubkey) = folder_feed(&release, &version);
         assert_eq!(MODE, Mode::Install);
         for mode in [MODE, Mode::Announce] {

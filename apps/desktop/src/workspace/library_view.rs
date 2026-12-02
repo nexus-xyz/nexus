@@ -51,6 +51,8 @@ pub(super) struct LibraryState {
     pub dialog_from_card: bool,
     /// A card's Share waits for the lists to read its page: the page's id.
     pub card_share_pending: Option<String>,
+    /// A card's More asked the lists to read again, for a page they did not have: the menu says so until they arrive.
+    pub card_menu_reading: bool,
 }
 
 impl LibraryState {
@@ -67,6 +69,7 @@ impl LibraryState {
             dialog_beside_page: false,
             dialog_from_card: false,
             card_share_pending: None,
+            card_menu_reading: false,
         }
     }
 }
@@ -92,7 +95,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let org = self.account.as_ref().map(|account| account.org_name.clone());
+        let org = self.org_scope.account.as_ref().map(|account| account.org_name.clone());
         account_gateway.load_library(org);
     }
 
@@ -103,6 +106,7 @@ impl Workspace {
             (Err(_), Some(Ok(_))) => {}
             (Err(error), _) => self.library.lists = Some(Err(error.into())),
         }
+        self.library.card_menu_reading = false;
         // The open page's ⋯ follows the lists: it appears for a page they now have, and goes with a deleted one.
         self.refresh_page_item();
     }
@@ -134,7 +138,7 @@ impl Workspace {
 
     /// `/app/<org><path>`, Nexus UI's address of an organization's page.
     pub(in crate::workspace) fn org_path(&self, path: &str) -> String {
-        match &self.account {
+        match &self.org_scope.account {
             Some(account) => format!("/app/{}{path}", account.org),
             None => format!("/app?next={path}"),
         }
