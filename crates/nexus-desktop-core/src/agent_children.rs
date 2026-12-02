@@ -291,7 +291,8 @@ mod tests {
 
     #[test]
     fn the_shared_fixture_reads_as_three_children() {
-        let children = children_of(&serde_json::from_str(FIXTURE).unwrap()).unwrap();
+        let children =
+            children_of(&serde_json::from_str(FIXTURE).expect("the fixture is JSON")).expect("the fixture is a list");
         assert_eq!(children.len(), 3);
         let first = &children[0];
         assert_eq!(
@@ -318,7 +319,7 @@ mod tests {
     fn a_row_that_is_not_a_child_or_has_a_bad_id_is_dropped() {
         let good = json!({ "id": ID, "title": "T", "agent": "claude", "payer": "nexus", "lifecycle": "running" });
         let body = json!({ "children": [good, { "id": "cs_nope", "title": "T", "agent": "a", "payer": "p" }, { "id": ID, "title": "", "agent": "a", "payer": "p" }, null, "x"] });
-        assert_eq!(children_of(&body).unwrap().len(), 1);
+        assert_eq!(children_of(&body).expect("a list").len(), 1);
     }
 
     #[test]
@@ -334,7 +335,7 @@ mod tests {
         assert_eq!(stop_path(ID).as_deref(), Some(&*format!("/v1/sessions/{ID}/stop")));
         assert_eq!(stop_path("cs_x"), None);
         assert_eq!(stop_path(&format!("{ID}/../x")), None);
-        let (path, body) = tell(ID, "Use the staging DB.").unwrap();
+        let (path, body) = tell(ID, "Use the staging DB.").expect("a valid id and text");
         assert_eq!(
             (path.as_str(), body),
             (
