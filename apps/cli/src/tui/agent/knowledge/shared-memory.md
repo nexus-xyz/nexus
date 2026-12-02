@@ -15,6 +15,7 @@ In Desktop, right-click a project in the Code sidebar to change its memory setti
 Choose "Memory: Off" to turn off shared memory for that project's sessions. You can still see its saved notes in Settings.
 In the CLI, set it per repository with `nexus memory sharing`.
 A `nexus mcp` server uses the project's memory setting. Outside a Nexus launch, it uses the CLI choice.
+Codex MCP servers configured only per project need `NEXUS_MEMORY_SHARING` in `env_vars` or can share notes when the project is Off.
 If Nexus cannot read the choice, agents keep notes in the repository.
 Use Move to… on the Shared memory page in Settings, or run `nexus memory move`.
 
