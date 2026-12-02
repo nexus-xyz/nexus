@@ -1,5 +1,6 @@
 # Test the unsigned CLI on its own. The desktop app enables opencode, which changes the CLI catalog.
 # Check the default CLI catalog and the build with Grok enabled.
+# Outside contributor test for the runner routing. Not for merge.
 name: cli
 
 on:
