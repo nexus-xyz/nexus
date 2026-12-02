@@ -977,7 +977,7 @@ impl Workspace {
         self.reset_chat();
         self.launch_motion = launch_motion;
         self.title = title.into();
-        self.view = View::Code(view);
+        self.set_view(View::Code(view));
         self.scroll.scroll_to_bottom();
     }
 

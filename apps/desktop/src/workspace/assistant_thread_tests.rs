@@ -333,6 +333,67 @@ fn the_composer_has_the_chip_the_at_menu_and_the_skills(cx: &mut TestAppContext)
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
+/// When the policy allows no model, the model menu says so and a pick saves nothing. A list that failed to load is not
+/// a policy: the picker keeps working.
+#[gpui_kit::test]
+fn the_model_menu_says_so_when_the_policy_allows_no_model(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, cx);
+    let model = json!({ "model": "auto", "models": [] });
+    let chunks = vec![
+        head(200, "application/json"),
+        Chunk::Data(model.to_string().into_bytes()),
+        Chunk::End,
+    ];
+    send(&sender(&backend, |call| matches!(call, Call::Model)), chunks, cx);
+    assert_eq!(page.read_with(cx, |page, _| page.chip_label()).as_deref(), Some("Auto"));
+    assert_eq!(
+        page.read_with(cx, |page, _| page.model_note()).as_deref(),
+        Some("No model Nexus may use in Acme")
+    );
+
+    // Nothing can be picked: no save is sent, and the chip keeps its word.
+    page.update_in(cx, |page, window, cx| page.pick_model("fast", window, cx));
+    cx.run_until_parked();
+    let saved = backend
+        .agent_calls
+        .lock()
+        .expect("agent calls")
+        .iter()
+        .any(|(call, _)| matches!(call, Call::SaveModel { .. }));
+    assert!(!saved, "no model is allowed, so nothing is saved");
+    assert_eq!(page.read_with(cx, |page, _| page.chip_label()).as_deref(), Some("Auto"));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui_kit::test]
+fn an_unread_model_list_is_not_a_policy(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, cx);
+    let model = json!({ "model": "auto", "models": [], "modelsError": "The models list is down." });
+    let chunks = vec![
+        head(200, "application/json"),
+        Chunk::Data(model.to_string().into_bytes()),
+        Chunk::End,
+    ];
+    send(&sender(&backend, |call| matches!(call, Call::Model)), chunks, cx);
+    assert_eq!(page.read_with(cx, |page, _| page.model_note()), None);
+    page.update_in(cx, |page, window, cx| page.pick_model("fast", window, cx));
+    cx.run_until_parked();
+    let saved = backend
+        .agent_calls
+        .lock()
+        .expect("agent calls")
+        .iter()
+        .any(|(call, _)| matches!(call, Call::SaveModel { .. }));
+    assert!(saved, "the picker still saves while the list is unknown");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
 /// A24·c: `/` opens only at the start, a skill is a chip, and a skill that needs words does not send without them.
 #[gpui_kit::test]
 fn a_skill_is_a_chip_and_needs_its_words(cx: &mut TestAppContext) {

@@ -717,7 +717,7 @@ impl Workspace {
     pub(super) fn backdrop_art(&self) -> Option<Art> {
         let screen = match self.view {
             View::NewCode => true,
-            View::Chat => self.entries.is_empty() && !self.opening,
+            View::Chat => self.entries.is_empty() && !self.chat_open.loading,
             _ => false,
         };
         screen.then(|| self.backdrop.art(today())).flatten()

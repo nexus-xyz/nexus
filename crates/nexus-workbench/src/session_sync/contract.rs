@@ -111,6 +111,41 @@ pub trait Backend: Send + Sync {
             Ok(commands)
         })
     }
+    /// The inbox with the commands this computer refuses: addressed to it, but from an untrusted sender, badly
+    /// signed, unreadable, expired or invalid. The loop claims each one and rejects it. A backend that refuses nothing
+    /// returns only [`Backend::control_commands`].
+    fn control_inbox(&self) -> BoxFuture<'_, Result<super::control::Inbox>> {
+        Box::pin(async {
+            Ok(super::control::Inbox {
+                commands: self.control_commands().await?,
+                refused: Vec::new(),
+            })
+        })
+    }
+    /// One thread's inbox, with the commands refused there, as [`Backend::control_inbox`] reads the device's. A
+    /// backend that refuses nothing returns only [`Backend::control_thread_commands`].
+    fn control_thread_inbox(&self, thread: &str) -> BoxFuture<'_, Result<super::control::Inbox>> {
+        let thread = thread.to_string();
+        Box::pin(async move {
+            Ok(super::control::Inbox {
+                commands: self.control_thread_commands(&thread).await?,
+                refused: Vec::new(),
+            })
+        })
+    }
+    /// Gateway's clock now, in Unix milliseconds, as far as this backend knows it: command expiry is judged by it.
+    /// This computer's clock when Gateway has not said.
+    fn control_now(&self) -> i64 {
+        crate::now_ms()
+    }
+    /// Gateway's clock minus this computer's, as last measured. None before a measurement, or from an older Gateway.
+    fn control_skew(&self) -> Option<i64> {
+        None
+    }
+    /// Why Remote control cannot work now, as the last read of the device directory found it.
+    fn control_hindrance(&self) -> Option<super::control::Hindrance> {
+        None
+    }
     fn control_claim(&self, _thread: &str, _id: &str) -> BoxFuture<'_, Result<bool>> {
         Box::pin(async { Ok(false) })
     }

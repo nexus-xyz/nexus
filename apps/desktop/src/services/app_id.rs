@@ -4,7 +4,7 @@ pub const DEFAULT: &str = "nexus-desktop-gpui";
 
 pub fn get() -> String {
     #[cfg(target_os = "linux")]
-    if let Ok(id) = std::env::var("NEXUS_DESKTOP_APP_ID")
+    if let Some(id) = crate::services::config::desktop_app_id()
         && valid(&id)
     {
         return id;

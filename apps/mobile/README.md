@@ -160,7 +160,9 @@ TestFlight ("TestFlight" below).
   A queued command says it is waiting until the computer confirms it. A failed or expired send keeps the draft.
   Stop has its own command, so you can stop a run while a message still waits for the computer.
   To deny a tool, you can add a note that tells the agent what to do instead.
-  A sleeping computer shows as offline; a Gateway without command support asks for an update. Control and delivery
+  A sleeping computer shows as offline. A computer that is online while the session takes no commands says so, and
+  points to Settings › Devices on that computer, which says why. When the computer rejects a command, the session
+  says why in fixed words. A Gateway without command support asks for an update. Control and delivery
   are checked only while this screen is open and the app is active. The composer opens when this phone holds the
   session's current key. The unsent message is saved per session, encrypted to this phone's key, and is removed
   when the computer confirms the send. The live stream reconnects when the app returns to the foreground.

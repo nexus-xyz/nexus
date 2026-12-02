@@ -12,12 +12,16 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use tokio::time::Instant;
 
-use super::control::{Action, Command};
+use super::control::notices::{self, Rejection};
+use super::control::{Action, Command, Refused};
 use super::{Backend, ContentPolicy, FailureKind, Identity, Target, remote};
 use crate::{Result, Workbench};
 
 /// How often a thread's lease is published again. Gateway keeps one for 45 seconds.
 const RENEW: Duration = Duration::from_secs(15);
+/// At most one notice per thread in this long for commands whose sender did not verify: a hostile Gateway could
+/// otherwise fill a session with them.
+pub(crate) const UNVERIFIED_NOTICE_EVERY: Duration = Duration::from_secs(10 * 60);
 /// How long a failed policy read may use the last policy read. A brief Gateway failure leaves Phone control on; a
 /// lasting one turns it off, since the failure may be a policy this computer cannot read.
 pub const POLICY_GRACE: Duration = Duration::from_secs(120);
@@ -258,18 +262,18 @@ impl Workbench {
         }
         // A failed read is retried on the next pass, as a lease is.
         let read = match only {
-            Some(thread) => backend.control_thread_commands(thread),
-            None => backend.control_commands(),
+            Some(thread) => backend.control_thread_inbox(thread),
+            None => backend.control_inbox(),
         };
-        let Ok(commands) = remote(read).await else {
+        let Ok(inbox) = remote(read).await else {
             return;
         };
-        for command in commands {
+        for command in inbox.commands {
             if only.is_some_and(|thread| thread != command.thread_id) {
                 continue;
             }
             // Gateway expires it, and refuses its claim.
-            if command.expires_at <= crate::now_ms() {
+            if command.expires_at <= backend.control_now() {
                 continue;
             }
             if !self.sync_current(backend) {
@@ -278,10 +282,111 @@ impl Workbench {
             self.control_one(backend, command, performer).await;
             self.control_results(backend, only).await;
         }
+        for refused in inbox.refused {
+            if only.is_some_and(|thread| thread != refused.thread_id) || refused.expires_at <= backend.control_now() {
+                continue;
+            }
+            if !self.sync_current(backend) {
+                return;
+            }
+            self.control_refused(backend, refused).await;
+            self.control_results(backend, only).await;
+        }
+    }
+
+    /// Rejects a command this computer refused before it opened, so the phone learns at once instead of waiting for
+    /// it to expire. It is claimed as any command is, reserved, and finished `rejected`; nothing runs. The session says
+    /// why. A claim that fails leaves it to expire.
+    async fn control_refused(&self, backend: &dyn Backend, refused: Refused) {
+        let identity = backend.identity();
+        let target = match self.store().control_by_sync(identity, &refused.thread_id) {
+            Ok(target) => target,
+            Err(error) => return log(format_args!("the refused command's session could not be read: {error}")),
+        };
+        {
+            let lock = target.as_ref().map(|target| self.session_sync_lock(&target.local));
+            let _guard = match &lock {
+                Some(lock) => Some(lock.lock().await),
+                None => None,
+            };
+            if !self.control_claim(backend, &refused.thread_id, &refused.id).await {
+                return;
+            }
+            let reserved = self.store().control_reserve(identity, &refused.thread_id, &refused.id);
+            match reserved {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    log(format_args!("the refused command could not be reserved: {error}"));
+                    if let Err(kind) = remote(backend.control_finish(&refused.thread_id, &refused.id, false)).await {
+                        log(format_args!("the rejection was not delivered: {kind:?}"));
+                    }
+                    return;
+                }
+            }
+        }
+        log(format_args!("a command was refused: {:?}", refused.reason));
+        if let Some(target) = target {
+            self.control_notice(&target.local, Rejection::Refused(refused.reason), refused.verified);
+        }
+        if let Err(error) = self
+            .store()
+            .control_complete(identity, &refused.thread_id, &refused.id, false)
+        {
+            log(format_args!("the command's result was not recorded: {error}"));
+        }
+    }
+
+    /// Leaves the notice for a rejected command in `local`, as each phone command leaves one. A command whose sender did
+    /// not verify may come from Gateway alone, so its notice comes at most once per thread in
+    /// [`UNVERIFIED_NOTICE_EVERY`].
+    fn control_notice(&self, local: &str, rejection: Rejection, verified: bool) {
+        if !verified {
+            let mut last = self.inner.control_notices.lock().unwrap_or_else(|p| p.into_inner());
+            let now = Instant::now();
+            last.retain(|_, at| now.duration_since(*at) < UNVERIFIED_NOTICE_EVERY);
+            if last.contains_key(local) {
+                return;
+            }
+            last.insert(local.to_string(), now);
+        }
+        let text = notices::rejected_notice(rejection).to_string();
+        if let Err(error) = self.append(local, crate::event::WbEvent::Notice { text }) {
+            log(format_args!("the rejection's notice was not written: {error}"));
+        }
+    }
+
+    /// Why a verified, reserved command does not run here, or None when it may run.
+    fn control_rejection(
+        &self,
+        backend: &dyn Backend,
+        command: &Command,
+        performer: &dyn Performer,
+        now: i64,
+    ) -> Option<Rejection> {
+        let store = self.store();
+        let (identity, trust) = (backend.identity(), backend.device_trust());
+        if !command.action.valid() {
+            Some(Rejection::InvalidAction)
+        } else if !command.fresh(now) {
+            Some(Rejection::Stale)
+        } else if !store.control_enabled_in(identity, trust).unwrap_or(false) {
+            Some(Rejection::ControlOff)
+        } else if !store
+            .control_allows_in(identity, trust, &command.sender_device_id)
+            .unwrap_or(false)
+        {
+            Some(Rejection::SenderNotAllowed)
+        } else if !performer.ready() {
+            Some(Rejection::NotReady)
+        } else {
+            None
+        }
     }
 
     /// Runs one verified command, or rejects it, and records which. Every command this computer claims gets a result:
-    /// rejected when its thread is gone here, Phone control was turned off, its action is invalid, or it failed.
+    /// rejected when its thread is gone here, Phone control was turned off, its action is invalid, or it failed. A
+    /// rejected command's session says why, unless the session is gone from here.
     async fn control_one(&self, backend: &dyn Backend, command: Command, performer: &dyn Performer) {
         let identity = backend.identity();
         let target = match self.store().control_by_sync(identity, &command.thread_id) {
@@ -299,7 +404,7 @@ impl Workbench {
                 None => None,
             };
             // Not claimed: another runner holds it, or the claim failed.
-            if !self.control_claim(backend, &command).await {
+            if !self.control_claim(backend, &command.thread_id, &command.id).await {
                 return;
             }
             // Reserve before the side effect. Even a hostile Gateway replay, or a restart between execution and
@@ -322,28 +427,37 @@ impl Workbench {
                     return;
                 }
             }
-            let now = crate::now_ms();
-            target.filter(|target| {
-                command.action.valid()
-                    && command.fresh(now)
-                    && performer.ready()
-                    && self.control_current(backend, target, &command.sender_device_id)
-            })
+            let now = backend.control_now();
+            // A thread gone or rebound here has no session the phone reads: it is rejected without a notice.
+            match target.filter(|target| self.control_current(backend, target)) {
+                None => Err(None),
+                Some(target) => match self.control_rejection(backend, &command, performer, now) {
+                    None => Ok(target),
+                    Some(rejection) => Err(Some((target.local, rejection))),
+                },
+            }
         };
-        let now = crate::now_ms();
+        let now = backend.control_now();
         let completed = match run {
-            Some(target) => {
-                // The error's words can come from the agent: they stay out of the log.
+            Ok(target) => {
+                // The error's words can come from the agent: they stay out of the log and the session.
                 let done = performer
                     .perform(&target.local, command.waited(now), command.action)
                     .await
                     .is_ok();
                 if !done {
                     log("the command could not run, so it is rejected");
+                    self.control_notice(&target.local, Rejection::Failed, true);
                 }
                 done
             }
-            None => false,
+            Err(rejected) => {
+                if let Some((local, rejection)) = rejected {
+                    log(format_args!("the command is rejected: {rejection:?}"));
+                    self.control_notice(&local, rejection, true);
+                }
+                false
+            }
         };
         if let Err(error) = self
             .store()
@@ -356,10 +470,10 @@ impl Workbench {
     /// Claims `command` for this computer. A claim whose answer is lost has usually landed: Gateway then no longer
     /// lists the command, so it is claimed again at once, a few times. Gateway answers this computer's own earlier
     /// claim as held (`claim_control`), so the command still runs once.
-    async fn control_claim(&self, backend: &dyn Backend, command: &Command) -> bool {
+    async fn control_claim(&self, backend: &dyn Backend, thread: &str, id: &str) -> bool {
         let mut attempt: u32 = 0;
         loop {
-            match remote(backend.control_claim(&command.thread_id, &command.id)).await {
+            match remote(backend.control_claim(thread, id)).await {
                 Ok(claimed) => return claimed,
                 Err(kind) if attempt < CLAIM_RETRIES && self.sync_current(backend) => {
                     attempt += 1;
@@ -374,12 +488,9 @@ impl Workbench {
         }
     }
 
-    fn control_current(&self, backend: &dyn Backend, target: &Target, sender: &str) -> bool {
+    /// Whether `target` is still bound here, to the person signed in now.
+    fn control_current(&self, backend: &dyn Backend, target: &Target) -> bool {
         self.sync_current(backend)
-            && self
-                .store()
-                .control_allows_in(backend.identity(), backend.device_trust(), sender)
-                .unwrap_or(false)
             && self
                 .store()
                 .sync_target(&target.local)

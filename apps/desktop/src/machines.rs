@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::channel::oneshot;
-use nexus_desktop_core::notify::{AgentNames, Notifier as _};
+use nexus_desktop_core::notify::AgentNames;
 use nexus_desktop_core::servers::ServerCheck;
 use nexus_desktop_core::settings::{MachineSetting, Settings};
 use nexus_remote::client::Pushed;
@@ -872,7 +872,8 @@ impl Machines {
                     crate::notify::message(&stored.event, agents.read(&stored.thread_id, &stored.event).as_deref())
                 {
                     let (title, body) = remote_notice(server, &stored.thread_id, &message);
-                    notify = Some((stored.thread_id.clone(), title, body));
+                    let buttons = crate::notify::buttons(&stored.event);
+                    notify = Some((stored.thread_id.clone(), title, body, buttons));
                 }
                 crate::stream::event(&stored.thread_id, &stored.event);
                 match server.followed.get_mut(&stored.thread_id) {
@@ -896,8 +897,8 @@ impl Machines {
         if streamed {
             self.tell(machine, true);
         }
-        if let Some((thread, title, body)) = notify {
-            crate::notify::GpuiNotifier.show(Some(machine), &thread, &title, &body);
+        if let Some((thread, title, body, buttons)) = notify {
+            crate::notify::show_moment(Some(machine), &thread, &title, &body, buttons);
         }
         if known == Some(true) {
             self.changed(machine);

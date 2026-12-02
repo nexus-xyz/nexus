@@ -1175,8 +1175,9 @@ export interface Commands {
   wb_phone_invitation_poll: { args: { inviteId: string }; result: { state: "waiting" | "approving" | "connected" | "expired" | "cancelled"; deviceId: string | null; name: string | null; code: string | null } };
   wb_phone_invitation_approve: { args: { inviteId: string; deviceId: string; code: string }; result: Commands["wb_phone_invitation_poll"]["result"] };
   wb_phone_invitation_cancel: { args: { inviteId: string }; result: null };
-  wb_code_control: { args: Record<string, never>; result: { available: boolean; enabled: boolean } };
-  wb_code_control_set: { args: { enabled: boolean }; result: { available: boolean; enabled: boolean } };
+  /** `reason`: why Remote control is unavailable, or can't take commands now. Absent when nothing stands in its way. */
+  wb_code_control: { args: Record<string, never>; result: { available: boolean; enabled: boolean; reason?: string } };
+  wb_code_control_set: { args: { enabled: boolean }; result: Commands["wb_code_control"]["result"] };
   /** The session's pull request: the watch's last read, or a read now (which starts a watch when it finds one open). */
   wb_pull_watch: { args: { threadId: string }; result: PullWatch };
   /** Every pull request the core watches or read. */

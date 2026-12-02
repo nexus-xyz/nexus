@@ -86,7 +86,7 @@ impl Org {
     }
 }
 
-/// The organizations of `GET /v1/orgs` the switcher lists: with switching off, only the pinned one (`managed.rs`).
+/// The organizations of `GET /v1/orgs` the switcher lists: with switching off, only the pinned one (`services/managed.rs`).
 fn listed_orgs(policy: &nexus_desktop_core::policy::Policy, answer: &Value) -> Vec<Org> {
     answer
         .get("orgs")

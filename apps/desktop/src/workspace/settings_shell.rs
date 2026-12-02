@@ -306,9 +306,10 @@ impl Workspace {
         if section != SettingsSection::Shortcuts {
             self.settings.shortcuts.update(cx, |page, cx| page.stop(cx));
         }
-        self.reset_chat();
+        // Not `reset_chat`: its stop at the blank chat would drop the Settings views just built or kept.
+        self.clear_chat();
         self.close_workbench_for_settings();
-        self.view = View::Settings(section);
+        self.set_view(View::Settings(section));
         self.settings.shell.last_section = Some(section);
         self.title = "Settings".into();
         self.settings.shell.fold_motion = std::mem::take(&mut self.settings.shell.row_clicked);
@@ -952,7 +953,7 @@ impl Workspace {
     }
 
     /// Computer's banner while the Nexus app owns the shared store: its local settings are read-only here. Take over
-    /// waits for the Nexus app to quit and never takes the lock from it (`owner.rs`). Gateway settings stay usable.
+    /// waits for the Nexus app to quit and never takes the lock from it (`services/owner.rs`). Gateway settings stay usable.
     fn render_ownership_banner(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let note = self.owner.note()?;
         let taking_over = self.owner.polling();

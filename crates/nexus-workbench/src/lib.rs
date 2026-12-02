@@ -1056,6 +1056,9 @@ struct Inner {
     session_sync_wake: tokio::sync::Notify,
     /// The last content policy Phone control read, for whom, and when: a brief read failure keeps it.
     control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
+    /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
+    /// `control_loop::UNVERIFIED_NOTICE_EVERY`.
+    control_notices: Mutex<HashMap<String, tokio::time::Instant>>,
     store: Arc<Mutex<Store>>,
     /// Reads that must not wait for the store's lock (the log replayed on open, scope checks on every event).
     reader: Reader,
@@ -1787,6 +1790,7 @@ impl Workbench {
                 session_sync_stop: watch::channel(false).0,
                 session_sync_wake: tokio::sync::Notify::new(),
                 control_policy: Mutex::new(None),
+                control_notices: Mutex::new(HashMap::new()),
                 reader,
                 store,
                 host,

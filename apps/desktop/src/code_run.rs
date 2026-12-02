@@ -56,7 +56,6 @@ use nexus_workbench::{
 use serde_json::{Map, Value, json};
 
 use crate::app_socket::AppSocket;
-use crate::notify::Notifier as _;
 use crate::outside::OutsideAccess;
 use crate::owner::Refused;
 use crate::secret_request::GpuiSecrets;
@@ -2161,7 +2160,8 @@ impl GpuiHost {
                     .unwrap_or_default();
                 // The title is filled in from the store: the session's name and project (`notify::headline`).
                 let body = crate::notify::body(&message, Some(&context));
-                crate::notify::GpuiNotifier.show(None, &event.thread_id, &title, &body);
+                let buttons = crate::notify::buttons(&event.event);
+                crate::notify::show_moment(None, &event.thread_id, &title, &body, buttons);
             }
             Emit::Thread(thread) => {
                 if let Ok(mut titles) = self.titles.lock() {

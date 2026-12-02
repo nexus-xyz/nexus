@@ -109,6 +109,20 @@ impl Workspace {
         self.terminal_identity = identity;
     }
 
+    /// Every change of the main view goes through here. A native page left behind stops with it, and so do
+    /// Settings' views: their refresh timers end with the view. The checks run on every change, so a move
+    /// between two pages or two Settings sections keeps what the caller just built.
+    pub(super) fn set_view(&mut self, next: View) {
+        self.view = next;
+        if !matches!(self.view, View::Page(_)) {
+            self.native_page = None;
+        }
+        if !matches!(self.view, View::Settings(_)) {
+            self.settings.shell.account_ctx = None;
+            self.settings.shell.views.clear();
+        }
+    }
+
     pub(super) fn cancel_navigation_restore(&mut self) {
         self.navigation_epoch = self.navigation_epoch.wrapping_add(1);
         self.navigation_scroll = None;

@@ -120,7 +120,7 @@ impl Workspace {
                     .values_mut()
                     .flat_map(|chat| chat.entries.iter_mut()),
             )
-            .chain(self.kept_chats.entries_mut())
+            .chain(self.chat_open.kept.entries_mut())
             .find(|entry| entry.id == id)
     }
 
@@ -148,7 +148,7 @@ impl Workspace {
             running: true,
             queue_key,
             sent: self.chat_queue.sent.take(),
-            edit: self.edit_sent.take(),
+            edit: self.chat_edits.edit_sent.take(),
         };
         self.asking = None;
         self.detached_chats.insert(turn, run);
@@ -327,8 +327,8 @@ impl Workspace {
         self.choices.session_web_search = Some(run.choices.web_search);
         self.chat_archived = run.archived;
         self.chat_queue.sent = run.sent;
-        self.edit_sent = run.edit;
-        self.opening = false;
+        self.chat_edits.edit_sent = run.edit;
+        self.chat_open.loading = false;
         if !run.running {
             self.edit_not_sent(turn, window, cx);
         }

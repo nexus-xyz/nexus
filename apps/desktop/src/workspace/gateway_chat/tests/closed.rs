@@ -103,7 +103,7 @@ fn real_last_no_tray_close_revokes_captured_binding_before_app_quit(cx: &mut Tes
     register(&workspace, cx, &probe, false);
     let a = ask(&workspace, cx, &probe, "last A");
     let binding = workspace.read_with(cx, |workspace, _| {
-        workspace.chat_execution.clone().expect("live binding")
+        workspace.chat_run.binding.clone().expect("live binding")
     });
     workspace.update_in(cx, |_, window, _| window.remove_window());
     cx.run_until_parked();

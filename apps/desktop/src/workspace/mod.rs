@@ -124,6 +124,8 @@ mod navigation;
 mod new_code;
 pub(crate) mod nexus_sign_in;
 mod no_key;
+#[cfg(test)]
+mod notify_allow_tests;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
 mod notice_host;
 mod opencode_rows;
@@ -627,10 +629,8 @@ pub struct Workspace {
     entries: Vec<Entry>,
     /// The next entry's id, so an entry keeps its animation and hover group when others come and go.
     next_entry: usize,
-    opening: bool,
-    cached_chat: warm_chat::WarmChatRead,
-    /// Chats left keep their built messages, and the sidebar's are read ahead (`kept_chats.rs`).
-    kept_chats: kept_chats::KeptChats,
+    /// How the open chat's messages load: the loading flag, the warm read and the chats kept built (`warm_chat.rs`).
+    chat_open: warm_chat::ChatOpening,
     notice: Option<SharedString>,
     /// The next turn id and the visible answer. Detached chats retain their own turn ids.
     turn: u64,
@@ -638,21 +638,12 @@ pub struct Workspace {
     detached_chats: HashMap<u64, live_chat::DetachedChat>,
     gateway_account_authority: Option<crate::backend::ExecutionAuthority>,
     pending_account_authority: Option<crate::backend::ExecutionAuthority>,
-    chat_execution: Option<gateway_chat::Binding>,
-    chat_execution_at: Option<u64>,
-    /// What `entries` last showed of the run at `chat_execution_at`, so a token applies only what changed.
-    chat_projected: Option<gateway_chat::Projected>,
-    _chat_execution: Option<Subscription>,
+    /// The open chat's Gateway run (`gateway_chat`).
+    chat_run: gateway_chat::ChatRun,
     /// The window this workspace draws in, for work that starts where no `Window` is at hand (`gateway_chat`).
     window_handle: AnyWindowHandle,
-    /// A passive callback waits for an already requested draw while the selected chat awaits its first token.
-    first_token_armed: bool,
-    /// Rewind's confirmation or the editor, open on one of the person's messages (`chat_rewind.rs`), the last rewind
-    /// sent, whether it is an edit, and an edit's question until Gateway stores it.
-    chat_rewind: Option<chat_rewind::ChatRewind>,
-    rewind_ask: u64,
-    rewind_edit: bool,
-    edit_sent: Option<chat_rewind::EditSent>,
+    /// Rewind and editing a sent message (`chat_rewind.rs`).
+    chat_edits: chat_rewind::ChatEdits,
     /// Follow-ups queued while a chat answers (`chat_queue.rs`).
     chat_queue: chat_queue::ChatQueue,
     composer: Entity<TextareaState>,
@@ -1265,25 +1256,16 @@ impl Workspace {
             title: "New chat".into(),
             entries: Vec::new(),
             next_entry: 0,
-            opening: false,
-            cached_chat: Default::default(),
-            kept_chats: Default::default(),
+            chat_open: warm_chat::ChatOpening::default(),
             notice: None,
             turn: 0,
             asking: None,
             detached_chats: HashMap::new(),
             gateway_account_authority: None,
             pending_account_authority: None,
-            chat_execution: None,
-            chat_execution_at: None,
-            chat_projected: None,
-            _chat_execution: None,
+            chat_run: gateway_chat::ChatRun::default(),
             window_handle: window.window_handle(),
-            first_token_armed: false,
-            chat_rewind: None,
-            rewind_ask: 0,
-            rewind_edit: false,
-            edit_sent: None,
+            chat_edits: chat_rewind::ChatEdits::default(),
             chat_queue: chat_queue::ChatQueue::new(window, cx),
             composer,
             composer_empty: true,
@@ -1522,8 +1504,8 @@ impl Workspace {
                 }
             }
             Event::ChatRead { read, id, cached, chat } => {
-                if self.chat_execution_at.is_some() && self.chat_binding_current(cx) {
-                    let apply = self.cached_chat.receive(&id, read, cached);
+                if self.chat_run.at.is_some() && self.chat_binding_current(cx) {
+                    let apply = self.chat_open.read.receive(&id, read, cached);
                     if !cached && !matches!(apply, warm_chat::Apply::Ignore) {
                         if let Ok(chat) = &chat {
                             self.gateway_chat_metadata(&id, chat, cx);
@@ -1532,9 +1514,9 @@ impl Workspace {
                     return;
                 }
                 if self.current.as_deref() == Some(id.as_str()) && self.asking.is_none() {
-                    match self.cached_chat.receive(&id, read, cached) {
+                    match self.chat_open.read.receive(&id, read, cached) {
                         warm_chat::Apply::Replace => {
-                            self.opening = true;
+                            self.chat_open.loading = true;
                             self.handle(Event::Opened(chat), window, cx);
                         }
                         warm_chat::Apply::Metadata => {
@@ -1909,7 +1891,9 @@ impl Workspace {
             }
             // The chat is already open: Gateway's copy after a stream ended, for the answer's quiet line.
             Event::Opened(Ok(chat))
-                if self.current.as_deref() == Some(chat.id.as_str()) && !self.opening && !self.entries.is_empty() =>
+                if self.current.as_deref() == Some(chat.id.as_str())
+                    && !self.chat_open.loading
+                    && !self.entries.is_empty() =>
             {
                 if self.asking.is_none() && transcript::fill_meta(&mut self.entries, &chat.messages) {
                     cx.notify();
@@ -1920,20 +1904,20 @@ impl Workspace {
                 self.moved(&chat);
                 self.chat_archived = chat.archived;
                 // Back to a chat whose messages are as they were: its built entries again, not a new build.
-                if !self.kept_chats.matches(&chat.id, &chat.messages, &self.entries) {
-                    self.entries = match self.kept_chats.take(&chat.id, &chat.messages) {
+                if !self.chat_open.kept.matches(&chat.id, &chat.messages, &self.entries) {
+                    self.entries = match self.chat_open.kept.take(&chat.id, &chat.messages) {
                         Some(entries) => entries,
                         None => self.entries_from(chat.messages.clone(), cx),
                     };
                 }
-                self.kept_chats.shown(&chat.id, chat.messages, &self.entries);
-                self.opening = false;
+                self.chat_open.kept.shown(&chat.id, chat.messages, &self.entries);
+                self.chat_open.loading = false;
                 self.scroll.scroll_to_bottom();
                 self.measure_opened(&chat.id, window, cx);
             }
             Event::Opened(Ok(_)) => {}
             Event::Opened(Err(error)) => {
-                self.opening = false;
+                self.chat_open.loading = false;
                 self.notice = Some(error.into());
             }
             Event::Created { turn, id, title } if self.asking == Some(turn) => {
@@ -1954,7 +1938,7 @@ impl Workspace {
                 );
             }
             Event::Asked { turn, .. } if self.asking == Some(turn) => {
-                self.edit_sent.take_if(|sent| sent.turn == turn);
+                self.chat_edits.edit_sent.take_if(|sent| sent.turn == turn);
                 self.chat_question_stored(turn);
             }
             Event::Rewound { ask, outcome } => self.chat_rewound(ask, outcome, window, cx),
@@ -2192,7 +2176,7 @@ impl Workspace {
         self.code_overview_loaded = false;
         self.code_error = None;
         self.code = None;
-        self.view = View::Chat;
+        self.set_view(View::Chat);
         self.models.clear();
         self.model = None;
         self.reset_chat();
@@ -2930,7 +2914,7 @@ impl Workspace {
             .filter(|title| !title.is_empty())
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
-        self.view = View::Code(CodeView::new(id.to_string(), window, cx));
+        self.set_view(View::Code(CodeView::new(id.to_string(), window, cx)));
         self.load_diff_comments();
         self.sync_draft(window, cx);
         // The session opens ready for typing, as a chat does.
@@ -3152,7 +3136,7 @@ impl Workspace {
         }
         self.reset_chat();
         self.native_page = Some((id, view));
-        self.view = View::Page(id);
+        self.set_view(View::Page(id));
         self.title = id.label().into();
         cx.notify();
     }
@@ -3207,25 +3191,30 @@ impl Workspace {
     }
 
     fn reset_chat(&mut self) {
-        self.kept_chats.leave(self.current.as_deref(), &mut self.entries);
-        self.cached_chat.clear();
+        self.clear_chat();
+        self.set_view(View::Chat);
+    }
+
+    /// What `reset_chat` leaves behind, without choosing the next view.
+    fn clear_chat(&mut self) {
+        self.chat_open.kept.leave(self.current.as_deref(), &mut self.entries);
+        self.chat_open.read.clear();
         self.launch_motion = Default::default();
         self.cancel_dictation();
         self.composer_note = None;
         if !self.detach_live_chat() {
             self.chat_queue_leave();
         }
-        self.view = View::Chat;
         self.current = None;
         self.chat_share = None;
         // One list serves every chat: a drag or a preview from the chat that closes must not carry over.
         self.chat_list.minimap = Default::default();
         self.title = SharedString::default();
         self.entries.clear();
-        self.chat_rewind = None;
-        self.rewind_edit = false;
-        self.edit_sent = None;
-        self.opening = false;
+        self.chat_edits.rewind = None;
+        self.chat_edits.rewind_edit = false;
+        self.chat_edits.edit_sent = None;
+        self.chat_open.loading = false;
         self.notice = None;
         self.suggestion = None;
         self.copied = None;
@@ -3318,8 +3307,8 @@ impl Workspace {
         let Some(turn) = self.next_gateway_turn(cx) else {
             return false;
         };
-        self.cached_chat.mutated(self.current.as_deref());
-        self.kept_chats.mutated();
+        self.chat_open.read.mutated(self.current.as_deref());
+        self.chat_open.kept.mutated();
         self.begin_launch_motion(cx);
         self.turn = turn;
         self.asking = Some(turn);
@@ -3347,7 +3336,7 @@ impl Workspace {
 
     /// Stop the answer where it is. What streamed stays, marked as stopped.
     fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.navigation_allowed() || (self.chat_execution.is_some() && !self.chat_binding_current(cx)) {
+        if !self.navigation_allowed() || (self.chat_run.binding.is_some() && !self.chat_binding_current(cx)) {
             return;
         }
         // In a sub-agent's view, Stop is that agent's.
@@ -3464,11 +3453,11 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let replace = self.opening || self.cached_chat.replacing(&id);
+        let replace = self.chat_open.loading || self.chat_open.read.replacing(&id);
         let Some(read) = account_gateway.open_session(id.clone()) else {
             return;
         };
-        self.cached_chat.dispatched(id, read, replace);
+        self.chat_open.read.dispatched(id, read, replace);
     }
 
     fn open(&mut self, session: &SessionSummary, window: &mut Window, cx: &mut Context<Self>) {
@@ -3483,7 +3472,7 @@ impl Workspace {
         self.moving = None;
         self.current = Some(session.id.clone());
         self.title = session.title.clone().into();
-        self.opening = true;
+        self.chat_open.loading = true;
         if self.resume_live_chat(Some(&session.id), window, cx) {
             return;
         }
@@ -4051,7 +4040,13 @@ impl Workspace {
                 cx.notify();
             }
             // Esc closes Rewind's confirmation, as the Nexus app's popover (the editor takes its own Esc).
-            "escape" if self.chat_rewind.as_ref().is_some_and(|open| open.editor.is_none()) => {
+            "escape"
+                if self
+                    .chat_edits
+                    .rewind
+                    .as_ref()
+                    .is_some_and(|open| open.editor.is_none()) =>
+            {
                 self.cancel_chat_rewind(window, cx);
                 cx.stop_propagation();
             }
@@ -4290,17 +4285,8 @@ impl Render for Workspace {
         let palette = Palette::for_choice(self.theme, window.appearance());
         let look = crate::frost::Look::now(&palette);
         cx.set_global(crate::pages::Theme(palette));
-        // A page left behind stops with it: its refresh timers end with the view.
-        if !matches!(self.view, View::Page(_)) {
-            self.native_page = None;
-        }
         // The Assistant's page stays, and knows whether the person looks at it.
         self.sync_assistant(cx);
-        // Settings' views stop with it too.
-        if !matches!(self.view, View::Settings(_)) {
-            self.settings.shell.account_ctx = None;
-            self.settings.shell.views.clear();
-        }
         // What the person looks at, so its session is not notified (`notify.rs`). A server's session goes by its
         // machine too, as a server's notifications name it.
         let on_screen = match &self.view {

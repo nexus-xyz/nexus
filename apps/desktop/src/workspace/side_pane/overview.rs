@@ -87,7 +87,7 @@ impl Layout {
 
 /// How the column fits a main area `room` px wide, with the conversation's text `column` px wide in its middle: the
 /// widest layout whose rows stay clear of the text, or None. Code blocks and tables may grow wider than the text
-/// (`chat_width.rs`); they are rare at the top right, and holding the whole gutter for them hid the column in the
+/// (`ui/chat_width.rs`); they are rare at the top right, and holding the whole gutter for them hid the column in the
 /// wider presets.
 fn layout(room: f32, column: f32) -> Option<Layout> {
     let gutter = (room - column) / 2.;

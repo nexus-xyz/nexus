@@ -5,7 +5,7 @@
 //! or Cmd with the wheel does not zoom the app: it reaches the element under the pointer, so a canvas zooms with it.
 //! GPUI draws it (`vendor/gpui-pre`, `ui_zoom`): every window lays out smaller and draws at a larger scale. Reduce motion
 //! is GPUI's own switch: every animation shows its end, and a repeating one holds still. It is on while the app's
-//! switch is on or the system asks for less motion (`os_motion.rs`), as the Nexus app's webview follows
+//! switch is on or the system asks for less motion (`ui/os_motion.rs`), as the Nexus app's webview follows
 //! `prefers-reduced-motion`. The system's setting is read again every few seconds, so a change there applies at once.
 //!
 //! Both are kept in this build's settings file (`zoom`, `reduceMotion`), as the Nexus app keeps them per computer.

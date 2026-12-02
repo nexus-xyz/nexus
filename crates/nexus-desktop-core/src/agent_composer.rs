@@ -119,6 +119,23 @@ pub fn chip_label(model: &str, models: &[ModelOption]) -> String {
         .unwrap_or_else(|| model.rsplit('/').next().unwrap_or(model).into())
 }
 
+/// Whether the policy allows no model at all. Only a list that was read and is empty counts: when `models_error` is
+/// set the list is unknown, and the picker keeps working.
+pub fn no_model_allowed(view: &ModelView) -> bool {
+    view.models.is_empty() && view.models_error.is_none()
+}
+
+/// The action under the no-model line.
+pub const ASK_ADMIN: &str = "Ask your admin";
+
+/// What the model menu says when no model is allowed. An empty organization name reads as "here".
+pub fn no_model_line(org: &str) -> String {
+    match org.trim() {
+        "" => "No model Nexus may use here".into(),
+        org => format!("No model Nexus may use in {org}"),
+    }
+}
+
 /// `PUT /agent/model`'s body; None for an id the API would refuse.
 pub fn model_body(model: &str) -> Option<String> {
     model_id(model).then(|| json!({ "model": model }).to_string())
@@ -509,6 +526,32 @@ mod tests {
         assert_eq!(chip_label("x/y", &[]), "y");
         assert_eq!(model_body("fast").as_deref(), Some(r#"{"model":"fast"}"#));
         assert_eq!(model_body("a b"), None);
+    }
+
+    #[test]
+    fn no_model_allowed_only_for_a_list_that_was_read_and_is_empty() {
+        let view = |models: Vec<ModelOption>, models_error: Option<&str>| ModelView {
+            model: "auto".into(),
+            models,
+            models_error: models_error.map(String::from),
+        };
+        let some = ModelOption {
+            id: "a/b".into(),
+            name: "B".into(),
+            maker: "a".into(),
+        };
+        assert!(no_model_allowed(&view(vec![], None)));
+        assert!(!no_model_allowed(&view(vec![some.clone()], None)));
+        // An unread list is a failure, not a policy: the picker keeps working.
+        assert!(!no_model_allowed(&view(vec![], Some("down"))));
+        assert!(!no_model_allowed(&view(vec![some], Some("down"))));
+    }
+
+    #[test]
+    fn names_the_organization_in_the_no_model_line_and_falls_back() {
+        assert_eq!(no_model_line("Acme"), "No model Nexus may use in Acme");
+        assert_eq!(no_model_line(""), "No model Nexus may use here");
+        assert_eq!(no_model_line("  "), "No model Nexus may use here");
     }
 
     #[test]

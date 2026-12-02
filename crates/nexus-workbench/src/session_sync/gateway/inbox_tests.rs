@@ -249,6 +249,49 @@ async fn a_revocation_takes_effect_at_the_next_read() {
     assert!(fixture.backend.control_claim(&thread, &id).await.is_err());
 }
 
+/// A thread's read refuses as the device inbox does, against the directory read with it: a revoked phone's command
+/// comes back refused, its sender unverified, so the loop rejects it. An older Gateway's device inbox keeps the
+/// refused commands to the thread too.
+#[tokio::test]
+async fn a_thread_s_read_returns_the_commands_it_refuses() {
+    let fixture = Fixture::new().await;
+    let (mine, other) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    let sent = fixture.sent(&mine, "mine");
+    let id = sent["id"].as_str().expect("id").to_string();
+    fixture.thread_inbox(&mine, vec![sent.clone()]);
+    let opened = fixture.backend.control_thread_inbox(&mine).await.expect("read");
+    assert_eq!(texts(&opened.commands), ["mine"]);
+    assert!(opened.refused.is_empty());
+    let laptop = fixture.inbox.devices.lock().expect("devices")["devices"][0].clone();
+    *fixture.inbox.devices.lock().expect("devices") = json!({ "trust": "gateway", "devices": [laptop] });
+    let refused = fixture.backend.control_thread_inbox(&mine).await.expect("read");
+    assert!(refused.commands.is_empty(), "the revoked phone's command does not open");
+    let [one] = refused.refused.as_slice() else {
+        panic!("one refused command: {:?}", refused.refused);
+    };
+    assert_eq!(
+        (one.id.as_str(), one.thread_id.as_str(), one.reason, one.verified),
+        (
+            id.as_str(),
+            mine.as_str(),
+            crate::session_sync::control::Refusal::UnknownSender,
+            false
+        )
+    );
+    fixture.inbox.threads.lock().expect("threads").clear();
+    fixture.device_inbox(vec![fixture.sent(&other, "other"), sent]);
+    let fallback = fixture.backend.control_thread_inbox(&mine).await.expect("read");
+    assert_eq!(
+        fallback
+            .refused
+            .iter()
+            .map(|refused| refused.thread_id.as_str())
+            .collect::<Vec<_>>(),
+        [mine.as_str()],
+        "another thread's refused command stays out"
+    );
+}
+
 /// An older Gateway answers 404 for a thread's inbox. The runner reads the device inbox and keeps only this thread's
 /// commands.
 #[tokio::test]

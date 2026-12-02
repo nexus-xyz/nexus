@@ -1,5 +1,5 @@
 //! The pull request watch (`nexus_pull_requests::watch`), run by this build while it owns the Code sessions store
-//! (`owner.rs`). A failed check, a review that asks for
+//! (`services/owner.rs`). A failed check, a review that asks for
 //! changes and a new conflict each show a notification (`notify.rs`). With a session's switch on, the agent is told
 //! what to fix.
 //!

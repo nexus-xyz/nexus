@@ -174,7 +174,7 @@ Keys (Cmd on macOS, Ctrl on Windows and Linux):
 It also has the Inbox, the docs, the models catalog and the settings, drawn natively.
 The organization's admin pages (members, teams, billing and the rest) open in the browser.
 It includes a Workbench terminal and composer attachments (`src/side/terminal.rs` and `src/attachments.rs`).
-It applies the organization's managed policy through `nexus-desktop-core` (`src/managed.rs`).
+It applies the organization's managed policy through `nexus-desktop-core` (`src/services/managed.rs`).
 
 ## Run it
 

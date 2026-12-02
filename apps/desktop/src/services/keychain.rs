@@ -37,7 +37,7 @@ fn open() -> Vault {
         Vault::Os => {}
         other => return other,
     }
-    let named = std::env::var("NEXUS_DESKTOP_KEYCHAIN_SERVICE").ok();
+    let named = crate::services::config::keychain_service();
     let (service, old) = services(named.as_deref(), cfg!(target_os = "macos"));
     // One record per old service, so a test with throwaway items never marks the real ones as tried.
     let record = old

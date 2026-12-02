@@ -62,7 +62,7 @@ impl Workspace {
             .session_by_id(thread_id)
             .map(|session| session.title.clone().into())
             .unwrap_or_else(|| "Pull request".into());
-        self.view = View::Pull(page);
+        self.set_view(View::Pull(page));
         cx.notify();
     }
 }

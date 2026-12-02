@@ -1,5 +1,5 @@
 //! A local session's row, read from the store as the sidebar reads it, shows the work its agent left running: the
-//! workbench's `wb:thread` push carries it, and the store never holds it (`live_fields.rs`).
+//! workbench's `wb:thread` push carries it, and the store never holds it (`services/live_fields.rs`).
 
 use nexus_workbench::attention;
 use nexus_workbench::event::{BackgroundKind, BackgroundWork, ThreadSummary};

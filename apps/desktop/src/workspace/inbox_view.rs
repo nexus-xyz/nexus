@@ -211,7 +211,7 @@ impl Workspace {
             self.visit(Place::Inbox);
         }
         self.reset_chat();
-        self.view = View::Inbox;
+        self.set_view(View::Inbox);
         self.title = "Inbox".into();
         // The list takes the keys at once, so ↑ ↓ and Ctrl+K work without a click.
         self.focus_page(window, cx);

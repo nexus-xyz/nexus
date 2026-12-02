@@ -342,7 +342,7 @@ impl Workspace {
             .child(self.render_privacy(account, palette, cx))
     }
 
-    /// Language (`i18n.rs`): the interface's language, or the computer's. Kept on this computer, in `settings.json`.
+    /// Language (`ui/i18n.rs`): the interface's language, or the computer's. Kept on this computer, in `settings.json`.
     /// One picker for any number of languages (`language_picker.rs`).
     fn render_language(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         v_flex()
@@ -362,7 +362,7 @@ impl Workspace {
             .children(self.row_failure("language").map(|why| error_line(why, palette)))
     }
 
-    /// Text size: the Nexus app's zoom, 50% to 200%, shown as the body text's size (`zoom.rs`).
+    /// Text size: the Nexus app's zoom, 50% to 200%, shown as the body text's size (`ui/zoom.rs`).
     /// Transparency (`frost.rs`): how much of the desktop shows through the window, under the theme.
     fn render_transparency(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let detail = if crate::frost::system_solid() {
@@ -454,7 +454,7 @@ impl Workspace {
             )
     }
 
-    /// Reduce motion: every animation shows its end, and a repeating one holds still (`zoom.rs`). The switch is the
+    /// Reduce motion: every animation shows its end, and a repeating one holds still (`ui/zoom.rs`). The switch is the
     /// app's own; the system's setting applies too, as the Nexus app says.
     fn render_reduce_motion(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let on = crate::paths::reduce_motion();
