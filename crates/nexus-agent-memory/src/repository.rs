@@ -30,6 +30,12 @@ impl Repository {
             .collect()
     }
 
+    /// The main checkout of this Git clone.
+    pub fn primary_checkout(cwd: &Path) -> Option<PathBuf> {
+        let main = Self::worktrees(cwd).into_iter().next()?;
+        Self::checkout(&main)
+    }
+
     pub fn checkout(cwd: &Path) -> Option<PathBuf> {
         git(cwd, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
     }

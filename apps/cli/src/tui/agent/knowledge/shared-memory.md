@@ -19,8 +19,10 @@ Claude Code imports memory from its worktree profiles. Codex imports profile ins
 Choose a repository to import its local Codex notes from `.codex/memory/project`.
 Native export writes on request. Codex loads every exported repository block in every session on that profile.
 
-In Desktop, open Settings › This computer › Shared memory. Choose a repository to see its entries alongside personal entries.
-Use Forget all to clear personal and repository notes from Nexus Shared memory on this computer.
+In Desktop, open Settings › This computer › Shared memory.
+Select All notes to see every note, or Shared to see notes that apply to every project.
+Select a repository to see its notes. Import and export use the selected repository or the Shared notes.
+Use Forget all to clear Shared and repository notes on this computer.
 The CLI and Desktop use the same switch. CLI commands use the current directory unless you pass `--repo <path>`.
 
 ```sh

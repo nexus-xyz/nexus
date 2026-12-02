@@ -439,7 +439,7 @@ fn a_new_errand_starts_from_the_shortcut(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
-    // ⌘K over typed text: New errand is the row under Hand off, with ⇧⌘J, and the key opens Errands with it.
+    // ⌘K over typed text: New errand is the row under Delegate, with ⇧⌘J, and the key opens Errands with it.
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_palette(window, cx);
         workspace.palette_typed("Sitter for Friday".into(), cx);
