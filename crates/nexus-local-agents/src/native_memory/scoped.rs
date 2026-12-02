@@ -1,10 +1,10 @@
 use std::io;
 use std::path::Path;
 
-use nexus_agent_memory::{NativeEntry, Repository, Scope, Source, Store};
+use nexus_agent_memory::{NativeEntry, Repository, Source, Store};
 use nexus_agents::Agent;
 
-use super::{claude, codex, unsupported};
+use super::{claude, codex, codex_project, unsupported};
 
 /// The notes and native files selected for an exchange.
 #[derive(Clone, Copy)]
@@ -35,6 +35,11 @@ pub fn import_scoped(
         ));
     }
     let repository = repository(scope)?;
+    if let (Agent::Codex, ExchangeScope::Checkout(path), Some(repository)) = (agent, scope, &repository) {
+        let notes = codex_project::read_checkout(path, repository)?;
+        return store.import(Some(repository), agent.as_str(), notes);
+    }
+
     let mut notes = Vec::new();
     for profile in profiles {
         let profile = profile.as_ref();
@@ -57,14 +62,17 @@ pub fn import_scoped(
 }
 
 pub fn export_scoped(store: &Store, agent: Agent, profile: &Path, scope: ExchangeScope<'_>) -> io::Result<usize> {
-    let note_scope = repository(scope)?.map_or(Scope::Personal, |repo| repo.scope());
-    let mut entries = store.entries_in_scope(&note_scope)?;
+    let mut entries = match repository(scope)? {
+        Some(repository) => store.entries_in_scope(&repository.scope())?,
+        None => store.entries(None)?,
+    };
     entries
         .retain(|entry| !matches!(&entry.source, Source::Native { agent: imported, .. } if imported == agent.as_str()));
     match (agent, scope) {
         (Agent::Claude, ExchangeScope::Shared) => claude::write_global(profile, &entries)?,
         (Agent::Claude, ExchangeScope::Checkout(path)) => claude::write_checkout(profile, path, &entries)?,
         (Agent::Codex, ExchangeScope::Shared) => codex::write(profile, Path::new(""), &entries)?,
+        (Agent::Codex, ExchangeScope::Checkout(path)) => codex_project::write_checkout(path, &entries)?,
         _ => return unsupported(),
     }
     Ok(entries.len())

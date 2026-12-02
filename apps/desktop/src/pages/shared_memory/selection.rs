@@ -10,6 +10,13 @@ use super::filter::Filter;
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(super) struct Selection {
     pub filter: Filter,
+    added: BTreeMap<String, BTreeSet<PathBuf>>,
+    active: BTreeMap<String, PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct SavedFolder {
+    filter: Filter,
     folders: BTreeMap<String, PathBuf>,
 }
 
@@ -20,6 +27,16 @@ impl Selection {
         };
         if let Ok(saved) = serde_json::from_slice(&bytes) {
             return saved;
+        }
+        if let Ok(SavedFolder { filter, folders }) = serde_json::from_slice(&bytes) {
+            return Self {
+                filter,
+                added: folders
+                    .iter()
+                    .map(|(key, path)| (key.clone(), BTreeSet::from([path.clone()])))
+                    .collect(),
+                active: folders,
+            };
         }
         let mut selection = Self::default();
         if let Ok(folder) = serde_json::from_slice::<PathBuf>(&bytes) {
@@ -36,6 +53,16 @@ impl Selection {
     }
 
     pub fn choose_folder(&mut self, folder: &Path) -> io::Result<()> {
+        let (key, checkout) = self.select_checkout(folder)?;
+        self.added.entry(key).or_default().insert(checkout);
+        Ok(())
+    }
+
+    pub fn pick_checkout(&mut self, folder: &Path) -> io::Result<()> {
+        self.select_checkout(folder).map(|_| ())
+    }
+
+    fn select_checkout(&mut self, folder: &Path) -> io::Result<(String, PathBuf)> {
         let (key, checkout) =
             identify(folder).ok_or_else(|| io::Error::other("Choose a folder in a Git repository."))?;
         if let Filter::Repository(current) = &self.filter
@@ -44,16 +71,21 @@ impl Selection {
             return Err(io::Error::other("Choose a checkout of the selected repository."));
         }
         self.filter = Filter::Repository(key.clone());
-        self.folders.insert(key, checkout);
-        Ok(())
+        self.active.insert(key.clone(), checkout.clone());
+        Ok((key, checkout))
     }
 
-    pub fn known(&mut self, project_folders: Vec<PathBuf>) -> Checkouts {
-        self.folders
-            .retain(|key, folder| identify(folder).is_some_and(|(found, _)| found == *key));
+    pub fn known(&self, project_folders: Vec<PathBuf>) -> Checkouts {
         let mut checkouts = Checkouts::default();
-        for folder in project_folders.iter().chain(self.folders.values()) {
-            checkouts.add_worktrees(folder);
+        for folder in project_folders {
+            checkouts.add_worktrees(&folder);
+        }
+        for (key, folders) in &self.added {
+            for folder in folders {
+                if identify(folder).is_some_and(|(found, _)| found == *key) {
+                    checkouts.add_worktrees(folder);
+                }
+            }
         }
         if let Filter::Repository(key) = &self.filter
             && let Some(folder) = key.strip_prefix("git:").and_then(|git| Path::new(git).parent())
@@ -67,7 +99,7 @@ impl Selection {
         let Filter::Repository(key) = &self.filter else {
             return None;
         };
-        self.folders
+        self.active
             .get(key)
             .filter(|path| checkouts.0.get(key).is_some_and(|known| known.contains(*path)))
             .map(PathBuf::as_path)
@@ -172,12 +204,15 @@ mod tests {
         assert_eq!(checkouts.for_repo(key).len(), 2);
         assert!(checkouts.exchange_checkout(&selection).is_none());
 
+        selection.choose_folder(&folders[0]).unwrap();
         selection.choose_folder(&folders[1]).unwrap();
+        selection.pick_checkout(&folders[0]).unwrap();
         let file = temp.path().join("selection.json");
         selection.write(&file).unwrap();
         let mut saved = Selection::read(&file);
-        let checkouts = saved.known(folders.clone());
-        assert_eq!(checkouts.exchange_checkout(&saved), Some(folders[1].as_path()));
+        let checkouts = saved.known(Vec::new());
+        assert_eq!(checkouts.for_repo(key), BTreeSet::from_iter(folders.iter().cloned()));
+        assert_eq!(checkouts.exchange_checkout(&saved), Some(folders[0].as_path()));
 
         saved.filter = Filter::Personal;
         assert!(checkouts.exchange_checkout(&saved).is_none());
@@ -196,7 +231,7 @@ mod tests {
         );
         let file = temp.path().join("selection.json");
         std::fs::write(&file, serde_json::to_vec(temp.path()).unwrap()).unwrap();
-        let mut selection = Selection::read(&file);
+        let selection = Selection::read(&file);
         let known = selection.known(Vec::new());
         assert_eq!(
             known.exchange_checkout(&selection),

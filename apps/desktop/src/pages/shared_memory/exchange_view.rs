@@ -23,11 +23,7 @@ impl SharedMemory {
                 SessionAgent::Claude => "Claude Code",
                 _ => "Codex",
             };
-            let available = ready
-                && match selected {
-                    None => true,
-                    Some(_) => agent == SessionAgent::Claude && checkout.is_some(),
-                };
+            let available = ready && (selected.is_none() || checkout.is_some());
             ui::button(
                 SharedString::from(format!("memory-{importing}-{label}")),
                 label,
@@ -86,36 +82,35 @@ impl SharedMemory {
         );
         v_flex().gap_2().child(controls).when_some(selected, |view, key| {
             let paths = self.snapshot.checkouts.for_repo(key);
-            match paths.len() {
-                0 => view.child(self.choose_folder_button(palette, cx)),
-                1 => view,
-                _ => {
-                    let mut choices = h_flex().gap_2().flex_wrap();
-                    for (index, path) in paths.into_iter().enumerate() {
-                        let id = format!("memory-checkout-{index}");
-                        choices = choices.child(
-                            pill(
-                                SharedString::from(id.clone()),
-                                path.display().to_string(),
-                                checkout == Some(path.as_path()),
-                                palette,
-                            )
-                            .debug_selector(move || id.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| this.select_repository(path.clone(), cx))),
-                        );
-                    }
-                    view.child(ui::footnote("Choose a checkout for Claude Code or Codex.", palette))
-                        .child(choices)
-                }
+            let multiple = paths.len() > 1;
+            let mut choices = h_flex().gap_2().flex_wrap();
+            for (index, path) in paths.into_iter().enumerate() {
+                let id = format!("memory-checkout-{index}");
+                choices = choices.child(
+                    pill(
+                        SharedString::from(id.clone()),
+                        path.display().to_string(),
+                        checkout == Some(path.as_path()),
+                        palette,
+                    )
+                    .debug_selector(move || id.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_checkout(path.clone(), cx))),
+                );
             }
+            view.when(multiple, |view| {
+                view.child(ui::footnote("Choose a checkout for Claude Code or Codex.", palette))
+            })
+            .child(choices.child(self.choose_folder_button(palette, cx)))
         })
     }
 
     pub(super) fn choose_folder_button(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        ui::ghost_button("memory-repository", "Choose folder", palette).on_click(cx.listener(|this, _, _, cx| {
-            if !this.busy {
-                this.browse(cx);
-            }
-        }))
+        ui::ghost_button("memory-repository", "Choose folder", palette)
+            .debug_selector(|| "memory-repository".into())
+            .on_click(cx.listener(|this, _, _, cx| {
+                if !this.busy {
+                    this.browse(cx);
+                }
+            }))
     }
 }

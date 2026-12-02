@@ -53,6 +53,7 @@ fn build_view(store: Result<Store, String>, selection_file: Option<PathBuf>, cx:
 enum RepositoryRequest {
     Restore,
     Choose(PathBuf),
+    PickCheckout(PathBuf),
     Pick(Filter),
     Current,
 }
@@ -163,6 +164,14 @@ impl SharedMemory {
         );
     }
 
+    fn pick_checkout(&mut self, checkout: PathBuf, cx: &mut Context<Self>) {
+        self.run(
+            RepositoryRequest::PickCheckout(checkout),
+            |_, _| Ok(Update::Finished(None)),
+            cx,
+        );
+    }
+
     fn pick_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.run(RepositoryRequest::Pick(filter), |_, _| Ok(Update::Finished(None)), cx);
     }
@@ -204,12 +213,16 @@ impl SharedMemory {
         off_thread(
             cx,
             move || {
-                let persist = matches!(request, RepositoryRequest::Choose(_) | RepositoryRequest::Pick(_));
+                let persist = matches!(
+                    request,
+                    RepositoryRequest::Choose(_) | RepositoryRequest::PickCheckout(_) | RepositoryRequest::Pick(_)
+                );
                 match request {
                     RepositoryRequest::Restore => {
                         selection = selection_file.as_deref().map(Selection::read).unwrap_or_default();
                     }
                     RepositoryRequest::Choose(folder) => selection.choose_folder(&folder)?,
+                    RepositoryRequest::PickCheckout(folder) => selection.pick_checkout(&folder)?,
                     RepositoryRequest::Pick(filter) => selection.filter = filter,
                     RepositoryRequest::Current => {}
                 }

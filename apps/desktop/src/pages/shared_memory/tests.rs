@@ -199,6 +199,32 @@ impl Render for SettingsFixture {
 }
 
 #[gpui_kit::test]
+fn choosing_another_folder_is_available_beside_a_known_checkout(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().expect("fixture directory");
+    let checkout = git_checkout(temp.path(), "checkout");
+    let store = Store::new(temp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let (fixture, cx) = cx.add_window_view(|_, cx| {
+        gpui_kit::init(cx);
+        cx.set_global(Theme(Palette::for_choice(ThemeChoice::Dark, WindowAppearance::Dark)));
+        SettingsFixture(build_view(Ok(store), None, cx))
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        fixture
+            .read(cx)
+            .0
+            .clone()
+            .update(cx, |page, cx| page.select_repository(checkout, cx))
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let checkout = cx.debug_bounds("memory-checkout-0").expect("known checkout");
+    let choose = cx.debug_bounds("memory-repository").expect("Choose folder");
+    assert_eq!(checkout.center().y, choose.center().y);
+}
+
+#[gpui_kit::test]
 fn entries_scroll_and_forget_all_requires_confirmation(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().expect("fixture directory");
     let store = Store::new(temp.path().join("memory"));
