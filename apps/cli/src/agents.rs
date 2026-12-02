@@ -858,10 +858,10 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         && let Ok(store) = nexus_agent_memory::Store::from_env(&ctx.env_fn())
     {
         let repository = nexus_agent_memory::Repository::discover(&cwd);
-        env.insert(
-            sharing_var.into(),
-            store.sharing_or_repository(repository.as_ref()).as_str().into(),
-        );
+        let sharing = store.sharing_or_repository(repository.as_ref());
+        if sharing != nexus_agent_memory::Sharing::Shared || store.enabled().unwrap_or(false) {
+            env.insert(sharing_var.into(), sharing.as_str().into());
+        }
     }
     let (instructions, memory) = launch_instructions(agent, &bin, employee, &cwd, &|name| env.get(name).cloned())
         .unwrap_or_else(|error| {
