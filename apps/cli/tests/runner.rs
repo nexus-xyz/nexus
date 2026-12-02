@@ -43,7 +43,7 @@ fn run(cwd: PathBuf, env: &[(&str, &str)], argv: &[&str]) -> Run {
     Run { code, out, err }
 }
 
-fn script(dir: &PathBuf, mode: u32) -> &'static str {
+fn script(dir: &std::path::Path, mode: u32) -> &'static str {
     std::fs::write(dir.join("dispatch.sh"), "#!/bin/sh\nexit 0\n").expect("script");
     std::fs::set_permissions(dir.join("dispatch.sh"), std::fs::Permissions::from_mode(mode)).expect("mode");
     "dispatch.sh"
