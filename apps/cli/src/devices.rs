@@ -49,6 +49,18 @@ pub const DEVICES_COMMANDS: &[(&str, &str)] = &[
         "trust [gateway] [--json]",
         "Whether this computer follows Gateway's device trust. A computer that approved devices before keeps asking for approvals until you run `nexus devices trust gateway`",
     ),
+    (
+        "serve [--install] [--uninstall] [--json]",
+        "Let your phone start sessions on this computer without the desktop app, in the folders you add. Runs until you stop it, while Phone control is on. `--install` starts it at login on macOS and Linux, and `--uninstall` stops that. It waits while the desktop app answers your phone here",
+    ),
+    (
+        "phone [list|revoke <device-id>] [--json]",
+        "Connect a phone to this computer, as the desktop's Connect phone does: scan the QR code with the phone's Connect a computer screen, compare its code and approve it here. When your org approves new devices, `nexus devices serve` answers only the phones you connected. `list` shows them and `revoke` disconnects one",
+    ),
+    (
+        "folders [add|remove] [folder] [--json]",
+        "The folders your phone may start sessions in while `nexus devices serve` runs. `add` takes the current folder when you name none",
+    ),
 ];
 
 /// What a pairing QR code starts with, then the device id and its whole fingerprint (`kit/src/pairing.ts`).
@@ -75,6 +87,9 @@ pub fn devices_help(style: &Style) -> Vec<String> {
     lines.push(style.dim(
         "When Gateway trusts every device you sign in on, `nexus auth login` makes this computer a trusted device.",
     ));
+    lines.push(
+        style.dim("Your phone starts sessions on a computer that runs the desktop app or `nexus devices serve`."),
+    );
     lines
 }
 
@@ -139,7 +154,7 @@ pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
             if cmd.json {
                 return Ok(cmd.print(&json!({
                     "usage": "nexus devices <command>",
-                    "commands": ["list", "pair", "revoke", "org-key", "control", "trust"],
+                    "commands": ["list", "pair", "revoke", "org-key", "control", "trust", "serve", "phone", "folders"],
                 })));
             }
             cmd.lines(devices_help(cmd.style));
@@ -151,6 +166,9 @@ pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         "org-key" => org_key_command(cmd),
         "control" => crate::phone_control::control_command(args, cmd),
         "trust" => trust_command(args, cmd),
+        "serve" => crate::devices_serve::serve_command(cmd),
+        "phone" => crate::devices_serve::phone_command(args, cmd),
+        "folders" => crate::devices_serve::folders_command(args, cmd),
         other => usage(
             format!("Unknown devices command: {other}."),
             Some("Run `nexus devices help`."),
@@ -219,6 +237,7 @@ fn list_devices(cmd: &Cmd) -> Result<i32> {
     if mine.is_none() {
         cmd.out(style.dim("This computer is not paired: nexus devices pair"));
     }
+    cmd.lines(crate::devices_serve::Status::of(cmd.ctx).lines(style));
     Ok(0)
 }
 

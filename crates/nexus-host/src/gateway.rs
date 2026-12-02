@@ -628,13 +628,18 @@ impl Host for HeadlessHost {
                 // Checked at every start, never from a cache: a `nexus` installed or replaced since counts now.
                 let mut env = agent_env(&shell);
                 if !on_server
-                    && nexus_agent_memory::Store::local()
-                        .and_then(|store| store.enabled())
-                        .unwrap_or(false)
+                    && (request.memory_sharing == nexus_agent_memory::Sharing::Off
+                        || nexus_agent_memory::Store::local()
+                            .and_then(|store| store.enabled())
+                            .unwrap_or(false))
                 {
                     env.insert(
                         nexus_agent_memory::tools::AGENT_ENV.into(),
                         request.agent.as_str().into(),
+                    );
+                    env.insert(
+                        nexus_agent_memory::tools::SHARING_ENV.into(),
+                        request.memory_sharing.as_str().into(),
                     );
                 }
                 if eligible {
@@ -734,6 +739,11 @@ impl Host for HeadlessHost {
             )
             .await?;
             let mut env = agent_env(&shell);
+            // A memory server the person configured themselves inherits the session's mode too.
+            env.insert(
+                nexus_agent_memory::tools::SHARING_ENV.into(),
+                request.memory_sharing.as_str().into(),
+            );
             if let Some(dir) = &request.account_dir
                 && let Some(variable) = accounts::account_variable(request.agent)
             {
@@ -762,6 +772,7 @@ impl Host for HeadlessHost {
                     &session_id,
                     &gateway,
                     &token,
+                    request.memory_sharing,
                 );
                 args.splice(0..0, launched.args);
                 env.extend(launched.env);
@@ -988,6 +999,7 @@ mod tests {
             args: Vec::new(),
             scope: SessionScope::Local,
             prompt_counts: None,
+            memory_sharing: Default::default(),
         };
         let mode = LocalProvidersOptIn::Enabled(nexus_workbench::provider::LocalProviders {
             keys: Arc::new(nexus_desktop_core::provider_keys::OsProviderKeys),
@@ -1137,6 +1149,7 @@ mod tests {
                     args: Vec::new(),
                     scope: "|".into(),
                     prompt_counts: None,
+                    memory_sharing: Default::default(),
                 };
                 let runtime = tokio::runtime::Builder::new_current_thread().build();
                 let error = runtime
@@ -1184,6 +1197,7 @@ mod tests {
             args: Vec::new(),
             scope: SessionScope::Local,
             prompt_counts: None,
+            memory_sharing: Default::default(),
         };
         let saved = LaunchRequest {
             provider: Some(nexus_workbench::provider::InstanceId::new("key:test".into())),
@@ -1244,6 +1258,7 @@ mod tests {
             args: Vec::new(),
             scope: "https://gateway.invalid|other".into(),
             prompt_counts: None,
+            memory_sharing: Default::default(),
         };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
         let error = runtime.map(|rt| rt.block_on(host.launch(request)).err()).ok().flatten();
@@ -1285,6 +1300,7 @@ mod tests {
             args: Vec::new(),
             scope: "https://gateway.invalid|acme".into(),
             prompt_counts: None,
+            memory_sharing: Default::default(),
         };
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
         let launch = |via| {
@@ -1450,9 +1466,14 @@ mod tests {
                 args: vec!["--model".into(), "auto".into()],
                 scope: format!("{gateway}|acme").into(),
                 prompt_counts: Some(nexus_client::auto_route::Counts::of("hello", false)),
+                memory_sharing: nexus_agent_memory::Sharing::Off,
             };
             let launched = host.launch(request).await.expect("headless auto launch");
             server.abort();
+            assert_eq!(
+                launched.spawn.env.get(nexus_agent_memory::tools::SHARING_ENV).map(String::as_str),
+                Some("off")
+            );
             assert!(routed.load(std::sync::atomic::Ordering::SeqCst));
             assert_eq!(launched.model.as_deref(), Some("claude-opus-5-5"));
             assert!(

@@ -1215,13 +1215,32 @@ impl Workbench {
                 // The highest mode its agent offers at or below. An agent with none (OpenCode, which offers only Ask
                 // first, under Plan only) stops, halted, and its next launch refuses to run (`clamp_to_ancestors`).
                 match modes_within(child.summary.agent, mode).last() {
-                    Some(within) => patch.permission_mode = Some(*within),
-                    None => {
-                        if let Err(error) = self.stop(id) {
+                    Some(&within) => {
+                        let agent = harness(child.summary.agent);
+                        // End only this process so its parent can resume it and its children can keep running.
+                        if agent.mode_change_requires_restart(child.summary.permission_mode, within)
+                            && let Some(live) = self.live(id)
+                            && self.stop_live(&live, crate::StopReason::Stop, None).is_some()
+                            && let Err(error) = self.append(
+                                id,
+                                WbEvent::Notice {
+                                    text: format!(
+                                        "A session above this one lowered its permissions, so {} stopped. \
+                                         It runs in {} when it resumes.",
+                                        agent.label(),
+                                        mode_label(within),
+                                    ),
+                                },
+                            )
+                        {
                             eprintln!("nexus-workbench: {id}: {error}");
                         }
-                        continue;
+                        patch.permission_mode = Some(within);
                     }
+                    None => match self.stop(id) {
+                        Ok(()) => continue,
+                        Err(error) => eprintln!("nexus-workbench: {id}: {error}"),
+                    },
                 }
             }
             if effort {

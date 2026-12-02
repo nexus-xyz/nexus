@@ -41,7 +41,7 @@ pub struct Profile {
     /// The provider id a Gateway launch locks the agent to (OpenCode's `nexus`). A sign-in error on a model under it is
     /// Gateway's refusal, not the agent's missing login, so the agent's own sign-in help would mislead.
     pub gateway_provider: Option<&'static str>,
-    pub meta: fn() -> Value,
+    pub meta: fn(PermissionMode) -> Value,
     pub modes: Option<ModeMapping>,
     pub auto: Option<AutoMode>,
     /// Whether mode evidence updates the workbench's launch settings.
@@ -91,6 +91,8 @@ pub struct ModeMapping {
     /// Whether a change from the mode the agent started in to this one needs a new start, because the agent reads that
     /// part of a mode only as it starts (OpenCode's permission rules). Such a change is refused while the agent runs.
     pub at_start: fn(PermissionMode, PermissionMode) -> bool,
+    /// Notice for an opening setting the agent cannot confirm.
+    pub opening_notice: fn(PermissionMode) -> Option<&'static str>,
 }
 
 pub struct AutoMode {
@@ -348,7 +350,7 @@ impl Driver {
 
     /// A load takes the servers again: an ACP agent starts a conversation's servers each time it opens it.
     fn open_session(&mut self) -> Out {
-        let meta = (self.profile.meta)();
+        let meta = (self.profile.meta)(self.started_mode);
         let servers = &self.mcp.servers;
         if self.resume {
             self.loading = true;
@@ -580,6 +582,7 @@ impl Driver {
         }
         if let Some(modes) = self.profile.modes
             && ((modes.accepts_unreported_opening && observed.is_none())
+                || (modes.confirm_opening && self.in_force.1 != self.mode)
                 || (modes.requested)(self.mode, self.auto_offered) != (modes.native)(self.in_force.1))
         {
             settings.extend(self.set_mode(self.mode, None));
@@ -978,7 +981,10 @@ impl Driver {
                     {
                         return self.refuse_opening_mode("The agent confirmed a different mode.");
                     }
-                    if self.reported_opening_mode.is_some_and(|reported| reported != mode) {
+                    if let Some(reported) = self.reported_opening_mode
+                        && reported != mode
+                        && self.profile.modes.and_then(|modes| (modes.native)(reported)) != Some(acp_mode)
+                    {
                         return self.refuse_opening_mode("The agent reported a different mode.");
                     }
                 }
@@ -1012,6 +1018,13 @@ impl Driver {
                             out.push(Out::Event(WbEvent::Notice {
                                 text: auto.policy_notice.to_string(),
                             }));
+                        }
+                        if opening
+                            && latest
+                            && !self.resume
+                            && let Some(text) = self.profile.modes.and_then(|modes| (modes.opening_notice)(mode))
+                        {
+                            out.push(Out::Event(WbEvent::Notice { text: text.into() }));
                         }
                     }
                     // Retry an unknown Auto mode with the profile's fallback if this is still the latest request.
@@ -1320,7 +1333,10 @@ impl Driver {
             let Some(reported) = (modes.observed)(update.get("currentModeId").and_then(Value::as_str)) else {
                 return self.refuse_opening_mode("The agent reported an unsupported mode.");
             };
-            if !self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. })) && reported != self.mode {
+            if !self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. }))
+                && reported != self.mode
+                && (modes.native)(reported) != (modes.requested)(self.mode, self.auto_offered)
+            {
                 return self.refuse_opening_mode("The agent changed to a different mode.");
             }
             self.reported_opening_mode = Some(reported);
@@ -1561,10 +1577,7 @@ impl Protocol for Driver {
                     Some(modes) if (modes.at_start)(self.started_mode, mode) => {
                         return vec![Out::Ack {
                             request_id: request,
-                            error: Some(format!(
-                                "{} takes this permission mode only as it starts. Stop the session, then pick it.",
-                                self.profile.name
-                            )),
+                            error: Some(crate::harness::mode_restart_notice(&self.profile.name)),
                         }];
                     }
                     Some(_) => {}

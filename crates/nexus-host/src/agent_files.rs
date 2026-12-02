@@ -163,10 +163,15 @@ impl AgentFiles {
                 let servers = servers.unwrap_or_default();
                 let mut overrides = codex_overrides(&servers);
                 // Inside a native session, the person's own servers get the fence too (the module's notes).
+                let mut vars = Vec::new();
                 if FENCE_VARS.iter().all(|name| env.contains_key(*name)) {
-                    let own = codex_config(env)
-                        .map(|text| codex_fence_overrides(&text))
-                        .unwrap_or_default();
+                    vars.extend(FENCE_VARS.map(str::to_owned));
+                }
+                if env.contains_key(nexus_agent_memory::tools::SHARING_ENV) {
+                    vars.push(nexus_agent_memory::tools::SHARING_ENV.into());
+                }
+                if !vars.is_empty() {
+                    let own = nexus_workbench::mcp_servers::codex_memory::profile_env_overrides(env, &vars);
                     // A server of `mcp.json` replaces the person's of the same name, and already has the fence.
                     overrides.extend(
                         own.into_iter()
@@ -457,12 +462,18 @@ fn codex_overrides(servers: &Map<String, Value>) -> Vec<String> {
             if listed.is_some_and(|listed| listed.len() != args.len()) {
                 continue;
             }
+            let forwards_memory =
+                nexus_workbench::mcp_servers::codex_memory::is_nexus_command(command, args.first().copied());
+            let env_vars: Vec<_> = FENCE_VARS
+                .into_iter()
+                .chain(forwards_memory.then_some(nexus_agent_memory::tools::SHARING_ENV))
+                .collect();
             // The fence's variables, when the agent has them (a name Codex does not find is passed as nothing).
             overrides.push(format!(
                 "mcp_servers.{name}={{command={},args={},env_vars={}}}",
                 json!(command),
                 json!(args),
-                json!(FENCE_VARS)
+                json!(env_vars)
             ));
         } else if let Some(url) = server.get("url").and_then(Value::as_str) {
             overrides.push(format!("mcp_servers.{name}={{url={}}}", json!(url)));
@@ -473,83 +484,6 @@ fn codex_overrides(servers: &Map<String, Value>) -> Vec<String> {
 
 /// A native session's fence, as the agent gets it in its environment.
 const FENCE_VARS: [&str; 2] = [nexus_client::fence::SESSION_VAR, nexus_client::fence::TOKEN_VAR];
-
-/// The text of the person's Codex `config.toml`, from the agent's `CODEX_HOME` (an extra account's folder shares the
-/// file), else `~/.codex`. None when there is none; it is the person's, so no private-file rule applies.
-fn codex_config(env: &std::collections::HashMap<String, String>) -> Option<String> {
-    let home = match env.get("CODEX_HOME").filter(|home| !home.is_empty()) {
-        Some(home) => PathBuf::from(home),
-        None => PathBuf::from(env.get("HOME")?).join(".codex"),
-    };
-    let file = std::fs::File::open(home.join("config.toml")).ok()?;
-    let mut text = String::new();
-    file.take(MAX_BYTES).read_to_string(&mut text).ok()?;
-    Some(text)
-}
-
-/// For each stdio server of the person's Codex `config.toml` that does not name the fence's variables yet, its name and
-/// a `mcp_servers.<name>.env_vars=[…]` override: the names it already has, then the fence's. Codex merges the override
-/// into the person's table, so the rest of it stays. A file that is not TOML gives nothing (Codex refuses it too); so
-/// does a server with a URL, a name that is not a TOML bare key, or an `env_vars` this cannot copy whole.
-fn codex_fence_overrides(text: &str) -> Vec<(String, String)> {
-    let Ok(config) = text.parse::<toml::Table>() else {
-        return Vec::new();
-    };
-    let Some(servers) = config.get("mcp_servers").and_then(toml::Value::as_table) else {
-        return Vec::new();
-    };
-    let mut overrides = Vec::new();
-    for (name, server) in servers {
-        let bare = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-        let Some(server) = server.as_table() else {
-            continue;
-        };
-        if !bare || !server.contains_key("command") || server.contains_key("url") {
-            continue;
-        }
-        let listed = match server.get("env_vars") {
-            None => Some(Vec::new()),
-            Some(value) => value
-                .as_array()
-                .and_then(|entries| entries.iter().map(env_var_entry).collect::<Option<Vec<_>>>()),
-        };
-        let Some(mut entries) = listed else {
-            continue;
-        };
-        let missing: Vec<&str> = FENCE_VARS
-            .into_iter()
-            .filter(|var| !entries.iter().any(|(listed, _)| listed == var))
-            .collect();
-        if missing.is_empty() {
-            continue;
-        }
-        entries.extend(missing.into_iter().map(|var| (var.to_string(), json!(var).to_string())));
-        let list: Vec<String> = entries.into_iter().map(|(_, toml)| toml).collect();
-        overrides.push((
-            name.clone(),
-            format!("mcp_servers.{name}.env_vars=[{}]", list.join(",")),
-        ));
-    }
-    overrides
-}
-
-/// One entry of a server's `env_vars`, as its variable's name and its TOML again: a name (`"KEY"`) or a table
-/// (`{name = "KEY", source = "local"}`). None for anything else.
-fn env_var_entry(entry: &toml::Value) -> Option<(String, String)> {
-    if let Some(name) = entry.as_str() {
-        return Some((name.to_string(), json!(name).to_string()));
-    }
-    let table = entry.as_table()?;
-    let mut fields = Vec::new();
-    for (key, value) in table {
-        if !["name", "source"].contains(&key.as_str()) {
-            return None;
-        }
-        fields.push(format!("{key}={}", json!(value.as_str()?)));
-    }
-    let name = table.get("name")?.as_str()?.to_string();
-    Some((name, format!("{{{}}}", fields.join(","))))
-}
 
 /// The `mcpServers` of an `mcp.json`, or why it is not one.
 fn parse_mcp(text: &str) -> Result<Map<String, Value>, String> {
@@ -918,7 +852,9 @@ mod tests {
     /// The person's own servers: each stdio one gets the fence after its own names; nothing else changes.
     #[test]
     fn codex_hands_the_fence_to_the_persons_own_stdio_servers() {
-        let found = codex_fence_overrides(
+        use nexus_workbench::mcp_servers::codex_memory::env_overrides;
+        let vars = FENCE_VARS.map(str::to_owned);
+        let found = env_overrides(
             r#"
             model = "gpt-5"
             [mcp_servers.nexus]
@@ -942,6 +878,7 @@ mod tests {
             command = "tool"
             env_vars = [1]
             "#,
+            &vars,
         );
         assert_eq!(
             found,
@@ -962,7 +899,7 @@ mod tests {
             ]
         );
         for nothing in ["not toml [", "model = \"x\"", "mcp_servers = 1"] {
-            assert!(codex_fence_overrides(nothing).is_empty(), "{nothing}");
+            assert!(env_overrides(nothing, &vars).is_empty(), "{nothing}");
         }
     }
 
@@ -1073,6 +1010,7 @@ mod tests {
                 ("CODEX_HOME".to_string(), codex.display().to_string()),
                 ("NEXUS_TEAM".to_string(), "core".to_string()),
                 ("UNRELATED".to_string(), "x".to_string()),
+                (nexus_agent_memory::tools::SHARING_ENV.into(), "off".into()),
                 (nexus_client::fence::SESSION_VAR.to_string(), "cs_abc".to_string()),
                 (nexus_client::fence::TOKEN_VAR.to_string(), "7".to_string()),
             ])
@@ -1088,6 +1026,10 @@ mod tests {
         for server in ["nexus_tools", "nexus"] {
             let got = codex_server_env(config, &args, &env, server).unwrap_or_default();
             assert!(fenced(&got), "Codex's {server}: {got:?} from {args:?}");
+            assert_eq!(
+                got.get(nexus_agent_memory::tools::SHARING_ENV).map(String::as_str),
+                Some("off")
+            );
             assert!(!got.contains_key("UNRELATED"), "Codex still filters: {got:?}");
         }
         // The person's own names stay.

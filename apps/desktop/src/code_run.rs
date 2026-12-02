@@ -2155,7 +2155,10 @@ impl GpuiHost {
                         .unbounded_send(CodeEvent::TurnEnded(event.thread_id.clone()));
                 }
                 let asker = self.agents.read(&event.thread_id, &event.event);
-                let Some(message) = crate::notify::message(&event.event, asker.as_deref()) else {
+                let (Some(message), Some(moment)) = (
+                    crate::notify::message(&event.event, asker.as_deref()),
+                    crate::notify::moment_of(&event.event),
+                ) else {
                     return;
                 };
                 let (title, context) = self
@@ -2167,7 +2170,7 @@ impl GpuiHost {
                 // The title is filled in from the store: the session's name and project (`notify::headline`).
                 let body = crate::notify::body(&message, Some(&context));
                 let buttons = crate::notify::buttons(&event.event);
-                crate::notify::show_moment(None, &event.thread_id, &title, &body, buttons);
+                crate::notify::show_moment(moment, None, &event.thread_id, &title, &body, buttons);
             }
             Emit::Thread(thread) => {
                 if let Ok(mut titles) = self.titles.lock() {
@@ -2539,13 +2542,18 @@ impl Host for GpuiHost {
             if request.agent.coding().is_none() {
                 // Checked at every start, never from a cache: a `nexus` installed or replaced since counts now.
                 let mut env = commit_environment(agent_env(), eligible);
-                if nexus_agent_memory::Store::local()
-                    .and_then(|store| store.enabled())
-                    .unwrap_or(false)
+                if request.memory_sharing == nexus_agent_memory::Sharing::Off
+                    || nexus_agent_memory::Store::local()
+                        .and_then(|store| store.enabled())
+                        .unwrap_or(false)
                 {
                     env.insert(
                         nexus_agent_memory::tools::AGENT_ENV.into(),
                         request.agent.as_str().into(),
+                    );
+                    env.insert(
+                        nexus_agent_memory::tools::SHARING_ENV.into(),
+                        request.memory_sharing.as_str().into(),
                     );
                 }
                 let runtime = tokio::task::spawn_blocking({
@@ -2622,6 +2630,11 @@ impl Host for GpuiHost {
             )
             .await?;
             let mut env = agent_env();
+            // A memory server the person configured themselves (one named nexus) inherits the session's mode too.
+            env.insert(
+                nexus_agent_memory::tools::SHARING_ENV.into(),
+                request.memory_sharing.as_str().into(),
+            );
             // Read Settings only for agents with an app-tool transport.
             let mut servers = if offers_tools {
                 crate::mcp::session_servers(&crate::desktop_settings::load())
@@ -2648,6 +2661,7 @@ impl Host for GpuiHost {
                     &mut own,
                     request.agent,
                     &request.thread_id,
+                    request.memory_sharing,
                 );
                 servers.insert(0, server);
                 values.extend(own);

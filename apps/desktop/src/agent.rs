@@ -107,6 +107,10 @@ pub enum Call {
     Learning {
         body: String,
     },
+    /// `POST /agent/memory/import` with `{"from","notes"}`, from [`Call::import_memory`].
+    ImportMemory {
+        body: String,
+    },
     /// `PUT /agent/approvals/settings` with `{"spendLimitUsd"}`.
     SaveLine {
         body: String,
@@ -258,6 +262,19 @@ impl Call {
         rules::note_body(Some(&body)).then_some(Call::EditNote { path, body })
     }
 
+    /// Import the rows the person kept; None when none is kept or more than the API takes.
+    pub fn import_memory(
+        origin: nexus_desktop_core::agent_memory_import::Origin,
+        rows: &[nexus_desktop_core::agent_memory_import::Row],
+    ) -> Option<Call> {
+        nexus_desktop_core::agent_memory_import::import_body(origin, rows).map(|body| Call::ImportMemory { body })
+    }
+
+    /// Undo one import: forget every note it added.
+    pub fn forget_import(id: &str) -> Option<Call> {
+        nexus_desktop_core::agent_memory_import::import_path(id).map(|path| Call::Delete { path })
+    }
+
     pub fn learning(paused: bool) -> Call {
         Call::Learning {
             body: serde_json::json!({ "paused": paused }).to_string(),
@@ -341,6 +358,7 @@ impl Call {
             Call::ProjectView { path } => (Method::GET, path.clone(), None),
             Call::LinkProject { body } => (Method::POST, rules::PROJECT_LINK_PATH.into(), Some(body.clone())),
             Call::Learning { body } => (Method::PUT, rules::MEMORY_LEARNING_PATH.into(), Some(body.clone())),
+            Call::ImportMemory { body } => (Method::POST, rules::MEMORY_IMPORT_PATH.into(), Some(body.clone())),
             Call::SaveLine { body } => (Method::PUT, rules::APPROVALS_SETTINGS_PATH.into(), Some(body.clone())),
             Call::Privacy(request) => {
                 let (method, path, body) = request.request();
@@ -539,6 +557,11 @@ impl Pane {
         }
         self.intro_reading = Some(Reading::default());
         Some(Call::Intro)
+    }
+
+    /// The first open's read is still on its way: the empty state waits for it.
+    pub fn intro_pending(&self) -> bool {
+        self.intro_reading.as_ref().is_some_and(|reading| !reading.finished)
     }
 
     /// The first open to draw: while the chat is empty.
@@ -916,7 +939,7 @@ mod tests {
         let (pane, call) = Pane::new(None);
         assert!(pane.empty());
         assert_eq!(call, None);
-        assert_eq!(placeholder(&pane), "Hand off anything, / for skills, @ for context");
+        assert_eq!(placeholder(&pane), "Delegate anything, / for skills, @ for context");
         let (pane, call) = Pane::new(Some("c1"));
         assert!(pane.loading && !pane.empty());
         assert_eq!(
@@ -958,7 +981,7 @@ mod tests {
         assert_eq!(pane.conversation.as_deref(), Some("c1"));
         assert!(matches!(&pane.entries[..], [Entry::User(text), Entry::Agent(messages)]
             if text == "hi" && matches!(&messages[0], Message::Answer { text, .. } if text == "Done.")));
-        assert_eq!(placeholder(&pane), "Hand off anything, / for skills, @ for context");
+        assert_eq!(placeholder(&pane), "Delegate anything, / for skills, @ for context");
         // The follow-up asks in the same conversation.
         let Some(Call::Ask { body }) = pane.ask("and?", started) else {
             panic!("asks")
@@ -1220,6 +1243,7 @@ mod tests {
         let (mut pane, _) = Pane::new(None);
         assert_eq!(pane.intro_call(), Some(Call::Intro));
         assert_eq!(pane.intro_call(), None, "read once");
+        assert!(pane.intro_pending(), "the empty state waits for the read");
         assert_eq!(
             Call::Intro.request(),
             (nexus_client::Method::GET, "/agent/intro".to_string(), None)
@@ -1232,6 +1256,7 @@ mod tests {
         assert_eq!(pane.intro_chunk(Chunk::Data(INTRO.as_bytes().to_vec())), None);
         assert_eq!(pane.intro_chunk(Chunk::End), Some(Call::IntroSeen));
         assert_eq!(pane.intro_chunk(Chunk::End), None, "seen once");
+        assert!(!pane.intro_pending(), "the read is over");
         let intro = pane.first_open().expect("the first open");
         assert_eq!(intro.starters, ["Summarise my inbox", "Track my packages"]);
         assert!(intro.accounts && intro.discover);

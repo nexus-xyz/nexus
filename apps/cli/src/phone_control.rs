@@ -38,10 +38,12 @@ pub fn control_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         set_cli_control(&store, &identity, enabled).map_err(CliError::new)?;
     }
     let enabled = cli_control_in(&store, &identity, trust.followed).map_err(CliError::new)?;
+    let serve = crate::devices_serve::Status::of(cmd.ctx);
     if cmd.json {
         return Ok(cmd.print(&json!({
             "enabled": enabled,
             "trust": this_computer::trust_name(trust.followed),
+            "serve": serve.json(),
         })));
     }
     let style = cmd.style;
@@ -61,6 +63,7 @@ pub fn control_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     for line in needs(cmd.ctx, &cmd.config.url, trust) {
         cmd.out(style.dim(&line));
     }
+    cmd.lines(serve.lines(style));
     Ok(0)
 }
 
@@ -97,7 +100,7 @@ pub fn on(core: &Client, ctx: &Context, gateway: &str) -> bool {
 }
 
 /// The session log's owner, as the run computes it: this Gateway and organization, and the signed-in person.
-fn identity(core: &Client, gateway: &str) -> Result<Identity> {
+pub(crate) fn identity(core: &Client, gateway: &str) -> Result<Identity> {
     let whoami = core.get("/v1/auth/whoami")?;
     let tenant = crate::json::s(&whoami, "tenantId").unwrap_or_default();
     let Some(user) = this_computer::person_of(&whoami) else {

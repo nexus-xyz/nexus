@@ -121,8 +121,13 @@ impl Workspace {
             chat.bind_workspace(workspace);
         });
         let closing = side_id.clone();
-        let subscription = cx.subscribe_in(&chat, window, move |this, _, event: &SideEvent, window, cx| {
+        let subscription = cx.subscribe_in(&chat, window, move |this, chat, event: &SideEvent, window, cx| {
+            // A side chat that closes takes its dictation with it.
+            if matches!(event, SideEvent::EndDictation | SideEvent::Closed(_)) {
+                this.end_side_dictation(chat.entity_id(), cx);
+            }
             let deleted = match event {
+                SideEvent::EndDictation => return,
                 SideEvent::Closed(deleted) => deleted,
                 SideEvent::Slash(action) => {
                     this.run_slash_action(*action, window, cx);
@@ -152,5 +157,92 @@ impl Workspace {
 
         self.side.side_chat_for.insert(parent, side_id.clone());
         self.side.side_chats.insert(side_id, (chat, subscription));
+    }
+}
+
+impl Workspace {
+    /// Draw the side chat that dictates again: its pill, timer and note follow the dictation.
+    pub(in crate::workspace) fn notify_dictating_side(&self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.dictation.side.as_ref().and_then(WeakEntity::upgrade) {
+            chat.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    /// Dictation's note for the session composer: none while a side chat dictates, as it shows there.
+    pub(in crate::workspace) fn composer_mic_note(&self) -> Option<SharedString> {
+        self.mic_note.clone().filter(|_| self.dictation.owned_by(None))
+    }
+
+    /// Dictation's note and its link for the side chat `chat`, while the dictation is its.
+    pub(in crate::workspace) fn side_mic_note(
+        &self,
+        chat: EntityId,
+    ) -> Option<(SharedString, Option<crate::workspace::mic::NoteLink>)> {
+        let note = self.mic_note.clone().filter(|_| self.dictation.owned_by(Some(chat)))?;
+        Some((note, self.dictation.link))
+    }
+
+    /// The side chat's mic: stop its dictation, or start one into its composer (another composer's ends first).
+    pub(in crate::workspace) fn toggle_side_dictation(
+        &mut self,
+        chat: WeakEntity<SideChat>,
+        input: Entity<TextareaState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dictation.busy() && self.dictation.owned_by(Some(chat.entity_id())) {
+            self.stop_dictation(cx);
+            return;
+        }
+        self.close_side_mic_menu(cx);
+        self.start_dictation_into(Some(input), window, cx);
+        self.dictation.side = Some(chat);
+        self.notify_dictating_side(cx);
+    }
+
+    /// The side chat `chat` sent or closed: its dictation ends, keeping what is already in its composer.
+    pub(in crate::workspace) fn end_side_dictation(&mut self, chat: EntityId, cx: &mut Context<Self>) {
+        if self.dictation.side_menu_open(chat) {
+            self.close_side_mic_menu(cx);
+        }
+        if !self.dictation.owned_by(Some(chat)) {
+            return;
+        }
+        if let Some(mut handle) = self.dictation.handle.take() {
+            handle.cancel();
+        }
+        if self.dictation.busy() {
+            self.dictation.mic = crate::workspace::mic::Mic::Idle;
+        }
+        self.mic_note = None;
+        self.notify_dictating_side(cx);
+        self.dictation.side = None;
+        self.dictation.target = None;
+        cx.notify();
+    }
+
+    /// Open the side chat `chat`'s microphone menu, and read the microphones for it.
+    pub(in crate::workspace) fn open_side_mic_menu(&mut self, chat: WeakEntity<SideChat>, cx: &mut Context<Self>) {
+        if self.dictation.busy() {
+            return;
+        }
+        self.close_mic_menu();
+        self.close_side_mic_menu(cx);
+        if let Some(entity) = chat.upgrade() {
+            entity.update(cx, |_, cx| cx.notify());
+        }
+        self.dictation.side_menu = Some(chat);
+        self.list_microphones(cx);
+        cx.notify();
+    }
+
+    pub(in crate::workspace) fn close_side_mic_menu(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.dictation.side_menu.take() else {
+            return;
+        };
+        self.dictation._listing = None;
+        if let Some(chat) = chat.upgrade() {
+            chat.update(cx, |_, cx| cx.notify());
+        }
     }
 }

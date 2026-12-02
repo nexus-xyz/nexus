@@ -95,7 +95,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     plan_usage: None,
     sign_in_help: Cow::Borrowed("Run `agy` in a terminal and sign in with Google"),
     gateway_provider: None,
-    meta: || json!({ "antigravity": { "systemPrompt": { "append": instructions() } } }),
+    meta: |_| json!({ "antigravity": { "systemPrompt": { "append": instructions() } } }),
     modes: Some(ModeMapping {
         native: |mode| Some(mode_id(mode)),
         observed: |id| Some(mode_of(id)),
@@ -103,6 +103,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         confirm_opening: false,
         requested: |mode, auto| Some(acp_mode_id(mode, auto)),
         at_start: |_, _| false,
+        opening_notice: |_| None,
     }),
     auto: Some(AutoMode {
         id: "auto",

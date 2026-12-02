@@ -44,6 +44,8 @@ pub(super) fn page_of(place: &Place) -> String {
         Place::SettingsField(section, anchor) => format!("/settings/{}#{anchor}", section.dest().slug()),
         Place::Settings(SettingsSection::Page(id)) | Place::Page(id) => format!("/{}", id.web_path()),
         Place::Settings(SettingsSection::GatewayLink(dest)) => format!("/settings/{}", dest.slug()),
+        Place::Settings(SettingsSection::Assistant) => "/settings/assistant".into(),
+        Place::Settings(SettingsSection::AssistantView(part)) => format!("/settings/assistant#{}", part.anchor()),
         Place::Settings(section) => SECTIONS
             .iter()
             .find(|(known, _)| known == section)
@@ -60,15 +62,11 @@ pub(super) fn place_of(page: &str, title: Option<&str>) -> Option<Place> {
         return Some(Place::SettingsField(section, anchor));
     }
     if let Some(section) = super::settings_registry::resolve_local_gateway_link(page) {
-        let field = page.split_once('#').and_then(|(_, anchor)| match anchor {
-            "vault" => Some("vault"),
-            "privacy" => Some("privacy"),
-            _ => None,
-        });
-        return Some(match field {
-            Some(anchor) => Place::SettingsField(section, anchor),
-            None => Place::Settings(section),
-        });
+        return Some(Place::Settings(section));
+    }
+    // An Assistant view inside Settings is named by its anchor, which the page below drops.
+    if let Some(section @ SettingsSection::AssistantView(_)) = super::settings_registry::resolve(page) {
+        return Some(Place::Settings(section));
     }
     let page = page.split(['?', '#']).next().unwrap_or_default();
     let place = match page {
@@ -307,6 +305,13 @@ mod tests {
             Place::Settings(SettingsSection::Shortcuts),
             Place::Settings(SettingsSection::Account),
             Place::Settings(SettingsSection::Page(PageId::Devices)),
+            Place::Settings(SettingsSection::Assistant),
+            Place::Settings(SettingsSection::AssistantView(
+                crate::pages::assistant_views::Part::Vault,
+            )),
+            Place::Settings(SettingsSection::AssistantView(
+                crate::pages::assistant_views::Part::Proactivity,
+            )),
             Place::Models,
             Place::Page(PageId::Usage),
             Place::Pull("t_1".into()),

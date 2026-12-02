@@ -4,6 +4,7 @@ mod commands;
 mod composer;
 mod controls;
 mod creation;
+mod dictation;
 mod dock;
 mod echo;
 mod edit;
@@ -41,6 +42,8 @@ pub(super) enum SideEvent {
     Slash(super::slash::Action),
     /// Open the draft's images full size at `index`, in the window's image viewer.
     OpenImages(Vec<crate::attachments::Attachment>, usize),
+    /// The composer's message left: its dictation ends, as the session composer's does on send (`workspace.rs`).
+    EndDictation,
 }
 impl EventEmitter<SideEvent> for SideChat {}
 
@@ -111,6 +114,7 @@ pub(super) struct SideChat {
     request: Option<String>,
     permission_reason: Entity<InputState>,
     remember_open: bool,
+    permission_scroll: ScrollHandle,
     secret: Entity<InputState>,
     secret_id: Option<String>,
     sending: bool,
@@ -218,6 +222,7 @@ impl SideChat {
             request: None,
             permission_reason: cx.new(|cx| InputState::new(window, cx).placeholder("Reason (optional)")),
             remember_open: false,
+            permission_scroll: ScrollHandle::new(),
             secret,
             secret_id: None,
             sending: false,

@@ -308,10 +308,7 @@ impl Workspace {
             return;
         }
         if let Some(session) = self.key_session() {
-            let modes = nexus_workbench::harness::harness(session.agent).offered_modes();
-            if let Some(next) = cycle::next_mode(session.mode, modes) {
-                self.update_session(None, None, Some(next), cx);
-            }
+            self.cycle_open_session_mode(session.agent, session.mode, session.live, cx);
         } else {
             let modes = nexus_workbench::harness::harness(self.code_form.agent).offered_modes();
             if let Some(next) = cycle::next_mode(self.code_form.mode, modes) {

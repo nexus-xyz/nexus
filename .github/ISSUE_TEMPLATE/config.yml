@@ -6,3 +6,6 @@ contact_links:
   - name: Ask a question
     url: https://github.com/nexus-xyz/nexus/discussions
     about: Ask for help or share an idea in Discussions.
+  - name: Support options
+    url: https://github.com/nexus-xyz/nexus/blob/main/SUPPORT.md
+    about: Read where to get help, and what response to expect.

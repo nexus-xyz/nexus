@@ -6,6 +6,20 @@ body:
     attributes:
       value: |
         Thanks for the report. Do not use this form for security problems. See SECURITY.md.
+  - type: dropdown
+    id: product
+    attributes:
+      label: Product
+      description: Which part of Nexus has the problem?
+      options:
+        - Desktop app
+        - Command line (nexus)
+        - Phone app (iOS)
+        - Phone app (Android)
+        - Kit or crates
+        - Not sure
+    validations:
+      required: true
   - type: textarea
     id: what-happened
     attributes:
@@ -26,24 +40,31 @@ body:
   - type: input
     id: version
     attributes:
-      label: App version
-      description: Find it in the app's About page, or give the commit if you built from source.
+      label: Version
+      description: Find it in the app's About page, or run `nexus --version`. Give the commit if you built from source.
     validations:
       required: true
-  - type: dropdown
-    id: platform
+  - type: input
+    id: os
     attributes:
-      label: Platform
-      options:
-        - macOS
-        - Linux (Wayland)
-        - Linux (X11)
-        - Windows
+      label: OS and version
+      description: For example macOS 15.2, Ubuntu 24.04 (Wayland), Windows 11 23H2, iOS 18.1 or Android 15.
     validations:
       required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and graphics driver
+      description: Optional. It matters for Desktop rendering bugs. On Linux, give the GPU and the Vulkan driver (for example Mesa RADV 24.3).
   - type: textarea
     id: logs
     attributes:
       label: Logs or screenshots
       description: Remove tokens and private data before you paste.
       render: shell
+  - type: checkboxes
+    id: source
+    attributes:
+      label: Built from source?
+      options:
+        - label: I built this from source.

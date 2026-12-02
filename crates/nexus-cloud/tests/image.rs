@@ -246,7 +246,7 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
     let opencode = nexus_workbench::process::command(home.join(".local/bin/opencode"))
         .arg("--version")
         .output();
-    assert!(opencode.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).starts_with("2.3.")));
+    assert!(opencode.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).starts_with("2.4.")));
     assert!(
         !home.join(".local/share/opencode/auth.json").exists(),
         "no OpenCode sign-in"

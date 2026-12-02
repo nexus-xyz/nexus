@@ -1,10 +1,10 @@
 #!/bin/sh
 # Installs Nexus Desktop from the public stable channel. Run it with:
 #
-#   curl -fsSL https://nexus.inc/install | sh
+#   curl -fsSL https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/packaging/install/install.sh | sh
 #
-# Windows has its own script: irm https://nexus.inc/install.ps1 | iex
-# (/install.sh is the CLI's installer, not this one.)
+# Windows has its own script: irm https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/packaging/install/install.ps1 | iex
+# (https://api.nexus.inc/install.sh is the CLI's installer, not this one.)
 #
 # It reads https://downloads.nexus.inc/desktop/stable/latest.json, downloads the file for this machine, checks its
 # SHA-256 and installs it. Run it again to update. It needs no account, no gcloud, no jq and no python.
@@ -232,7 +232,7 @@ main() {
     case "$1" in
       --no-launch) NO_LAUNCH=1 ;;
       -h | --help)
-        say "Usage: curl -fsSL https://nexus.inc/install | sh [-s -- --no-launch]"
+        say "Usage: curl -fsSL https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/packaging/install/install.sh | sh [-s -- --no-launch]"
         exit 0
         ;;
       *) die "unknown option: $1 (the one option is --no-launch)" ;;
@@ -259,7 +259,7 @@ main() {
   case "$(uname -s)" in
     Darwin) install_macos ;;
     Linux) install_linux ;;
-    *) die "no Nexus Desktop build for $(uname -s). On Windows, run: irm https://nexus.inc/install.ps1 | iex" ;;
+    *) die "no Nexus Desktop build for $(uname -s). On Windows, run: irm https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/packaging/install/install.ps1 | iex" ;;
   esac
   say "Sign in with your browser on first launch."
 }

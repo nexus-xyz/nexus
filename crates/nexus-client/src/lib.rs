@@ -58,6 +58,7 @@ pub mod local_sessions;
 pub mod machine_key;
 pub mod notifications;
 pub mod org_teams;
+pub mod page_comments;
 pub mod policies;
 pub mod providers;
 pub mod qr;
