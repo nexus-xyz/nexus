@@ -422,7 +422,7 @@ impl UsagePage {
             });
         }
         if self.agents.is_empty() {
-            self.get("/v1/agents/sessions".into(), cx, |this, a, _| {
+            self.get(nexus_client::agent_routes::SESSIONS.into(), cx, |this, a, _| {
                 if let Ok(value) = a {
                     this.agents = value
                         .get("sessions")
@@ -513,7 +513,7 @@ impl UsagePage {
             });
         }
         if self.team_names.is_empty() {
-            self.get("/v1/teams".into(), cx, |this, a, _| {
+            self.get(nexus_client::org_teams::TEAMS.into(), cx, |this, a, _| {
                 if let Ok(value) = a {
                     this.team_names = value
                         .get("teams")

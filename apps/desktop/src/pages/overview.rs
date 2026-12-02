@@ -586,7 +586,7 @@ impl OverviewPage {
         self.get("/v1/modules".into(), cx, |this, a| {
             this.products = load_of(a, products_of)
         });
-        self.get("/v1/keys/providers".into(), cx, |this, a| {
+        self.get(nexus_client::providers::KEYS.into(), cx, |this, a| {
             this.setup.keys = Some(a.map(|v| setup_keys(&v)).unwrap_or(false))
         });
         self.get("/v1/auth/tokens".into(), cx, |this, a| {
@@ -622,7 +622,7 @@ impl OverviewPage {
         self.get(usage("product", &today_iso), cx, |this, a| {
             settle(&mut this.today_products, load_of(a, Report::parse))
         });
-        self.get("/v1/agents/sessions".into(), cx, |this, a| {
+        self.get(nexus_client::agent_routes::SESSIONS.into(), cx, |this, a| {
             settle(&mut this.sessions, load_of(a, sessions_of))
         });
         self.refresh_calls(cx);

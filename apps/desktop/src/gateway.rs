@@ -234,7 +234,7 @@ pub enum Event {
 }
 
 /// The monthly usage report's switch, read and written at one path.
-const MONTH_REPORT: &str = "/v1/notifications/settings/month-report";
+const MONTH_REPORT: &str = nexus_client::notifications::MONTH_REPORT;
 
 /// Gateway's answer for the monthly usage report's switch, or why it can't be read.
 fn month_report(answer: Value) -> Result<crate::settings::MonthReport, String> {
@@ -738,12 +738,14 @@ impl Gateway {
 
     /// The organization's settings (`GET /v1/orgs/settings`), which say whether chat may search the web.
     pub fn load_org_settings(&self) {
-        self.read_event("/v1/orgs/settings", |answer, _| vec![Event::OrgSettings(answer.ok())]);
+        self.read_event(nexus_client::team::ORG_SETTINGS, |answer, _| {
+            vec![Event::OrgSettings(answer.ok())]
+        });
     }
 
     /// How many inbox items are unread (`GET /v1/notifications?unread=true`, the first page).
     pub fn load_inbox(&self) {
-        self.read_event("/v1/notifications?unread=true", |answer, _| {
+        self.read_event(nexus_client::notifications::UNREAD, |answer, _| {
             let Ok(value) = answer else { return vec![] };
             let page = crate::inbox::Page::from_json(&value);
             let unread = page.items.iter().filter(|item| !item.read).count();
@@ -758,18 +760,7 @@ impl Gateway {
     /// A page of the Inbox (`GET /v1/notifications`, 50 a page, Done items left out): the first, or the one after
     /// `cursor`.
     pub fn load_notifications(&self, request: crate::inbox::PageRequest) {
-        let mut query = Vec::new();
-        if let Some(cursor) = &request.cursor {
-            query.push(format!("cursor={}", nexus_client::url::enc(cursor)));
-        }
-        if request.unread {
-            query.push("unread=true".to_string());
-        }
-        let path = if query.is_empty() {
-            "/v1/notifications".to_string()
-        } else {
-            format!("/v1/notifications?{}", query.join("&"))
-        };
+        let path = nexus_client::notifications::page(request.cursor.as_deref(), request.unread);
         let (client, expected) = {
             let client = self.inner.client.lock().expect("client lock");
             (client.clone(), self.inner.cache_epoch.load(Ordering::SeqCst))
@@ -822,10 +813,10 @@ impl Gateway {
     /// Mark a notification read, or put it away (`POST /v1/notifications/{id}/read` or `/done`).
     pub fn mark_notification(&self, id: String, mark: crate::inbox::Mark) {
         let gateway = self.clone();
-        let mut write = self.begin_write("/v1/notifications");
+        let mut write = self.begin_write(nexus_client::notifications::INBOX);
         let client = write.client();
         self.inner.runtime.spawn(async move {
-            let path = format!("/v1/notifications/{}/{}", nexus_client::url::enc(&id), mark.path());
+            let path = nexus_client::notifications::mark(&id, mark.path());
             let item = client
                 .post(&path, json!({}))
                 .await
@@ -845,7 +836,7 @@ impl Gateway {
         /// The marks in flight at once.
         const PARALLEL: usize = 8;
         let gateway = self.clone();
-        let mut write = self.begin_write("/v1/notifications");
+        let mut write = self.begin_write(nexus_client::notifications::INBOX);
         let client = write.client();
         self.inner.runtime.spawn(async move {
             use futures::StreamExt;
@@ -854,11 +845,8 @@ impl Gateway {
             let mut cursor: Option<String> = None;
             for _ in 0..MAX_PAGES {
                 let path = match &cursor {
-                    Some(cursor) => format!(
-                        "/v1/notifications?unread=true&cursor={}",
-                        nexus_client::url::enc(cursor)
-                    ),
-                    None => "/v1/notifications?unread=true".to_string(),
+                    Some(cursor) => nexus_client::notifications::unread_after(cursor),
+                    None => nexus_client::notifications::UNREAD.to_string(),
                 };
                 match client.get(&path).await {
                     Ok(value) => {
@@ -881,11 +869,7 @@ impl Gateway {
                 .map(|id| {
                     let client = client.clone();
                     async move {
-                        let path = format!(
-                            "/v1/notifications/{}/{}",
-                            nexus_client::url::enc(&id),
-                            crate::inbox::Mark::Read.path()
-                        );
+                        let path = nexus_client::notifications::mark(&id, crate::inbox::Mark::Read.path());
                         client
                             .post(&path, json!({}))
                             .await
@@ -2172,7 +2156,7 @@ impl Gateway {
     pub fn load_pays(&self) {
         self.read_event("/v1/spend", |answer, _| vec![Event::Spend(answer.ok())]);
         self.read_event("/v1/people/me/budget", |answer, _| vec![Event::OwnBudget(answer.ok())]);
-        self.read_event("/v1/billing", |answer, _| {
+        self.read_event(nexus_client::billing::SUMMARY, |answer, _| {
             let cap = answer
                 .ok()
                 .and_then(|billing| match &billing["pricing"]["freeStartMaxOutputUsd"] {
@@ -2185,7 +2169,7 @@ impl Gateway {
 
     /// The providers Gateway calls, with their rates, for the Models view's Providers tab.
     pub fn list_providers(&self) {
-        self.read_event("/v1/providers", |answer, _| {
+        self.read_event(nexus_client::providers::PROVIDERS, |answer, _| {
             vec![Event::Providers(
                 answer.map(|page| crate::catalog::parse_providers(&page)),
             )]
@@ -2194,7 +2178,7 @@ impl Gateway {
 
     /// The person's notification channels per group.
     pub fn load_notification_settings(&self) {
-        self.read_event("/v1/notifications/settings", |answer, _| {
+        self.read_event(nexus_client::notifications::SETTINGS, |answer, _| {
             vec![Event::NotificationSettings(
                 answer.map(|value| crate::settings::channel_settings(&value)),
             )]
@@ -2204,12 +2188,12 @@ impl Gateway {
     /// Turn one group's email or push on or off. Gateway answers every setting, which replaces the list.
     pub fn set_notification_setting(&self, group: String, channel: String, on: bool) {
         let gateway = self.clone();
-        let mut write = self.begin_write("/v1/notifications/settings");
+        let mut write = self.begin_write(nexus_client::notifications::SETTINGS);
         let client = write.client();
         self.inner.runtime.spawn(async move {
             let body = json!({ "settings": [{ "group": group, "channel": channel, "setting": if on { "on" } else { "off" } }] });
             let settings = client
-                .put("/v1/notifications/settings", body)
+                .put(nexus_client::notifications::SETTINGS, body)
                 .await
                 .map(|response| crate::settings::channel_settings(&response))
                 .map_err(|error| error.to_string());

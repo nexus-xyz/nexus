@@ -218,7 +218,7 @@ impl Workspace {
                 // A sign-out while waiting ends the wait: the account Linear would join is gone.
                 let Ok(Some(read)) = this.update(cx, |this, _| {
                     this.account_gateway()
-                        .map(|gateway| gateway.request(Verb::Get, "/v1/connections".into(), None))
+                        .map(|gateway| gateway.request(Verb::Get, nexus_client::connectors::CONNECTIONS.into(), None))
                 }) else {
                     return;
                 };

@@ -201,7 +201,7 @@ impl Workspace {
         };
         let request = gateway.request(
             Verb::Post,
-            "/v1/notifications/ask-owner".into(),
+            nexus_client::notifications::ASK_OWNER.into(),
             Some(json!({ "block": block.wire() })),
         );
         cx.spawn(async move |_, cx| {

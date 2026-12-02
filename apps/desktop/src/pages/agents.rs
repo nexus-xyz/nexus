@@ -448,7 +448,7 @@ impl AgentsPage {
         let Some(account) = &self.account else {
             return;
         };
-        let request = account.gateway.query("/v1/agents/access".into());
+        let request = account.gateway.query(nexus_client::agent_routes::ACCESS.into());
         super::read(cx, request, |this, answer, _| {
             this.access = match answer {
                 Ok(value) => Load::Ready(read_access(&value)),
@@ -520,7 +520,7 @@ impl AgentsPage {
         self.errors.retain(|(each, _)| *each != agent);
         let request = account.gateway.request(
             Verb::Put,
-            "/v1/agents/access".into(),
+            nexus_client::agent_routes::ACCESS.into(),
             Some(json!({ agent.as_str(): route.as_str() })),
         );
         self.plans_refused.retain(|each| *each != agent);

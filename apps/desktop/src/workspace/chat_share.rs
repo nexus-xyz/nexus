@@ -144,9 +144,13 @@ impl ChatShare {
         self.busy = true;
         self.problem = None;
         let session = self.gateway.request(Verb::Get, path(&self.session), None);
-        let policy = self.gateway.request(Verb::Get, "/v1/orgs/settings".into(), None);
+        let policy = self
+            .gateway
+            .request(Verb::Get, nexus_client::team::ORG_SETTINGS.into(), None);
         let me = self.gateway.request(Verb::Get, "/v1/tenants/me".into(), None);
-        let teams = self.gateway.request(Verb::Get, "/v1/teams".into(), None);
+        let teams = self
+            .gateway
+            .request(Verb::Get, nexus_client::org_teams::TEAMS.into(), None);
         let people = self.gateway.request(Verb::Get, "/v1/orgs/members".into(), None);
         cx.spawn_in(window, async move |this, cx| {
             let (session, policy, me, teams, people) = futures::join!(session, policy, me, teams, people);
