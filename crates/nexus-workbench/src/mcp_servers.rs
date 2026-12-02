@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::event::SessionAgent;
 use crate::harness::{LauncherDelivery, McpDelivery, harness};
 
+pub mod codex_memory;
+
 /// By server, then by variable or header name.
 pub type Values = BTreeMap<String, BTreeMap<String, String>>;
 
@@ -394,9 +396,13 @@ fn codex_launcher(program: &str, servers: &[McpServer], values: &Values) -> Laun
         .cloned()
         .map(|mut server| {
             if server.command.is_some() {
+                let forwards_memory = codex_memory::is_nexus_server(&server);
                 server.command = Some(program.into());
                 server.args = vec![launch_arg(&server.name)];
                 server.secrets = vec![APP_ADDRESS_VAR.into(), APP_TOKEN_VAR.into()];
+                if forwards_memory {
+                    server.secrets.push(nexus_agent_memory::tools::SHARING_ENV.into());
+                }
                 // The entry is the launcher now; the launcher runs the plugin in its folder (`launchable`).
                 server.plugin = None;
             }
@@ -589,9 +595,16 @@ pub fn with_app_tools(server: &mut McpServer, values: &mut Values, address: &str
     own.insert(APP_TOKEN_VAR.into(), token.into());
 }
 
-pub fn with_shared_memory(server: &mut McpServer, values: &mut Values, agent: SessionAgent, session: &str) {
+/// The shared memory tools for a session in mode `sharing` (the project's Memory choice, `crate::memory_sharing`).
+pub fn with_shared_memory(
+    server: &mut McpServer,
+    values: &mut Values,
+    agent: SessionAgent,
+    session: &str,
+    sharing: nexus_agent_memory::Sharing,
+) {
     if let Ok(store) = nexus_agent_memory::Store::local() {
-        add_memory_env(server, values, agent, session, &store);
+        add_memory_env(server, values, agent, session, sharing, &store);
     }
 }
 
@@ -600,20 +613,25 @@ fn add_memory_env(
     values: &mut Values,
     agent: SessionAgent,
     session: &str,
+    sharing: nexus_agent_memory::Sharing,
     store: &nexus_agent_memory::Store,
 ) {
-    use nexus_agent_memory::tools::{AGENT_ENV, ROOT_ENV, SESSION_ENV};
+    use nexus_agent_memory::tools::{AGENT_ENV, ROOT_ENV, SESSION_ENV, SHARING_ENV};
     let Some(root) = store.root().to_str().filter(|_| store.enabled().unwrap_or(false)) else {
         return;
     };
     // Codex forwards only the configured names to stdio servers. Pass the selected store by name too.
-    server
-        .secrets
-        .extend([AGENT_ENV.into(), SESSION_ENV.into(), ROOT_ENV.into()]);
+    server.secrets.extend([
+        AGENT_ENV.into(),
+        SESSION_ENV.into(),
+        ROOT_ENV.into(),
+        SHARING_ENV.into(),
+    ]);
     let own = values.entry(server.name.clone()).or_default();
     own.insert(AGENT_ENV.into(), agent.as_str().into());
     own.insert(SESSION_ENV.into(), session.into());
     own.insert(ROOT_ENV.into(), root.into());
+    own.insert(SHARING_ENV.into(), sharing.as_str().into());
 }
 
 /// `nexus-desktop --browser-mcp`: the agent's browser server, `nexus_browser` (nexus-desktop-mcp's `browser`). It
@@ -799,24 +817,52 @@ mod tests {
     }
 
     #[test]
+    fn codex_forwards_the_memory_choice_through_a_settings_launcher() {
+        let mut nexus = server("nexus", true, &["NEXUS_TEAM"]);
+        nexus.command = Some("nexus".into());
+        nexus.args = vec!["mcp".into()];
+        let linear = server("linear", true, &["LINEAR_KEY"]);
+        let config = codex_launcher("/opt/nexus", &[nexus, linear], &Values::new());
+        assert!(config.args.iter().any(|arg| {
+            arg.starts_with("mcp_servers.linear=") && !arg.contains(nexus_agent_memory::tools::SHARING_ENV)
+        }));
+        assert!(config.args.iter().any(|arg| {
+            arg.contains("mcp_servers.nexus=")
+                && arg.contains("--mcp-launch=nexus")
+                && arg.contains(nexus_agent_memory::tools::SHARING_ENV)
+        }));
+        assert_eq!(config.launchable["nexus"].command, "nexus");
+        assert_eq!(config.launchable["nexus"].args, ["mcp"]);
+    }
+
+    #[test]
     fn codex_forwards_the_shared_memory_store_to_the_builtin_server() {
-        use nexus_agent_memory::tools::ROOT_ENV;
+        use nexus_agent_memory::Sharing;
+        use nexus_agent_memory::tools::{ROOT_ENV, SHARING_ENV};
 
         let root = std::env::temp_dir().join(format!("nexus-memory-launch-{}", uuid::Uuid::new_v4()));
         let store = nexus_agent_memory::Store::new(root.clone());
+        store.set_enabled(true).expect("enable shared memory");
+        let sharing = Sharing::Off;
         let (mut server, mut values) =
             builtin(&[], "/opt/nexus", "https://example.test", "fixture").expect("built-in server");
-        add_memory_env(&mut server, &mut values, SessionAgent::Codex, "test-session", &store);
-        assert!(!server.secrets.iter().any(|name| name == ROOT_ENV));
-
-        store.set_enabled(true).expect("enable shared memory");
-        add_memory_env(&mut server, &mut values, SessionAgent::Codex, "test-session", &store);
-        let (args, env) = launch(SessionAgent::Codex, &[server], &values);
-        assert!(
-            args.iter()
-                .any(|arg| { arg.contains("env_vars=[") && arg.contains(&format!("{ROOT_ENV:?}")) })
+        add_memory_env(
+            &mut server,
+            &mut values,
+            SessionAgent::Codex,
+            "test-session",
+            sharing,
+            &store,
         );
+        let (args, env) = launch(SessionAgent::Codex, &[server], &values);
+        for name in [ROOT_ENV, SHARING_ENV] {
+            assert!(
+                args.iter()
+                    .any(|arg| { arg.contains("env_vars=[") && arg.contains(&format!("{name:?}")) })
+            );
+        }
         assert!(env.contains(&(ROOT_ENV.into(), root.display().to_string())));
+        assert!(env.contains(&(SHARING_ENV.into(), sharing.as_str().into())));
         std::fs::remove_dir_all(root).expect("remove fixture");
     }
 

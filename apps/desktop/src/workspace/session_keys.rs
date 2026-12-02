@@ -18,6 +18,7 @@ use super::code_dock::Menu;
 use super::new_code::LaunchMenu;
 use super::session_menu::{MenuPage, SessionMenu};
 use super::side_pane::Tool;
+use super::sidebar::Sidebar;
 use super::{View, Workspace};
 use crate::cloud::words::End;
 use crate::code::{CodeProject, CodeSession};
@@ -127,12 +128,12 @@ impl Workspace {
 
     /// The sessions in the sidebar's order, as it lists them now: the filter's matches while it filters, else each
     /// project's sessions but the snoozed and settled ones (the one on screen stays).
-    pub(super) fn jump_order(&self) -> Vec<String> {
+    pub(super) fn jump_order(&self, sb: &Sidebar) -> Vec<String> {
         let now = crate::code::now_ms();
         let open = self.open_session();
         // Recent is drawn above the projects: its sessions with no project come first.
-        let (loose, listed): (Vec<&CodeSession>, Vec<(&CodeProject, Vec<&CodeSession>)>) = if self.filtering() {
-            let kept = self.filter_kept();
+        let (loose, listed): (Vec<&CodeSession>, Vec<(&CodeProject, Vec<&CodeSession>)>) = if self.filtering(sb) {
+            let kept = self.filter_kept(sb);
             (kept.loose, kept.projects)
         } else {
             let listed = self
@@ -172,7 +173,8 @@ impl Workspace {
         if !self.take_code_key(window, cx) {
             return;
         }
-        if let Some(id) = self.jump_order().get(place) {
+        let order = self.jump_order(self.sidebar.state(cx));
+        if let Some(id) = order.get(place) {
             let id = id.clone();
             self.open_code(&id, window, cx);
         }
@@ -182,7 +184,7 @@ impl Workspace {
         if !self.take_code_key(window, cx) {
             return;
         }
-        let order = self.jump_order();
+        let order = self.jump_order(self.sidebar.state(cx));
         let current = self.open_session();
         if let Some(id) = nexus_desktop_core::key_bindings::neighbour(&order, current.as_deref(), forward)
             && Some(id) != current.as_ref()
@@ -308,10 +310,7 @@ impl Workspace {
             return;
         }
         if let Some(session) = self.key_session() {
-            let modes = nexus_workbench::harness::harness(session.agent).offered_modes();
-            if let Some(next) = cycle::next_mode(session.mode, modes) {
-                self.update_session(None, None, Some(next), cx);
-            }
+            self.cycle_open_session_mode(session.agent, session.mode, session.live, cx);
         } else {
             let modes = nexus_workbench::harness::harness(self.code_form.agent).offered_modes();
             if let Some(next) = cycle::next_mode(self.code_form.mode, modes) {

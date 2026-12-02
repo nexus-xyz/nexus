@@ -9,27 +9,51 @@ use std::{cell::Cell, rc::Rc};
 pub const HEADER: f32 = 44.;
 pub const REVIEW_MIN: f32 = 180.;
 
+/// The height a pane not measured yet stands for: so tall that no limit drawn from it clamps anything.
+const UNMEASURED: f32 = 10_000.;
+
+/// The height of the area a Code session draws in. The window's workspace keeps one for every session: a session opened
+/// again is a new view, and a measure of its own would be empty on its first frame, clamping the dock and the text.
+#[derive(Clone, Default)]
+pub struct Pane(Rc<Cell<f32>>);
+
+impl Pane {
+    /// The measured height. Before the first measure, a height that limits nothing: the composer draws at its own
+    /// height, which a short placeholder would squash for a frame.
+    pub fn height(&self) -> f32 {
+        let height = self.0.get();
+        if height > 0. { height.max(160.) } else { UNMEASURED }
+    }
+
+    /// Measure the pane after layout.
+    pub fn measure<T: 'static>(&self, cx: &Context<T>) -> AnyElement {
+        measure_height(self.0.clone(), cx)
+    }
+
+    #[cfg(test)]
+    pub fn set(&self, height: f32) {
+        self.0.set(height);
+    }
+}
+
+/// What one session's dock measures: its composer and its notices. The pane is the workspace's ([`Pane`]).
 #[derive(Default)]
 pub struct Layout {
-    pane: Rc<Cell<f32>>,
     composer: Rc<Cell<f32>>,
     notices: Rc<Cell<f32>>,
 }
 
 impl Layout {
-    pub fn pane_height(&self) -> f32 {
-        self.pane.get().max(160.)
-    }
-
-    pub fn primary_limit(&self, groups: usize) -> f32 {
-        (self.pane_height() - self.notices.get() - 28. - (HEADER + 8.) * groups as f32)
+    pub fn primary_limit(&self, pane: &Pane, groups: usize) -> f32 {
+        let pane = pane.height();
+        (pane - self.notices.get() - 28. - (HEADER + 8.) * groups as f32)
             .max(0.)
-            .min(self.pane_height() * 0.5)
+            .min(pane * 0.5)
     }
 
-    pub fn budget(&self, groups: usize) -> f32 {
+    pub fn budget(&self, pane: &Pane, groups: usize) -> f32 {
         budget(
-            self.pane_height(),
+            pane.height(),
             self.composer.get().max(104.) + self.notices.get(),
             groups,
         )
@@ -43,16 +67,9 @@ impl Layout {
         measure_height(self.notices.clone(), cx)
     }
 
-    /// Measure the actual pane and composer, including their padding, after layout.
-    pub fn measure<T: 'static>(&self, composer: bool, cx: &Context<T>) -> AnyElement {
-        measure_height(
-            if composer {
-                self.composer.clone()
-            } else {
-                self.pane.clone()
-            },
-            cx,
-        )
+    /// Measure the actual composer, including its padding, after layout.
+    pub fn measure_composer<T: 'static>(&self, cx: &Context<T>) -> AnyElement {
+        measure_height(self.composer.clone(), cx)
     }
 }
 

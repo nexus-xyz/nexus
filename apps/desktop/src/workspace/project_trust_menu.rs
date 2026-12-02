@@ -1,11 +1,14 @@
+use futures::future::join_all;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use nexus_agent_memory::Sharing;
 use nexus_workbench::claude_trust::ClaudeTrust;
 use serde_json::json;
 
 use super::claude_trust::trust_reply;
 use super::overlay::OverlaySlot;
+use super::project_memory_menu::{CHOICES, memory_row, selected, sharing_reply};
 use super::sidebar::menu_row_with_icon_color;
 use super::{Workspace, menu_item_hover};
 use crate::i18n::tr;
@@ -139,6 +142,145 @@ impl Workspace {
                     this.set_menu_project_trust(&ids, &answered, trusted, cx);
                 })),
         )
+    }
+
+    /// Read the projects' Memory choices as the menu opens (`project_memory_menu.rs`).
+    pub(super) fn read_project_menu_memory(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        self.claude_trust.memory.menu_ids = ids.to_vec();
+        self.claude_trust.memory.reading.clear();
+        self.claude_trust.memory.answered.clear();
+        for id in ids {
+            if self.claude_trust.memory.saving.contains(id) {
+                continue;
+            }
+            let Some(runs) = self.runs(id) else {
+                continue;
+            };
+            let answer = runs.call("wb_project_memory_sharing", json!({ "projectId": id }));
+            let task_id = id.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let answer = sharing_reply(answer).await;
+                this.update(cx, |this, cx| {
+                    this.claude_trust.memory.reading.remove(&task_id);
+                    if let Ok(sharing) = answer {
+                        this.claude_trust.memory.answered.insert(task_id.clone());
+                        this.claude_trust.memory.read.insert(task_id, sharing);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            });
+            self.claude_trust.memory.reading.insert(id.clone(), task);
+        }
+    }
+
+    fn save_project_memory(&mut self, ids: &[String], sharing: Sharing, cx: &mut Context<Self>) {
+        let menu = &self.claude_trust.memory;
+        if ids.iter().any(|id| menu.saving.contains(id)) {
+            return;
+        }
+        let changed: Vec<_> = ids
+            .iter()
+            .filter(|id| menu.answered.contains(*id) && menu.read.get(*id) != Some(&sharing))
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        self.overlay.close_project_menu();
+        let targets: Vec<_> = changed
+            .iter()
+            .filter_map(|id| self.runs(id).map(|runs| ((*id).clone(), runs)))
+            .collect();
+        if targets.len() != changed.len() {
+            self.refuse_read_only();
+            cx.notify();
+            return;
+        }
+        let replies = targets
+            .into_iter()
+            .map(|(id, runs)| {
+                self.claude_trust.memory.saving.insert(id.clone());
+                let reply = runs.call(
+                    "wb_project_memory_sharing_set",
+                    json!({ "projectId": id, "sharing": sharing }),
+                );
+                async move { (id, sharing_reply(reply).await) }
+            })
+            .collect::<Vec<_>>();
+        cx.spawn(async move |this, cx| {
+            let results = join_all(replies).await;
+            this.update(cx, |this, cx| {
+                for (id, result) in results {
+                    this.claude_trust.memory.saving.remove(&id);
+                    match result {
+                        Ok(saved) => {
+                            this.claude_trust.memory.read.insert(id, saved);
+                            // Notes never move on their own: say so, and where to move them.
+                            this.composer_note =
+                                Some(tr("Move existing notes in Settings › This computer › Shared memory."));
+                        }
+                        Err(error) => {
+                            let note = tr("Memory did not change: {error}").replace("{error}", &error);
+                            this.composer_note = Some(note.into());
+                        }
+                    }
+                }
+                if this.overlay.project_menu().is_some() {
+                    let ids = this.claude_trust.memory.menu_ids.clone();
+                    this.read_project_menu_memory(&ids, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The Memory row, once every project's choice has been read.
+    pub(super) fn render_project_memory(
+        &self,
+        ids: &[String],
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        use gpui_kit::component::v_flex;
+
+        if ids.is_empty() {
+            return None;
+        }
+        if ids.iter().any(|id| self.claude_trust.memory.saving.contains(id)) {
+            return Some(
+                v_flex().child(
+                    memory_row("project-memory-saving", tr("Saving…"), false, palette.icon)
+                        .cursor_default()
+                        .opacity(0.6)
+                        .on_click(|_, _, cx| cx.stop_propagation()),
+                ),
+            );
+        }
+        let choices: Vec<_> = ids
+            .iter()
+            .filter(|id| self.claude_trust.memory.answered.contains(*id))
+            .filter_map(|id| self.claude_trust.memory.read.get(id).copied())
+            .collect();
+        if choices.is_empty() {
+            return None;
+        }
+        Some(v_flex().children(CHOICES.map(|(sharing, id, label)| {
+            let ids = ids.to_vec();
+            let checked = selected(&choices, sharing);
+            memory_row(id, tr(label), checked, palette.icon)
+                .when(!checked, |row| {
+                    row.cursor_pointer().hover(|style| menu_item_hover(style, palette))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if !checked {
+                        this.save_project_memory(&ids, sharing, cx);
+                    }
+                }))
+        })))
     }
 }
 

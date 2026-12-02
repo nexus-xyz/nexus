@@ -492,12 +492,20 @@ fn launch_instructions(
     let Ok(store) = nexus_agent_memory::Store::from_env(env) else {
         return Ok((text, None));
     };
+    // Desktop can supply the mode. Otherwise use the repository's CLI choice.
+    let inherited =
+        env(nexus_agent_memory::tools::SHARING_ENV).map(|value| nexus_agent_memory::Sharing::from_env_value(&value));
     if agent == Agent::Codex && batch_file(bin) {
         // A batch launch needs the final argument vector to budget for cmd.exe.
-        return Ok((text, store.enabled()?.then_some(store)));
+        let sharing = inherited.unwrap_or_else(|| {
+            let repository = nexus_agent_memory::Repository::discover(cwd);
+            store.sharing_or_repository(repository.as_ref())
+        });
+        let memory = (sharing != nexus_agent_memory::Sharing::Off && store.enabled()?).then_some(store);
+        return Ok((text, memory));
     }
     let guidance = nexus_agent_memory::tools::launch_guidance(crate::mcp::MEMORY_SERVER, agent == Agent::Claude);
-    let notes = store.instructions(cwd, Some(&guidance))?;
+    let notes = store.render_startup(cwd, Some(&guidance), usize::MAX, inherited)?;
     if notes.is_empty() {
         return Ok((text, None));
     }
@@ -513,7 +521,9 @@ fn add_codex_batch_memory(
     base: &str,
     memory: &nexus_agent_memory::Store,
     cwd: &Path,
+    inherited: Option<&str>,
 ) -> std::io::Result<()> {
+    let inherited = inherited.map(nexus_agent_memory::Sharing::from_env_value);
     let setting = |text: &str| with_instructions(Agent::Codex, &[], text).remove(1);
     let base_setting = setting(base);
     let index = args
@@ -544,7 +554,7 @@ fn add_codex_batch_memory(
     let mut limit = setting_budget.saturating_sub(batch_argument_chars(&setting(&prefix)));
     let guidance = nexus_agent_memory::tools::launch_guidance(crate::mcp::MEMORY_SERVER, false);
     while limit >= guidance.len() {
-        let notes = memory.instructions_with_limit(cwd, Some(&guidance), limit)?;
+        let notes = memory.render_startup(cwd, Some(&guidance), limit, inherited)?;
         if !notes.starts_with(&guidance) {
             break;
         }
@@ -842,8 +852,19 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     // own people while Nexus tries it on its own work first. The agent is told, or it offers to remove it.
     // An agent that takes no instructions gets no trailer either: it would not know where the trailer came from.
     let employee = core.get("/v1/tenants/me").is_ok_and(|me| is_employee(&me)) && takes_instructions(agent);
-    let (instructions, memory) =
-        launch_instructions(agent, &bin, employee, &cwd, &ctx.env_fn()).unwrap_or_else(|error| {
+    let mut env = ctx.env.clone();
+    let sharing_var = nexus_agent_memory::tools::SHARING_ENV;
+    if !env.contains_key(sharing_var)
+        && let Ok(store) = nexus_agent_memory::Store::from_env(&ctx.env_fn())
+    {
+        let repository = nexus_agent_memory::Repository::discover(&cwd);
+        let sharing = store.sharing_or_repository(repository.as_ref());
+        if sharing != nexus_agent_memory::Sharing::Shared || store.enabled().unwrap_or(false) {
+            env.insert(sharing_var.into(), sharing.as_str().into());
+        }
+    }
+    let (instructions, memory) = launch_instructions(agent, &bin, employee, &cwd, &|name| env.get(name).cloned())
+        .unwrap_or_else(|error| {
             ctx.io
                 .err(&format!("{} Could not load shared memory: {error}", style.warn));
             (session_instructions(employee), None)
@@ -989,7 +1010,6 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
         && core
             .get("/v1/orgs/settings")
             .is_ok_and(|settings| search_allowed(&settings));
-    let mut env = ctx.env.clone();
     configure_memory_launch(
         memory.as_ref(),
         agent,
@@ -1001,6 +1021,9 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     )?;
     if employee {
         commit_trailer::mark(&mut env, Surface::Cli);
+    }
+    if agent == Agent::Codex {
+        nexus_workbench::mcp_servers::codex_memory::configure(&mut forwarded, &env);
     }
     let (mut launch_args, mut launch_env) = agent_launch(
         agent,
@@ -1027,7 +1050,14 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
     let codex_batch = agent == Agent::Codex && batch_file(&bin);
     if codex_batch
         && let Some(memory) = &memory
-        && let Err(error) = add_codex_batch_memory(&bin, &mut launch_args, &instructions, memory, &cwd)
+        && let Err(error) = add_codex_batch_memory(
+            &bin,
+            &mut launch_args,
+            &instructions,
+            memory,
+            &cwd,
+            launch_env.get(sharing_var).map(String::as_str),
+        )
     {
         ctx.io
             .err(&format!("{} Could not load shared memory: {error}", style.warn));
@@ -3144,6 +3174,57 @@ mod shared_memory_launch_tests {
     }
 
     #[test]
+    fn off_skips_memory_for_claude_and_both_codex_launch_paths() {
+        let fixture = std::env::temp_dir().join(format!("nexus-cli-memory-off-{}", uuid::Uuid::new_v4()));
+        let environment = |name: &str| match name {
+            "HOME" | "XDG_DATA_HOME" | "LOCALAPPDATA" => Some(fixture.display().to_string()),
+            _ => None,
+        };
+        let store = nexus_agent_memory::Store::from_env(&environment).expect("store");
+        store.set_enabled(true).expect("enable shared memory");
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&fixture)
+                .status()
+                .expect("git")
+                .success()
+        );
+        let repo = nexus_agent_memory::Repository::discover(&fixture).expect("repository");
+        store
+            .set_sharing(&repo, nexus_agent_memory::Sharing::Off)
+            .expect("turn memory off");
+
+        for (agent, bin) in [
+            (Agent::Claude, "claude"),
+            (Agent::Codex, "codex"),
+            (Agent::Codex, "codex.cmd"),
+        ] {
+            let (prompt, memory) = launch_instructions(agent, Path::new(bin), false, &fixture, &environment)
+                .expect("build launch instructions for the Off project");
+            assert_eq!(prompt, session_instructions(false));
+            assert!(memory.is_none());
+        }
+        store
+            .set_sharing(&repo, nexus_agent_memory::Sharing::Shared)
+            .expect("reset choice");
+        let inherited = |name: &str| {
+            if name == nexus_agent_memory::tools::SHARING_ENV {
+                Some("off".into())
+            } else {
+                environment(name)
+            }
+        };
+        for (agent, bin) in [(Agent::Claude, "claude"), (Agent::Codex, "codex.cmd")] {
+            let (prompt, memory) = launch_instructions(agent, Path::new(bin), false, &fixture, &inherited)
+                .expect("build launch instructions with Off in the environment");
+            assert_eq!(prompt, session_instructions(false));
+            assert!(memory.is_none());
+        }
+        std::fs::remove_dir_all(fixture).expect("remove fixture");
+    }
+
+    #[test]
     fn codex_inline_memory_fits_the_windows_batch_command() {
         let fixture = std::env::temp_dir().join(format!("nexus-codex-memory-prompt-{}", uuid::Uuid::new_v4()));
         let env_fn = |name: &str| match name {
@@ -3202,7 +3283,8 @@ mod shared_memory_launch_tests {
                 env,
             },
         );
-        add_codex_batch_memory(bin, &mut args, &base, memory, &fixture).expect("fit memory into the batch command");
+        add_codex_batch_memory(bin, &mut args, &base, memory, &fixture, None)
+            .expect("fit memory into the batch command");
         let joined = format!("{} {}", bin.display(), args.join(" "));
         assert!(joined.encode_utf16().count() <= CMD_EXE_LIMIT);
         assert!(batch_command_chars(bin, &args) <= CODEX_BATCH_COMMAND_BUDGET);

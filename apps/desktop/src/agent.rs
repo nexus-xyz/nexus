@@ -107,6 +107,16 @@ pub enum Call {
     Learning {
         body: String,
     },
+    /// `GET /agent/compaction`: whether long conversations are summarised.
+    Compaction,
+    /// `PUT /agent/compaction` with `{"enabled"}`.
+    SaveCompaction {
+        body: String,
+    },
+    /// `POST /agent/memory/import` with `{"from","notes"}`, from [`Call::import_memory`].
+    ImportMemory {
+        body: String,
+    },
     /// `PUT /agent/approvals/settings` with `{"spendLimitUsd"}`.
     SaveLine {
         body: String,
@@ -258,9 +268,28 @@ impl Call {
         rules::note_body(Some(&body)).then_some(Call::EditNote { path, body })
     }
 
+    /// Import the rows the person kept; None when none is kept or more than the API takes.
+    pub fn import_memory(
+        origin: nexus_desktop_core::agent_memory_import::Origin,
+        rows: &[nexus_desktop_core::agent_memory_import::Row],
+    ) -> Option<Call> {
+        nexus_desktop_core::agent_memory_import::import_body(origin, rows).map(|body| Call::ImportMemory { body })
+    }
+
+    /// Undo one import: forget every note it added.
+    pub fn forget_import(id: &str) -> Option<Call> {
+        nexus_desktop_core::agent_memory_import::import_path(id).map(|path| Call::Delete { path })
+    }
+
     pub fn learning(paused: bool) -> Call {
         Call::Learning {
             body: serde_json::json!({ "paused": paused }).to_string(),
+        }
+    }
+
+    pub fn save_compaction(enabled: bool) -> Call {
+        Call::SaveCompaction {
+            body: nexus_desktop_core::agent_compaction::body(enabled),
         }
     }
 
@@ -318,6 +347,16 @@ impl Call {
         use nexus_client::Method;
         match self {
             Call::Memory => (Method::GET, rules::MEMORY_PATH.into(), None),
+            Call::Compaction => (
+                Method::GET,
+                nexus_desktop_core::agent_compaction::COMPACTION_PATH.into(),
+                None,
+            ),
+            Call::SaveCompaction { body } => (
+                Method::PUT,
+                nexus_desktop_core::agent_compaction::COMPACTION_PATH.into(),
+                Some(body.clone()),
+            ),
             Call::Approvals => (Method::GET, rules::APPROVALS_SETTINGS_PATH.into(), None),
             Call::Errands => (Method::GET, rules::ERRANDS_PATH.into(), None),
             Call::Errand { path } => (Method::GET, path.clone(), None),
@@ -341,6 +380,7 @@ impl Call {
             Call::ProjectView { path } => (Method::GET, path.clone(), None),
             Call::LinkProject { body } => (Method::POST, rules::PROJECT_LINK_PATH.into(), Some(body.clone())),
             Call::Learning { body } => (Method::PUT, rules::MEMORY_LEARNING_PATH.into(), Some(body.clone())),
+            Call::ImportMemory { body } => (Method::POST, rules::MEMORY_IMPORT_PATH.into(), Some(body.clone())),
             Call::SaveLine { body } => (Method::PUT, rules::APPROVALS_SETTINGS_PATH.into(), Some(body.clone())),
             Call::Privacy(request) => {
                 let (method, path, body) = request.request();
@@ -397,6 +437,8 @@ pub enum Entry {
     Agent(Vec<Message>),
     /// A voice call that ended: its card, in the thread after the turns it asked.
     Voice(Box<crate::voice::VoiceSummary>),
+    /// The agent API folded the turns before this point into a summary: the thread shows a marker, not the summary.
+    Compaction,
 }
 
 /// The answer as it is written.
@@ -842,8 +884,17 @@ impl Pane {
                             _ => Entry::Agent(vec![turn.answer()]),
                         })
                         .collect();
+                    // Each compaction marker sits where the API put it, with its own time.
+                    let found = body
+                        .as_ref()
+                        .map(|body| nexus_desktop_core::agent_compaction::markers(body, &turns))
+                        .unwrap_or_default();
+                    let read = nexus_desktop_core::agent_compaction::interleave(read, &found, |_| Entry::Compaction);
                     // Anything asked while it loaded stays after it.
                     let times: Vec<_> = turns.iter().map(|turn| turn_time(turn.at.as_deref())).collect();
+                    let times = nexus_desktop_core::agent_compaction::interleave(times, &found, |marker| {
+                        turn_time(marker.at.as_deref())
+                    });
                     self.times.splice(0..0, times);
                     self.entries.splice(0..0, read);
                 }
@@ -1340,6 +1391,43 @@ mod tests {
             pane.problem.unwrap().title,
             rules::problem(502, Some("agents_api_unreachable"), None).title
         );
+    }
+
+    /// A compaction marker reads back between the turns it sits between, with its own time, and the rows of
+    /// `entries` and `times` stay in step. The marker is in `displayTurns` only, so `turns` stays context-only.
+    #[test]
+    fn a_read_back_puts_the_compaction_marker_where_the_api_put_it() {
+        let (mut pane, _) = Pane::new(Some("c1"));
+        pane.read_chunk(head(200, "application/json"));
+        pane.read_chunk(Chunk::Data(
+            br#"{"turns":[{"role":"user","text":"a","at":"2026-11-16T16:00:00Z"},{"role":"assistant","text":"b","at":"2026-11-16T16:01:00Z"},{"role":"user","text":"c","at":"2026-11-16T16:03:00Z"}],
+                "displayTurns":[{"role":"user","text":"a","at":"2026-11-16T16:00:00Z"},{"role":"assistant","text":"b","at":"2026-11-16T16:01:00Z"},
+                {"role":"assistant","text":"S","at":"2026-11-16T16:02:00Z","compaction":{"keep":6}},{"role":"user","text":"c","at":"2026-11-16T16:03:00Z"}]}"#
+                .to_vec(),
+        ));
+        pane.read_chunk(Chunk::End);
+        assert!(matches!(
+            &pane.entries[..],
+            [Entry::User(_), Entry::Agent(_), Entry::Compaction, Entry::User(_)]
+        ));
+        assert_eq!(pane.times.len(), 4);
+        let minute = |ix: usize| pane.times[ix].map(|at| at.timestamp() / 60 % 60);
+        assert_eq!(minute(2).map(|m| m - minute(1).unwrap()), Some(1));
+
+        let (mut pane, _) = Pane::new(Some("c1"));
+        pane.read_chunk(head(200, "application/json"));
+        pane.read_chunk(Chunk::Data(br#"{"turns":[{"role":"user","text":"a"}]}"#.to_vec()));
+        pane.read_chunk(Chunk::End);
+        assert_eq!(pane.entries.len(), 1, "an older API sends no markers");
+    }
+
+    #[test]
+    fn the_compaction_setting_is_read_and_saved_at_its_path() {
+        let (method, path, body) = Call::Compaction.request();
+        assert!(matches!(method, nexus_client::Method::GET) && path == "/agent/compaction" && body.is_none());
+        let (method, path, body) = Call::save_compaction(false).request();
+        assert!(matches!(method, nexus_client::Method::PUT) && path == "/agent/compaction");
+        assert_eq!(body.as_deref(), Some(r#"{"enabled":false}"#));
     }
 
     /// Each entry keeps when it was said, for the thread's time lines: now for a live one, the API's `at`

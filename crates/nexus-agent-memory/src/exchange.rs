@@ -22,7 +22,10 @@ impl Store {
         let _lock = self.lock()?;
         self.require_enabled()?;
         let repo_scope = repository.map(Repository::scope);
-        let mut entries = self.read_entries_with_issues(repository)?.entries;
+        // Imports land in personal or this repository's notes only, so those are the ones to match.
+        let mut entries = self
+            .read_entries_with_issues(repository, crate::Sharing::Repository)?
+            .entries;
         let mut imported = 0;
         for (profile, note) in notes {
             if note.scope != Scope::Personal && Some(&note.scope) != repo_scope.as_ref() {
@@ -99,7 +102,11 @@ impl Store {
     }
 
     pub fn export_scope_markdown(&self, scope: &Scope, destination: &Path) -> io::Result<usize> {
-        write_labelled_markdown(self.entries_in_scope(scope)?, destination)
+        let entries = match scope {
+            Scope::Personal | Scope::Shared => self.entries(None)?,
+            Scope::Repository(_) => self.entries_in_scope(scope)?,
+        };
+        write_labelled_markdown(entries, destination)
     }
 
     /// Every note on this computer, each under a heading that says where it applies.
@@ -145,10 +152,9 @@ fn legacy_source(entries: &[Entry], scope: &Scope, source: &Source, text: &str) 
 pub fn markdown(entries: &[Entry]) -> String {
     let mut output = String::new();
     for entry in entries {
-        let scope = if entry.scope == Scope::Personal {
-            "Shared"
-        } else {
-            "Repository"
+        let scope = match entry.scope {
+            Scope::Personal | Scope::Shared => "Shared",
+            Scope::Repository(_) => "Repository",
         };
         output.push_str(&format!("## {scope} memory ({})\n\n{}\n\n", entry.id, entry.text));
     }

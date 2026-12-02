@@ -3,11 +3,13 @@
 mod catalog;
 mod exchange;
 mod repository;
+mod sharing;
 pub mod tools;
 
 pub use catalog::{Counts, ScopeLabel, checkout_gone, saved_by, scope_label};
 pub use exchange::{NativeEntry, markdown};
 pub use repository::Repository;
+pub use sharing::{Destination, Sharing};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -28,6 +30,9 @@ pub const INJECTION_LIMIT: usize = 8 * 1024;
 const STARTUP_LIMIT: usize = 16 * 1024;
 /// Cap the index at 100 rows. The startup byte budget can cut it sooner.
 const INDEX_LIMIT: usize = 100;
+/// Notes shared from every project could fill the index on their own. Keep room for the person's notes; the
+/// repository's come first anyway.
+const SHARED_INDEX_LIMIT: usize = 40;
 // Keep escaped rows compact so the startup byte budget can fit more notes.
 const INDEX_NAME_BYTES: usize = 40; // Enough to distinguish names within a compact row.
 const INDEX_DESCRIPTION_BYTES: usize = 80; // Enough for a short sentence within a compact row.
@@ -37,7 +42,10 @@ const PREVIEW_CHARS: usize = 80;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
+    /// The person's own notes, and notes imported from an agent's profile, for all projects.
     Personal,
+    /// Notes agents saved for all projects ([`Sharing::Shared`]).
+    Shared,
     Repository(String),
 }
 
@@ -162,8 +170,10 @@ impl Store {
     }
 
     fn has_notes(&self) -> io::Result<bool> {
-        if contains_notes(&self.entry_dir(&Scope::Personal))? {
-            return Ok(true);
+        for scope in [Scope::Personal, Scope::Shared] {
+            if contains_notes(&self.entry_dir(&scope))? {
+                return Ok(true);
+            }
         }
         if let Some(folders) = read_dir_if_present(&self.root.join("repositories"))? {
             for folder in folders {
@@ -209,24 +219,37 @@ impl Store {
     fn entry_dir(&self, scope: &Scope) -> PathBuf {
         match scope {
             Scope::Personal => self.root.join("personal"),
+            Scope::Shared => self.root.join("shared"),
             Scope::Repository(key) => self.root.join("repositories").join(hash(key)),
         }
     }
 
+    /// What a project that shares sees: personal, shared and `repository`'s notes, oldest first.
     pub fn entries(&self, repository: Option<&Repository>) -> io::Result<Vec<Entry>> {
         self.entries_with_issues(repository).map(|snapshot| snapshot.entries)
     }
 
     pub fn entries_with_issues(&self, repository: Option<&Repository>) -> io::Result<Entries> {
+        self.entries_for(repository, Sharing::Shared)
+    }
+
+    /// What a session in `repository` sees in mode `sharing`, oldest first.
+    pub fn entries_for(&self, repository: Option<&Repository>, sharing: Sharing) -> io::Result<Entries> {
+        if sharing == Sharing::Off {
+            return Ok(Entries::default());
+        }
         self.require_enabled()?;
         let _lock = self.lock()?;
         self.require_enabled()?;
-        self.read_entries_with_issues(repository)
+        self.read_entries_with_issues(repository, sharing)
     }
 
-    fn read_entries_with_issues(&self, repository: Option<&Repository>) -> io::Result<Entries> {
+    fn read_entries_with_issues(&self, repository: Option<&Repository>, sharing: Sharing) -> io::Result<Entries> {
         let mut result = Entries::default();
         self.read_scope(&Scope::Personal, &mut result)?;
+        if sharing.reads_shared() {
+            self.read_scope(&Scope::Shared, &mut result)?;
+        }
         if let Some(repo) = repository {
             self.read_scope(&repo.scope(), &mut result)?;
         }
@@ -306,13 +329,17 @@ impl Store {
         Ok(entry)
     }
 
-    pub fn edit(&self, repository: Option<&Repository>, id: Uuid, text: &str) -> io::Result<bool> {
+    /// Replace the text of a note a session in `repository` and mode `sharing` can see.
+    pub fn edit(&self, repository: Option<&Repository>, sharing: Sharing, id: Uuid, text: &str) -> io::Result<bool> {
+        if sharing == Sharing::Off {
+            return Ok(false);
+        }
         let text = valid_text(text)?;
         self.require_enabled()?;
         let _lock = self.lock()?;
         self.require_enabled()?;
         let Some(mut entry) = self
-            .read_entries_with_issues(repository)?
+            .read_entries_with_issues(repository, sharing)?
             .entries
             .into_iter()
             .find(|entry| entry.id == id)
@@ -324,18 +351,26 @@ impl Store {
         Ok(true)
     }
 
-    pub fn forget(&self, repository: Option<&Repository>, id: Uuid) -> io::Result<bool> {
+    /// Delete a note a session in `repository` and mode `sharing` can see.
+    pub fn forget(&self, repository: Option<&Repository>, sharing: Sharing, id: Uuid) -> io::Result<bool> {
+        if sharing == Sharing::Off {
+            return Ok(false);
+        }
         self.require_enabled()?;
         let _lock = self.lock()?;
         self.require_enabled()?;
         let name = format!("{id}.md");
-        if remove(&self.entry_dir(&Scope::Personal).join(&name))? {
-            return Ok(true);
+        let mut scopes = vec![Scope::Personal];
+        if sharing.reads_shared() {
+            scopes.push(Scope::Shared);
         }
-        match repository {
-            Some(repo) => remove(&self.entry_dir(&repo.scope()).join(name)),
-            None => Ok(false),
+        scopes.extend(repository.map(Repository::scope));
+        for scope in scopes {
+            if remove(&self.entry_dir(&scope).join(&name))? {
+                return Ok(true);
+            }
         }
+        Ok(false)
     }
 
     /// Clear the local store and its cached prompt copies. Keep shared memory enabled.
@@ -343,23 +378,48 @@ impl Store {
         self.require_enabled()?;
         let _lock = self.lock()?;
         self.require_enabled()?;
-        for folder in ["prompts", "personal", "repositories"] {
+        for folder in ["prompts", "personal", "shared", "repositories"] {
             remove_dir(&self.root.join(folder))?;
         }
         Ok(())
     }
 
+    /// Startup memory for a CLI launch in `cwd`, in the repository's CLI choice ([`Store::sharing`]).
     pub fn instructions(&self, cwd: &Path, tool_guidance: Option<&str>) -> io::Result<String> {
         self.instructions_with_limit(cwd, tool_guidance, STARTUP_LIMIT)
     }
 
     /// Render startup memory for a launcher with a tighter byte budget.
     pub fn instructions_with_limit(&self, cwd: &Path, tool_guidance: Option<&str>, limit: usize) -> io::Result<String> {
-        if !self.enabled()? {
+        self.render_startup(cwd, tool_guidance, limit, None)
+    }
+
+    /// Startup memory for a launch whose mode the launcher chose (a Desktop project's setting, a review).
+    pub fn instructions_for(&self, cwd: &Path, tool_guidance: Option<&str>, sharing: Sharing) -> io::Result<String> {
+        self.render_startup(cwd, tool_guidance, STARTUP_LIMIT, Some(sharing))
+    }
+
+    /// Startup memory within `limit` bytes, in `sharing`, or the repository's CLI choice when None: a CLI launch
+    /// passes the mode it inherited from Desktop (`tools::SHARING_ENV`), if any.
+    pub fn render_startup(
+        &self,
+        cwd: &Path,
+        tool_guidance: Option<&str>,
+        limit: usize,
+        sharing: Option<Sharing>,
+    ) -> io::Result<String> {
+        if sharing == Some(Sharing::Off) || !self.enabled()? {
             return Ok(String::new());
         }
         let repository = Repository::discover(cwd);
-        let entries = self.entries(repository.as_ref())?;
+        let sharing = match sharing {
+            Some(sharing) => sharing,
+            None => self.sharing_or_repository(repository.as_ref()),
+        };
+        if sharing == Sharing::Off {
+            return Ok(String::new());
+        }
+        let entries = self.entries_for(repository.as_ref(), sharing)?.entries;
         Ok(render_instructions(&entries, tool_guidance, limit.min(STARTUP_LIMIT)))
     }
 }
@@ -464,12 +524,21 @@ fn render_instructions(entries: &[Entry], tool_guidance: Option<&str>, limit: us
     output
 }
 
-/// The startup view: the repository's notes, then personal ones, newest first in each. entries() sorts oldest
-/// first for its other callers.
+/// The startup view: the repository's notes, then shared ones (at most [`SHARED_INDEX_LIMIT`]), then personal ones,
+/// newest first in each. entries() sorts oldest first for its other callers.
 fn startup_order(entries: &[Entry]) -> Vec<&Entry> {
     let mut ordered: Vec<&Entry> = entries.iter().rev().collect();
     // A stable sort keeps newest first within each scope.
-    ordered.sort_by_key(|entry| matches!(entry.scope, Scope::Personal));
+    ordered.sort_by_key(|entry| match entry.scope {
+        Scope::Repository(_) => 0,
+        Scope::Shared => 1,
+        Scope::Personal => 2,
+    });
+    let mut shared = 0;
+    ordered.retain(|entry| {
+        shared += usize::from(entry.scope == Scope::Shared);
+        entry.scope != Scope::Shared || shared <= SHARED_INDEX_LIMIT
+    });
     ordered
 }
 
@@ -559,17 +628,17 @@ fn render_index_row(entry: &Entry) -> String {
     let name = index_field(entry.summary_name(), INDEX_NAME_BYTES);
     let description = index_field(entry.summary_description(), INDEX_DESCRIPTION_BYTES);
     let scope = match entry.scope {
-        Scope::Personal => "[shared]",
+        Scope::Personal | Scope::Shared => "[shared]",
         Scope::Repository(_) => "[repo]",
     };
     format!("- {} {scope} {name}: {description}\n", entry.id)
 }
 
 fn provenance_scope(entry: &Entry) -> &'static str {
-    if entry.scope == Scope::Personal {
-        "personal"
-    } else {
-        "repository"
+    match entry.scope {
+        Scope::Personal => "personal",
+        Scope::Shared => "shared",
+        Scope::Repository(_) => "repository",
     }
 }
 

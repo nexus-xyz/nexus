@@ -243,7 +243,11 @@ impl EdgeCue {
             return;
         };
         // Its row shows once the project has unfolded: it opens then (`refresh`), or after a while if it never shows.
-        workspace.update(cx, |workspace, cx| workspace.fold_project(&project, false, cx));
+        workspace.update(cx, |workspace, cx| {
+            workspace
+                .sidebar
+                .edit(cx, |sidebar, cx| sidebar.fold_project(&project, false, cx))
+        });
         self.unfolding = Some(target);
         self.shown = None;
         self._unfold_wait = cx.spawn_in(window, async move |this, cx| {
@@ -270,9 +274,10 @@ impl EdgeCue {
         let (workspace, cue) = (self.workspace.clone(), cx.entity().downgrade());
         canvas(
             move |frame, window, cx| {
-                let filtering = workspace
-                    .upgrade()
-                    .is_some_and(|workspace| workspace.read(cx).filtering());
+                let filtering = workspace.upgrade().is_some_and(|workspace| {
+                    let workspace = workspace.read(cx);
+                    workspace.filtering(workspace.sidebar.state(cx))
+                });
                 let snapshot = Snapshot {
                     marks: marks.waiting(),
                     list: list.bounds(),
@@ -425,7 +430,7 @@ impl Workspace {
         for (id, bounds) in marks {
             let folded = id
                 .strip_prefix(PROJECT_MARK)
-                .filter(|project| self.sidebar.folded_projects.contains(*project));
+                .filter(|project| self.sidebar.state(cx).folded_projects.contains(*project));
             if let Some(project) = folded {
                 let name = self.project_name(project);
                 for session in self.repo_sessions(project).filter(|session| waiting(session)) {

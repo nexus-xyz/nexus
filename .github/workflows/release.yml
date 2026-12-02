@@ -439,6 +439,8 @@ jobs:
           rustup toolchain install 1.94 --profile minimal --no-self-update \
             --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
           rustup default 1.94
+          # Wins over rust-toolchain.toml (1.97), so the host keeps building on 1.94.
+          echo "RUSTUP_TOOLCHAIN=1.94" >> "$GITHUB_ENV"
           python3 -m pip install --quiet ziglang==0.15.2 cargo-zigbuild==0.24.0
       - name: Build, check and compress
         run: |
@@ -713,7 +715,8 @@ jobs:
         run: |
           (umask 077 && mkdir -p "$KEYS" && : > "$KEYS/password")
           minisign -G -W -p "$KEYS/throwaway.pub" -s "$KEYS/updater.key"
-          base64 < "$KEYS/throwaway.pub" | tr -d '\n' > "$KEYS/trusted.txt"
+          # One line that ends in a newline, as the other key steps write it.
+          printf '%s\n' "$(base64 < "$KEYS/throwaway.pub" | tr -d '\n')" > "$KEYS/trusted.txt"
           echo "- Updater signatures use a throwaway key: no installed build would take these files." >> "$GITHUB_STEP_SUMMARY"
 
       # The updater's signature: a minisign signature whose trusted comment names the file and the version, so one
@@ -721,7 +724,13 @@ jobs:
       - name: Sign every file for the updater
         run: |
           n=0
-          read -ra keys < "$KEYS/trusted.txt"
+          # `read` returns 1 on a last line with no newline, and `bash -e` then stops with no message. So the step
+          # checks the list, not the status.
+          read -ra keys < "$KEYS/trusted.txt" || true
+          if (( ${#keys[@]} == 0 )); then
+            echo "::error::trusted.txt lists no public key: nothing could check the updater signatures ($CHANNEL)."
+            exit 1
+          fi
           for trusted in "${keys[@]}"; do
             n=$((n + 1))
             printf '%s' "$trusted" | base64 --decode > "$KEYS/trusted-$n.pub"
@@ -934,6 +943,22 @@ jobs:
             echo "The Windows installer is not signed yet: SmartScreen's \"More info\", then \"Run anyway\"."
             echo "\`SHA256SUMS\` lists each file's checksum; each \`.sig\` is the file's updater signature."
           } >> "$notes"
+          # The notes start from the app's previous release, never from a kit-<sha>, mobile or rehearsal tag, which
+          # GitHub would pick as the newest release. With no previous one, GitHub picks. The pick never stops a
+          # release: a tag on a commit older than the script, or a failed lookup, falls back to GitHub's pick.
+          previous=""
+          picker=.github/scripts/previous-release-tag.sh
+          if [[ ! -x "$picker" ]]; then
+            echo "::warning::$picker is not in this commit. GitHub picks where the release notes start."
+          elif ! previous="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate \
+            --jq '.[].ref | ltrimstr("refs/tags/")' | "$picker" "$TAG")"; then
+            previous=""
+            echo "::warning::The previous release tag was not found. GitHub picks where the release notes start."
+          fi
+          if [[ -n "$previous" ]]; then
+            flags+=(--notes-start-tag "$previous")
+          fi
+          echo "- Release notes start from ${previous:-the tag GitHub picks}." >> "$GITHUB_STEP_SUMMARY"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
             --title "Nexus $VERSION" --notes-file "$notes" --generate-notes "$OUT"/*
 

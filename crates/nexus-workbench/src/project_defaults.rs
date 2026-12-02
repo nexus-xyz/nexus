@@ -111,7 +111,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_nexus_apps_shape() {
+    fn reads_the_nexus_desktop_shape() {
         let read: ProjectDefaults =
             serde_json::from_str(r#"{"agent":"codex","model":"gpt-5","mode":"acceptEdits","workspace":"worktree"}"#)
                 .expect("reads");

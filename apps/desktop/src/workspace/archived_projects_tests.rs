@@ -23,11 +23,13 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         workspace._code_poll = Task::ready(());
         workspace
     });
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         workspace.auth = crate::workspace::Auth::SignedIn;
         workspace.view = crate::workspace::View::Chat;
-        workspace.sidebar.archived_open = true;
-        workspace.sidebar.archived_fold_motion = folder_motion::Transition::settled(1.);
+        workspace.sidebar.edit(cx, |sidebar, _| sidebar.archived_open = true);
+        workspace.sidebar.edit(cx, |sidebar, _| {
+            sidebar.archived_fold_motion = folder_motion::Transition::settled(1.)
+        });
         workspace.archived_chats = Some(Ok(Vec::new()));
     });
     (workspace, cx)

@@ -82,7 +82,7 @@ fn claude_import_reads_worktrees_and_profiles_and_exports_to_the_primary_checkou
     assert_eq!(import(&store, Agent::Claude, &profiles, &repo)?, 0);
     let own = selected.join(format!("nexus-shared-{}.md", uuid::Uuid::new_v4()));
     fs::write(&own, "A person's file")?;
-    assert!(store.forget(Some(&repository), entry.id)?);
+    assert!(store.forget(Some(&repository), nexus_agent_memory::Sharing::Shared, entry.id)?);
     assert_eq!(export(&store, Agent::Claude, &profiles[1], &worktree)?, 0);
     assert!(!topic.exists());
     assert_eq!(fs::read_to_string(own)?, "A person's file");
@@ -200,7 +200,7 @@ fn codex_import_reads_ignored_project_notes_without_profile_instructions() -> io
 }
 
 #[test]
-fn codex_export_has_exact_content_and_preserves_other_repository_blocks() -> io::Result<()> {
+fn codex_export_has_exact_content_and_drops_other_repository_blocks() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let profile = dir.path().join("profile");
     fs::create_dir(&profile)?;
@@ -235,17 +235,33 @@ fn codex_export_has_exact_content_and_preserves_other_repository_blocks() -> io:
         fs::read_to_string(&instructions)?,
         format!("My profile instructions\n\n{personal_block}\n{a_block}")
     );
+    // Codex reads the file in every session: repository A's block leaves when B exports.
     assert_eq!(export(&store, Agent::Codex, &profile, &repo_b)?, 2);
     assert_eq!(
         fs::read_to_string(&instructions)?,
-        format!("My profile instructions\n\n{a_block}\n{personal_block}\n{b_block}")
+        format!("My profile instructions\n\n{personal_block}\n{b_block}")
     );
-    assert!(store.forget(Some(&a), first.id)?);
+    assert!(store.forget(Some(&a), nexus_agent_memory::Sharing::Shared, first.id)?);
     assert_eq!(export(&store, Agent::Codex, &profile, &repo_a)?, 1);
     assert_eq!(
         fs::read_to_string(&instructions)?,
-        format!("My profile instructions\n\n{b_block}\n{personal_block}")
+        format!("My profile instructions\n\n{personal_block}")
     );
+    // An agent's note for all projects goes with the person's.
+    let agent = Source::Session {
+        agent: "claude".into(),
+        session: "s".into(),
+    };
+    let shared = store.remember(Scope::Shared, agent, "Agent note for all projects")?;
+    assert_eq!(export(&store, Agent::Codex, &profile, &repo_a)?, 2);
+    let text = fs::read_to_string(&instructions)?;
+    assert!(text.contains(&format!("## Shared memory ({})", shared.id)), "{text}");
+    let note = text.find("Agent note").expect("the shared note in the export");
+    let end = text
+        .find("nexus-shared-memory:personal:end")
+        .expect("the end of the notes for all projects");
+    assert!(note < end, "{text}");
+    assert!(store.forget(None, nexus_agent_memory::Sharing::Shared, shared.id)?);
     assert_eq!(import(&store, Agent::Codex, &[&profile], &repo_a)?, 0);
     let output = dir.path().join("export.md");
     assert_eq!(store.export_markdown(None, &output)?, 2);
@@ -374,6 +390,14 @@ fn scoped_codex_import_merges_worktrees_and_export_uses_the_main_checkout() -> i
     let store = Store::new(temp.path().join("store"));
     store.set_enabled(true)?;
     store.remember(Scope::Personal, Source::Person, "Shared fixture note")?;
+    store.remember(
+        Scope::Shared,
+        Source::Session {
+            agent: "claude".into(),
+            session: "fixture".into(),
+        },
+        "Shared agent note",
+    )?;
     store.remember(repo.scope(), Source::Person, "Repository fixture note")?;
     let profile = temp.path().join("codex");
     fs::create_dir(&profile)?;
@@ -403,7 +427,7 @@ fn scoped_codex_import_merges_worktrees_and_export_uses_the_main_checkout() -> i
     let file = ".codex/memory/project/nexus-shared-memory.md";
     let exported = fs::read_to_string(checkout.join(file))?;
     assert!(exported.contains("Repository fixture note"));
-    assert!(!exported.contains("Shared fixture note"));
+    assert!(!exported.contains("Shared fixture note") && !exported.contains("Shared agent note"));
     assert!(!worktree.join(file).exists());
     assert!(!other_clone.join(file).exists());
     assert_eq!(fs::read_to_string(profile.join("AGENTS.md"))?, "Global note");
@@ -412,7 +436,7 @@ fn scoped_codex_import_merges_worktrees_and_export_uses_the_main_checkout() -> i
 
     export_scoped(&store, Agent::Codex, &profile, ExchangeScope::Shared)?;
     let shared = fs::read_to_string(profile.join("AGENTS.md"))?;
-    assert!(shared.contains("Shared fixture note"));
+    assert!(shared.contains("Shared fixture note") && shared.contains("Shared agent note"));
     assert!(!shared.contains("Repository fixture note"));
     Ok(())
 }

@@ -17,7 +17,7 @@ impl SharedMemory {
         let ready = !self.busy;
         let selected = match &self.filter {
             Filter::Repository(key) => Some(key),
-            Filter::All | Filter::Personal => None,
+            Filter::All | Filter::AllProjects => None,
         };
         let checkout = self.snapshot.checkouts.exchange_checkout(&self.snapshot.selection);
         let native = |agent: SessionAgent, importing: bool, cx: &mut Context<Self>| {

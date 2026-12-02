@@ -1,6 +1,6 @@
 # Version updates, weekly and grouped, so a few PRs a week at most. Security updates are on in the repo settings and
 # are not limited by this file. Actions stay pinned by full SHA; Dependabot keeps the SHA and the version comment.
-# No npm config: the repo has no package.json.
+# npm has three projects, each with its own lockfile. The root is not an npm workspace.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -27,3 +27,59 @@ updates:
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
+
+  # The root package.json holds the test and typecheck tooling (vitest, typescript, noble). packages/kit has no
+  # lockfile of its own: the root installs for it.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+
+  # The phone app. Expo SDK upgrades are done by hand, because the SDK sets matching versions of expo-*, react,
+  # react-native and the native modules. Dependabot skips major bumps of those packages and still updates the rest.
+  - package-ecosystem: npm
+    directory: /apps/mobile
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: chore(deps)
+    ignore:
+      - dependency-name: expo
+        update-types: [version-update:semver-major]
+      - dependency-name: "expo-*"
+        update-types: [version-update:semver-major]
+      - dependency-name: "@expo/*"
+        update-types: [version-update:semver-major]
+      - dependency-name: react
+        update-types: [version-update:semver-major]
+      - dependency-name: react-dom
+        update-types: [version-update:semver-major]
+      - dependency-name: react-native
+        update-types: [version-update:semver-major]
+      - dependency-name: "react-native-*"
+        update-types: [version-update:semver-major]
+    groups:
+      mobile-minor-patch:
+        update-types: [minor, patch]
+
+  # eas-cli for mobile-release.yml, pinned with its whole dependency tree.
+  - package-ecosystem: npm
+    directory: /.github/tools/eas-cli
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: ci
+    groups:
+      eas-cli:
+        patterns: ["*"]

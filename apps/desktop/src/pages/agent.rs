@@ -1279,6 +1279,13 @@ impl Render for AgentPage {
                         bubble.into_any_element()
                     }
                 }
+                Entry::Compaction => {
+                    thread = thread.child(time_line(
+                        nexus_desktop_core::agent_compaction::MARKER_LABEL.into(),
+                        palette,
+                    ));
+                    continue;
+                }
                 Entry::Voice(summary) => {
                     let column = v_flex()
                         .flex_1()

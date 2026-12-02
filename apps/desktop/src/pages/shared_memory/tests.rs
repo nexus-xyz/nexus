@@ -1,3 +1,6 @@
+#[path = "bulk_tests.rs"]
+mod bulk;
+
 use super::{Filter, Repository, SharedMemory, Source, Store, TestAppContext, build_view};
 use crate::pages::Theme;
 use crate::palette::{Palette, ThemeChoice};
@@ -79,7 +82,7 @@ fn shared_memory_restores_the_chosen_folder_across_app_restarts(cx: &mut TestApp
 pub(super) fn scope_key(scope: &Scope) -> String {
     match scope {
         Scope::Repository(key) => key.clone(),
-        Scope::Personal => unreachable!("a repository scope"),
+        _ => unreachable!("a repository scope"),
     }
 }
 
@@ -112,7 +115,7 @@ fn the_list_shows_every_scope_and_filters_by_pill(cx: &mut TestAppContext) {
             "Forget 2 notes in 2 repositories and 1 shared note?"
         );
     });
-    page.update(cx, |page, cx| page.set_filter(Filter::Personal, cx));
+    page.update(cx, |page, cx| page.set_filter(Filter::AllProjects, cx));
     cx.read(|cx| assert_eq!(shown(page.read(cx)), ["Mine"]));
     page.update(cx, |page, cx| page.set_filter(Filter::Repository(scope_key(&a)), cx));
     cx.read(|cx| assert_eq!(shown(page.read(cx)), ["In A"]));
@@ -187,6 +190,60 @@ impl Render for SettingsFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         self.0.clone()
     }
+}
+
+#[gpui_kit::test]
+fn clicking_off_in_settings_saves_once_and_updates_the_choice(cx: &mut TestAppContext) {
+    use futures::channel::oneshot;
+    use nexus_agent_memory::Sharing;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+
+    let temp = tempfile::tempdir().expect("fixture directory");
+    let store = Store::new(temp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let choice = Arc::new(Mutex::new(Sharing::Repository));
+    let read_choice = choice.clone();
+    let read: super::ReadProjects = Arc::new(move || {
+        vec![super::ProjectSharing {
+            id: "p1".into(),
+            name: "api".into(),
+            sharing: *read_choice.lock().unwrap(),
+        }]
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let saved = requests.clone();
+    let write: super::SaveProjectSharing = Rc::new(move |id, mode, _| {
+        let (tx, rx) = oneshot::channel();
+        saved.borrow_mut().push((id, mode, tx));
+        Some(rx)
+    });
+    let (fixture, cx) = cx.add_window_view(|_, cx| {
+        gpui_kit::init(cx);
+        cx.set_global(Theme(Palette::for_choice(ThemeChoice::Dark, WindowAppearance::Dark)));
+        SettingsFixture(super::build_view_with(Ok(store), None, read, Some(write), cx))
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let current = cx.debug_bounds("memory-project-0-repository").expect("current choice");
+    cx.simulate_click(current.center(), Modifiers::default());
+    assert!(requests.borrow().is_empty());
+    let off = cx.debug_bounds("memory-project-0-off").expect("Off choice");
+    cx.simulate_click(off.center(), Modifiers::default());
+    cx.simulate_click(current.center(), Modifiers::default());
+    cx.simulate_click(off.center(), Modifiers::default());
+    assert_eq!(requests.borrow().len(), 1);
+    let (id, mode, reply) = requests.borrow_mut().pop().expect("request");
+    assert_eq!((id.as_str(), mode), ("p1", Sharing::Off));
+    *choice.lock().unwrap() = Sharing::Off;
+    reply.send(Ok(mode)).unwrap();
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let page = fixture.read(cx).0.read(cx);
+        assert!(!page.busy);
+        assert_eq!(page.snapshot.projects[0].sharing, Sharing::Off);
+    });
 }
 
 #[gpui_kit::test]

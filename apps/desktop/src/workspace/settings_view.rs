@@ -22,11 +22,17 @@ use crate::settings::{
 pub(super) mod theme_cards;
 #[path = "transparency_tune.rs"]
 pub(super) mod transparency_tune;
+// This computer's part of Notifications: the pause, "Your work" and the muted sessions.
+#[path = "notifications_view.rs"]
+pub(super) mod notifications_view;
 
 /// The channels a person turns on per group. The Inbox is not one: it always gets every group.
 const CHANNELS: [(&str, &str, Lucide); 2] = [("email", "Email", Lucide::Mail), ("push", "Push", Lucide::Smartphone)];
 /// A channel column's width in the notifications card.
 const CELL: f32 = 84.;
+/// The "This computer" column: its head, and its width, wider than a channel's for the longer name.
+const COMPUTER: &str = "This computer";
+const COMPUTER_CELL: f32 = 116.;
 
 /// A section of Settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +46,10 @@ pub(super) enum SettingsSection {
     GatewayLink(super::settings_registry::Dest),
     /// A page drawn by `pages/`.
     Page(PageId),
+    /// Account › Assistant's page: what the Assistant knows and does, and the pause (`settings_assistant.rs`).
+    Assistant,
+    /// One of the Assistant's views, inside Settings under "Assistant › <view>".
+    AssistantView(crate::pages::assistant_views::Part),
 }
 
 impl SettingsSection {
@@ -53,6 +63,8 @@ impl SettingsSection {
             SettingsSection::LocalProviders => "Local providers",
             SettingsSection::GatewayLink(dest) => dest.title(),
             SettingsSection::Page(id) => id.label(),
+            SettingsSection::Assistant => "Assistant",
+            SettingsSection::AssistantView(part) => part.title(),
         }
     }
 }
@@ -62,12 +74,8 @@ pub(super) struct SettingsState {
     pub notifications: ChannelPreferences,
     /// "Monthly usage report", under Usage and billing in "Email and phone".
     pub month_report: MonthReportPreference,
-    /// "Your sessions" (`notify.rs`), as `settings.json` last said, and why a change did not save.
-    pub session_notifications: bool,
-    pub session_note: Option<SharedString>,
-    /// "Your organization" (`path_notices.rs`), as `settings.json` last said, and why a change did not save.
-    pub path_notifications: bool,
-    pub path_note: Option<SharedString>,
+    /// This computer's notification settings and why a change did not save (`notifications_view.rs`).
+    pub this_computer: notifications_view::ThisComputer,
     pub tokens: Option<Result<Vec<ApiToken>, SharedString>>,
     pub token_label: Entity<InputState>,
     /// The key just made, shown once until the person leaves the section.
@@ -110,10 +118,7 @@ impl SettingsState {
         SettingsState {
             notifications: ChannelPreferences::default(),
             month_report: MonthReportPreference::default(),
-            session_notifications: true,
-            session_note: None,
-            path_notifications: true,
-            path_note: None,
+            this_computer: Default::default(),
             tokens: None,
             token_label,
             new_token: None,
@@ -616,112 +621,14 @@ impl Workspace {
             }))
     }
 
-    /// "Your sessions": the Nexus app's `sessionNotifications`, written only while this build owns the store.
-    fn toggle_session_notifications(&mut self, cx: &mut Context<Self>) {
-        if !crate::desktop_settings::writable() {
-            return;
-        }
-        let on = !self.settings.session_notifications;
-        match save_session_notifications(on) {
-            Ok(()) => {
-                self.settings.session_notifications = on;
-                self.settings.session_note = None;
-                self.set_row_status("session-notifications", RowStatus::Saved(std::time::Instant::now()), cx);
-            }
-            // The switch keeps the saved value; the line says why the change was not kept.
-            Err(error) => self.settings.session_note = Some(error.into()),
-        }
-        cx.notify();
-    }
-
-    /// "Your organization": the Nexus app's `pathNotifications`, a mute for this computer only, written only
-    /// while this build owns the store.
-    fn toggle_path_notifications(&mut self, cx: &mut Context<Self>) {
-        if !crate::desktop_settings::writable() {
-            return;
-        }
-        let on = !self.settings.path_notifications;
-        match save_path_notifications(on) {
-            Ok(()) => {
-                self.settings.path_notifications = on;
-                self.settings.path_note = None;
-                self.set_row_status("path-notifications", RowStatus::Saved(std::time::Instant::now()), cx);
-            }
-            Err(error) => self.settings.path_note = Some(error.into()),
-        }
-        cx.notify();
-    }
-
-    /// "On this computer": the two switches `settings.json` keeps, in one card. While the Nexus app runs they are
-    /// read-only, with the reason rather than a dead switch.
-    fn render_this_computer(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let locked = !crate::desktop_settings::writable();
-        let session = self.computer_row(
-            "session-notifications",
-            "Your sessions",
-            "A session finishes, needs approval or asks a question. Not while you're looking at it.",
-            self.settings.session_notifications,
-            locked,
-            palette,
-            cx.listener(|this, _, _, cx| this.toggle_session_notifications(cx)),
-        );
-        let organization = self.computer_row(
-            "path-notifications",
-            "Your organization",
-            "Spending limits, access requests, billing and security, as system notifications.",
-            self.settings.path_notifications,
-            locked,
-            palette,
-            cx.listener(|this, _, _, cx| this.toggle_path_notifications(cx)),
-        );
-        v_flex()
-            .child(card_head("On this computer", Lucide::Laptop, "Saved on this computer", palette))
-            .when(locked, |column| {
-                column.child(
-                    note(
-                        "Read-only while the Nexus app runs: it owns these two. Take over in Computer to change them here.",
-                        palette,
-                    )
-                    .mb(px(8.)),
-                )
-            })
-            .child(ui::card_frame(palette).child(session).child(ui::card_rule(palette)).child(organization))
-            .when_some(self.settings.session_note.clone(), |column, error| {
-                column.child(error_line(error, palette).mt(px(8.)))
-            })
-            .when_some(self.settings.path_note.clone(), |column, error| {
-                column.child(error_line(error, palette).mt(px(8.)))
-            })
-    }
-
-    /// One switch of "On this computer": its name and what it covers, its save status and the switch.
-    #[allow(clippy::too_many_arguments)]
-    fn computer_row(
-        &self,
-        anchor: &'static str,
-        title: &'static str,
-        detail: &'static str,
-        on: bool,
-        locked: bool,
-        palette: Palette,
-        toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Div {
-        ui::card_row()
-            .child(ui::setting_lines(title, detail, palette).flex_1())
-            .children(self.row_status_tag(anchor, palette))
-            .child(
-                ui::switch(SharedString::from(format!("settings-{anchor}")), on, locked, palette)
-                    .when(!locked, |switch| switch.on_click(toggle)),
-            )
-    }
-
-    /// "Email and phone": each group's Email and Push, as Gateway keeps them for the account. The Inbox always gets
-    /// every group, so it has no column; a group no channel carries (the person's own sessions) has no row.
+    /// "Your organization": each group's Email and Push, as Gateway keeps them for the account, and "This computer",
+    /// which `settings.json` keeps (`notifications_view.rs`). The Inbox always gets every group, so it has no column;
+    /// a group no channel carries (the person's own sessions) has no row.
     fn render_channels(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let head = h_flex().gap(px(8.)).child(div().flex_1().child(card_head(
-            "Email and phone",
+            "Your organization",
             Lucide::Cloud,
-            "Saved to your account",
+            "Email and push saved to your account",
             palette,
         )));
         if self.is_local() {
@@ -729,12 +636,18 @@ impl Workspace {
             let mut card = ui::card_frame(palette).child(
                 ui::card_row()
                     .child(div().flex_1().child(ui::requires_sign_in(palette)))
-                    .children(CHANNELS.map(|(_, label, _)| {
-                        div()
-                            .w(cell_width)
-                            .text_center()
-                            .child(ui::setting_detail(label, palette))
-                    })),
+                    .children(
+                        CHANNELS
+                            .map(|(_, label, _)| label)
+                            .into_iter()
+                            .chain([COMPUTER])
+                            .map(|label| {
+                                div()
+                                    .w(cell_width)
+                                    .text_center()
+                                    .child(ui::setting_detail(label, palette))
+                            }),
+                    ),
             );
             for (group, label) in GROUPS.into_iter().filter(|(group, _)| *group != "my_sessions") {
                 card = card.child(ui::card_rule(palette)).child(
@@ -744,14 +657,20 @@ impl Workspace {
                                 .flex_1()
                                 .opacity(0.7),
                         )
-                        .children(CHANNELS.map(|(channel, _, _)| {
-                            h_flex().w(cell_width).justify_center().child(ui::switch(
-                                SharedString::from(format!("notify-{group}-{channel}")),
-                                false,
-                                true,
-                                palette,
-                            ))
-                        })),
+                        .children(
+                            CHANNELS
+                                .map(|(channel, _, _)| channel)
+                                .into_iter()
+                                .chain(["computer"])
+                                .map(|channel| {
+                                    h_flex().w(cell_width).justify_center().child(ui::switch(
+                                        SharedString::from(format!("notify-{group}-{channel}")),
+                                        false,
+                                        true,
+                                        palette,
+                                    ))
+                                }),
+                        ),
                 );
             }
             return v_flex().child(head).child(card);
@@ -836,7 +755,16 @@ impl Workspace {
                         .gap(px(6.))
                         .child(glyph(*icon, palette.faint))
                         .child(*label)
-                })),
+                }))
+                .child(
+                    h_flex()
+                        .w(px(COMPUTER_CELL))
+                        .flex_none()
+                        .justify_center()
+                        .gap(px(6.))
+                        .child(glyph(Lucide::Laptop, palette.faint))
+                        .child(COMPUTER),
+                ),
         );
         for (ix, (group, label)) in groups.iter().enumerate() {
             let group: &'static str = group;
@@ -861,6 +789,15 @@ impl Workspace {
                     None => cell.child(div().text_color(palette.faint).child("–")),
                 }
             }));
+            // Gateway sends this computer a group's notices only while its Push is on.
+            let push_off = available(group, "push").is_some_and(|setting| !setting.on);
+            let row = row.child(
+                h_flex()
+                    .w(px(COMPUTER_CELL))
+                    .flex_none()
+                    .justify_center()
+                    .child(self.settings.this_computer.cell(group, push_off, palette, cx)),
+            );
             if ix > 0 {
                 card = card.child(ui::card_rule(palette));
             }
@@ -900,15 +837,20 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_month_report(cx))),
                     ),
             )
+            // The report is an email: "This computer" has nothing to say about it.
+            .child(div().w(px(COMPUTER_CELL)).flex_none())
     }
 
     pub(super) fn render_notifications(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let this_computer = &self.settings.this_computer;
+        let tag = |anchor: &'static str| self.row_status_tag(anchor, palette);
         v_flex()
             .w_full()
             .min_w(px(0.))
             .child(ui::lead("Choose what reaches you, and where.", palette).mb(px(0.)))
-            .child(self.render_this_computer(palette, cx))
+            .child(this_computer.render(&tag, palette, cx))
             .child(self.render_channels(palette, cx))
+            .children(this_computer.render_muted(!crate::desktop_settings::writable(), palette, cx))
     }
 
     pub(super) fn render_account(
@@ -1011,24 +953,6 @@ impl Workspace {
 fn gateway_label(url: &str) -> String {
     let url = url.trim_end_matches('/');
     url.strip_prefix("https://").unwrap_or(url).to_string()
-}
-
-/// Saves the setting; refused while the Nexus app owns the store (`desktop_settings::update`).
-fn save_session_notifications(on: bool) -> Result<(), String> {
-    crate::desktop_settings::update(|settings| {
-        settings.session_notifications = Some(on);
-        Ok(())
-    })
-    .map(|_| ())
-}
-
-/// Saves the setting; refused while the Nexus app owns the store (`desktop_settings::update`).
-fn save_path_notifications(on: bool) -> Result<(), String> {
-    crate::desktop_settings::update(|settings| {
-        settings.path_notifications = Some(on);
-        Ok(())
-    })
-    .map(|_| ())
 }
 
 /// A setting's row: its name and what it does, wrapping in the column; the caller adds the control on the right.

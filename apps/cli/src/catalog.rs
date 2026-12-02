@@ -1193,6 +1193,19 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 const FLAG_TEXT: &[(&str, &str)] = &[
     ("memory --repo", "Choose the repository whose notes to use"),
     (
+        "memory list --all",
+        "List every note on this computer, with where it applies",
+    ),
+    ("memory add --repo", "Save the note for this repository"),
+    (
+        "memory move --to",
+        "Use all for Shared, or give a folder in the target repository",
+    ),
+    (
+        "memory copy --to",
+        "Use all for Shared, or give a folder in the target repository",
+    ),
+    (
         "memory disable --export",
         "Save a Markdown copy to this path before turning off shared memory",
     ),
@@ -2969,12 +2982,14 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "memory",
-            "nexus memory [status|enable|disable|list|add|edit|forget|import|export]",
-            "Manage the local shared memory that coding agents use across sessions and worktrees",
+            "nexus memory [status|enable|disable|list|add|edit|forget|move|copy|sharing|import|export]",
+            "Manage the local shared memory that coding agents use across sessions, worktrees and projects",
             &[
                 "nexus memory enable",
                 "nexus memory import claude",
-                "nexus memory list --json",
+                "nexus memory list --all --json",
+                "nexus memory sharing repository",
+                "nexus memory sharing off",
             ],
         )
     }));

@@ -1374,6 +1374,34 @@ fn keeps_the_latest_four_actions_oldest_first() {
 }
 
 #[test]
+fn multiline_search_patterns_collapse_to_a_single_activity_line() {
+    let mut log = Log::new();
+    let events = vec![
+        log.tool(1, "a", "Agent", json!({ "description": "Explore" })),
+        log.tool_of(2, "c1", "Grep", json!({ "pattern": "first\nsecond" }), Some("a")),
+    ];
+    let crew = fold_crew(&events, SessionAgent::Claude);
+    let text = &node(&crew, "a").last.as_ref().expect("activity").text;
+    assert_eq!(text, "Search first");
+    assert!(!text.contains('\n'));
+
+    let nested = vec![
+        log.tool(1, "a", "Agent", json!({ "description": "Explore" })),
+        log.tool_of(
+            2,
+            "c2",
+            "Agent",
+            json!({ "description": "Inspect code\nsecond line" }),
+            Some("a"),
+        ),
+    ];
+    let crew = fold_crew(&nested, SessionAgent::Claude);
+    let text = &node(&crew, "a").last.as_ref().expect("activity").text;
+    assert_eq!(text, "Inspect code");
+    assert!(!text.contains('\n'));
+}
+
+#[test]
 fn gives_the_lead_its_state() {
     let mut log = Log::new();
     let mut events = vec![

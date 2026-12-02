@@ -1,42 +1,71 @@
+mod bulk;
 mod exchange_view;
 mod filter;
+mod moving;
+mod projects;
 mod selection;
 #[cfg(test)]
 mod tests;
 mod view;
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use filter::{Filter, RepositoryPill};
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
-use nexus_agent_memory::{Counts, Entry, Repository, Scope, Source, Store, preview};
+use nexus_agent_memory::{Counts, Entry, Repository, Scope, Sharing, Source, Store, preview};
 use nexus_client::local_agents::native_memory::{self, ExchangeScope};
 use nexus_workbench::{accounts, event::SessionAgent};
+use projects::{ProjectSharing, ReadProjects};
 use selection::{Checkouts, Selection};
 use uuid::Uuid;
 
-use super::{desktop_app::off_thread, download::downloads_folder};
+use super::{DeviceCtx, desktop_app::off_thread, download::downloads_folder};
 
-pub fn build(cx: &mut App) -> Option<AnyView> {
+/// Save through the runner if this app owns the Code sessions' store.
+type SaveProjectSharing = Rc<dyn Fn(String, Sharing, &App) -> Option<crate::code_run::Answer<Sharing>>>;
+
+pub fn build(ctx: DeviceCtx, cx: &mut App) -> Option<AnyView> {
     #[cfg(not(test))]
     let store = Store::local().map_err(|error| error.to_string());
     #[cfg(test)]
     let store = Ok(Store::new(crate::paths::test_root().join("shared-memory")));
     let selection_file =
         crate::paths::app_settings_file().map(|file| file.with_file_name("shared-memory-repository.json"));
-    Some(build_view(store, selection_file, cx).into())
+    let code = ctx.code.clone();
+    let save: SaveProjectSharing =
+        Rc::new(move |id, sharing, cx| Some(code(cx).projects?.set_memory_sharing(id, sharing)));
+    let read: ReadProjects = Arc::new(projects::read_local);
+    Some(build_view_with(store, selection_file, read, Some(save), cx).into())
 }
 
+#[cfg(test)]
 fn build_view(store: Result<Store, String>, selection_file: Option<PathBuf>, cx: &mut App) -> Entity<SharedMemory> {
+    build_view_with(store, selection_file, Arc::new(Vec::new), None, cx)
+}
+
+fn build_view_with(
+    store: Result<Store, String>,
+    selection_file: Option<PathBuf>,
+    read_projects: ReadProjects,
+    save_project: Option<SaveProjectSharing>,
+    cx: &mut App,
+) -> Entity<SharedMemory> {
     cx.new(|cx| {
         let mut page = SharedMemory {
             store,
             selection_file,
+            read_projects,
+            save_project,
+            moving: None,
             snapshot: Snapshot::default(),
             filter: Filter::All,
             visible: Vec::new(),
+            selected_notes: BTreeSet::new(),
             busy: false,
             checkout_menu_open: false,
             checkout_menu_focus: cx.focus_handle(),
@@ -55,6 +84,7 @@ fn build_view(store: Result<Store, String>, selection_file: Option<PathBuf>, cx:
 enum RepositoryRequest {
     Restore,
     Choose(PathBuf),
+    AddDestination(PathBuf),
     PickCheckout(PathBuf),
     Pick(Filter),
     Current,
@@ -77,6 +107,8 @@ struct Snapshot {
     repositories: Vec<RepositoryPill>,
     counts: Counts,
     skipped: usize,
+    /// The Code projects on this computer and their Memory choice.
+    projects: Vec<ProjectSharing>,
 }
 
 struct MemoryRow {
@@ -86,7 +118,12 @@ struct MemoryRow {
 }
 
 impl Snapshot {
-    fn load(store: &Store, selection: Selection, checkouts: Checkouts) -> io::Result<Self> {
+    fn load(
+        store: &Store,
+        selection: Selection,
+        checkouts: Checkouts,
+        read_projects: &ReadProjects,
+    ) -> io::Result<Self> {
         let enabled = store.enabled()?;
         let notes = if enabled {
             store.all_entries()?
@@ -113,6 +150,7 @@ impl Snapshot {
             repositories,
             counts,
             skipped: notes.skipped,
+            projects: if enabled { read_projects() } else { Vec::new() },
         })
     }
 }
@@ -120,6 +158,7 @@ impl Snapshot {
 #[derive(Clone, PartialEq, Eq)]
 enum ForgetConfirmation {
     Entry(Uuid),
+    Selected,
     All,
     /// Every note of a repository whose folder is gone.
     Repository(String),
@@ -128,10 +167,15 @@ enum ForgetConfirmation {
 struct SharedMemory {
     store: Result<Store, String>,
     selection_file: Option<PathBuf>,
+    read_projects: ReadProjects,
+    save_project: Option<SaveProjectSharing>,
+    /// The open move or copy panel.
+    moving: Option<moving::Moving>,
     snapshot: Snapshot,
     /// The picked pill, and the indexes of the notes it shows.
     filter: Filter,
     visible: Vec<usize>,
+    selected_notes: BTreeSet<Uuid>,
     busy: bool,
     checkout_menu_open: bool,
     checkout_menu_focus: FocusHandle,
@@ -148,14 +192,26 @@ impl SharedMemory {
     fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
         let known = match &filter {
             Filter::Repository(key) => self.snapshot.repositories.iter().any(|pill| &pill.key == key),
-            Filter::All | Filter::Personal => true,
+            Filter::All | Filter::AllProjects => true,
         };
-        self.filter = if known { filter } else { Filter::All };
+        let filter = if known { filter } else { Filter::All };
+        if self.filter != filter {
+            self.selected_notes.clear();
+            self.moving = None;
+        }
+        self.filter = filter;
         self.snapshot.selection.filter = self.filter.clone();
         self.visible = (self.snapshot.entries.iter().enumerate())
             .filter(|(_, row)| self.filter.shows(&row.entry.scope))
             .map(|(index, _)| index)
             .collect();
+        if !self.selected_notes.is_empty() {
+            let visible: BTreeSet<_> = self.visible_note_ids().collect();
+            self.selected_notes.retain(|id| visible.contains(id));
+        }
+        if self.selected_notes.is_empty() && self.moving.as_ref().is_some_and(moving::Moving::is_bulk) {
+            self.moving = None;
+        }
         self.confirming_forget = None;
         self.checkout_menu_open = false;
         cx.notify();
@@ -214,19 +270,24 @@ impl SharedMemory {
         self.notice = None;
         self.error = None;
         let selection_file = self.selection_file.clone();
+        let read_projects = self.read_projects.clone();
         let mut selection = self.snapshot.selection.clone();
         off_thread(
             cx,
             move || {
                 let persist = matches!(
                     request,
-                    RepositoryRequest::Choose(_) | RepositoryRequest::PickCheckout(_) | RepositoryRequest::Pick(_)
+                    RepositoryRequest::Choose(_)
+                        | RepositoryRequest::AddDestination(_)
+                        | RepositoryRequest::PickCheckout(_)
+                        | RepositoryRequest::Pick(_)
                 );
                 match request {
                     RepositoryRequest::Restore => {
                         selection = selection_file.as_deref().map(Selection::read).unwrap_or_default();
                     }
                     RepositoryRequest::Choose(folder) => selection.choose_folder(&folder)?,
+                    RepositoryRequest::AddDestination(folder) => selection.add_destination(&folder)?,
                     RepositoryRequest::PickCheckout(folder) => selection.pick_checkout(&folder)?,
                     RepositoryRequest::Pick(filter) => selection.filter = filter,
                     RepositoryRequest::Current => {}
@@ -236,21 +297,29 @@ impl SharedMemory {
                 if persist && let Some(file) = selection_file {
                     selection.write(&file)?;
                 }
-                let snapshot = Snapshot::load(&store, selection, checkouts)?;
+                let snapshot = Snapshot::load(&store, selection, checkouts, &read_projects);
                 Ok::<_, io::Error>((snapshot, update))
             },
             move |this, result, cx| {
                 this.busy = false;
                 match result {
                     Ok((snapshot, update)) => {
-                        this.confirming_off = snapshot.enabled && matches!(update, Update::ConfirmDisable);
-                        let filter = snapshot.selection.filter.clone();
-                        this.snapshot = snapshot;
                         let forget_all = matches!(update, Update::ConfirmForgetAll);
+                        let confirm_disable = matches!(update, Update::ConfirmDisable);
                         this.notice = match update {
                             Update::Finished(notice) => notice,
                             Update::ConfirmDisable | Update::ConfirmForgetAll => None,
                         };
+                        let snapshot = match snapshot {
+                            Ok(snapshot) => snapshot,
+                            Err(error) => {
+                                this.error = Some(error.to_string());
+                                return;
+                            }
+                        };
+                        this.confirming_off = snapshot.enabled && confirm_disable;
+                        let filter = snapshot.selection.filter.clone();
+                        this.snapshot = snapshot;
                         this.editor = None;
                         this.set_filter(filter, cx);
                         if forget_all {
@@ -294,6 +363,10 @@ impl SharedMemory {
     }
 
     fn browse(&mut self, cx: &mut Context<Self>) {
+        self.browse_repository(Self::select_repository, cx);
+    }
+
+    fn browse_repository(&mut self, apply: fn(&mut Self, PathBuf, &mut Context<Self>), cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -303,7 +376,7 @@ impl SharedMemory {
         cx.spawn(async move |this, cx| match picked.await {
             Ok(Ok(Some(paths))) => {
                 if let Some(folder) = paths.into_iter().next()
-                    && let Err(error) = this.update(cx, |view, cx| view.select_repository(folder, cx))
+                    && let Err(error) = this.update(cx, |view, cx| apply(view, folder, cx))
                 {
                     eprintln!("Shared memory page closed: {error}");
                 }
@@ -332,7 +405,7 @@ impl SharedMemory {
                 let env = |name: &str| std::env::var(name).ok();
                 let root = data.join("accounts");
                 let scope = match &selected {
-                    Filter::All | Filter::Personal => ExchangeScope::Shared,
+                    Filter::All | Filter::AllProjects => ExchangeScope::Shared,
                     Filter::Repository(key) => {
                         let checkout = checkout
                             .filter(|folder| {

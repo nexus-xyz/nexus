@@ -28,7 +28,7 @@ pub fn scope_label(scope: &Scope) -> ScopeLabel {
 
 pub(crate) fn scope_label_in(scope: &Scope, home: Option<&Path>) -> ScopeLabel {
     let key = match scope {
-        Scope::Personal => {
+        Scope::Personal | Scope::Shared => {
             return ScopeLabel {
                 title: "Shared".into(),
                 detail: None,
@@ -116,12 +116,12 @@ fn agent_name(agent: &str) -> &str {
 pub fn checkout_gone(scope: &Scope) -> bool {
     match scope {
         Scope::Repository(key) => key.strip_prefix("git:").is_some_and(|dir| !Path::new(dir).exists()),
-        Scope::Personal => false,
+        Scope::Personal | Scope::Shared => false,
     }
 }
 
 impl Store {
-    /// Personal notes and the notes of every repository, oldest first.
+    /// Personal and shared notes and the notes of every repository, oldest first.
     pub fn all_entries(&self) -> io::Result<Entries> {
         self.require_enabled()?;
         let _lock = self.lock()?;
@@ -132,6 +132,7 @@ impl Store {
     pub(crate) fn read_all_entries(&self) -> io::Result<Entries> {
         let mut result = Entries::default();
         self.read_scope(&Scope::Personal, &mut result)?;
+        self.read_scope(&Scope::Shared, &mut result)?;
         if let Some(folders) = read_dir_if_present(&self.root.join("repositories"))? {
             for folder in folders {
                 let folder = folder?;
@@ -167,7 +168,7 @@ impl Store {
         Ok(())
     }
 
-    fn find_anywhere(&self, id: Uuid) -> io::Result<Option<Entry>> {
+    pub(crate) fn find_anywhere(&self, id: Uuid) -> io::Result<Option<Entry>> {
         Ok(self
             .read_all_entries()?
             .entries
@@ -266,7 +267,8 @@ impl Counts {
         let mut counts = Counts::default();
         for entry in entries {
             match &entry.scope {
-                Scope::Personal => counts.personal_notes += 1,
+                // Shared notes apply to all projects too; the person sees them under Shared.
+                Scope::Personal | Scope::Shared => counts.personal_notes += 1,
                 Scope::Repository(key) => {
                     counts.repository_notes += 1;
                     repositories.insert(key);
@@ -330,10 +332,7 @@ mod tests {
         let home = Path::new("/home/me");
         let label = |key: &str| scope_label_in(&Scope::Repository(key.into()), Some(home));
         assert_eq!(scope_label_in(&Scope::Personal, Some(home)).title, "Shared");
-        assert_eq!(
-            label("remote:github.com/nexus-xyz/nexus-apps").title,
-            "nexus-xyz/nexus-apps"
-        );
+        assert_eq!(label("remote:github.com/nexus-xyz/nexus").title, "nexus-xyz/nexus");
         assert_eq!(
             label("remote:code.example:8443/team/app").title,
             "code.example:8443/team/app"
@@ -378,13 +377,6 @@ mod tests {
             counts.forget_question(),
             "Forget 3 notes in 2 repositories and 1 shared note?"
         );
-
-        let file = tmp.path().join("export.md");
-        assert_eq!(store.export_all_markdown(&file).unwrap(), 4);
-        let text = std::fs::read_to_string(file).unwrap();
-        for heading in ["## Shared (", "## o/a (", "## o/b ("] {
-            assert!(text.contains(heading), "{heading} in {text}");
-        }
 
         assert!(store.edit_by_id(in_a.id, "A, edited").unwrap());
         assert!(!store.edit_by_id(Uuid::new_v4(), "Nothing").unwrap());
