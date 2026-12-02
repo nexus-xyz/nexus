@@ -1453,6 +1453,13 @@ impl Workspace {
                 menu_row("menu-docs", Lucide::BookOpen, tr("Docs"), palette)
                     .on_click(cx.listener(|this, _, _, cx| this.open_docs(String::new(), cx))),
             )
+            .when(self.account_gateway().is_some(), |menu| {
+                menu.child(
+                    menu_row("menu-feedback", Lucide::MessageCircle, tr("Send feedback"), palette)
+                        .debug_selector(|| "menu-feedback".into())
+                        .on_click(cx.listener(|this, _, window, cx| this.open_feedback(window, cx))),
+                )
+            })
             .child(
                 h_flex()
                     .my(px(4.))

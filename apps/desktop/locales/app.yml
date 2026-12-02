@@ -215,6 +215,9 @@ _version: 2
 "Docs":
   es: "Documentación"
   pt-BR: "Documentação"
+"Send feedback":
+  es: "Enviar comentarios"
+  pt-BR: "Enviar feedback"
 "System":
   es: "Sistema"
   pt-BR: "Sistema"
