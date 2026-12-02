@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::*;
-use crate::{Channel, fetch_channel};
+use crate::{Channel, fetch_channel, fetch_newest};
 
 const BYTES: &[u8] = include_bytes!("../../fixtures/update.txt");
 const KEY: &str = include_str!("../../fixtures/test.pub");
@@ -308,4 +308,64 @@ async fn a_platform_without_a_signed_file_is_not_offered() {
             .expect("checked")
             .is_none()
     );
+}
+
+/// Staff on an old internal build read the internal feed and the stable feed. Each feed checks its own files with its
+/// own key and under its own folder: the stable release verifies only with the stable feed's key.
+#[tokio::test]
+async fn each_feed_checks_its_files_with_its_own_key_and_folder() {
+    const NEXT: &str = include_str!("../../fixtures/next.pub");
+    const INTERNAL: &str = "/desktop/internal/latest.json";
+    let server = serve(|address| {
+        vec![
+            (
+                INTERNAL.into(),
+                200,
+                manifest(
+                    "0.9.0-internal.5",
+                    &format!("{address}/desktop/internal/0.9.0-internal.5/update.txt"),
+                ),
+            ),
+            (LATEST.into(), 200, manifest("1.0.0", &format!("{address}{FILE}"))),
+            (FILE.into(), 200, BYTES.to_vec()),
+        ]
+    });
+    let installed = "0.9.0-internal.5";
+    let at = |path: &str, key: &str| Feed {
+        endpoint: format!("{}{path}", server.address),
+        pubkey: key.into(),
+        ..feed(&server, installed, Mode::Install, None)
+    };
+    // The internal feed trusts another key: the stable release still verifies, with the stable feed's key.
+    let (internal, stable) = (at(INTERNAL, NEXT), at(LATEST, KEY));
+    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &stable)];
+    let release = fetch_newest(&feeds, installed, None, Some(Channel::Internal))
+        .await
+        .expect("checked")
+        .expect("the newer stable");
+    assert_eq!(release.version, "1.0.0");
+    assert!(matches!(release.artifact, Prepared::Verified { .. }));
+    // With the internal feed's key on the stable feed, the same file is refused.
+    let (internal, stable) = (at(INTERNAL, KEY), at(LATEST, NEXT));
+    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &stable)];
+    let failure = fetch_newest(&feeds, installed, None, Some(Channel::Internal))
+        .await
+        .expect_err("the wrong key");
+    assert_eq!(failure.code, "verification_failed");
+    // A stable manifest that points into the internal folder is refused: a file must be under its own feed's folder.
+    let crossed = serve(|address| {
+        vec![(
+            LATEST.into(),
+            200,
+            manifest("1.0.0", &format!("{address}/desktop/internal/1.0.0/update.txt")),
+        )]
+    });
+    let stable = Feed {
+        endpoint: format!("{}{LATEST}", crossed.address),
+        ..feed(&crossed, installed, Mode::Install, None)
+    };
+    let failure = fetch_newest(&[(Channel::Stable, &stable)], installed, None, Some(Channel::Internal))
+        .await
+        .expect_err("outside the folder");
+    assert_eq!(failure.code, "invalid_download_origin");
 }
