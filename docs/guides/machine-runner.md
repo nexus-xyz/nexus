@@ -32,13 +32,17 @@ The runner does not start without it.
 
 The runner reconnects by itself.
 It waits 1 second, then doubles the wait up to 30 seconds, and adds up to 25% at random.
+When all slots are busy, the runner rejects a new job at once, and Nexus sends it to another runner.
 You can run more than one runner for the same provider.
 Because Nexus sends each job to one runner, your script must find a machine by its id, never from state on its own disk.
 
 ## The script's input
 
 The script takes no arguments.
-It gets only these environment variables, plus `PATH` and `HOME` from the runner.
+It inherits the runner's own environment, so `AWS_PROFILE`, `GOOGLE_APPLICATION_CREDENTIALS` and the like work as on a CI runner.
+The runner removes `NEXUS_RUNNER_TOKEN`: the script never sees it.
+The job's variables below override any inherited variable of the same name.
+A variable that does not apply to the job is not set: a `sleep` never gets `NEXUS_BOOTSTRAP_TOKEN`, even if the runner has one.
 Ignore any variable you do not know: new optional ones can appear.
 
 | Variable | Jobs | Meaning |
