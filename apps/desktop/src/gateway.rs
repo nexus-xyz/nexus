@@ -2751,9 +2751,9 @@ mod tests {
 
         gateway.set_token(Some("tok".into()));
         // Nothing answers: 502, the core's `agents_api_unreachable` problem.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let nobody = format!("http://{}", closed.local_addr().unwrap());
-        drop(closed);
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let nobody = format!("http://{}", socket.local_addr().unwrap());
         let chunks = read(gateway.agent(Some(nobody), ask()));
         assert_eq!(head(&chunks).0, 502);
         assert!(body(&chunks).contains("agents_api_unreachable"));
