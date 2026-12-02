@@ -103,9 +103,9 @@ impl Source for FromSettings {
     }
 
     fn failed(&self, thread_id: &str, title: &str, body: &str) {
-        // The notifier checks the person's notification setting, as for a finished turn.
+        // The notifier checks the person's notification settings: a failed hook is an error.
         if let Some(notifier) = &self.notifier {
-            notifier.show(None, thread_id, title, body);
+            notifier.show_as(crate::notify::Moment::Error, None, thread_id, title, body);
         }
     }
 }

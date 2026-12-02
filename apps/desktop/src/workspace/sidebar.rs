@@ -958,6 +958,7 @@ impl Workspace {
                         cx.stop_propagation();
                         this.open_overlay(Overlay::ProjectMenu(id.clone()));
                         this.read_project_menu_trust(&members, cx);
+                        this.read_project_menu_memory(&members, cx);
                     })
                 })
                 // The actions slide in on hover, so a press can land where "+" is going before its hitbox is there.
@@ -1197,6 +1198,7 @@ impl Workspace {
         } else {
             self.open_overlay(Overlay::ProjectMenu(id.to_string()));
             self.read_project_menu_trust(ids, cx);
+            self.read_project_menu_memory(ids, cx);
         }
     }
 
@@ -1242,10 +1244,10 @@ impl Workspace {
                     .snap_to_window_with_margin(px(8.))
                     .child(
                         // Reserve the full height for window snapping. Late reads must leave Archive in place.
-                        div().h(px(3. * MENU_ROW_HEIGHT + 12.)).child(
+                        div().h(px(6. * MENU_ROW_HEIGHT + 12.)).child(
                             menu_box(
                                 SharedString::from(format!("project-menu-{}", project.id)),
-                                200.,
+                                240.,
                                 palette,
                             )
                             .text_size(px(ROW_TEXT))
@@ -1255,13 +1257,8 @@ impl Workspace {
                             }))
                             .child(pin)
                             .child(archive)
-                            .children(self.render_project_trust(
-                                &project.id,
-                                ids,
-                                palette,
-                                window,
-                                cx,
-                            )),
+                            .children(self.render_project_trust(&project.id, ids, palette, window, cx))
+                            .children(self.render_project_memory(ids, palette, cx)),
                         ),
                     ),
             )

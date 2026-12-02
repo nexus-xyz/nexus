@@ -673,7 +673,7 @@ impl AgentPage {
         cx.notify();
     }
 
-    /// Hand `text` to Nexus from elsewhere (the palette's Hand off, brand v5 A21·e): it is sent as if typed here. While
+    /// Hand `text` to Nexus from elsewhere (the palette's Delegate, brand v5 A21·e): it is sent as if typed here. While
     /// an answer is written it waits in the composer, so nothing is lost.
     pub fn hand_off(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.trim();
@@ -1220,11 +1220,20 @@ impl Render for AgentPage {
         }
         if let Some(intro) = self.pane.first_open().cloned() {
             thread = thread.child(self.first_open_view(&intro, palette, cx));
-        } else if self.pane.empty() && self.brief.shown.is_none() && self.errands.is_empty() {
-            thread = thread.child(div().w_full().text_center().child(ui::note(
-                format!("Ask {} anything. It knows your memory and your saved model.", self.name),
-                palette,
-            )));
+        } else if self.pane.empty() && !self.pane.intro_pending() {
+            // Every empty conversation opens with three starters, not only the first (ASSISTANT.md), whatever else
+            // is on screen. They wait for the first open's read, so a click never sends the fallback just before the
+            // person's own starters arrive.
+            let starters = self.starter_row(cards::starters_for(None), palette, cx);
+            let mut empty = v_flex().w_full().items_center().gap(px(14.));
+            // The line only stands alone: the brief and the errands already say something.
+            if self.brief.shown.is_none() && self.errands.is_empty() {
+                empty = empty.child(div().w_full().text_center().child(ui::note(
+                    format!("Ask {} anything. It knows your memory and your saved model.", self.name),
+                    palette,
+                )));
+            }
+            thread = thread.child(empty.child(starters));
         }
         let entries = self.pane.entries.clone();
         // Not sent goes under the person's last message only.

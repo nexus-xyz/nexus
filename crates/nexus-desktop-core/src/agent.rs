@@ -29,6 +29,11 @@ pub const MEMORY_NOTES_PATH: &str = "/agent/memory/notes/";
 pub const MEMORY_ADD_PATH: &str = "/agent/memory/notes";
 /// `PUT` with `{"paused"}` pauses or resumes learning, with the memory controls on.
 pub const MEMORY_LEARNING_PATH: &str = "/agent/memory/learning";
+/// `POST` with `{"from","notes"}` imports the notes the person chose, with the memory controls on. An older agent API
+/// answers 404.
+pub const MEMORY_IMPORT_PATH: &str = "/agent/memory/import";
+/// `DELETE /agent/memory/imports/{id}` forgets every note one import added (its Undo).
+pub const MEMORY_IMPORTS_PATH: &str = "/agent/memory/imports/";
 /// The agent API's longest note, in UTF-16 units as it counts them (`NOTE_CHARS` in the agent core's `recall.ts`).
 pub const NOTE_CHARS: usize = 600;
 /// The person's spend line and rules: `GET` reads them, `PUT` sets the line.

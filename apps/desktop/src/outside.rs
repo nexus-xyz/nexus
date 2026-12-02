@@ -206,18 +206,15 @@ pub struct Choice {
 
 /// The choice an outside start gets (the Nexus app's `outsideChoice`): New session's remembered choices for the
 /// organization (`remembered`, `paths::new_session_defaults`), with the client's picks over them. A mode asked for is
-/// used only when it is lower. A worktree needs a git project. Who pays follows Gateway's route, as New session's
-/// default does.
+/// used only when it is lower. Without a saved mode, use the chosen agent's default for this start.
+/// A worktree needs a git project. Who pays follows Gateway's route, as New session's default does.
 pub fn choose(asked: &Asked, remembered: &Value, git: bool, access: Option<&AgentAccess>, local_plans: bool) -> Choice {
     let base_agent = remembered["agent"]
         .as_str()
         .and_then(SessionAgent::parse)
         .unwrap_or(SessionAgent::Claude);
-    let base_mode = remembered["mode"]
-        .as_str()
-        .and_then(PermissionMode::parse)
-        .unwrap_or(PermissionMode::Auto);
     let agent = asked.agent.unwrap_or(base_agent);
+    let base_mode = remembered["mode"].as_str().and_then(PermissionMode::parse);
     let model = asked
         .model
         .clone()
@@ -225,7 +222,13 @@ pub fn choose(asked: &Asked, remembered: &Value, git: bool, access: Option<&Agen
     let remembered_mode = remembered["agentModes"][agent.as_str()]
         .as_str()
         .and_then(PermissionMode::parse);
-    let saved = crate::workspace::mode_for_agent(agent, Some(remembered_mode.unwrap_or(base_mode))).lower(base_mode);
+    let saved = crate::workspace::mode_for_agent(agent, remembered_mode.or(base_mode));
+    let saved = match base_mode {
+        Some(base) => saved.lower(base),
+        // Keep the original ceiling for a saved agent-specific mode when there is no shared pick.
+        None if remembered_mode.is_some() => saved.lower(PermissionMode::Auto),
+        None => saved,
+    };
     let ceiling = asked.mode.unwrap_or(saved).lower(saved);
     let mode = crate::workspace::mode_for_agent(agent, Some(ceiling)).lower(ceiling);
     let worktree = asked.worktree.unwrap_or(remembered["workspace"] == "worktree") && git;
@@ -415,6 +418,10 @@ mod tests {
             choose(&asked, &json!({"mode":"plan"}), false, None, true).mode,
             PermissionMode::Plan
         );
+        assert_eq!(
+            choose(&asked, &json!({"mode":"auto"}), false, None, true).mode,
+            PermissionMode::Auto
+        );
         let asked = Asked {
             mode: Some(PermissionMode::Default),
             ..asked
@@ -430,6 +437,25 @@ mod tests {
             .mode,
             PermissionMode::Plan
         );
+    }
+
+    #[test]
+    fn cursor_and_opencode_keep_their_fresh_and_saved_choices() {
+        for (agent, default) in [
+            (SessionAgent::Cursor, PermissionMode::AcceptEdits),
+            (SessionAgent::Opencode, PermissionMode::Default),
+        ] {
+            let asked = Asked {
+                agent: Some(agent),
+                ..Asked::default()
+            };
+            assert_eq!(choose(&asked, &Value::Null, false, None, true).mode, default);
+            let saved = json!({"agentModes": {(agent.as_str()): "acceptEdits"}});
+            assert_eq!(
+                choose(&asked, &saved, false, None, true).mode,
+                PermissionMode::AcceptEdits
+            );
+        }
     }
 
     #[test]

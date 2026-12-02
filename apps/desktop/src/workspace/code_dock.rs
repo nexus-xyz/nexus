@@ -1138,16 +1138,10 @@ impl Workspace {
         }
         match &self.view {
             View::Code(_) => {
-                let Some((agent, mode)) = self
-                    .code_session()
-                    .map(|session| (session.agent, session.picker_values().mode))
-                else {
+                let Some(session) = self.code_session() else {
                     return false;
                 };
-                let offered = nexus_workbench::harness::harness(agent).offered_modes();
-                if let Some(next) = next_prompt_mode(mode, offered) {
-                    self.update_session(None, None, Some(next), cx);
-                }
+                self.cycle_open_session_mode(session.agent, session.picker_values().mode, session.live, cx);
                 true
             }
             View::NewCode => {
@@ -1160,6 +1154,22 @@ impl Workspace {
                 true
             }
             _ => false,
+        }
+    }
+
+    pub(super) fn cycle_open_session_mode(
+        &mut self,
+        agent: SessionAgent,
+        current: PermissionMode,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) {
+        match nexus_workbench::cycle::next_session_mode(agent, current, live) {
+            Ok(Some(next)) => self.update_session(None, None, Some(next), cx),
+            Ok(None) => {}
+            Err(text) => {
+                self.show_notice(text, None, std::time::Duration::from_secs(8), cx);
+            }
         }
     }
 

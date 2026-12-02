@@ -713,7 +713,8 @@ jobs:
         run: |
           (umask 077 && mkdir -p "$KEYS" && : > "$KEYS/password")
           minisign -G -W -p "$KEYS/throwaway.pub" -s "$KEYS/updater.key"
-          base64 < "$KEYS/throwaway.pub" | tr -d '\n' > "$KEYS/trusted.txt"
+          # One line that ends in a newline, as the other key steps write it.
+          printf '%s\n' "$(base64 < "$KEYS/throwaway.pub" | tr -d '\n')" > "$KEYS/trusted.txt"
           echo "- Updater signatures use a throwaway key: no installed build would take these files." >> "$GITHUB_STEP_SUMMARY"
 
       # The updater's signature: a minisign signature whose trusted comment names the file and the version, so one
@@ -721,7 +722,13 @@ jobs:
       - name: Sign every file for the updater
         run: |
           n=0
-          read -ra keys < "$KEYS/trusted.txt"
+          # `read` returns 1 on a last line with no newline, and `bash -e` then stops with no message. So the step
+          # checks the list, not the status.
+          read -ra keys < "$KEYS/trusted.txt" || true
+          if (( ${#keys[@]} == 0 )); then
+            echo "::error::trusted.txt lists no public key: nothing could check the updater signatures ($CHANNEL)."
+            exit 1
+          fi
           for trusted in "${keys[@]}"; do
             n=$((n + 1))
             printf '%s' "$trusted" | base64 --decode > "$KEYS/trusted-$n.pub"

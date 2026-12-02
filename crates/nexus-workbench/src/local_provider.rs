@@ -172,6 +172,10 @@ pub async fn prepare(
         unreachable!()
     };
     strip_gateway_env(&mut env);
+    env.insert(
+        nexus_agent_memory::tools::SHARING_ENV.into(),
+        request.memory_sharing.as_str().into(),
+    );
     env.retain(|name, _| !crate::credential_env::stripped(name) && !same_env_name(name, "OPENAI_API_KEY"));
     if let Credential::Server { base_url, .. } = &credential {
         bypass_proxy_for_loopback(base_url, &mut env);
@@ -193,6 +197,9 @@ pub async fn prepare(
     };
     (source.check_owner)()?;
     mcp_servers::configure_local(&mut launch, request.agent, mcp.program, mcp.servers, mcp.values, grant);
+    if coding == nexus_agents::Agent::Codex {
+        mcp_servers::codex_memory::configure(&mut launch.spawn.args, &launch.spawn.env);
+    }
     Ok(launch)
 }
 

@@ -183,6 +183,7 @@ fn main() {
                     append("loads", session);
                 }
                 if grok {
+                    append("session-meta", &params["_meta"].to_string());
                     let mut model = json!({"id":"model","type":"select","currentValue":GROK_MODELS[0].0});
                     if std::env::var_os("FAKE_GROK_NO_MODEL_OPTIONS").is_none() {
                         model["options"] =

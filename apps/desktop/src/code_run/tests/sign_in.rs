@@ -37,6 +37,7 @@ fn request(scope: &str) -> LaunchRequest {
         args: Vec::new(),
         scope: scope.into(),
         prompt_counts: None,
+        memory_sharing: Default::default(),
     }
 }
 

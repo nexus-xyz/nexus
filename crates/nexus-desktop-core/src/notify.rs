@@ -5,7 +5,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
-use nexus_workbench::event::{TaskStatus, WbEvent};
+use nexus_workbench::event::{TaskStatus, TurnStatus, WbEvent};
 use serde_json::Value;
 
 /// How a shell shows a session's notification. Shared by the modules that notify (pull request watches, secret
@@ -13,12 +13,36 @@ use serde_json::Value;
 pub trait Notifier: Send + Sync {
     /// Whether the person is looking at `thread_id` now: the main window is focused with it on screen.
     fn looking_at(&self, thread_id: &str) -> bool;
-    /// Shows `body` under the session's `title`, unless the person turned notifications off or is looking at the
-    /// session ([`wanted`]). `machine` is the remote machine the session runs on (None: this computer).
+    /// Shows `body` under the session's `title` as a moment that needs the person (a secret request, browser
+    /// control), unless the person turned it off or is looking at the session ([`wanted`]). `machine` is the remote
+    /// machine the session runs on (None: this computer).
     fn show(&self, machine: Option<&str>, thread_id: &str, title: &str, body: &str);
+    /// [`Notifier::show`] for a moment of another kind ([`Moment`]): a failed hook, a pull request change. A shell
+    /// that does not tell them apart shows it as any other.
+    fn show_as(&self, moment: Moment, machine: Option<&str>, thread_id: &str, title: &str, body: &str) {
+        let _ = moment;
+        self.show(machine, thread_id, title, body);
+    }
 }
 
+pub use crate::notify_rules::Moment;
 pub use crate::notify_text::{UNTITLED, body, context, message, title};
+
+/// What `event`'s notification is about, when it is worth one ([`message`]).
+pub fn moment_of(event: &WbEvent) -> Option<Moment> {
+    match event {
+        WbEvent::Approval { .. } => Some(Moment::NeedsYou),
+        WbEvent::TurnEnd {
+            status: TurnStatus::Completed,
+            ..
+        } => Some(Moment::Finished),
+        WbEvent::TurnEnd {
+            status: TurnStatus::Error,
+            ..
+        } => Some(Moment::Error),
+        _ => None,
+    }
+}
 
 /// Sessions whose sub-agents' names are kept: the ones that named a sub-agent most recently. An approval comes from a
 /// session that is running, so an older one is not asked about again.
@@ -169,6 +193,23 @@ mod tests {
             suggestions: vec![],
             parent: None,
         }
+    }
+
+    #[test]
+    fn each_moment_worth_a_notification_has_its_kind() {
+        let end = |status| WbEvent::TurnEnd {
+            turn_id: "t".into(),
+            status,
+            cost_usd: None,
+            duration_ms: 1,
+            error: None,
+            cursor: None,
+        };
+        assert_eq!(moment_of(&approval("Bash")), Some(Moment::NeedsYou));
+        assert_eq!(moment_of(&approval("AskUserQuestion")), Some(Moment::NeedsYou));
+        assert_eq!(moment_of(&end(TurnStatus::Completed)), Some(Moment::Finished));
+        assert_eq!(moment_of(&end(TurnStatus::Error)), Some(Moment::Error));
+        assert_eq!(moment_of(&end(TurnStatus::Interrupted)), None, "the person stopped it");
     }
 
     #[test]
