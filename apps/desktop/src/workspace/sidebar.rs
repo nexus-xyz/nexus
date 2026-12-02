@@ -25,6 +25,9 @@ use crate::motion;
 use crate::palette::Palette;
 
 #[cfg(test)]
+#[path = "project_gap_tests.rs"]
+mod project_gap_tests;
+#[cfg(test)]
 #[path = "session_name_tests.rs"]
 mod session_name_tests;
 
@@ -119,6 +122,8 @@ pub(super) struct SidebarState {
 /// Rows: 32px high, 13.5px text (`.nav-link`, `.wb-thread`).
 pub(super) const ROW: f32 = 32.;
 pub(super) const ROW_TEXT: f32 = 13.5;
+/// The space an open project group keeps from its neighbours (canon `.nx-part-group`). Folded groups keep none.
+const GROUP_GAP: f32 = 10.;
 /// Where a project's session titles start, inside the row: under the project's name. Rows have no icon before
 /// the title, so the title takes the place the state mark had.
 pub(super) const SESSION_INDENT: f32 = 32.;
@@ -787,7 +792,19 @@ impl Workspace {
         // Every build drags projects. A search turns dragging off: its partial list can't give a whole order.
         let keys: Option<std::rc::Rc<[String]>> =
             (!filtering).then(|| merged.iter().map(|entry| entry.key()).collect());
-        let projects = merged.into_iter().map(|entry| {
+        // Whether each project shows its sessions (a search opens them all), so a group knows if the next one draws its
+        // own gap. A plain project keeps no gap.
+        let open: Vec<bool> = merged
+            .iter()
+            .map(|entry| match entry {
+                super::project_list::Entry::Code(repo) => {
+                    filtering || !self.sidebar.folded_projects.contains(&repo.lead.id)
+                }
+                super::project_list::Entry::Plain(_) => false,
+            })
+            .collect();
+        let projects = merged.into_iter().enumerate().map(|(index, entry)| {
+            let next_open = open.get(index + 1).copied().unwrap_or(false);
             let slot = keys.clone().map(|listed| super::project_drag::ProjectSlot {
                 key: entry.key(),
                 pinned: entry.pinned(),
@@ -1155,13 +1172,31 @@ impl Workspace {
                 palette,
                 cx,
             );
-            // Each project is a group: its header 32px high, 10px under the group above (canon `.nx-part-group`).
+            // Each project is a group: its header 32px high (canon `.nx-part-group`). An open group sits 10px apart
+            // from its neighbours, above its head and under its sessions (unless the next group, open too, draws that
+            // gap); folded groups stack like rows. The gaps fold with the sessions.
+            let gap = |side: &str| {
+                let selector = format!("project-gap-{side}-{}", project.id);
+                expansion.draw(
+                    div().flex_none().debug_selector(move || selector),
+                    format!("project-gap-{side}-{}", project.id),
+                    |frame, value| frame.h(px(GROUP_GAP * value)),
+                )
+            };
+            let block = |head: AnyElement| {
+                v_flex()
+                    .child(gap("above"))
+                    .child(head)
+                    .child(sessions)
+                    .when(!next_open, |block| block.child(gap("below")))
+                    .into_any_element()
+            };
             // The head lifts the project, and the whole block takes a project dropped on it (`project_drag.rs`).
             let Some(slot) = slot else {
-                return v_flex().mt(px(10.)).child(head).child(sessions).into_any_element();
+                return block(head);
             };
             let head = self.project_drag_source(head, &slot, &project.name, palette, cx);
-            let block = v_flex().mt(px(10.)).child(head).child(sessions).into_any_element();
+            let block = block(head);
             self.project_drop_target(block, slot, palette, cx)
         });
         group.children(projects).children(cloud)
