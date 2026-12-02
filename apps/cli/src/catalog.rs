@@ -3131,6 +3131,11 @@ mod tests {
         ] {
             assert!(rows.iter().any(|row| row.0 == usage && row.1 == text), "{usage}");
         }
+        #[cfg(feature = "grok")]
+        assert!(
+            rows.iter()
+                .any(|row| row.0 == "grok [args]" && row.1 == "Grok on your Grok plan")
+        );
     }
 
     #[test]

@@ -1,3 +1,6 @@
+mod exchange_view;
+mod filter;
+mod selection;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -5,11 +8,13 @@ mod view;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use filter::{Filter, RepositoryPill};
 use gpui_kit::component::input::TextareaState;
 use gpui_kit::*;
-use nexus_agent_memory::{Entry, Repository, Scope, Source, Store, preview};
-use nexus_client::local_agents::native_memory;
+use nexus_agent_memory::{Counts, Entry, Repository, Scope, Source, Store, preview};
+use nexus_client::local_agents::native_memory::{self, ExchangeScope};
 use nexus_workbench::{accounts, event::SessionAgent};
+use selection::{Checkouts, Selection};
 use uuid::Uuid;
 
 use super::{desktop_app::off_thread, download::downloads_folder};
@@ -30,7 +35,11 @@ fn build_view(store: Result<Store, String>, selection_file: Option<PathBuf>, cx:
             store,
             selection_file,
             snapshot: Snapshot::default(),
+            filter: Filter::All,
+            visible: Vec::new(),
             busy: false,
+            checkout_menu_open: false,
+            checkout_menu_focus: cx.focus_handle(),
             confirming_off: false,
             confirming_forget: None,
             entries_scroll: UniformListScrollHandle::new(),
@@ -45,65 +54,87 @@ fn build_view(store: Result<Store, String>, selection_file: Option<PathBuf>, cx:
 
 enum RepositoryRequest {
     Restore,
-    Choose(Option<PathBuf>),
-    Current(Option<PathBuf>),
+    Choose(PathBuf),
+    PickCheckout(PathBuf),
+    Pick(Filter),
+    Current,
 }
 
 enum Update {
     Finished(Option<String>),
     ConfirmDisable,
+    /// Ask about Forget all with counts read just now.
+    ConfirmForgetAll,
 }
 
 #[derive(Default)]
 struct Snapshot {
     enabled: bool,
-    checkout: Option<PathBuf>,
+    selection: Selection,
+    checkouts: Checkouts,
+    /// Every note on this computer, newest first.
     entries: Vec<MemoryRow>,
+    repositories: Vec<RepositoryPill>,
+    counts: Counts,
     skipped: usize,
 }
 
 struct MemoryRow {
     entry: Entry,
     preview: String,
+    detail: String,
 }
 
 impl Snapshot {
-    fn load(store: &Store, checkout: Option<PathBuf>) -> io::Result<Self> {
+    fn load(store: &Store, selection: Selection, checkouts: Checkouts) -> io::Result<Self> {
         let enabled = store.enabled()?;
         let notes = if enabled {
-            let repository = checkout.as_deref().and_then(Repository::discover);
-            store.entries_with_issues(repository.as_ref())?
+            store.all_entries()?
         } else {
             nexus_agent_memory::Entries::default()
         };
+        let counts = Counts::of(&notes.entries);
+        let repositories = filter::repositories(&notes.entries, checkouts.keys());
         let entries = notes
             .entries
             .into_iter()
+            .rev()
             .map(|entry| MemoryRow {
                 preview: preview(&entry.text),
+                detail: filter::detail(&entry),
                 entry,
             })
             .collect();
         Ok(Self {
             enabled,
-            checkout,
+            selection,
+            checkouts,
             entries,
+            repositories,
+            counts,
             skipped: notes.skipped,
         })
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum ForgetConfirmation {
     Entry(Uuid),
     All,
+    /// Every note of a repository whose folder is gone.
+    Repository(String),
 }
 
 struct SharedMemory {
     store: Result<Store, String>,
     selection_file: Option<PathBuf>,
     snapshot: Snapshot,
+    /// The picked pill, and the indexes of the notes it shows.
+    filter: Filter,
+    visible: Vec<usize>,
     busy: bool,
+    checkout_menu_open: bool,
+    checkout_menu_focus: FocusHandle,
     confirming_off: bool,
     confirming_forget: Option<ForgetConfirmation>,
     entries_scroll: UniformListScrollHandle,
@@ -113,12 +144,41 @@ struct SharedMemory {
 }
 
 impl SharedMemory {
-    fn select_repository(&mut self, checkout: Option<PathBuf>, cx: &mut Context<Self>) {
+    /// Show the picked pill's notes. Fall back to All notes if the repository is gone.
+    fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        let known = match &filter {
+            Filter::Repository(key) => self.snapshot.repositories.iter().any(|pill| &pill.key == key),
+            Filter::All | Filter::Personal => true,
+        };
+        self.filter = if known { filter } else { Filter::All };
+        self.snapshot.selection.filter = self.filter.clone();
+        self.visible = (self.snapshot.entries.iter().enumerate())
+            .filter(|(_, row)| self.filter.shows(&row.entry.scope))
+            .map(|(index, _)| index)
+            .collect();
+        self.confirming_forget = None;
+        self.checkout_menu_open = false;
+        cx.notify();
+    }
+
+    fn select_repository(&mut self, checkout: PathBuf, cx: &mut Context<Self>) {
         self.run(
             RepositoryRequest::Choose(checkout),
             |_, _| Ok(Update::Finished(None)),
             cx,
         );
+    }
+
+    fn pick_checkout(&mut self, checkout: PathBuf, cx: &mut Context<Self>) {
+        self.run(
+            RepositoryRequest::PickCheckout(checkout),
+            |_, _| Ok(Update::Finished(None)),
+            cx,
+        );
+    }
+
+    fn pick_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        self.run(RepositoryRequest::Pick(filter), |_, _| Ok(Update::Finished(None)), cx);
     }
 
     fn operate(
@@ -127,7 +187,7 @@ impl SharedMemory {
         cx: &mut Context<Self>,
     ) {
         self.run(
-            RepositoryRequest::Current(self.snapshot.checkout.clone()),
+            RepositoryRequest::Current,
             move |store, checkout| action(store, checkout).map(Update::Finished),
             cx,
         );
@@ -154,48 +214,48 @@ impl SharedMemory {
         self.notice = None;
         self.error = None;
         let selection_file = self.selection_file.clone();
+        let mut selection = self.snapshot.selection.clone();
         off_thread(
             cx,
             move || {
-                let checkout = match request {
-                    RepositoryRequest::Restore => selection_file
-                        .as_ref()
-                        .and_then(|file| std::fs::read(file).ok())
-                        .and_then(|bytes| serde_json::from_slice::<PathBuf>(&bytes).ok())
-                        .and_then(|folder| Repository::checkout(&folder)),
-                    RepositoryRequest::Choose(ref folder) | RepositoryRequest::Current(ref folder) => folder
-                        .as_deref()
-                        .map(|folder| {
-                            Repository::checkout(folder)
-                                .ok_or_else(|| io::Error::other("Choose a folder in a Git repository."))
-                        })
-                        .transpose()?,
-                };
-                let update = action(&store, checkout.as_deref())?;
-                let snapshot = Snapshot::load(&store, checkout)?;
-                if matches!(request, RepositoryRequest::Choose(_))
-                    && let Some(file) = selection_file
-                {
-                    if let Some(folder) = file.parent() {
-                        std::fs::create_dir_all(folder)?;
+                let persist = matches!(
+                    request,
+                    RepositoryRequest::Choose(_) | RepositoryRequest::PickCheckout(_) | RepositoryRequest::Pick(_)
+                );
+                match request {
+                    RepositoryRequest::Restore => {
+                        selection = selection_file.as_deref().map(Selection::read).unwrap_or_default();
                     }
-                    let saved = serde_json::to_vec(&snapshot.checkout)?;
-                    nexus_desktop_core::atomic_file::write_atomic_private(&file, &saved)?;
+                    RepositoryRequest::Choose(folder) => selection.choose_folder(&folder)?,
+                    RepositoryRequest::PickCheckout(folder) => selection.pick_checkout(&folder)?,
+                    RepositoryRequest::Pick(filter) => selection.filter = filter,
+                    RepositoryRequest::Current => {}
                 }
+                let checkouts = selection.known(selection::local_project_folders());
+                let update = action(&store, checkouts.exchange_checkout(&selection))?;
+                if persist && let Some(file) = selection_file {
+                    selection.write(&file)?;
+                }
+                let snapshot = Snapshot::load(&store, selection, checkouts)?;
                 Ok::<_, io::Error>((snapshot, update))
             },
-            |this, result, _| {
+            move |this, result, cx| {
                 this.busy = false;
                 match result {
                     Ok((snapshot, update)) => {
                         this.confirming_off = snapshot.enabled && matches!(update, Update::ConfirmDisable);
+                        let filter = snapshot.selection.filter.clone();
                         this.snapshot = snapshot;
+                        let forget_all = matches!(update, Update::ConfirmForgetAll);
                         this.notice = match update {
                             Update::Finished(notice) => notice,
-                            Update::ConfirmDisable => None,
+                            Update::ConfirmDisable | Update::ConfirmForgetAll => None,
                         };
                         this.editor = None;
-                        this.confirming_forget = None;
+                        this.set_filter(filter, cx);
+                        if forget_all {
+                            this.confirming_forget = Some(ForgetConfirmation::All);
+                        }
                     }
                     Err(error) => this.error = Some(error.to_string()),
                 }
@@ -211,7 +271,7 @@ impl SharedMemory {
         }
         let show_confirmation = !self.confirming_off;
         self.run(
-            RepositoryRequest::Restore,
+            RepositoryRequest::Current,
             move |store, _| {
                 if store.disable_if_empty()? || !show_confirmation {
                     Ok(Update::Finished(None))
@@ -243,7 +303,7 @@ impl SharedMemory {
         cx.spawn(async move |this, cx| match picked.await {
             Ok(Ok(Some(paths))) => {
                 if let Some(folder) = paths.into_iter().next()
-                    && let Err(error) = this.update(cx, |view, cx| view.select_repository(Some(folder), cx))
+                    && let Err(error) = this.update(cx, |view, cx| view.select_repository(folder, cx))
                 {
                     eprintln!("Shared memory page closed: {error}");
                 }
@@ -262,6 +322,7 @@ impl SharedMemory {
     }
 
     fn exchange(&mut self, agent: SessionAgent, importing: bool, cx: &mut Context<Self>) {
+        let selected = self.filter.clone();
         self.operate(
             move |store, checkout| {
                 let coding = agent.coding().expect("native memory is for coding agents");
@@ -270,37 +331,52 @@ impl SharedMemory {
                     crate::paths::data_dir().ok_or_else(|| io::Error::other("Your app data folder is unavailable."))?;
                 let env = |name: &str| std::env::var(name).ok();
                 let root = data.join("accounts");
-                let cwd = checkout.unwrap_or_else(|| Path::new(""));
+                let scope = match &selected {
+                    Filter::All | Filter::Personal => ExchangeScope::Shared,
+                    Filter::Repository(key) => {
+                        let checkout = checkout
+                            .filter(|folder| {
+                                Repository::discover(folder)
+                                    .is_some_and(|repo| repo.scope() == Scope::Repository(key.clone()))
+                            })
+                            .ok_or_else(|| io::Error::other("Choose a checkout for this repository."))?;
+                        ExchangeScope::Checkout(checkout)
+                    }
+                };
                 let count = if importing {
                     let profiles = accounts::memory_profiles(Some(&root), agent, &home, &env);
-                    native_memory::import(store, coding, &profiles, cwd)?
+                    native_memory::import_scoped(store, coding, &profiles, scope)?
                 } else {
                     let profile = accounts::profile_dir(agent, &home, &env);
-                    native_memory::export(store, coding, &profile, cwd)?
+                    native_memory::export_scoped(store, coding, &profile, scope)?
                 };
                 if importing && count == 0 {
-                    return Ok(Some("No new entries to import.".into()));
+                    return Ok(Some("No new notes to import.".into()));
                 }
                 let verb = if importing { "Imported" } else { "Exported" };
-                Ok(Some(format!("{verb} {count} entries.")))
+                Ok(Some(format!("{verb} {count} {}.", notes_word(count))))
             },
             cx,
         );
     }
 
     fn export_markdown(&mut self, turn_off: bool, cx: &mut Context<Self>) {
+        let scope = self.filter.new_note_scope();
         let picked = cx.prompt_for_new_path(&downloads_folder(), Some("nexus-shared-memory.md"));
         cx.spawn(async move |this, cx| {
             let apply = match picked.await {
                 Ok(Ok(Some(destination))) => this.update(cx, |view, cx| {
                     view.operate(
-                        move |store, checkout| {
-                            let repository = checkout.and_then(Repository::discover);
-                            let count = store.export_markdown(repository.as_ref(), &destination)?;
+                        move |store, _| {
+                            let count = if turn_off {
+                                store.export_all_markdown(&destination)?
+                            } else {
+                                store.export_scope_markdown(&scope, &destination)?
+                            };
                             if turn_off {
                                 store.set_enabled(false)?;
                             }
-                            Ok(Some(format!("Exported {count} entries.")))
+                            Ok(Some(format!("Exported {count} {}.", notes_word(count))))
                         },
                         cx,
                     )
@@ -343,26 +419,30 @@ impl SharedMemory {
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some((id, editor)) = &self.editor else { return };
         let (id, text) = (*id, editor.read(cx).value().to_string());
+        let scope = self.filter.new_note_scope();
         self.operate(
-            move |store, checkout| {
-                let repository = checkout.and_then(Repository::discover);
+            move |store, _| {
                 if let Some(id) = id {
-                    let found = store.edit(repository.as_ref(), id, &text)?;
-                    entry_result(found, "Saved the entry.")
+                    entry_result(store.edit_by_id(id, &text)?, "Saved the note.")
                 } else {
-                    store.remember(Scope::Personal, Source::Person, &text)?;
-                    Ok(Some("Saved the personal note.".into()))
+                    store.remember(scope.clone(), Source::Person, &text)?;
+                    Ok(Some(filter::saved_text(&scope)))
                 }
             },
             cx,
         );
     }
 
+    /// Read the notes again, then ask about Forget all with what is there now.
+    fn ask_forget_all(&mut self, cx: &mut Context<Self>) {
+        self.run(RepositoryRequest::Current, |_, _| Ok(Update::ConfirmForgetAll), cx);
+    }
+
     fn forget_all(&mut self, cx: &mut Context<Self>) {
         self.operate(
             |store, _| {
                 store.forget_all()?;
-                Ok(Some("Forgot all shared memory entries.".into()))
+                Ok(Some("Forgot all notes.".into()))
             },
             cx,
         );
@@ -370,13 +450,56 @@ impl SharedMemory {
 
     fn forget(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.operate(
-            move |store, checkout| {
-                let repository = checkout.and_then(Repository::discover);
-                entry_result(store.forget(repository.as_ref(), id)?, "Forgot the entry.")
+            move |store, _| entry_result(store.forget_by_id(id)?, "Forgot the note."),
+            cx,
+        );
+    }
+
+    /// Forget every note of a repository whose folder is gone.
+    fn forget_repository(&mut self, key: String, cx: &mut Context<Self>) {
+        self.operate(
+            move |store, _| {
+                let count = store.forget_scope(&Scope::Repository(key))?;
+                Ok(Some(format!("Forgot {count} {}.", notes_word(count))))
             },
             cx,
         );
     }
+
+    /// Give a gone repository's notes to the repository of a folder the person picks.
+    fn reconnect(&mut self, key: String, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose the repository's folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(folder) = paths.into_iter().next() else { return };
+            let apply = this.update(cx, |view, cx| {
+                view.operate(
+                    move |store, _| {
+                        let to = Repository::discover(&folder)
+                            .ok_or_else(|| io::Error::other("Choose a folder in a Git repository."))?
+                            .scope();
+                        let count = store.reconnect(&Scope::Repository(key), &to)?;
+                        let title = nexus_agent_memory::scope_label(&to).title;
+                        Ok(Some(format!("Moved {count} {} to {title}.", notes_word(count))))
+                    },
+                    cx,
+                )
+            });
+            if let Err(error) = apply {
+                eprintln!("Shared memory page closed: {error}");
+            }
+        })
+        .detach();
+    }
+}
+
+fn notes_word(count: usize) -> &'static str {
+    if count == 1 { "note" } else { "notes" }
 }
 
 fn entry_result(found: bool, text: &str) -> io::Result<Option<String>> {

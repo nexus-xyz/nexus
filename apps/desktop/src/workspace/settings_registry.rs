@@ -899,9 +899,17 @@ impl Dest {
                     ),
                     field(
                         "Shared memory",
-                        "Share local memories between coding agents and worktrees.",
+                        "See and manage notes your coding agents share, for all projects or one repository.",
                         "shared-memory",
-                        &["memory", "remember", "recall", "import", "export"],
+                        &[
+                            "memory",
+                            "remember",
+                            "recall",
+                            "import",
+                            "export",
+                            "notes",
+                            "all projects",
+                        ],
                         S::Page(PageId::SharedMemory),
                     ),
                     field(
