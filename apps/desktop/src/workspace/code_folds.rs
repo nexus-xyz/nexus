@@ -80,12 +80,35 @@ fn step_of(block: &Block, running: bool) -> Step {
     }
 }
 
+/// Originating event seq for block `ix`, or `None` for synthetic rows (`i64::MAX`) or out-of-range indices.
+pub(super) fn event_seq(starts: &[i64], ix: usize) -> Option<i64> {
+    starts.get(ix).copied().filter(|&seq| seq != i64::MAX)
+}
+
+/// Stable `i64` key for block `ix`: its event seq when present, else a negative index fallback that never
+/// collides with real event seqs or `SideChat`'s `0..len` indices.
+pub(super) fn stable_key(starts: &[i64], ix: usize) -> i64 {
+    event_seq(starts, ix).unwrap_or_else(|| -(ix as i64) - 1)
+}
+
+/// Per-block fold keys: `Some(seq)` only for blocks that can participate in a work-fold run (`Tool` and
+/// `Thinking`), `None` for every other block so shared-`seq` non-fold pairs (`Text`/`Page`, `Turn`/`Error`)
+/// never overwrite each other in fold diff maps.
+pub fn fold_keys(blocks: &[Block], starts: &[i64]) -> Vec<Option<i64>> {
+    debug_assert_eq!(blocks.len(), starts.len());
+    blocks
+        .iter()
+        .enumerate()
+        .map(|(ix, block)| in_run(block).then(|| event_seq(starts, ix)).flatten())
+        .collect()
+}
+
 /// Each block's place. `keys`: each block's stable key (its originating event seq, `CodeView::starts`); `open`: the
 /// cards and folds the person opened or closed, by key; `all`: the cards whose earlier steps they asked to see.
 pub fn layout(blocks: &[Block], keys: &[i64], open: &HashMap<Key, bool>, all: &HashSet<i64>) -> Vec<Place> {
     debug_assert_eq!(blocks.len(), keys.len());
     let mut places = vec![Place::default(); blocks.len()];
-    let key = |ix: usize| keys.get(ix).copied().unwrap_or(-(ix as i64) - 1);
+    let key = |ix: usize| stable_key(keys, ix);
     // The last block of the agent's work: a run that reaches it is the turn's work in progress.
     let tail = crate::code::work_tail(blocks);
     let mut ix = 0;
@@ -183,15 +206,18 @@ pub fn layout(blocks: &[Block], keys: &[i64], open: &HashMap<Key, bool>, all: &H
     places
 }
 
-/// Indices in `new` whose block's [`Place`] changed relative to `old`, matching each block by its stable key.
-/// Mid-list insertions (such as a running subagent adding steps above a card) shift indices without marking
-/// unchanged cards for remeasurement.
-pub(super) fn changed_indices(old_keys: &[i64], old: &[Place], new_keys: &[i64], new: &[Place]) -> Vec<usize> {
+/// Indices in `new` whose block's [`Place`] changed relative to `old`, matching each fold-eligible block by its
+/// stable key (`fold_keys`). Mid-list insertions shift indices without marking unchanged cards for remeasurement.
+pub(super) fn changed_indices(
+    old_keys: &[Option<i64>],
+    old: &[Place],
+    new_keys: &[Option<i64>],
+    new: &[Place],
+) -> Vec<usize> {
     let previous: HashMap<i64, &Place> = old_keys
         .iter()
         .zip(old)
-        .filter(|&(&key, _)| key != i64::MAX)
-        .map(|(&key, place)| (key, place))
+        .filter_map(|(&key, place)| key.map(|key| (key, place)))
         .collect();
     let default = Place::default();
     new_keys
@@ -199,11 +225,7 @@ pub(super) fn changed_indices(old_keys: &[i64], old: &[Place], new_keys: &[i64],
         .zip(new)
         .enumerate()
         .filter_map(|(ix, (&key, place))| {
-            let was = if key == i64::MAX {
-                &default
-            } else {
-                previous.get(&key).copied().unwrap_or(&default)
-            };
+            let was = key.and_then(|key| previous.get(&key).copied()).unwrap_or(&default);
             (was != place).then_some(ix)
         })
         .collect()
@@ -212,15 +234,16 @@ pub(super) fn changed_indices(old_keys: &[i64], old: &[Place], new_keys: &[i64],
 impl CodeView {
     /// Lay the runs out again, and have the list measure the blocks whose place changed.
     pub fn relayout(&mut self) {
-        let old_starts = self.starts.clone();
-        self.relayout_from(&old_starts);
+        let old_keys = fold_keys(&self.blocks, &self.starts);
+        self.relayout_from(&old_keys);
     }
 
-    /// Lay the runs out again after `self.blocks` and `self.starts` changed from `old_starts`.
-    pub fn relayout_from(&mut self, old_starts: &[i64]) {
+    /// Lay the runs out again after `self.blocks` and `self.starts` changed from `old_keys`.
+    pub fn relayout_from(&mut self, old_keys: &[Option<i64>]) {
         let places = layout(&self.blocks, &self.starts, &self.fold_open, &self.fold_all);
-        self.fold_moving.note(old_starts, &self.folds, &self.starts, &places);
-        for ix in changed_indices(old_starts, &self.folds, &self.starts, &places) {
+        let new_keys = fold_keys(&self.blocks, &self.starts);
+        self.fold_moving.note(old_keys, &self.folds, &new_keys, &places);
+        for ix in changed_indices(old_keys, &self.folds, &new_keys, &places) {
             self.list.remeasure_items(ix..ix + 1);
         }
         self.folds = places;
@@ -238,21 +261,20 @@ impl CodeView {
 pub struct Moving(HashMap<i64, (Instant, u8)>);
 
 impl Moving {
-    /// Note the blocks whose hidden state changed from `old` to `new`, matched by stable key, at the deeper of their
-    /// two rail depths. Unseen keys start at rest rather than animating in.
-    pub fn note(&mut self, old_keys: &[i64], old: &[Place], new_keys: &[i64], new: &[Place]) {
+    /// Note the blocks whose hidden state changed from `old` to `new`, matched by stable fold key, at the deeper of
+    /// their two rail depths. Unseen keys start at rest rather than animating in.
+    pub fn note(&mut self, old_keys: &[Option<i64>], old: &[Place], new_keys: &[Option<i64>], new: &[Place]) {
         let now = Instant::now();
         self.0.retain(|_, (at, _)| now.duration_since(*at) < MOVING);
         let previous: HashMap<i64, &Place> = old_keys
             .iter()
             .zip(old)
-            .filter(|&(&key, _)| key != i64::MAX)
-            .map(|(&key, place)| (key, place))
+            .filter_map(|(&key, place)| key.map(|key| (key, place)))
             .collect();
         for (&key, place) in new_keys.iter().zip(new) {
-            if key == i64::MAX {
+            let Some(key) = key else {
                 continue;
-            }
+            };
             if let Some(was) = previous.get(&key)
                 && was.hidden != place.hidden
             {
@@ -650,8 +672,9 @@ mod tests {
         let opened = layout(&blocks, &keys, &open, &all);
         open.insert(Key::Card(10), false);
         let closed = layout(&blocks, &keys, &open, &all);
+        let fold_keys = super::fold_keys(&blocks, &keys);
         let mut moving = super::Moving::default();
-        moving.note(&keys, &opened, &keys, &closed);
+        moving.note(&fold_keys, &opened, &fold_keys, &closed);
         assert_eq!(moving.depth(10), Some(1), "a step folds away at its rail depth");
         assert_eq!(moving.depth(11), Some(1));
         assert_eq!(moving.depth(12), None, "the answer under the card never moved");
@@ -688,19 +711,36 @@ mod tests {
             }
             let old = layout(&before, &before_keys, &open, &all);
             let new = layout(&after, &after_keys, &open, &all);
+            let old_fold_keys = super::fold_keys(&before, &before_keys);
+            let new_fold_keys = super::fold_keys(&after, &after_keys);
             assert_eq!(new[2].header.as_ref().unwrap().open, is_open);
             assert_eq!(new[2].hidden, !is_open);
 
             let mut moving = super::Moving::default();
-            moving.note(&before_keys, &old, &after_keys, &new);
+            moving.note(&old_fold_keys, &old, &new_fold_keys, &new);
             for key in after_keys {
                 assert_eq!(moving.depth(key), None, "key {key} must not animate on mid-list insert");
             }
             assert!(
-                super::changed_indices(&before_keys, &old, &after_keys, &new).is_empty(),
+                super::changed_indices(&old_fold_keys, &old, &new_fold_keys, &new).is_empty(),
                 "no existing block changed its fold place"
             );
         }
+    }
+
+    #[test]
+    fn non_fold_blocks_sharing_a_seq_cannot_overwrite_fold_diff_maps() {
+        let page = Block::Page {
+            page_id: "pag_1".into(),
+            title: Some("Notes".into()),
+            turn: 1,
+            seq: 12,
+            written: false,
+        };
+        let blocks = [tool("Read"), tool("Grep"), Block::Text("hi".into()), page, turn()];
+        let starts = [10, 11, 12, 12, 13];
+        let keys = super::fold_keys(&blocks, &starts);
+        assert_eq!(keys, vec![Some(10), Some(11), None, None, None]);
     }
 
     #[test]

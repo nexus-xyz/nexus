@@ -90,8 +90,10 @@ impl HistoryList {
                 .splice(prefix + in_place..old_end, new_end - prefix - in_place);
             let old: Vec<Place> = self.places.iter().map(|row| row.place.clone()).collect();
             let new: Vec<Place> = places.iter().map(|row| row.place.clone()).collect();
-            let old_keys: Vec<i64> = (0..old.len() as i64).collect();
-            let new_keys: Vec<i64> = (0..new.len() as i64).collect();
+            let old_starts: Vec<i64> = (0..old.len() as i64).collect();
+            let new_starts: Vec<i64> = (0..new.len() as i64).collect();
+            let old_keys = code_folds::fold_keys(&self.blocks, &old_starts);
+            let new_keys = code_folds::fold_keys(blocks, &new_starts);
             self.moving.note(&old_keys, &old, &new_keys, &new);
             self.blocks = blocks.to_vec();
             self.places = places;

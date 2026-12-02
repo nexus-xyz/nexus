@@ -5,7 +5,7 @@
 //! `CodeView::set` splice at each actual insertion point, keep cached `TextViewState` entities alive, and avoid
 //! remeasuring unrelated user or work-fold rows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::code::Block;
@@ -115,13 +115,66 @@ pub(super) fn block_key(block: &Block, seq: i64) -> BlockKey {
     }
 }
 
+/// Combined `ListState` edits and dirty user answer-link rows computed from one block alignment pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct UpdatePlan {
+    pub edits: Vec<ListEdit>,
+    pub changed_answer_rows: Vec<usize>,
+}
+
+/// Stable GPUI element id for a rendered transcript row so stateful children (such as an in-flight
+/// `motion::reveal` collapse animation) follow their block across mid-list subagent insertions.
+pub(super) fn row_element_id(block: Option<&Block>, seq: Option<i64>, ix: usize) -> (&'static str, u64) {
+    let Some(seq) = seq else {
+        return ("code-row", ix as u64);
+    };
+    let Some(block) = block else {
+        return ("code-row", ix as u64);
+    };
+    let seq = seq as u64;
+    match block.inner() {
+        Block::Tool { .. } => ("code-row-tool", seq),
+        Block::Thinking(..) => ("code-row-thinking", seq),
+        Block::Agent(_) => ("code-row-agent", seq),
+        Block::User { .. } => ("code-row-user", seq),
+        Block::Text(_) => ("code-row-text", seq),
+        Block::Turn { .. } => ("code-row-turn", seq),
+        Block::Error(..) => ("code-row-error", seq),
+        Block::Notice(_) => ("code-row-notice", seq),
+        Block::Queued { .. } => ("code-row-queued", seq),
+        Block::Setup(_)
+        | Block::AgentEnd(_)
+        | Block::Page { .. }
+        | Block::Approval { .. }
+        | Block::Omitted
+        | Block::Plan(_) => ("code-row", ix as u64),
+        Block::Inside { .. } => unreachable!("Block::inner unwraps Block::Inside"),
+    }
+}
+
 struct Alignment {
     edits: Vec<ListEdit>,
     gap_pairs: Vec<(usize, usize)>,
+    anchors: Vec<(usize, usize)>,
 }
 
-/// Plan minimal `ListState` edits from `old_blocks` to `new_blocks`, aligning unchanged and in-place-updated
-/// blocks by [`BlockKey`] so each insertion splices at its own position instead of spanning across unrelated rows.
+/// Plan minimal `ListState` edits and the pre-existing `Block::User` rows whose answer-links set changed,
+/// using one alignment pass so unchanged turns never re-scan Markdown with regexes.
+pub(super) fn plan_updates(
+    old_blocks: &[Block],
+    old_starts: &[i64],
+    new_blocks: &[Block],
+    new_starts: &[i64],
+) -> UpdatePlan {
+    let alignment = align_blocks(old_blocks, old_starts, new_blocks, new_starts);
+    let changed_answer_rows = changed_answer_rows_for_anchors(old_blocks, new_blocks, &alignment.anchors);
+    UpdatePlan {
+        edits: alignment.edits,
+        changed_answer_rows,
+    }
+}
+
+#[cfg(test)]
 pub(super) fn plan_list_edits(
     old_blocks: &[Block],
     old_starts: &[i64],
@@ -151,7 +204,7 @@ fn align_blocks(old_blocks: &[Block], old_starts: &[i64], new_blocks: &[Block], 
     let mut new_cursor = 0usize;
     let mut list_cursor = 0usize;
 
-    for (old_ix, new_ix) in anchors {
+    for &(old_ix, new_ix) in &anchors {
         emit_gap(
             &mut edits,
             &mut gap_pairs,
@@ -176,7 +229,11 @@ fn align_blocks(old_blocks: &[Block], old_starts: &[i64], new_blocks: &[Block], 
         old_cursor..old_blocks.len(),
         new_cursor..new_blocks.len(),
     );
-    Alignment { edits, gap_pairs }
+    Alignment {
+        edits,
+        gap_pairs,
+        anchors,
+    }
 }
 
 /// Match each new `Block::Text` to a previously cached `TextViewState` by its originating event `seq`, falling back
@@ -253,13 +310,72 @@ pub(super) fn plan_text_retention(
     plan
 }
 
-/// Indices in `new_blocks` of pre-existing `Block::User` rows whose [`answer_links::Answer`] changed.
-pub(super) fn changed_answer_rows(old_blocks: &[Block], new_blocks: &[Block]) -> Vec<usize> {
-    let old_answers: HashMap<i64, answer_links::Answer> = old_blocks
+/// Whether a top-level block is read by [`answer_links::answer_of`]. Nested `Block::Inside` and `Block::Agent`
+/// rows never affect answer links, so subagent progress updates skip regex scanning completely.
+fn affects_answer_links(block: &Block) -> bool {
+    matches!(
+        block,
+        Block::User { .. } | Block::Turn { .. } | Block::Page { .. } | Block::Text(_)
+    )
+}
+
+fn mark_owning_users(blocks: &[Block], range: Range<usize>, dirty: &mut HashSet<i64>) {
+    for ix in range {
+        let block = &blocks[ix];
+        if !affects_answer_links(block) {
+            continue;
+        }
+        if let Block::User { seq, .. } = block {
+            dirty.insert(*seq);
+            // Adding or removing a user message can split or merge the preceding user's answer span.
+            if let Some(prev) = blocks[..ix].iter().rev().find_map(|b| match b {
+                Block::User { seq, .. } => Some(*seq),
+                _ => None,
+            }) {
+                dirty.insert(prev);
+            }
+        } else if let Some(owner) = blocks[..ix].iter().rev().find_map(|b| match b {
+            Block::User { seq, .. } => Some(*seq),
+            _ => None,
+        }) {
+            dirty.insert(owner);
+        }
+    }
+}
+
+/// Indices in `new_blocks` of pre-existing `Block::User` rows whose [`answer_links::Answer`] changed,
+/// inspecting only user turns whose span overlaps a changed answer-relevant block.
+fn changed_answer_rows_for_anchors(
+    old_blocks: &[Block],
+    new_blocks: &[Block],
+    anchors: &[(usize, usize)],
+) -> Vec<usize> {
+    let mut dirty_users: HashSet<i64> = HashSet::new();
+    let mut old_cursor = 0usize;
+    let mut new_cursor = 0usize;
+
+    for &(old_ix, new_ix) in anchors {
+        mark_owning_users(old_blocks, old_cursor..old_ix, &mut dirty_users);
+        mark_owning_users(new_blocks, new_cursor..new_ix, &mut dirty_users);
+        if old_blocks[old_ix] != new_blocks[new_ix] {
+            mark_owning_users(old_blocks, old_ix..old_ix + 1, &mut dirty_users);
+            mark_owning_users(new_blocks, new_ix..new_ix + 1, &mut dirty_users);
+        }
+        old_cursor = old_ix + 1;
+        new_cursor = new_ix + 1;
+    }
+    mark_owning_users(old_blocks, old_cursor..old_blocks.len(), &mut dirty_users);
+    mark_owning_users(new_blocks, new_cursor..new_blocks.len(), &mut dirty_users);
+
+    if dirty_users.is_empty() {
+        return Vec::new();
+    }
+
+    let old_user_ix: HashMap<i64, usize> = old_blocks
         .iter()
         .enumerate()
         .filter_map(|(ix, block)| match block {
-            Block::User { seq, .. } => Some((*seq, answer_links::answer_of(old_blocks, ix))),
+            Block::User { seq, .. } if dirty_users.contains(seq) => Some((*seq, ix)),
             _ => None,
         })
         .collect();
@@ -267,10 +383,11 @@ pub(super) fn changed_answer_rows(old_blocks: &[Block], new_blocks: &[Block]) ->
     new_blocks
         .iter()
         .enumerate()
-        .filter_map(|(ix, block)| match block {
+        .filter_map(|(new_ix, block)| match block {
             Block::User { seq, .. } => {
-                let old = old_answers.get(seq)?;
-                (answer_links::answer_of(new_blocks, ix) != *old).then_some(ix)
+                let &old_ix = old_user_ix.get(seq)?;
+                (answer_links::answer_of(old_blocks, old_ix) != answer_links::answer_of(new_blocks, new_ix))
+                    .then_some(new_ix)
             }
             _ => None,
         })
@@ -606,6 +723,28 @@ mod tests {
         );
     }
 
+    fn brute_force_changed_answer_rows(old_blocks: &[Block], new_blocks: &[Block]) -> Vec<usize> {
+        let old_answers: HashMap<i64, answer_links::Answer> = old_blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, block)| match block {
+                Block::User { seq, .. } => Some((*seq, answer_links::answer_of(old_blocks, ix))),
+                _ => None,
+            })
+            .collect();
+        new_blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, block)| match block {
+                Block::User { seq, .. } => {
+                    let old = old_answers.get(seq)?;
+                    (answer_links::answer_of(new_blocks, ix) != *old).then_some(ix)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn subagent_steps_do_not_invalidate_user_answer_links() {
         let old_blocks = vec![
@@ -614,6 +753,7 @@ mod tests {
             agent_end("a1", true, true),
             Block::Text("Working on it.".into()),
         ];
+        let old_starts = vec![1, 2, i64::MAX, 3];
         let new_blocks = vec![
             user(1),
             agent("a1", Some("Read foo.rs"), 1),
@@ -621,7 +761,12 @@ mod tests {
             agent_end("a1", true, false),
             Block::Text("Working on it.".into()),
         ];
-        assert!(changed_answer_rows(&old_blocks, &new_blocks).is_empty());
+        let new_starts = vec![1, 2, 4, i64::MAX, 3];
+        assert!(
+            plan_updates(&old_blocks, &old_starts, &new_blocks, &new_starts)
+                .changed_answer_rows
+                .is_empty()
+        );
 
         let mut with_turn = new_blocks.clone();
         with_turn.push(Block::Turn {
@@ -634,11 +779,77 @@ mod tests {
             model: None,
             reverted: false,
         });
-        assert_eq!(changed_answer_rows(&new_blocks, &with_turn), vec![0]);
+        let mut with_turn_starts = new_starts.clone();
+        with_turn_starts.push(9);
+        assert_eq!(
+            plan_updates(&new_blocks, &new_starts, &with_turn, &with_turn_starts).changed_answer_rows,
+            vec![0]
+        );
     }
 
     #[test]
-    fn turn_and_error_sharing_a_seq_keep_distinct_keys() {
+    fn scoped_changed_answer_rows_matches_brute_force_across_mutations() {
+        let base_blocks = vec![
+            user(1),
+            Block::Text("Turn 1 [img](.nexus/artifacts/a.png)".into()),
+            Block::Turn {
+                seq: 3,
+                at: 0,
+                status: TurnStatus::Completed,
+                duration_ms: 5,
+                cost_usd: None,
+                tokens: 0,
+                model: None,
+                reverted: false,
+            },
+            user(10),
+            Block::Text("Turn 2 start".into()),
+        ];
+        let base_starts = vec![1, 2, 3, 10, 11];
+
+        // 1. Streaming a new artifact link into turn 2 flags only user 10.
+        let mut streamed = base_blocks.clone();
+        streamed[4] = Block::Text("Turn 2 start ![shot](.nexus/artifacts/b.png)".into());
+        assert_eq!(
+            plan_updates(&base_blocks, &base_starts, &streamed, &base_starts).changed_answer_rows,
+            brute_force_changed_answer_rows(&base_blocks, &streamed)
+        );
+        assert_eq!(
+            plan_updates(&base_blocks, &base_starts, &streamed, &base_starts).changed_answer_rows,
+            vec![3]
+        );
+
+        // 2. Inserting a new user message before the media splits user 10's span.
+        let mut split = streamed.clone();
+        let mut split_starts = base_starts.clone();
+        split.insert(4, user(12));
+        split_starts.insert(4, 12);
+        assert_eq!(
+            plan_updates(&streamed, &base_starts, &split, &split_starts).changed_answer_rows,
+            brute_force_changed_answer_rows(&streamed, &split)
+        );
+        assert_eq!(
+            plan_updates(&streamed, &base_starts, &split, &split_starts).changed_answer_rows,
+            vec![3]
+        );
+
+        // 3. Removing a TurnEnd from turn 1 flags user 1.
+        let mut removed_turn = base_blocks.clone();
+        let mut removed_starts = base_starts.clone();
+        removed_turn.remove(2);
+        removed_starts.remove(2);
+        assert_eq!(
+            plan_updates(&base_blocks, &base_starts, &removed_turn, &removed_starts).changed_answer_rows,
+            brute_force_changed_answer_rows(&base_blocks, &removed_turn)
+        );
+        assert_eq!(
+            plan_updates(&base_blocks, &base_starts, &removed_turn, &removed_starts).changed_answer_rows,
+            vec![0]
+        );
+    }
+
+    #[test]
+    fn turn_and_error_sharing_a_seq_keep_distinct_keys_and_row_ids() {
         let turn = Block::Turn {
             seq: 5,
             at: 0,
@@ -651,6 +862,10 @@ mod tests {
         };
         let err = Block::Error("failed".into(), None);
         assert_ne!(block_key(&turn, 5), block_key(&err, 5));
+        assert_ne!(
+            row_element_id(Some(&turn), Some(5), 0),
+            row_element_id(Some(&err), Some(5), 1)
+        );
     }
 
     #[test]

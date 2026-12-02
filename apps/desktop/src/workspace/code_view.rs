@@ -404,8 +404,8 @@ impl CodeView {
         self.interrupted = interrupted;
         self.crew = crew;
         self.context_estimate = context_estimate;
-        // Snapshot the starts that correspond to `self.folds` before prepending any older page.
-        let old_fold_starts = self.starts.clone();
+        // Snapshot the fold keys that correspond to `self.folds` before prepending any older page.
+        let old_fold_keys = super::code_folds::fold_keys(&self.blocks, &self.starts);
         // An older page landed above: its blocks go in before the ones shown. The list moves its anchor past them,
         // which keeps the reader on the block they were reading.
         let earlier = matches!((self.start, start), (Some(shown), Some(read)) if read < shown);
@@ -431,17 +431,17 @@ impl CodeView {
             .filter_map(|view| view.as_ref().map(Entity::entity_id))
             .collect();
         self.cite.observers.retain(|id, _| live_texts.contains(id));
-        // Plan minimal per-hunk list edits by stable block identity so insertions under one running subagent splice
-        // at that subagent without disturbing blocks between or below concurrent subagents.
-        for edit in sync::plan_list_edits(&self.blocks, &self.starts, &blocks, &starts) {
+        // Plan minimal per-hunk list edits and dirty answer-link rows in one alignment pass so insertions under one
+        // running subagent splice at that subagent without disturbing unrelated rows or re-scanning earlier turns.
+        let updates = sync::plan_updates(&self.blocks, &self.starts, &blocks, &starts);
+        for edit in updates.edits {
             match edit {
                 sync::ListEdit::Remeasure(range) => self.list.remeasure_items(range),
                 sync::ListEdit::Splice { range, count } => self.list.splice(range, count),
             }
         }
         self.list.remeasure_items(blocks.len()..blocks.len() + 1);
-        // Only user messages whose answer-links set actually changed are measured again.
-        for row in sync::changed_answer_rows(&self.blocks, &blocks) {
+        for row in updates.changed_answer_rows {
             self.list.remeasure_items(row..row + 1);
         }
         self.start = start;
@@ -463,7 +463,7 @@ impl CodeView {
         self.texts = texts;
         self.turn_cost = turn_cost;
         self.cache = cache;
-        self.relayout_from(&old_fold_starts);
+        self.relayout_from(&old_fold_keys);
         self.last_seq = last_seq;
         self.loaded = true;
         self.error = None;
@@ -1405,12 +1405,14 @@ impl Workspace {
         let Some(agent_depth) = entry.map_or(Some(0), |block| view.place_in_view(block)) else {
             return div().into_any_element();
         };
+        let row_seq = super::code_folds::event_seq(&view.starts, ix);
+        let row_id = sync::row_element_id(entry, row_seq, ix);
         // The lead's message to the focused sub-agent and its report back, as one agent's words to another.
         if let Some(block) = entry.filter(|block| view.focus_edge(block)) {
             let block = block.inner().clone();
             let width = self.column_width();
             return v_flex()
-                .id(("code-row", ix))
+                .id(row_id)
                 .w_full()
                 .max_w(px(width))
                 .mx_auto()
@@ -1427,19 +1429,18 @@ impl Workspace {
         let View::Code(view) = &self.view else { unreachable!() };
         let lead = (!lead.is_empty()).then(|| make_column().pt(px(if ix == 0 { 28. } else { 14. })).children(lead));
         // A row in a card or fold eases open and closed (`motion::reveal`). Closed at rest it builds nothing, but its
-        // area still draws, so it keeps its state and eases open next time. Keyed by event seq so mid-list insertions
-        // under a subagent never shift a visible block onto a closed fold's Reveal state.
-        let row_key = view.starts.get(ix).copied().unwrap_or(i64::MAX);
-        let moving = (row_key != i64::MAX).then(|| view.fold_motion(row_key)).flatten();
+        // area still draws, so it keeps its state and eases open next time. Both the outer row container (`row_id`)
+        // and the reveal (`fold_id`) are keyed by event seq so mid-list subagent insertions keep in-flight animations
+        // attached to their block and never shift a visible block onto a closed fold's Reveal state.
+        let moving = row_seq.and_then(|seq| view.fold_motion(seq));
         let in_fold = place.hidden || place.depth > 0 || moving.is_some();
-        let fold_id = if row_key != i64::MAX {
-            ("fold-row", row_key as u64)
-        } else {
-            ("fold-row-syn", ix as u64)
+        let fold_id = match row_seq {
+            Some(seq) => ("fold-row", seq as u64),
+            None => ("fold-row-syn", ix as u64),
         };
         if place.hidden && moving.is_none() {
             return div()
-                .id(("code-row", ix))
+                .id(row_id)
                 .w_full()
                 .children(lead)
                 .child(crate::motion::reveal(fold_id, false, None))
@@ -1511,7 +1512,7 @@ impl Workspace {
                 .pt(px(if first { 28. } else { 14. }))
                 .child(self.render_session_message(ix, *seq, *at, text, from, (media.take(), *images), palette, cx)),
             Some(Block::Thinking(text, ms)) => {
-                let key = view.starts.get(ix).copied().unwrap_or(ix as i64);
+                let key = super::code_folds::stable_key(&view.starts, ix);
                 let open = view.thoughts_open.contains(&key);
                 column
                     .pt(top)
@@ -1647,7 +1648,7 @@ impl Workspace {
             body.into_any_element()
         };
         div()
-            .id(("code-row", ix))
+            .id(row_id)
             .w_full()
             .when_some(turn, |row, seq| {
                 row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -2271,7 +2272,7 @@ impl Workspace {
         h_flex()
             .id(row_id)
             .w_full()
-            .h(px(28.))
+            .min_h(px(28.))
             .px(px(8.))
             .mx(px(-8.))
             .gap(px(8.))
