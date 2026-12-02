@@ -92,7 +92,7 @@ mod tests {
     fn run_child(mode: &str) -> bool {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
-                "stdio::tests::child_prints_after_its_reader_is_gone",
+                "services::stdio::tests::child_prints_after_its_reader_is_gone",
                 "--exact",
                 "--ignored",
                 "--nocapture",
