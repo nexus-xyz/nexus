@@ -51,8 +51,8 @@ fn auto_is_the_only_mode_that_sends_the_opening_flag() {
 
 #[test]
 fn auto_holds_the_first_prompt_until_ask_is_confirmed_and_notices_only_on_create() {
-    let notice =
-        "Grok's Auto-review decides which commands run without asking. If Auto-review is off, Grok asks first.";
+    let notice = "Grok's Auto-review decides which commands run without asking. If Auto-review is off, Grok asks first. \
+                  To enable it, set `enabled = true` under `[auto_mode]` in `~/.grok/config.toml`.";
     for resume in [false, true] {
         let (mut driver, open) = open(Auto, resume);
         assert!(sent(&driver.prompt("hello".into(), vec![])).is_empty());
@@ -108,6 +108,17 @@ fn a_reported_ask_mode_still_requires_auto_opening_confirmation() {
     assert_eq!(methods(&out), ["session/set_mode"]);
     let request = &sent(&out)[0];
     assert_eq!(request["params"]["modeId"], "ask");
+    let update = driver.read(
+        &json!({
+            "jsonrpc":"2.0", "method":"session/update",
+            "params":{
+                "sessionId":SESSION,
+                "update":{"sessionUpdate":"current_mode_update","currentModeId":"ask"}
+            }
+        })
+        .to_string(),
+    );
+    assert!(sent(&update).is_empty());
     let out = driver.read(&reply(&request["id"], None));
     assert_eq!(methods(&out), ["session/prompt"]);
     assert_eq!(driver.in_force.1, Auto);

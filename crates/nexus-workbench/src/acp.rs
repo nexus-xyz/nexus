@@ -981,7 +981,10 @@ impl Driver {
                     {
                         return self.refuse_opening_mode("The agent confirmed a different mode.");
                     }
-                    if self.reported_opening_mode.is_some_and(|reported| reported != mode) {
+                    if let Some(reported) = self.reported_opening_mode
+                        && reported != mode
+                        && self.profile.modes.and_then(|modes| (modes.native)(reported)) != Some(acp_mode)
+                    {
                         return self.refuse_opening_mode("The agent reported a different mode.");
                     }
                 }
@@ -1330,7 +1333,10 @@ impl Driver {
             let Some(reported) = (modes.observed)(update.get("currentModeId").and_then(Value::as_str)) else {
                 return self.refuse_opening_mode("The agent reported an unsupported mode.");
             };
-            if !self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. })) && reported != self.mode {
+            if !self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. }))
+                && reported != self.mode
+                && (modes.native)(reported) != (modes.requested)(self.mode, self.auto_offered)
+            {
                 return self.refuse_opening_mode("The agent changed to a different mode.");
             }
             self.reported_opening_mode = Some(reported);
@@ -1571,10 +1577,7 @@ impl Protocol for Driver {
                     Some(modes) if (modes.at_start)(self.started_mode, mode) => {
                         return vec![Out::Ack {
                             request_id: request,
-                            error: Some(format!(
-                                "{} takes this permission mode only as it starts. Stop the session, then pick it.",
-                                self.profile.name
-                            )),
+                            error: Some(crate::harness::mode_restart_notice(&self.profile.name)),
                         }];
                     }
                     Some(_) => {}

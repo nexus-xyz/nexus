@@ -1216,23 +1216,30 @@ impl Workbench {
                 // first, under Plan only) stops, halted, and its next launch refuses to run (`clamp_to_ancestors`).
                 match modes_within(child.summary.agent, mode).last() {
                     Some(&within) => {
-                        // Stop a process that cannot take the lower mode live. Its next launch uses the saved mode.
-                        if harness(child.summary.agent)
-                            .mode_change_requires_restart(child.summary.permission_mode, within)
-                            && self.is_live(id)
-                            && let Err(error) = self.stop(id)
+                        let agent = harness(child.summary.agent);
+                        // End only this process so its parent can resume it and its children can keep running.
+                        if agent.mode_change_requires_restart(child.summary.permission_mode, within)
+                            && let Some(live) = self.live(id)
+                            && self.stop_live(&live, crate::StopReason::Stop, None).is_some()
+                            && let Err(error) = self.append(
+                                id,
+                                WbEvent::Notice {
+                                    text: format!(
+                                        "A session above this one lowered its permissions. {} will resume in {}.",
+                                        agent.label(),
+                                        mode_label(within),
+                                    ),
+                                },
+                            )
                         {
                             eprintln!("nexus-workbench: {id}: {error}");
-                            continue;
                         }
                         patch.permission_mode = Some(within);
                     }
-                    None => {
-                        if let Err(error) = self.stop(id) {
-                            eprintln!("nexus-workbench: {id}: {error}");
-                        }
-                        continue;
-                    }
+                    None => match self.stop(id) {
+                        Ok(()) => continue,
+                        Err(error) => eprintln!("nexus-workbench: {id}: {error}"),
+                    },
                 }
             }
             if effort {

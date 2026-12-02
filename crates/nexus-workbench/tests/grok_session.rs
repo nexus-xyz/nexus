@@ -87,8 +87,14 @@ async fn grok_auto_starts_and_picks_up_mode_changes_after_stop() {
 }
 
 #[tokio::test]
-async fn grok_auto_child_stops_when_its_parent_lowers_the_ceiling() {
-    let s = setup("grok-auto-child", bounded());
+async fn grok_auto_child_restarts_without_halting_when_its_parent_lowers_the_ceiling() {
+    let s = setup(
+        "grok-auto-child",
+        nexus_workbench::Limits {
+            max_depth: Some(2),
+            ..bounded()
+        },
+    );
     let lead = root(
         &s,
         NewThread {
@@ -108,6 +114,8 @@ async fn grok_auto_child_stops_when_its_parent_lowers_the_ceiling() {
     .await;
     assert_eq!(worker.permission_mode, PermissionMode::Auto);
     assert!(s.workbench.is_live(&worker.id));
+    let reviewer = finished_child(&s, &worker.id, child(SessionAgent::Claude, "Review the build")).await;
+    assert_eq!(reviewer.permission_mode, PermissionMode::Auto);
     s.workbench
         .update(
             &lead.id,
@@ -122,12 +130,28 @@ async fn grok_auto_child_stops_when_its_parent_lowers_the_ceiling() {
         thread(&s.workbench, &worker.id).permission_mode,
         PermissionMode::Default
     );
+    until("the grandchild switches to Ask first", || {
+        thread(&s.workbench, &reviewer.id).permission_mode == PermissionMode::Default
+    })
+    .await;
+    assert!(s.workbench.is_live(&reviewer.id));
     s.workbench
-        .send(&worker.id, "Continue in Ask first")
+        .message_child(&lead.id, &worker.id, "Continue in Ask first")
         .await
-        .expect("resume Grok");
+        .expect("the parent can resume Grok");
     let events = answered(&s.workbench, &worker.id, "Continue in Ask first").await;
     assert_eq!(turn_ends(&events).last(), Some(&TurnStatus::Completed));
+    assert!(events.iter().any(|row| matches!(
+        &row.event,
+        WbEvent::Notice { text }
+            if text == "A session above this one lowered its permissions. Grok will resume in Ask first."
+    )));
+    s.workbench
+        .message_child(&worker.id, &reviewer.id, "Check the result")
+        .await
+        .expect("Grok can message its grandchild's live process");
+    answered(&s.workbench, &reviewer.id, "Check the result").await;
+    assert_eq!(launches_of(&s, &reviewer.id).len(), 1);
     let meta = std::fs::read_to_string(s.host.memory.join("session-meta")).expect("read the recorded metadata");
     assert_eq!(meta.lines().collect::<Vec<_>>(), [r#"{"autoMode":true}"#, "{}"]);
     s.workbench.shutdown().await;

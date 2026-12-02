@@ -41,13 +41,22 @@ pub fn next_mode(current: PermissionMode, offered: &[PermissionMode]) -> Option<
     next_mode_where(current, |mode| offered.contains(&mode))
 }
 
-/// Skip modes a running agent cannot enter with a shortcut. Stopped sessions can pick any offered mode.
-pub fn next_session_mode(agent: SessionAgent, current: PermissionMode, live: bool) -> Option<PermissionMode> {
+/// Skip modes that require a restart. Give the restart instruction if that blocks every other choice.
+pub fn next_session_mode(
+    agent: SessionAgent,
+    current: PermissionMode,
+    live: bool,
+) -> Result<Option<PermissionMode>, String> {
     let harness = harness(agent);
     let offered = harness.offered_modes();
-    next_mode_where(current, |mode| {
-        mode != current && offered.contains(&mode) && (!live || !harness.mode_change_requires_restart(current, mode))
-    })
+    let can_pick = |mode| mode != current && offered.contains(&mode);
+    let next = next_mode_where(current, |mode| {
+        can_pick(mode) && (!live || !harness.mode_change_requires_restart(current, mode))
+    });
+    if next.is_none() && live && next_mode_where(current, can_pick).is_some() {
+        return Err(crate::harness::mode_restart_notice(harness.label()));
+    }
+    Ok(next)
 }
 
 fn next_mode_where(current: PermissionMode, allowed: impl Fn(PermissionMode) -> bool) -> Option<PermissionMode> {
@@ -213,11 +222,14 @@ mod tests {
     fn grok_cycles_through_auto_only_when_stopped() {
         use PermissionMode::{Auto, Default, Plan};
         let next = |mode, live| next_session_mode(SessionAgent::Grok, mode, live);
-        assert_eq!(next(Default, true), Some(Plan));
-        assert_eq!(next(Plan, true), Some(Default));
-        assert_eq!(next(Auto, true), None);
-        assert_eq!(next(Default, false), Some(Auto));
-        assert_eq!(next(Auto, false), Some(Plan));
+        assert_eq!(next(Default, true), Ok(Some(Plan)));
+        assert_eq!(next(Plan, true), Ok(Some(Default)));
+        assert_eq!(
+            next(Auto, true),
+            Err("Grok takes this permission mode only as it starts. Stop the session, then pick it.".into())
+        );
+        assert_eq!(next(Default, false), Ok(Some(Auto)));
+        assert_eq!(next(Auto, false), Ok(Some(Plan)));
     }
 
     #[test]

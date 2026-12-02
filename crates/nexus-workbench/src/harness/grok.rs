@@ -47,7 +47,8 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         at_start: mode_requires_restart,
         opening_notice: |mode| {
             auto_setting(mode).map(|_| {
-                "Grok's Auto-review decides which commands run without asking. If Auto-review is off, Grok asks first."
+                "Grok's Auto-review decides which commands run without asking. If Auto-review is off, Grok asks first. \
+                 To enable it, set `enabled = true` under `[auto_mode]` in `~/.grok/config.toml`."
             })
         },
         confirm_opening: true,
