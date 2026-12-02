@@ -20,6 +20,8 @@
 //!   once, with typed answers.
 //! - [`devices`], [`agent_routes`], [`org_teams`], [`policies`], [`providers`], [`notifications`]: Gateway's device,
 //!   coding agent, organization team, policy, model provider and notification routes, each path named once.
+//! - [`account`], [`spend`], [`audit`], [`models`], [`github`], [`design_systems`]: Gateway's account and organization,
+//!   spend and usage, audit log, model catalogue, GitHub and design system routes, each path named once.
 //! - [`staff`]: whether the person signed in is one of Nexus's own people.
 //! - [`auto_route`]: Gateway's auto pick for a coding agent's session before it starts.
 //! - [`base`]: client-safe copies of Gateway's shared helpers (the CLI's version order, chat image limits).
@@ -38,26 +40,31 @@
 //! - [`e2e`]: end-to-end encryption of synced sessions: device keys, per-thread content keys, sealed events.
 //! - `mcp` and `mcp_ask` (feature `mcp`): the Nexus MCP server's tools and protocol, for `nexus mcp` and Nexus Desktop.
 
+pub mod account;
 pub mod agent_entries;
 pub mod agent_routes;
 pub mod agent_setup;
 pub mod agents;
+pub mod audit;
 pub mod auto_route;
 pub mod base;
 pub mod billing;
 pub mod commit_trailer;
 pub mod config;
 pub mod connectors;
+pub mod design_systems;
 pub mod device;
 pub mod devices;
 pub mod e2e;
 pub mod error;
 mod etag;
 pub mod fence;
+pub mod github;
 mod lenient;
 pub use nexus_local_agents as local_agents;
 pub mod local_sessions;
 pub mod machine_key;
+pub mod models;
 pub mod notifications;
 pub mod org_teams;
 pub mod page_comments;
@@ -66,6 +73,7 @@ pub mod providers;
 pub mod qr;
 pub mod runner;
 pub mod session_share;
+pub mod spend;
 pub mod sse;
 pub mod staff;
 pub mod team;

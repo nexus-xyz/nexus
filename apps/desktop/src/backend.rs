@@ -139,7 +139,7 @@ pub trait Backend: Send + Sync {
     fn request(&self, verb: Verb, path: String, body: Option<Value>) -> Request;
     /// The readiness caller bounds this read; Gateway also cancels its HTTP call at the deadline.
     fn start_budget_snapshot(&self) -> Request {
-        self.request(Verb::Get, "/v1/spend".into(), None)
+        self.request(Verb::Get, nexus_client::spend::SPEND.into(), None)
     }
     /// `request` with Gateway's typed error (its `code`): the same cache and account guards.
     fn request_typed(&self, verb: Verb, path: String, body: Option<Value>) -> DetailedRequest {

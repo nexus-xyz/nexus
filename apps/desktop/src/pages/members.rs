@@ -445,7 +445,7 @@ impl MembersPage {
     fn load(&mut self, cx: &mut Context<Self>) {
         self.me = Load::Loading;
         self.members = Load::Loading;
-        let me = self.ctx.gateway.query("/v1/tenants/me".into());
+        let me = self.ctx.gateway.query(nexus_client::account::TENANT.into());
         super::read(cx, me, |this, answer, cx| match answer {
             Ok(value) => {
                 let me = parse_me(&value);
@@ -460,7 +460,7 @@ impl MembersPage {
     }
 
     fn load_members(&mut self, cx: &mut Context<Self>) {
-        let request = self.ctx.gateway.query("/v1/orgs/members".into());
+        let request = self.ctx.gateway.query(nexus_client::account::MEMBERS.into());
         super::read(cx, request, |this, answer, _| {
             this.members = match answer {
                 Ok(value) => Load::Ready(parse_members(&value)),
@@ -473,7 +473,7 @@ impl MembersPage {
         if self.domains.is_none() {
             self.domains = Some(Load::Loading);
         }
-        let request = self.ctx.gateway.query("/v1/orgs/domains".into());
+        let request = self.ctx.gateway.query(nexus_client::account::DOMAINS.into());
         super::read(cx, request, |this, answer, _| {
             this.domains = Some(match answer {
                 Ok(value) => Load::Ready(parse_domains(&value)),
@@ -521,7 +521,7 @@ impl MembersPage {
         let request = self
             .ctx
             .gateway
-            .request(Verb::Post, "/v1/orgs/invitations".into(), Some(body));
+            .request(Verb::Post, nexus_client::account::INVITATIONS.into(), Some(body));
         fetch_in(window, cx, request, move |this, answer, window, cx| match answer {
             Ok(value) => {
                 let to_send = value.get("toSend").and_then(Value::as_u64).unwrap_or(0);
@@ -547,7 +547,7 @@ impl MembersPage {
         let request = self
             .ctx
             .gateway
-            .request(Verb::Post, "/v1/orgs/invitations".into(), Some(body));
+            .request(Verb::Post, nexus_client::account::INVITATIONS.into(), Some(body));
         fetch_in(window, cx, request, |this, answer, window, cx| {
             this.sending = false;
             match answer {
@@ -591,7 +591,7 @@ impl MembersPage {
                     this.outcome = Outcome::done(done);
                     this.load_members(cx);
                     // Ownership moved: what we may do changed too.
-                    let me = this.ctx.gateway.query("/v1/tenants/me".into());
+                    let me = this.ctx.gateway.query(nexus_client::account::TENANT.into());
                     super::read(cx, me, |this, answer, _| {
                         if let Ok(value) = answer {
                             this.me = Load::Ready(parse_me(&value));
@@ -615,7 +615,7 @@ impl MembersPage {
         let role = if admin { "admin" } else { "member" };
         self.change(
             Verb::Post,
-            format!("/v1/orgs/members/{}/role", encode(&member.user_id)),
+            nexus_client::account::member_role(&member.user_id),
             Some(json!({ "role": role })),
             format!("{who} is now {}.", if admin { "an admin" } else { "a member" }),
             format!("{who}'s role didn't change"),
@@ -634,7 +634,7 @@ impl MembersPage {
         let request = self
             .ctx
             .gateway
-            .request(Verb::Post, "/v1/orgs/domains".into(), Some(body));
+            .request(Verb::Post, nexus_client::account::DOMAINS.into(), Some(body));
         fetch_in(window, cx, request, move |this, answer, window, cx| {
             this.working = false;
             match answer {
@@ -665,7 +665,7 @@ impl MembersPage {
         let request = self
             .ctx
             .gateway
-            .request(Verb::Delete, format!("/v1/orgs/domains/{}", encode(&domain.id)), None);
+            .request(Verb::Delete, nexus_client::account::domain(&domain.id), None);
         super::fetch(cx, request, move |this, answer, cx| {
             this.working = false;
             match answer {
@@ -815,7 +815,7 @@ impl MembersPage {
                         this.menu = None;
                         this.change(
                             Verb::Post,
-                            "/v1/orgs/owner".into(),
+                            nexus_client::account::OWNER.into(),
                             Some(json!({ "userId": id })),
                             format!("{name} now owns the organization; you are an admin."),
                             "Ownership didn't move".into(),
@@ -851,7 +851,7 @@ impl MembersPage {
                         this.menu = None;
                         this.change(
                             Verb::Delete,
-                            format!("/v1/orgs/members/{}", encode(&id)),
+                            nexus_client::account::member(&id),
                             None,
                             format!("{name} was removed, and their Nexus tokens revoked."),
                             format!("{name} wasn't removed"),

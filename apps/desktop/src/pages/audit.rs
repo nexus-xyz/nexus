@@ -332,11 +332,7 @@ fn encode(text: &str) -> String {
 
 /// Gateway's CSV of every event the filters match: no `limit`, no `cursor` (the web's `auditCsv`).
 fn export_path(filters: &str) -> String {
-    if filters.is_empty() {
-        "/v1/audit/export.csv".into()
-    } else {
-        format!("/v1/audit/export.csv?{filters}")
-    }
+    nexus_client::audit::export(filters)
 }
 
 /// The events in Gateway's CSV: its records past the header. A quoted cell may hold a line break (`before`, `after`,
@@ -468,11 +464,15 @@ impl AuditPage {
             _subscriptions: subscriptions,
         };
         let gateway = page.ctx.gateway.clone();
-        super::read(cx, gateway.query("/v1/tenants/me".into()), |this, answer, _| {
-            if let Ok(answer) = answer {
-                this.permissions = parse_permissions(&answer);
-            }
-        });
+        super::read(
+            cx,
+            gateway.query(nexus_client::account::TENANT.into()),
+            |this, answer, _| {
+                if let Ok(answer) = answer {
+                    this.permissions = parse_permissions(&answer);
+                }
+            },
+        );
         super::read(
             cx,
             gateway.query(nexus_client::org_teams::TREE.into()),
@@ -531,11 +531,7 @@ impl AuditPage {
         self.more_error = None;
         self.open = None;
         let filters = self.query();
-        let path = if filters.is_empty() {
-            format!("/v1/audit?limit={PAGE}")
-        } else {
-            format!("/v1/audit?{filters}&limit={PAGE}")
-        };
+        let path = nexus_client::audit::page(&filters, PAGE);
         super::read(cx, self.ctx.gateway.query(path), move |this, answer, _| {
             if this.loading_more || !this.older.is_empty() {
                 return;
@@ -568,12 +564,7 @@ impl AuditPage {
         self.more_error = None;
         let seq = self.seq;
         let filters = self.query();
-        let path = format!(
-            "/v1/audit?{}{}limit={PAGE}&cursor={}",
-            filters,
-            if filters.is_empty() { "" } else { "&" },
-            encode(&cursor)
-        );
+        let path = nexus_client::audit::page_after(&filters, PAGE, &encode(&cursor));
         fetch(
             cx,
             self.ctx.gateway.request(Verb::Get, path, None),

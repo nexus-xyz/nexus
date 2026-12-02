@@ -725,7 +725,7 @@ impl Gateway {
 
     /// Who is signed in (`GET /v1/tenants/me`).
     pub fn load_account(&self) {
-        self.read_event("/v1/tenants/me", |answer, _| {
+        self.read_event(nexus_client::account::TENANT, |answer, _| {
             answer
                 .ok()
                 .as_ref()
@@ -1072,10 +1072,13 @@ impl Gateway {
     pub fn start_budget_snapshot(&self) -> impl std::future::Future<Output = Result<Value, String>> + 'static {
         let client = self.client();
         let task = self.inner.runtime.spawn(async move {
-            tokio::time::timeout(std::time::Duration::from_secs(25), client.get("/v1/spend"))
-                .await
-                .map_err(|_| "The budget check timed out.".to_string())?
-                .map_err(|error| error.to_string())
+            tokio::time::timeout(
+                std::time::Duration::from_secs(25),
+                client.get(nexus_client::spend::SPEND),
+            )
+            .await
+            .map_err(|_| "The budget check timed out.".to_string())?
+            .map_err(|error| error.to_string())
         });
         async move { task.await.map_err(|error| error.to_string())? }
     }
@@ -1845,7 +1848,7 @@ impl Gateway {
                     // This grant never became the session. Revoke it after a refusal or a cancellation.
                     let _ = client
                         .with_api_key(Some(grant.token))
-                        .post("/v1/auth/logout", json!({}))
+                        .post(nexus_client::account::LOGOUT, json!({}))
                         .await;
                     if verdict != Verdict::Allowed && !cancelled.load(Ordering::SeqCst) {
                         failed(verdict.message().into());
@@ -2002,7 +2005,7 @@ impl Gateway {
         let gateway = self.clone();
         let client = self.client().with_api_key(Some(key.clone()));
         self.inner.runtime.spawn(async move {
-            let me = client.get("/v1/tenants/me").await;
+            let me = client.get(nexus_client::account::TENANT).await;
             if let Err(error) = &me {
                 nexus_desktop_core::signals::key_sign_in_failed(error);
             }
@@ -2137,7 +2140,7 @@ impl Gateway {
 
     /// The chat models the person may pick, for the composer's model menu.
     pub fn list_models(&self) {
-        self.read_event("/v1/models?status=all", |answer, _| {
+        self.read_event(nexus_client::models::ALL, |answer, _| {
             let page = answer.ok();
             let choices = page
                 .as_ref()
@@ -2154,8 +2157,10 @@ impl Gateway {
     /// Whether Nexus can pay the next call (`GET /v1/spend`'s `nexusPays`) and, for an owner, the free start's price
     /// cap: the composer's pay notice and the model menu's "Free start" marks.
     pub fn load_pays(&self) {
-        self.read_event("/v1/spend", |answer, _| vec![Event::Spend(answer.ok())]);
-        self.read_event("/v1/people/me/budget", |answer, _| vec![Event::OwnBudget(answer.ok())]);
+        self.read_event(nexus_client::spend::SPEND, |answer, _| vec![Event::Spend(answer.ok())]);
+        self.read_event(nexus_client::spend::OWN_BUDGET, |answer, _| {
+            vec![Event::OwnBudget(answer.ok())]
+        });
         self.read_event(nexus_client::billing::SUMMARY, |answer, _| {
             let cap = answer
                 .ok()
@@ -2229,7 +2234,7 @@ impl Gateway {
 
     /// The person's API keys and sign-ins.
     pub fn list_tokens(&self) {
-        self.read_event("/v1/auth/tokens", |answer, _| {
+        self.read_event(nexus_client::account::TOKENS, |answer, _| {
             vec![Event::Tokens(answer.map(|response| crate::settings::tokens(&response)))]
         });
     }
@@ -2237,11 +2242,11 @@ impl Gateway {
     /// Make a personal API key named `label`. The key comes back once; the list is read again after.
     pub fn create_token(&self, label: String) {
         let gateway = self.clone();
-        let mut write = self.begin_write("/v1/auth/tokens");
+        let mut write = self.begin_write(nexus_client::account::TOKENS);
         let client = write.client();
         self.inner.runtime.spawn(async move {
             let made = client
-                .post("/v1/auth/tokens", json!({ "label": label }))
+                .post(nexus_client::account::TOKENS, json!({ "label": label }))
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|response| {
@@ -2257,13 +2262,13 @@ impl Gateway {
     /// Revoke keys or sign-ins one after another, then read the list again once. A failure does not stop the rest.
     pub fn revoke_tokens(&self, ids: Vec<String>) {
         let gateway = self.clone();
-        let mut write = self.begin_write("/v1/auth/tokens");
+        let mut write = self.begin_write(nexus_client::account::TOKENS);
         let client = write.client();
         self.inner.runtime.spawn(async move {
             let mut failed = 0;
             let mut first_error = None;
             for id in &ids {
-                let path = format!("/v1/auth/tokens/{}", nexus_client::url::enc(id));
+                let path = nexus_client::account::token(id);
                 if let Err(error) = client.delete(&path).await {
                     failed += 1;
                     first_error.get_or_insert(error.to_string());
@@ -2531,7 +2536,7 @@ async fn switch_org_token(client: &Client, id: String) -> Option<Result<String, 
     }
     Some(
         client
-            .post("/v1/orgs/switch", json!({ "org": id }))
+            .post(nexus_client::account::SWITCH_ORG, json!({ "org": id }))
             .await
             .map_err(|error| friendly(&error))
             .and_then(|answer| {
