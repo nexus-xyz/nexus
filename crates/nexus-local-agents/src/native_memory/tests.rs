@@ -256,7 +256,11 @@ fn codex_export_has_exact_content_and_drops_other_repository_blocks() -> io::Res
     assert_eq!(export(&store, Agent::Codex, &profile, &repo_a)?, 2);
     let text = fs::read_to_string(&instructions)?;
     assert!(text.contains(&format!("## Shared memory ({})", shared.id)), "{text}");
-    assert!(text.find("Agent note").unwrap() < text.find("nexus-shared-memory:personal:end").unwrap());
+    let note = text.find("Agent note").expect("the shared note in the export");
+    let end = text
+        .find("nexus-shared-memory:personal:end")
+        .expect("the end of the notes for all projects");
+    assert!(note < end, "{text}");
     assert!(store.forget(None, nexus_agent_memory::Sharing::Shared, shared.id)?);
     assert_eq!(import(&store, Agent::Codex, &[&profile], &repo_a)?, 0);
     let output = dir.path().join("export.md");
