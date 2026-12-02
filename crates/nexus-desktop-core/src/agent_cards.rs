@@ -214,7 +214,7 @@ pub fn connector_name(id: &str) -> String {
 /// The approval card a waiting write carries (the kit's `AgentWriteAsk`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct WriteAsk {
-    /// `always-asks` for a write that is never learned away; else asks first.
+    /// A write that always asks: its tier is anything but `asks-first`, so an unknown or missing tier fails closed.
     pub always_asks: bool,
     /// Who or where it goes.
     pub to: Vec<String>,
@@ -227,6 +227,12 @@ pub struct WriteAsk {
     pub why_at: Option<String>,
     /// The entries of `to` its errand has not written to yet: the To line says "new to this errand".
     pub new_to: Vec<String>,
+}
+
+/// Whether an approval card's tier makes the write always ask: any tier but `asks-first`. A tier this client does not
+/// know, or none, counts as always asking, so it is never approvable in the chat.
+fn asks_always(asks: &Value) -> bool {
+    asks.get("tier").and_then(Value::as_str) != Some("asks-first")
 }
 
 /// A waiting write's approval card, read strictly; None for another message or a write without one.
@@ -243,7 +249,7 @@ pub fn write_ask(message: &Message) -> Option<WriteAsk> {
     };
     let why = asks.get("why");
     Some(WriteAsk {
-        always_asks: asks.get("tier").and_then(Value::as_str) == Some("always-asks"),
+        always_asks: asks_always(asks),
         to: asks
             .get("to")
             .and_then(Value::as_array)
@@ -325,8 +331,12 @@ pub fn write_choices(message: &Message) -> Choices {
     let Message::PendingAction { in_chat, asks, .. } = message else {
         return Choices::default();
     };
-    let approve = in_chat.as_deref() == Some("approve-or-decline");
-    let decline = approve || in_chat.as_deref() == Some("decline-only");
+    // A payment always asks: the card never offers Approve for a write that always asks, whatever `inChat` says.
+    // The agent API's tier is the real control; this is the second lock.
+    let always_asks = asks.as_ref().is_some_and(asks_always);
+    let offered_in_chat = in_chat.as_deref() == Some("approve-or-decline");
+    let approve = offered_in_chat && !always_asks;
+    let decline = offered_in_chat || in_chat.as_deref() == Some("decline-only");
     let offered = asks.as_ref().and_then(|asks| asks.get("always")) == Some(&Value::Bool(true));
     Choices {
         approve,
@@ -1009,6 +1019,52 @@ mod tests {
             "kind": "pending_action", "write": { "connector": "x", "operation": "y", "summary": "z", "effect": "read" }
         }));
         assert_eq!(write_ask(&old), None);
+    }
+
+    /// A write that always asks is never approvable in the chat, whatever `inChat` says, and a tier this client does
+    /// not know fails closed.
+    #[test]
+    fn a_write_that_always_asks_offers_no_approve_and_an_unknown_tier_fails_closed() {
+        let pending = |tier: Option<&str>, always: bool| {
+            let mut asks = json!({ "to": [], "why": {}, "always": always });
+            if let Some(tier) = tier {
+                asks["tier"] = json!(tier);
+            }
+            message(json!({
+                "kind": "pending_action", "card": "card_1", "inChat": "approve-or-decline", "amountUsd": "31.40",
+                "write": { "connector": "x", "operation": "y", "summary": "z", "effect": "irreversible" },
+                "asks": asks
+            }))
+        };
+        let asks_first = pending(Some("asks-first"), true);
+        assert!(!write_ask(&asks_first).expect("a card").always_asks);
+        assert_eq!(
+            write_choices(&asks_first),
+            Choices {
+                approve: true,
+                decline: true,
+                always: true
+            }
+        );
+        for tier in [
+            Some("always-asks"),
+            Some("Always-Asks"),
+            Some("book-travel"),
+            Some(""),
+            None,
+        ] {
+            let message = pending(tier, true);
+            assert!(write_ask(&message).expect("a card").always_asks, "{tier:?}");
+            assert_eq!(
+                write_choices(&message),
+                Choices {
+                    approve: false,
+                    decline: true,
+                    always: false
+                },
+                "{tier:?}"
+            );
+        }
     }
 
     /// Approvals in the chat, as the kit's `agent-writes.ts` tests: the choices, the path and body, the answer

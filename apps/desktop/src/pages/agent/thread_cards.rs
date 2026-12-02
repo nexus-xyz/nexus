@@ -147,6 +147,8 @@ pub struct Approval {
     pub irreversible: bool,
     /// The A9 card's To, amount, Why and exact text; None for a write from before it.
     pub ask: Option<WriteAsk>,
+    /// The connector the write goes through, by name; None when it has none.
+    pub via: Option<String>,
     /// The exact text in its parts (A7·a): an email's subject, the body, and the signature or "Sent using Nexus".
     pub text: Option<TextParts>,
     pub minutes_left: Option<i64>,
@@ -163,7 +165,7 @@ pub struct Approval {
 }
 
 impl Approval {
-    /// The card's lines under the title, as label and value: To, Amount and Why. While Edit is open, To is a field.
+    /// The card's lines under the title, as label and value: To, Via, Amount and Why. While Edit is open, To is a field.
     #[cfg(test)]
     pub fn rows(&self) -> Vec<(&'static str, String)> {
         self.rows_for(false)
@@ -176,6 +178,9 @@ impl Approval {
         let mut rows = Vec::new();
         if !ask.to.is_empty() && !editing {
             rows.push(("To", cards::write_to_text(ask)));
+        }
+        if let Some(via) = &self.via {
+            rows.push(("Via", via.clone()));
         }
         if let Some(amount) = ask.amount_usd.as_deref().and_then(cards::write_amount_text) {
             rows.push(("Amount", amount));
@@ -243,6 +248,7 @@ impl Approval {
             summary: write.summary.clone(),
             irreversible: write.effect == "irreversible",
             ask: cards::write_ask(message),
+            via: Some(cards::connector_name(write.connector.trim())).filter(|name| !name.is_empty()),
             text: cards::write_ask(message)
                 .and_then(|ask| ask.text)
                 .map(|text| cards::write_text_parts(&text, &write.arguments)),
@@ -386,14 +392,14 @@ fn edit_form(card: &str, fields: &[EditField], boxes: &EditBoxes, saving: bool, 
         }))
 }
 
-/// The approval card (A9·b): the tier by shape (a hand for Asks first, a lock and a firmer edge for Always asks;
-/// never a colour fill), what, To, the amount, Why, the exact text, then Decline and Approve, "Always allow this
-/// kind" where the card offers it, and when it expires. Once decided, how it ended.
+/// The approval card (A9·b): a permission prompt like any agent's, with no tier of its own for a send: what, To, Via
+/// (the connector), the amount, Why, the exact text, then Edit, Decline and Approve, "Always allow this kind" where the
+/// card offers it, and when it expires. A write that always asks, a payment, keeps a lock and a firmer edge (never a
+/// colour fill) with "Always asks", and offers no Approve. Once decided, how it ended.
 pub fn approval_card<V: Decides>(view: &V, id: usize, approval: Approval, cx: &mut Context<V>) -> impl IntoElement {
     {
         let palette = crate::pages::palette(cx);
         let always_asks = approval.ask.as_ref().is_some_and(|ask| ask.always_asks);
-        let tier = cards::write_tier_label(approval.ask.as_ref());
         let editing = view.decisions().editing(&approval.card).cloned();
         let rows = approval.rows_for(editing.is_some());
         let text = approval.text.clone().filter(|_| editing.is_none());
@@ -405,13 +411,14 @@ pub fn approval_card<V: Decides>(view: &V, id: usize, approval: Approval, cx: &m
             .child(
                 h_flex()
                     .gap(px(6.))
-                    .child(ui::icon(if always_asks { Lucide::Lock } else { Lucide::Hand }, palette.muted).size(px(13.)))
-                    .child(card_title(tier, palette))
-                    .children(
-                        approval
-                            .edited
-                            .then(|| meta(format!("· {}", cards::WRITE_EDITED_LABEL), palette)),
-                    )
+                    .when(always_asks, |head| {
+                        head.child(ui::icon(Lucide::Lock, palette.muted).size(px(13.)))
+                            .child(card_title(cards::write_tier_label(approval.ask.as_ref()), palette))
+                    })
+                    .children(approval.edited.then(|| {
+                        let lead = if always_asks { "· " } else { "" };
+                        meta(format!("{lead}{}", cards::WRITE_EDITED_LABEL), palette)
+                    }))
                     .child(div().flex_1())
                     .when(!matches!(phase, Some(Phase::Ended(_))), |head| {
                         head.children(expiry.map(|expiry| meta(expiry, palette)))
@@ -639,6 +646,7 @@ mod tests {
             summary: "Text Ada R.".into(),
             irreversible: true,
             ask,
+            via: Some("Slack".into()),
             text: None,
             minutes_left: Some(30),
             review: Some("https://nexus.test/app/approvals/a1".into()),
@@ -666,6 +674,7 @@ mod tests {
             rows,
             vec![
                 ("To", "Ada R. · Dev L. (new to this errand)".to_string()),
+                ("Via", "Slack".to_string()),
                 ("Amount", "$31.40".to_string()),
                 ("Why", "You said “tell them”.".to_string()),
             ]
@@ -678,6 +687,28 @@ mod tests {
             "It cannot be undone. Nothing changes until you approve it."
         );
         assert_eq!(cards::write_tier_label(old.ask.as_ref()), "Asks first");
+    }
+
+    /// A send names its connector after To; a card with no connector name shows no Via row, and no tier line is a
+    /// row at all.
+    #[test]
+    fn a_send_names_its_connector_and_none_shows_no_empty_row() {
+        let ask = WriteAsk {
+            always_asks: false,
+            to: vec!["Ada R.".into()],
+            text: Some("Hi.".into()),
+            amount_usd: None,
+            why_said: None,
+            why_at: None,
+            new_to: Vec::new(),
+        };
+        let mut card = approval(Some(ask));
+        assert_eq!(
+            card.rows(),
+            vec![("To", "Ada R.".to_string()), ("Via", "Slack".to_string())]
+        );
+        card.via = None;
+        assert_eq!(card.rows(), vec![("To", "Ada R.".to_string())]);
     }
 
     #[test]
