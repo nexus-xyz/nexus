@@ -115,12 +115,10 @@ pub(super) fn empty_text(filter: &Filter) -> String {
 
 /// What the page says after Add note saves.
 pub(super) fn saved_text(scope: &Scope) -> String {
-    format!("Saved for {}.", place(scope))
-}
-
-/// Where a note applies, in a sentence: "all your projects" or the repository's name.
-pub(super) fn place(scope: &Scope) -> String {
-    scope_label(scope).title
+    match scope {
+        Scope::Personal | Scope::Shared => "Saved for all your projects.".into(),
+        Scope::Repository(_) => format!("Saved for {}.", scope_label(scope).title),
+    }
 }
 
 #[cfg(test)]

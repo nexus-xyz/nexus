@@ -4,7 +4,7 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_agent_memory::{Destination, Scope};
+use nexus_agent_memory::{Destination, Scope, scope_label};
 use uuid::Uuid;
 
 use super::SharedMemory;
@@ -40,10 +40,7 @@ impl SharedMemory {
                 };
                 let note = moved.ok_or_else(|| std::io::Error::other("That note was not found."))?;
                 let done = if copy { "Copied" } else { "Moved" };
-                Ok(Some(format!(
-                    "{done} the note to {}.",
-                    super::filter::place(&note.scope)
-                )))
+                Ok(Some(format!("{done} the note to {}.", scope_label(&note.scope).title)))
             },
             cx,
         );
