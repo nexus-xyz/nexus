@@ -113,7 +113,12 @@ struct MemoryRow {
 }
 
 impl Snapshot {
-    fn load(store: &Store, selection: Selection, checkouts: Checkouts, read_projects: &ReadProjects) -> io::Result<Self> {
+    fn load(
+        store: &Store,
+        selection: Selection,
+        checkouts: Checkouts,
+        read_projects: &ReadProjects,
+    ) -> io::Result<Self> {
         let enabled = store.enabled()?;
         let notes = if enabled {
             store.all_entries()?
@@ -365,7 +370,7 @@ impl SharedMemory {
                 let env = |name: &str| std::env::var(name).ok();
                 let root = data.join("accounts");
                 let scope = match &selected {
-                    Filter::All | Filter::Personal => ExchangeScope::Shared,
+                    Filter::All | Filter::AllProjects => ExchangeScope::Shared,
                     Filter::Repository(key) => {
                         let checkout = checkout
                             .filter(|folder| {

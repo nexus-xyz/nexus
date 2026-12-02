@@ -1343,11 +1343,29 @@ fn start_local_turn(
     diagnostic: &LocalService,
     repo: PathBuf,
 ) -> String {
+    let project = add_local_project(runner, events, diagnostic, repo);
+    start_local_project_turn(runner, events, diagnostic, project)
+}
+
+fn add_local_project(
+    runner: &CodeRunner,
+    events: &mut UnboundedReceiver<CodeEvent>,
+    diagnostic: &LocalService,
+    repo: PathBuf,
+) -> String {
     runner.add_project(repo, None);
-    let project = next(events, diagnostic, |event| match event {
+    next(events, diagnostic, |event| match event {
         CodeEvent::ProjectAdded { id, .. } => Some(id),
         _ => None,
-    });
+    })
+}
+
+fn start_local_project_turn(
+    runner: &CodeRunner,
+    events: &mut UnboundedReceiver<CodeEvent>,
+    diagnostic: &LocalService,
+    project: String,
+) -> String {
     runner.create(
         "local-subscription".into(),
         NewSession {
@@ -1481,13 +1499,26 @@ fn signed_out_service_finishes_a_subscription_turn_and_starts_its_mcp_server() {
         })
         .expect("runner starts")
         .expect("runner owns store");
-    let id = start_local_turn(&runner, &mut events, &local, repo);
+    let project = add_local_project(&runner, &mut events, &local, repo);
+    assert_eq!(
+        runtime()
+            .block_on(
+                runner
+                    .projects()
+                    .set_memory_sharing(project.clone(), nexus_agent_memory::Sharing::Off)
+            )
+            .expect("memory choice answer")
+            .expect("saved memory choice"),
+        nexus_agent_memory::Sharing::Off,
+    );
+    let id = start_local_project_turn(&runner, &mut events, &local, project);
     assert!(
         wait_for(Duration::from_secs(20), || record.exists()),
         "the agent did not launch: {}",
         report(&local)
     );
     let started: Value = serde_json::from_slice(&std::fs::read(record).expect("launch record")).expect("JSON");
+    assert_eq!(started["env"][nexus_agent_memory::tools::SHARING_ENV], "off");
     assert!(mcp_config(&started)["mcpServers"].get("nexus").is_none());
     assert!(mcp_config(&started)["mcpServers"].get("nexus_browser").is_none());
     for name in [

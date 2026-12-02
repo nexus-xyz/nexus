@@ -176,17 +176,14 @@ fn startup_lists_the_repository_then_shared_then_personal_and_caps_shared() {
     let rows: Vec<_> = prompt.lines().filter(|line| line.starts_with("- ")).collect();
     assert!(rows[0].contains("[repo] Note 1:"), "{}", rows[0]);
     assert!(rows[1].contains("[shared] Note 1059:"), "{}", rows[1]);
-    assert_eq!(rows.iter().filter(|row| row.contains("[shared]")).count(), 40);
-    assert!(rows.last().unwrap().contains("[personal] Note 2:"));
+    assert_eq!(rows.len(), 42);
+    assert!(rows[40].contains("[shared] Note 1020:"));
+    assert!(rows.last().unwrap().contains("[shared] Note 2:"));
     assert!(prompt.contains("More notes omitted (20)."));
 
     let only = store.instructions_for(&a, None, Sharing::Repository).unwrap();
-    assert!(
-        !only
-            .lines()
-            .any(|line| line.starts_with("- ") && line.contains("[shared]"))
-    );
-    assert!(only.contains("[repo] Note 1:") && only.contains("[personal] Note 2:"));
+    assert_eq!(only.lines().filter(|line| line.starts_with("- ")).count(), 2);
+    assert!(only.contains("[repo] Note 1:") && only.contains("[shared] Note 2:"));
 }
 
 #[test]
@@ -274,6 +271,47 @@ fn a_broken_choices_file_keeps_sessions_to_their_repository() {
         std::fs::read_to_string(store.root().join("sharing.json")).unwrap(),
         "{ truncated"
     );
+}
+
+#[test]
+fn an_unknown_stored_value_does_not_override_another_projects_off_choice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = store(tmp.path());
+    let (_, first) = repo(tmp.path(), "a");
+    let (_, second) = repo(tmp.path(), "b");
+    std::fs::write(
+        store.root().join("sharing.json"),
+        json!({first.key(): "unknown", second.key(): "off"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(store.sharing(Some(&first)).unwrap(), Sharing::Repository);
+    assert_eq!(store.sharing(Some(&second)).unwrap(), Sharing::Off);
+    store.set_sharing(&second, Sharing::Repository).unwrap();
+    assert_eq!(store.sharing(Some(&first)).unwrap(), Sharing::Repository);
+}
+
+#[test]
+fn export_markdown_keeps_the_selected_scope() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = store(tmp.path());
+    let (_, repository) = repo(tmp.path(), "a");
+    store
+        .remember(Scope::Personal, Source::Person, "Personal fixture")
+        .unwrap();
+    store
+        .remember(repository.scope(), Source::Person, "Repository fixture")
+        .unwrap();
+    store
+        .remember(Scope::Shared, Source::Person, "Everywhere fixture")
+        .unwrap();
+    let file = tmp.path().join("scope.md");
+    assert_eq!(store.export_scope_markdown(&repository.scope(), &file).unwrap(), 1);
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("Personal fixture"));
+    assert_eq!(store.export_scope_markdown(&Scope::Personal, &file).unwrap(), 2);
+    let markdown = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(markdown.matches("## Shared (").count(), 2);
+    assert!(markdown.contains("Personal fixture") && markdown.contains("Everywhere fixture"));
+    assert!(!markdown.contains("Repository fixture"));
 }
 
 #[test]

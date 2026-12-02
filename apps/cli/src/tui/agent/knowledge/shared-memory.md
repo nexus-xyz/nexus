@@ -1,9 +1,8 @@
 # Shared memory
 
-Shared memory is off by default. When enabled, local Claude Code and Codex sessions start with notes from three places.
+Shared memory is off by default. When enabled, local Claude Code and Codex sessions can read Shared and repository notes.
 A repository note follows the repository across worktrees.
-A shared note is one an agent saved for all your projects.
-A personal note is one you added, or imported, for all your projects.
+Shared includes notes agents save for every project, and notes you add or import for every project.
 With shared memory on, Nexus tells agents to use its `remember`, `recall`, `edit` and `forget` tools by default for memory requests.
 
 Each project shares notes by default.
@@ -11,15 +10,16 @@ In a project that shares, `remember` saves for all your projects, and its sessio
 A project set to "This repository only" saves to its repository and does not read other projects' shared notes.
 An agent can pass scope `repository` to keep one note to its repository.
 The result of `remember` says where the note went.
-A review worktree always keeps notes to its repository.
-In Desktop, set it per project: right-click the project in the sidebar and choose Memory.
+A review worktree keeps notes to its repository when shared memory is on for the project.
+In Desktop, right-click a project in the sidebar to change its memory setting.
 Choose "Off" to stop shared memory for sessions in a project. The notes stay in the store.
 In the CLI, set it per repository with `nexus memory sharing`.
-A hand-configured `nexus mcp` follows the repository's CLI choice, and a value it does not know shares.
+A hand-configured `nexus mcp` follows the launch setting or the repository's CLI choice.
+An unknown setting keeps notes in the repository.
 Existing notes stay where they are when the setting changes. Move them with Move to… or `nexus memory move`.
 
-The startup index lists this repository's notes first, then shared ones, then personal ones, newest first in each.
-It shows at most 40 shared notes, so other projects never push out this repository's notes.
+The startup index lists repository notes first, then agent notes under Shared, then personal notes under Shared.
+Each group starts with the newest notes. Agent notes under Shared have a limit of 40.
 It can show fewer than 100 notes when it reaches the byte limit.
 The default limit is 16 KiB. Codex CLI batch launchers have a smaller budget.
 Each entry gives an ID, a label, a name, and a one-line description.
@@ -32,7 +32,10 @@ Call `recall` before reading native memory or before writing code, docs, or a pu
 Claude Code imports memory from its worktree profiles. Codex imports profile instructions and the saved memory handbook.
 Choose a repository to import its local Codex notes from `.codex/memory/project`.
 Native export writes on request.
-Codex reads its exported notes in every session, so an export keeps notes for all projects and the current repository's only.
+In Desktop, choose a repository to exchange only its notes with the selected checkout.
+Claude Code uses that checkout's project memory. Codex uses `.codex/memory/project`.
+All notes and Shared exchange notes that apply to every project with the agent's global profile.
+CLI Codex export writes to global profile instructions. Codex reads that file in every session.
 
 In Desktop, open Settings › This computer › Shared memory.
 Select All notes to see every note, or Shared to see notes that apply to every project.

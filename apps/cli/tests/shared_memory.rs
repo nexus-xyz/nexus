@@ -109,7 +109,7 @@ fn notes_move_between_projects_and_each_repository_keeps_its_sharing_choice() {
         .iter()
         .map(|row| row["place"].as_str().expect("a place").to_string())
         .collect();
-    assert_eq!(places, ["All projects", "o/app"]);
+    assert_eq!(places, ["Shared", "o/app"]);
 
     let id = mine["id"].as_str().expect("an ID");
     let moved = ok(run(&["move", id, "--to", "app"]));
@@ -118,7 +118,7 @@ fn notes_move_between_projects_and_each_repository_keeps_its_sharing_choice() {
         (Some(id), Some("o/app"))
     );
     let copied = ok(run(&["copy", here["id"].as_str().expect("an ID"), "--to", "all"]));
-    assert_eq!(copied["place"], "All projects");
+    assert_eq!(copied["place"], "Shared");
     assert_ne!(copied["id"], here["id"]);
     assert!(!run(&["move", id]).status.success(), "--to is required");
 

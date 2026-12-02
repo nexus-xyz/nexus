@@ -267,7 +267,7 @@ impl Counts {
         let mut counts = Counts::default();
         for entry in entries {
             match &entry.scope {
-                // Shared notes apply to all projects too; the person sees them under All projects.
+                // Shared notes apply to all projects too; the person sees them under Shared.
                 Scope::Personal | Scope::Shared => counts.personal_notes += 1,
                 Scope::Repository(key) => {
                     counts.repository_notes += 1;

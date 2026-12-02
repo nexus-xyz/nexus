@@ -207,7 +207,7 @@ fn run(store: &Store, words: &[String], ctx: &Context, args: &Args, as_json: boo
             let done = if *verb == "move" { "Moved" } else { "Copied" };
             out(
                 json!({"id": note.id, "place": place, "scope": note.scope}),
-                &format!("{done} the note to {}.", place_words(&note.scope, &place)),
+                &format!("{done} the note to {place}."),
             );
         }
         ["sharing", rest @ ..] => {

@@ -167,7 +167,7 @@ fn full_width_repository_rows_fit_the_default_startup_limit() {
         .collect();
     let codex = tools::launch_guidance("nexus", false);
     let claude = tools::launch_guidance("nexus", true);
-        for (guidance, expected_rows) in [(None, 94), (Some(codex.as_str()), 87), (Some(claude.as_str()), 86)] {
+    for (guidance, expected_rows) in [(None, 94), (Some(codex.as_str()), 87), (Some(claude.as_str()), 85)] {
         let prompt = render_instructions(&entries, guidance, STARTUP_LIMIT);
         let rows: Vec<_> = prompt.lines().filter(|line| line.starts_with("- ")).collect();
         assert_eq!(rows.len(), expected_rows);

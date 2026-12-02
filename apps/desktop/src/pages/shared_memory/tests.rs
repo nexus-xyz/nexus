@@ -210,7 +210,7 @@ fn a_note_moves_or_copies_from_the_list(cx: &mut TestAppContext) {
         assert_eq!(page.notice.as_deref(), Some("Moved the note to all your projects."));
         assert!(page.moving.is_none());
     });
-    // An agent's note for all projects is a shared one, under All projects with the person's.
+    // An agent's note for all projects is a shared one, under Shared with the person's.
     assert_eq!(store.locate(saved.id).expect("read"), Some(Scope::Shared));
     page.update(cx, |page, cx| page.set_filter(Filter::AllProjects, cx));
     cx.read(|cx| {

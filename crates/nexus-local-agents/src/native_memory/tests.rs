@@ -390,6 +390,14 @@ fn scoped_codex_import_merges_worktrees_and_export_uses_the_main_checkout() -> i
     let store = Store::new(temp.path().join("store"));
     store.set_enabled(true)?;
     store.remember(Scope::Personal, Source::Person, "Shared fixture note")?;
+    store.remember(
+        Scope::Shared,
+        Source::Session {
+            agent: "claude".into(),
+            session: "fixture".into(),
+        },
+        "Shared agent note",
+    )?;
     store.remember(repo.scope(), Source::Person, "Repository fixture note")?;
     let profile = temp.path().join("codex");
     fs::create_dir(&profile)?;
@@ -419,7 +427,7 @@ fn scoped_codex_import_merges_worktrees_and_export_uses_the_main_checkout() -> i
     let file = ".codex/memory/project/nexus-shared-memory.md";
     let exported = fs::read_to_string(checkout.join(file))?;
     assert!(exported.contains("Repository fixture note"));
-    assert!(!exported.contains("Shared fixture note"));
+    assert!(!exported.contains("Shared fixture note") && !exported.contains("Shared agent note"));
     assert!(!worktree.join(file).exists());
     assert!(!other_clone.join(file).exists());
     assert_eq!(fs::read_to_string(profile.join("AGENTS.md"))?, "Global note");
@@ -428,7 +436,7 @@ fn scoped_codex_import_merges_worktrees_and_export_uses_the_main_checkout() -> i
 
     export_scoped(&store, Agent::Codex, &profile, ExchangeScope::Shared)?;
     let shared = fs::read_to_string(profile.join("AGENTS.md"))?;
-    assert!(shared.contains("Shared fixture note"));
+    assert!(shared.contains("Shared fixture note") && shared.contains("Shared agent note"));
     assert!(!shared.contains("Repository fixture note"));
     Ok(())
 }

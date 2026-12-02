@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::io;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{Entry, Repository, Scope, Source, Store, remove, write_atomic};
@@ -77,13 +78,15 @@ impl Destination {
 }
 
 impl Store {
-    /// The CLI's choice for `repository`: shared unless the person chose this repository only.
+    /// The CLI's choice for `repository`. Use Shared if it has no stored choice.
     pub fn sharing(&self, repository: Option<&Repository>) -> io::Result<Sharing> {
         let Some(repository) = repository else {
             return Ok(Sharing::Shared);
         };
         let choices = self.sharing_choices()?;
-        Ok(choices.get(repository.key()).copied().unwrap_or_default())
+        Ok(choices.get(repository.key()).map_or(Sharing::Shared, |value| {
+            value.as_str().map_or(Sharing::Repository, Sharing::from_env_value)
+        }))
     }
 
     /// [`Store::sharing`] for a launch: when the choices do not read, keep the session to its repository rather than
@@ -101,7 +104,9 @@ impl Store {
         let mut choices = self.sharing_choices()?;
         match sharing {
             Sharing::Shared => choices.remove(repository.key()),
-            Sharing::Repository | Sharing::Off => choices.insert(repository.key().to_string(), sharing),
+            Sharing::Repository | Sharing::Off => {
+                choices.insert(repository.key().to_string(), Value::from(sharing.as_str()))
+            }
         };
         let path = self.root.join(SHARING_FILE);
         if choices.is_empty() {
@@ -110,7 +115,7 @@ impl Store {
         write_atomic(&path, &serde_json::to_vec_pretty(&choices)?)
     }
 
-    fn sharing_choices(&self) -> io::Result<BTreeMap<String, Sharing>> {
+    fn sharing_choices(&self) -> io::Result<BTreeMap<String, Value>> {
         match std::fs::read(self.root.join(SHARING_FILE)) {
             // A file that does not parse is an error, not "no choice": reading it as empty would share every
             // repository the person kept apart, and the next save would overwrite their other choices.

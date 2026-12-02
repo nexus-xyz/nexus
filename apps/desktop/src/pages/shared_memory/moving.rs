@@ -1,4 +1,4 @@
-//! Move to… and Copy to… for one note: All projects or a repository. Notes never move on their own, so this is how
+//! Move to… and Copy to… for one note: Shared or a repository. Notes never move on their own, so this is how
 //! the person fixes a note saved in the wrong place.
 
 use gpui_kit::component::{h_flex, v_flex};
@@ -69,7 +69,7 @@ impl SharedMemory {
         if matches!(here, Scope::Repository(_)) {
             places = places.child(choice(
                 "memory-move-all".into(),
-                "All projects".into(),
+                "Shared".into(),
                 Destination::AllProjects,
                 cx,
             ));

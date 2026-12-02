@@ -10,6 +10,7 @@ pub(super) enum Filter {
     #[default]
     All,
     /// Notes for all projects: the person's own and agents' shared ones.
+    #[serde(alias = "Personal")]
     AllProjects,
     /// One repository's notes, by its key.
     Repository(String),
@@ -119,10 +120,7 @@ pub(super) fn saved_text(scope: &Scope) -> String {
 
 /// Where a note applies, in a sentence: "all your projects" or the repository's name.
 pub(super) fn place(scope: &Scope) -> String {
-    match scope {
-        Scope::Personal | Scope::Shared => "all your projects".into(),
-        Scope::Repository(_) => scope_label(scope).title,
-    }
+    scope_label(scope).title
 }
 
 #[cfg(test)]
@@ -193,7 +191,7 @@ mod tests {
             );
         }
         agent.scope = Scope::Shared;
-        assert_eq!(detail_in(&agent, &utc), "All projects · Agent · Dec 1, 2026");
+        assert_eq!(detail_in(&agent, &utc), "Shared · Agent · Dec 1, 2026");
     }
 
     #[test]

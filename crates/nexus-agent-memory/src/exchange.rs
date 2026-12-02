@@ -102,7 +102,11 @@ impl Store {
     }
 
     pub fn export_scope_markdown(&self, scope: &Scope, destination: &Path) -> io::Result<usize> {
-        write_labelled_markdown(self.entries_in_scope(scope)?, destination)
+        let entries = match scope {
+            Scope::Personal | Scope::Shared => self.entries(None)?,
+            Scope::Repository(_) => self.entries_in_scope(scope)?,
+        };
+        write_labelled_markdown(entries, destination)
     }
 
     /// Every note on this computer, each under a heading that says where it applies.
