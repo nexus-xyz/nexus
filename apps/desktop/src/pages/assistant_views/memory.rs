@@ -18,6 +18,7 @@ use super::{Moves, Reply, call, day, pill, primary_pill, problem, quiet, quiet_p
 use crate::agent::Call;
 use crate::palette::Palette;
 use nexus_desktop_core::agent::Problem;
+use nexus_desktop_core::agent_compaction;
 use nexus_desktop_core::agent_memory::{self as words, MemoryFile, MemoryView, Note};
 
 /// A line of a file: its note's index in the view, and its place in that note.
@@ -60,7 +61,10 @@ pub struct MemoryPage {
     refused: Option<Problem>,
     status: Option<String>,
     working: bool,
+    /// Whether long conversations are summarised; None until read, and for an API that has no such setting.
+    compaction: Option<bool>,
     _read: Task<()>,
+    _compaction: Task<()>,
     _change: Option<Task<()>>,
     _export: Option<Task<()>>,
 }
@@ -76,6 +80,19 @@ pub fn build(ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> Entit
         let read = call(&ctx, Call::Memory, window, cx, |page: &mut MemoryPage, reply, _, _| {
             page.read(reply)
         });
+        let compaction = call(
+            &ctx,
+            Call::Compaction,
+            window,
+            cx,
+            |page: &mut MemoryPage, reply, _, cx| {
+                page.compaction = reply
+                    .ok()
+                    .then(|| reply.body.as_ref().and_then(agent_compaction::enabled_of))
+                    .flatten();
+                cx.notify();
+            },
+        );
         MemoryPage {
             ctx,
             moves,
@@ -92,7 +109,9 @@ pub fn build(ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> Entit
             refused: None,
             status: None,
             working: false,
+            compaction: None,
             _read: read,
+            _compaction: compaction,
             _change: None,
             _export: None,
         }
@@ -319,6 +338,26 @@ impl MemoryPage {
                     if let Some(view) = &mut page.view {
                         view.learning = Some(learning);
                     }
+                }
+                None => page.refused = Some(words::memory_change_problem(502, None)),
+            },
+        );
+    }
+
+    fn summarise(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(
+            Some(Call::save_compaction(enabled)),
+            false,
+            window,
+            cx,
+            |page, body, _, _| match agent_compaction::enabled_of(&body) {
+                Some(enabled) => {
+                    page.compaction = Some(enabled);
+                    page.status = Some(if enabled {
+                        "Long conversations are summarised.".into()
+                    } else {
+                        "Long conversations are not summarised.".into()
+                    });
                 }
                 None => page.refused = Some(words::memory_change_problem(502, None)),
             },
@@ -552,6 +591,18 @@ impl Render for MemoryPage {
                 )));
         }
         head = head.child(div().flex_1());
+        if let (true, Some(on)) = (controls, self.compaction) {
+            head = head.child(
+                h_flex()
+                    .gap(px(8.))
+                    .text_color(palette.muted)
+                    .child(agent_compaction::SWITCH_LABEL)
+                    .child(
+                        ui::switch("memory-compaction", on, working, palette)
+                            .on_click(cx.listener(move |page, _, window, cx| page.summarise(!on, window, cx))),
+                    ),
+            );
+        }
         if controls {
             head = head
                 .child(
