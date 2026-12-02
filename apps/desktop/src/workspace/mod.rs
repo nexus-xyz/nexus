@@ -937,7 +937,7 @@ impl Workspace {
         drafts::init(cx);
         subscriptions.push(cx.observe_global::<drafts::ComposerDrafts>(|_, cx| cx.notify()));
         subscriptions.push(cx.observe_global::<stash::PromptStash>(|_, cx| cx.notify()));
-        let notices = notice_host::NoticeHost::mount(&mut subscriptions, window, cx);
+        let notices = notice_host::NoticeHost::mount(&mut subscriptions, panel, window, cx);
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));

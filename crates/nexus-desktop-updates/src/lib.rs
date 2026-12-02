@@ -12,6 +12,7 @@ pub mod held_access;
 #[cfg(feature = "net")]
 pub mod http;
 pub mod manifest;
+pub mod notice;
 pub mod verify;
 
 use semver::Version;
