@@ -275,7 +275,7 @@ fn git(cwd: &Path, args: &[&str]) {
 fn scoped_exchange_uses_global_agent_files_for_shared_notes() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let checkout = repository(temp.path(), "checkout")?;
-    let repository = Repository::discover(&checkout).unwrap();
+    let repository = Repository::discover(&checkout).expect("discover fixture repository");
     let store = Store::new(temp.path().join("store"));
     store.set_enabled(true)?;
     store.remember(Scope::Personal, Source::Person, "Shared fixture note")?;
