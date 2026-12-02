@@ -33,6 +33,8 @@ pub(super) struct Asks {
     /// The project being read now.
     reading: Option<(String, Task<()>)>,
     pub(super) saving: HashSet<String>,
+    /// The same project menu's Memory row: each project's shared memory choice (`project_memory_menu.rs`).
+    pub(super) memory: super::project_memory_menu::MemoryMenu,
 }
 
 pub(super) async fn trust_reply(answer: oneshot::Receiver<Result<Value, String>>) -> Result<ClaudeTrust, String> {
