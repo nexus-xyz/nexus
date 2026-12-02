@@ -12,6 +12,7 @@ pub mod agent_cards;
 pub mod agent_composer;
 pub mod agent_conversations;
 pub mod agent_discover;
+pub mod agent_children;
 pub mod agent_errands;
 pub mod agent_memory;
 pub mod agent_privacy;

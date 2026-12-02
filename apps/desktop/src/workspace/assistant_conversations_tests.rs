@@ -321,3 +321,53 @@ fn a_list_that_fails_says_so_and_opens(cx: &mut TestAppContext) {
         assert!(workspace.conversation_list_on());
     });
 }
+
+/// Done when: an answer that ends makes the page read the conversation's children from Gateway, the cards hold what
+/// the shared fixture says, and Stop reaches that session's own route, once. A failed read keeps the cards.
+#[gpui_kit::test]
+fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut TestAppContext) {
+    use nexus_desktop_core::agent_children::Lifecycle;
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let fixture_body: Value = serde_json::from_str(include_str!(
+        "../../../../crates/nexus-desktop-core/tests/fixtures/assistant_children.json"
+    ))
+    .expect("the shared fixture is JSON");
+    *backend.children.lock().expect("children") = Some(fixture_body);
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, cx);
+    answer(
+        &backend,
+        is_list,
+        json_reply(200, json!({ "conversations": [], "next": null })),
+        cx,
+    );
+    assert!(
+        page.read_with(cx, |page, _| page.child_list().is_empty()),
+        "no conversation, no children"
+    );
+
+    ask(&workspace, &backend, "Fix the decoder tests", "c_1", true, cx);
+    cx.run_until_parked();
+    let reads = backend.reads.lock().expect("reads").clone();
+    assert!(
+        reads.iter().any(|path| path == "/v1/agents/conversations/c_1/children"),
+        "{reads:?}"
+    );
+    let states: Vec<_> = page.read_with(cx, |page, _| {
+        page.child_list().iter().map(|child| child.lifecycle).collect()
+    });
+    assert_eq!(states, [Some(Lifecycle::NeedsYou), Some(Lifecycle::Failed), None]);
+
+    let id = "cs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    page.update(cx, |page, cx| page.stop_child(id, cx));
+    cx.run_until_parked();
+    let writes = backend.writes.lock().expect("writes").clone();
+    assert_eq!(writes, [(format!("/v1/sessions/{id}/stop"), None)]);
+
+    // A body that is not a list keeps the cards as they were.
+    *backend.children.lock().expect("children") = Some(json!({ "error": "down" }));
+    page.update(cx, |page, cx| page.read_children(cx));
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |page, _| page.child_list().len()), 3);
+}

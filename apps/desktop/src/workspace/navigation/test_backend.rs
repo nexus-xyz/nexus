@@ -30,6 +30,10 @@ pub(in crate::workspace) struct BackendProbe {
     pub agent_calls: Arc<Mutex<Vec<AgentCall>>>,
     /// `GET /v1/agents/profiles`'s answer; `{}` (no profiles) when None.
     pub profiles: Arc<Mutex<Option<Value>>>,
+    /// `GET /v1/agents/conversations/{id}/children`'s answer; `{}` when None.
+    pub children: Arc<Mutex<Option<Value>>>,
+    /// Every request that is not a GET, in order: its path and body.
+    pub writes: Arc<Mutex<Vec<(String, Option<Value>)>>>,
     sequence: Arc<AtomicU64>,
 }
 impl BackendProbe {
@@ -46,6 +50,8 @@ impl BackendProbe {
             member_count: 0,
             agent_calls: Arc::default(),
             profiles: Arc::default(),
+            children: Arc::default(),
+            writes: Arc::default(),
             sequence: Arc::new(AtomicU64::new(1)),
         }
     }
@@ -82,8 +88,12 @@ impl Backend for BackendProbe {
     fn site_url(&self) -> String {
         "https://ui.example.test".into()
     }
-    fn request(&self, _verb: Verb, path: String, _body: Option<Value>) -> Request {
+    fn request(&self, verb: Verb, path: String, body: Option<Value>) -> Request {
         self.called("request");
+        if !matches!(verb, Verb::Get) {
+            self.writes.lock().expect("fixture writes").push((path.clone(), body));
+        }
+        let children = self.children.lock().expect("fixture children").clone();
         self.reads.lock().expect("fixture calls").push(path.clone());
         if path == "/v1/orgs/members" && self.hold_members {
             let (send, read) = oneshot::channel();
@@ -94,15 +104,19 @@ impl Backend for BackendProbe {
         let count = self.member_count;
         let profiles = self.profiles.lock().expect("fixture profiles").clone();
         Box::pin(async move {
-            Ok(if path == "/v1/agents/profiles" {
-                profiles.unwrap_or_else(|| json!({}))
-            } else if path == "/v1/tenants/me" {
-                json!({"tenant":{"id":"org-a","slug":"org-a","name":"Fixture organization","kind":"company"},"user":{"id":"user-a","personId":"person-a","name":"A","email":"a@example.test"},"role":"member","permissions":[]})
-            } else if path == "/v1/orgs/members" {
-                members_body(count)
-            } else {
-                json!({})
-            })
+            Ok(
+                if path.starts_with("/v1/agents/conversations/") && path.ends_with("/children") {
+                    children.unwrap_or_else(|| json!({}))
+                } else if path == "/v1/agents/profiles" {
+                    profiles.unwrap_or_else(|| json!({}))
+                } else if path == "/v1/tenants/me" {
+                    json!({"tenant":{"id":"org-a","slug":"org-a","name":"Fixture organization","kind":"company"},"user":{"id":"user-a","personId":"person-a","name":"A","email":"a@example.test"},"role":"member","permissions":[]})
+                } else if path == "/v1/orgs/members" {
+                    members_body(count)
+                } else {
+                    json!({})
+                },
+            )
         })
     }
     fn open_session(&self, id: String) -> u64 {

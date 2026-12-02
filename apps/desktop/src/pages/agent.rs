@@ -83,6 +83,7 @@ pub fn build(
 }
 
 mod brief;
+mod child_cards;
 mod composer;
 mod contact_card;
 mod decisions;
@@ -154,6 +155,8 @@ pub struct AgentPage {
     person: Person,
     /// The person's decisions on waiting writes, and their calls in flight by card.
     decisions: Decisions,
+    /// The sessions the conversation started, as cards above the thread (`child_cards.rs`).
+    children: child_cards::ChildCards,
     /// The inputs of the cards whose Edit is open (A24·b).
     edit_boxes: EditBoxes,
     _deciding: HashMap<String, Task<()>>,
@@ -352,6 +355,7 @@ impl AgentPage {
             _seen: None,
             person,
             decisions: Decisions::default(),
+            children: child_cards::ChildCards::default(),
             edit_boxes: EditBoxes::default(),
             _deciding: HashMap::new(),
             _resend: None,
@@ -1088,7 +1092,12 @@ impl AgentPage {
 
     fn read_chunk(&mut self, chunk: Chunk, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.pane.entries.len();
+        let ended = matches!(chunk, Chunk::End);
         self.pane.read_chunk(chunk);
+        // An answer ended: it may have started a session, or a child may have moved.
+        if ended {
+            self.read_children(cx);
+        }
         if self.pane.entries.len() != before {
             // The turns read back go first: the answers' places moved, and nothing read back moves in.
             self.answers.clear();
@@ -1213,6 +1222,10 @@ impl Render for AgentPage {
         // Nexus writes first (A1·A): today's brief opens the thread.
         if let Some(shown) = &self.brief.shown {
             thread = thread.child(brief::row(shown, palette));
+        }
+        // The sessions this conversation started: one live card each, above everything else in the thread.
+        if !self.pane.loading {
+            thread = thread.children(self.child_strip(palette, cx));
         }
         // The main chat stays the overview (A12·c): what needs the person, one click to each errand's thread.
         if !self.pane.loading && self.pane.first_open().is_none() {
