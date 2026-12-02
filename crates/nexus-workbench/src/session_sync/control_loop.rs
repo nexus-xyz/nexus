@@ -289,9 +289,8 @@ impl Workbench {
         // Another runner reads this device's inbox too (a CLI's own runs): leave it the threads this store lacks, its
         // refused commands included.
         let own_only = only.is_none() && self.inner.host.shares_device_inbox();
-        let theirs = |thread: &str| {
-            own_only && !matches!(self.store().control_by_sync(backend.identity(), thread), Ok(Some(_)))
-        };
+        let theirs =
+            |thread: &str| own_only && !matches!(self.store().control_by_sync(backend.identity(), thread), Ok(Some(_)));
         for command in inbox.commands {
             if only.is_some_and(|thread| thread != command.thread_id) || theirs(&command.thread_id) {
                 continue;

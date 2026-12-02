@@ -34,7 +34,19 @@ fn command(thread: &str) -> super::super::control::Command {
     }
 }
 
-/// Claims attempted for a store with one thread of its own, with a command for it and one for another run's thread.
+/// A command for `thread` that this computer refuses: claimed and rejected by whoever answers that thread.
+fn refused(thread: &str) -> super::super::control::Refused {
+    super::super::control::Refused {
+        id: uuid::Uuid::new_v4().to_string(),
+        thread_id: thread.into(),
+        expires_at: crate::now_ms() + 60_000,
+        reason: super::super::control::Refusal::UnknownSender,
+        verified: false,
+    }
+}
+
+/// Claims attempted for a store with one thread of its own, with a command for it and one for another run's thread,
+/// then a refused command for the other run's thread.
 async fn claims(shares: bool) -> (Vec<String>, String, String) {
     let root = std::env::temp_dir().join(format!("nexus-shared-inbox-{}", uuid::Uuid::new_v4()));
     let backend = FakeBackend::new("user-a");
@@ -62,6 +74,7 @@ async fn claims(shares: bool) -> (Vec<String>, String, String) {
     let own = wb.store().sync_target("own").expect("target").expect("bound").sync_id;
     let other = uuid::Uuid::new_v4().to_string();
     *backend.inbox.lock().expect("inbox") = vec![command(&other), command(&own)];
+    *backend.refused.lock().expect("refused") = vec![refused(&other)];
     wb.control_sessions_once().await;
     let claimed = backend.claims.lock().expect("claims").clone();
     let _ = std::fs::remove_dir_all(root);
@@ -71,11 +84,15 @@ async fn claims(shares: bool) -> (Vec<String>, String, String) {
 #[tokio::test]
 async fn a_runner_that_shares_its_inbox_claims_only_its_own_threads_commands() {
     let (claimed, own, _) = claims(true).await;
-    assert_eq!(claimed, vec![own], "another run's command is left to it");
+    assert_eq!(
+        claimed,
+        vec![own],
+        "another run's commands, refused ones too, are left to it"
+    );
 }
 
 #[tokio::test]
 async fn the_desktop_claims_every_command_in_its_inbox() {
     let (claimed, own, other) = claims(false).await;
-    assert_eq!(claimed, vec![other, own]);
+    assert_eq!(claimed, vec![other.clone(), own, other]);
 }
