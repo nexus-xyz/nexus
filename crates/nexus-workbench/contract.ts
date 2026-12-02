@@ -43,6 +43,8 @@ export interface ClaudeSettingsFound {
   /** OpenCode plugins and custom tools. Absent from an older runner. */
   plugins?: number;
 }
+/** Whether a project's agents share notes with the person's other projects. */
+export type MemorySharing = "shared" | "repository" | "off";
 /** A project's answer about its own Claude settings and OpenCode config. `trusted` null: never asked. */
 export interface ClaudeTrust {
   trusted: boolean | null;
@@ -238,6 +240,17 @@ export interface CloudSetup {
    * none ran. It never changes `state`. An older host leaves it out.
    */
   resume?: string | null;
+  /**
+   * The project's other repositories that are not on the machine, and why (no access, a failed clone). Empty when
+   * all are there. An older host leaves it out.
+   */
+  leftOut?: CloudSetupLeftOut[];
+}
+
+/** A repository of the machine's project that its setup left out. `repo` is `owner/name`. */
+export interface CloudSetupLeftOut {
+  repo: string;
+  reason: string;
 }
 
 /** A session's own git worktree: where its agent works, its branch, and what the branch started from. */
@@ -1164,8 +1177,9 @@ export interface Commands {
   wb_phone_invitation_poll: { args: { inviteId: string }; result: { state: "waiting" | "approving" | "connected" | "expired" | "cancelled"; deviceId: string | null; name: string | null; code: string | null } };
   wb_phone_invitation_approve: { args: { inviteId: string; deviceId: string; code: string }; result: Commands["wb_phone_invitation_poll"]["result"] };
   wb_phone_invitation_cancel: { args: { inviteId: string }; result: null };
-  wb_code_control: { args: Record<string, never>; result: { available: boolean; enabled: boolean } };
-  wb_code_control_set: { args: { enabled: boolean }; result: { available: boolean; enabled: boolean } };
+  /** `reason`: why Remote control is unavailable, or can't take commands now. Absent when nothing stands in its way. */
+  wb_code_control: { args: Record<string, never>; result: { available: boolean; enabled: boolean; reason?: string } };
+  wb_code_control_set: { args: { enabled: boolean }; result: Commands["wb_code_control"]["result"] };
   /** The session's pull request: the watch's last read, or a read now (which starts a watch when it finds one open). */
   wb_pull_watch: { args: { threadId: string }; result: PullWatch };
   /** Every pull request the core watches or read. */
@@ -1244,6 +1258,10 @@ export interface Commands {
   wb_project_claude_trust: { args: { projectId: string }; result: ClaudeTrust };
   /** Keeps the answer. Untrusted, Claude and OpenCode sessions there load only the person's own settings. */
   wb_project_claude_trust_set: { args: { projectId: string; trusted: boolean }; result: ClaudeTrust };
+  /** The project's Memory choice. "shared" is the default. "repository" keeps notes in this repository. "off" disables shared memory. */
+  wb_project_memory_sharing: { args: { projectId: string }; result: MemorySharing };
+  /** Keeps the choice and answers with it. Existing notes stay where they are. */
+  wb_project_memory_sharing_set: { args: { projectId: string; sharing: MemorySharing }; result: MemorySharing };
   /** The organization's schedules on this computer, oldest first. */
   wb_schedules: { args: Record<string, never>; result: Schedule[] };
   /** Adds a schedule (no `scheduleId`) or replaces one, and answers with what was saved. Refused with a reason Settings shows. */

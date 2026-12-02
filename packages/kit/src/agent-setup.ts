@@ -176,7 +176,6 @@ export const AGENT_CATALOG: AgentCatalogEntry[] = [
   agentCatalogEntry({
     agent: "grok",
     executable: "grok",
-    cliLauncher: false,
     name: "Grok",
     install: "curl -fsSL https://x.ai/cli/install.sh | bash",
     plan: "Grok",

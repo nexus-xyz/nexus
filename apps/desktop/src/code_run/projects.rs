@@ -212,6 +212,19 @@ impl Projects {
         })
     }
 
+    /// Keep the project's Memory choice; answers with what was saved.
+    pub fn set_memory_sharing(
+        &self,
+        project: String,
+        sharing: nexus_agent_memory::Sharing,
+    ) -> Answer<nexus_agent_memory::Sharing> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            let args = serde_json::json!({ "projectId": project, "sharing": sharing });
+            let value = api.call("wb_project_memory_sharing_set", args).await?;
+            serde_json::from_value(value).map_err(|error| error.to_string())
+        })
+    }
+
     /// The agents on this computer and their models, for the defaults' model choice.
     pub fn agent_models(&self) -> Answer<Vec<nexus_workbench::api::AgentInfo>> {
         ask(

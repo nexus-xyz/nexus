@@ -390,6 +390,30 @@ fn switching_sessions_in_a_drawer_preserves_their_wide_pane_choices(cx: &mut Tes
     });
 }
 
+/// A drawer floats over the session: opening one (the Terminal's spans the whole content area) leaves the conversation
+/// its room instead of squeezing it to a sliver.
+#[gpui_kit::test]
+fn a_drawer_leaves_the_conversation_its_room_and_a_docked_pane_takes_its_width(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, "drawer-room");
+    cx.simulate_resize(size(px(860.), px(900.)));
+    cx.run_until_parked();
+    workspace.update_in(cx, |this, window, cx| {
+        this.pick_tool(Tool::Files, window, cx);
+        assert!(this.side.open && this.side.layout.drawer);
+        assert_eq!(this.side_room(window), 0.);
+    });
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    workspace.update_in(cx, |this, window, cx| {
+        this.pick_tool(Tool::Files, window, cx);
+        assert!(this.side.open && !this.side.layout.drawer);
+        assert_eq!(this.side_room(window), this.side_width(window));
+        this.side.maximized = true;
+        assert_eq!(this.side_room(window), 0.);
+    });
+}
+
 #[gpui_kit::test]
 fn fresh_primary_activity_stays_in_the_background_until_explicitly_opened(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
@@ -440,7 +464,7 @@ fn navigation_controls_stay_inside_the_workbench_and_hidden_activity_stays_in_co
     workspace.update_in(cx, |this, _, cx| {
         let palette = cx.global::<crate::pages::Theme>().0;
         for sidebar_open in [true, false] {
-            this.sidebar_open = sidebar_open;
+            this.sidebar.open = sidebar_open;
             this.side.open = false;
             assert!(this.render_navigation(palette, cx).is_none());
             assert!(this.render_background_workbench(palette, cx).is_none());

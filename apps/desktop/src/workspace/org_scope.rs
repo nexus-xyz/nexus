@@ -8,37 +8,57 @@
 //! Late answers of the old sign-in are dropped where they land: Gateway's reads go through `Event::ReadSnapshot`, and a
 //! Code access read names its credential (`CodeEvent::Access`).
 
-use super::{View, Workspace, inbox_view};
+use super::overlay::OverlaySlot;
+use super::{View, Workspace, inbox_view, team_presence};
+use crate::gateway::Account;
 use gpui_kit::Context;
+
+/// What a window holds for the organization it shows: who is signed in there, who pays and what was spent, and the
+/// team. `leave_org` forgets all of it except `had_account`.
+#[derive(Default)]
+pub(super) struct OrgScope {
+    /// Who is signed in and in which organization (`GET /v1/tenants/me`).
+    pub(super) account: Option<Account>,
+    /// This window has had an account before: a later sign-in (another Gateway or organization) may open the last
+    /// place again, as a launch's first window does ([`last_place::landing`]).
+    pub(super) had_account: bool,
+    pub(super) team_presence: team_presence::TeamPresence,
+    /// `GET /v1/spend` as last read, for the composer's pay notice (`pay_notice.rs`).
+    pub(super) spend: Option<serde_json::Value>,
+    /// `GET /v1/people/me/budget` as last read: an owner's or admin's own month, for the sidebar's budget card.
+    pub(super) own_budget: Option<serde_json::Value>,
+}
 
 impl Workspace {
     /// Forget everything this window read for the organization it shows. Its chats' answers stop; what streamed stays on
-    /// screen. Navigation and the open view stay: each way out decides where the window goes.
-    pub(super) fn leave_org(&mut self) {
+    /// screen. Navigation and the open view stay: each way out decides where the window goes. A delete question at the
+    /// foot of the window is its own view: this takes it away first.
+    pub(super) fn leave_org(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_delete_notice(cx);
         self.cancel_live_chats();
-        self.dismiss_delete_notice();
         self.chat_share = None;
         self.forget_org_pays();
         // Auto's preview and its pending answer were the old sign-in's.
         self.auto_route = Default::default();
         self.free_start_max = None;
-        self.account = None;
+        self.org_scope.account = None;
         // No organization's picks until the next one is entered: a pick made meanwhile is not saved under this one.
         crate::pages::subscriptions::leave_org();
         self.settings.clear_account();
         self.onboarding.forget_plans();
         self.sessions.clear();
-        self.kept_chats.clear();
+        self.chat_open.kept.clear();
         // The runner reads the next organization's when its scope changes (`CodeRunner::set_scope`).
         crate::live_fields::forget();
         self.sessions_loaded = false;
         self.sessions_error = None;
         self.projects.clear();
         self.archived_code.clear();
+        self.archived_projects.clear();
         self.archived_chats = None;
         self.inbox = 0;
         self.inbox_state = inbox_view::InboxState::new();
-        self.team_presence = Default::default();
+        self.org_scope.team_presence = Default::default();
         self.chat_skills = Default::default();
         self.library.lists = None;
         // An artifact or a chat still opening answers for the old organization, and is dropped: nothing waits on it.
@@ -47,9 +67,9 @@ impl Workspace {
         self.page_opening_auto = false;
         self.models_page.providers = None;
         // A search still on its way answers for the old organization.
-        self.palette_seq += 1;
-        self.palette_hits.clear();
-        self.palette_searching = false;
+        if let Some(open) = self.overlay.palette() {
+            open.entity.update(cx, |palette, cx| palette.org_changed(cx));
+        }
     }
 
     /// The window's account is `org`'s now (its first account, or a switch): new sessions start on the agent accounts
@@ -89,7 +109,7 @@ impl Workspace {
             runner.load_access();
         }
         self.refresh_code(cx);
-        if self.archived_open {
+        if self.sidebar.state(cx).archived_open {
             self.load_archived(cx);
         }
         match self.view {

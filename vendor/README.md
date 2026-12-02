@@ -5,13 +5,15 @@ These are copies of six of GPUI's crates from crates.io, at the version gpui-kit
 things. A GPU texture made outside GPUI's renderer, drawn as a surface on Linux and Windows. On Linux the app draws
 web pages' frames this way (`src/web/frames/linux.rs`), with no copy through the CPU. On Windows only a self-test uses it so far
 (`src/web/d3d11_selftest.rs`). A BGRA IOSurface drawn as a surface on macOS, for the same frames later. And X11 loops
-that sleep while nothing changes. And a zoom for the whole window (`src/zoom.rs`). And a backdrop blur (frosted
+that sleep while nothing changes. And a zoom for the whole window (`apps/desktop/src/ui/zoom.rs`). And a backdrop blur (frosted
 glass) on Linux, Windows and macOS. And a mouse wheel's notch that glides as in Chromium.
 
 The copies leave out the crates' examples, benches and tests, and the `[[example]]`, `[[bench]]` and `[[test]]`
 entries that name them. Every other change has a comment that starts with "Nexus":
 
 - `gpui-pre/src/elements/animation.rs`: `animate_with_reduced_motion()` lets the sidebar pulse its active marks in place.
+- `gpui-pre/src/text_system/line_layout.rs`: `CacheKey` and `CacheKeyRef` include `max_lines`. Upstream omits it, so an
+  unclamped wrapped line reuses a `line_clamp` entry from the current or previous frame and overflows horizontally.
 - `gpui-pre-apple/src/text_system.rs`: query CoreText's family names directly, and start the first query before AppKit
   finishes launching. Later queries still see installed fonts and fonts registered in memory.
 - `gpui-pre/src/scene.rs`: `PaintSurface` has a `texture` field on platforms other than macOS and iOS. Its type is
@@ -105,6 +107,8 @@ entries that name them. Every other change has a comment that starts with "Nexus
   20 wakeups a second for the life of the app. The crate's `Cargo.toml` adds `libc` for `poll`.
 - `gpui-pre-macos/src/window.rs`: three calls to `Option::map_or_default` become `.map(f).unwrap_or_default()`.
   `map_or_default` is unstable on the pinned Rust (1.97), so the macOS build failed without this.
+- `gpui-pre-macos/src/window.rs`: a window with no title bar gets `NSWindowStyleMask::Resizable` when
+  `is_resizable` is set. Upstream drops it, so the panel did not resize from its edges on macOS.
 - `gpui-pre-apple/src/shaders.metal` and `metal_renderer.rs`: a surface can also be a one-plane BGRA pixel buffer
   (`kCVPixelFormatType_32BGRA`), a web page's frame. Its own pipeline (`surface_bgra_fragment`) samples it as
   `BGRA8Unorm`, as an image's bytes. A surface the renderer can't draw is skipped, logged once per format. Upstream

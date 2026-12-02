@@ -101,6 +101,7 @@ mod tests {
             sessions: Vec::new(),
             machine: None,
             added_at,
+            empty_workspace: false,
         }
     }
 

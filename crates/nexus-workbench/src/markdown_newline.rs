@@ -9,7 +9,7 @@ pub struct TextEdit {
     pub caret: usize,
 }
 
-fn in_fence(text: &str) -> bool {
+pub(crate) fn in_fence(text: &str) -> bool {
     let mut fence = None;
     for line in text.lines() {
         let line = line.trim_start();

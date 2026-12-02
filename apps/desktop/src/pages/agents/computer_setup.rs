@@ -55,7 +55,7 @@ impl AgentsPage {
         let key = format!("agents:{}", entry.agent);
         let line = match need {
             Need::Install => {
-                let command = agent_setup::install_command(agent)?;
+                let command = agent_setup::install_command(agent, true)?;
                 agent_setup::missing_line(key, agent, "this computer", Some(command), false)
             }
             Need::SignIn { api_key } => {

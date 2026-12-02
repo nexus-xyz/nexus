@@ -162,12 +162,12 @@ describe("each agent's text", () => {
   });
 
   it("names each catalog agent and advertises only released launchers", () => {
-    const agents: AgentName[] = ["claude", "codex", "antigravity", "cursor"];
-    expect(agents.map(agentLabel)).toEqual(["Claude Code", "Codex", "Antigravity", "Cursor"]);
-    expect(agents.map(knownAgentName)).toEqual(["Claude Code", "Codex", "Antigravity", "Cursor"]);
-    expect(agents.map(agentPlan)).toEqual(["Claude", "ChatGPT", "Google AI", "Cursor"]);
+    const agents: AgentName[] = ["claude", "codex", "antigravity", "cursor", "grok"];
+    expect(agents.map(agentLabel)).toEqual(["Claude Code", "Codex", "Antigravity", "Cursor", "Grok"]);
+    expect(agents.map(knownAgentName)).toEqual(["Claude Code", "Codex", "Antigravity", "Cursor", "Grok"]);
+    expect(agents.map(agentPlan)).toEqual(["Claude", "ChatGPT", "Google AI", "Cursor", "Grok"]);
     expect(resumeCommand({ agent: "cursor", agentSessionId: "c_1", status: "succeeded", via: "subscription" })).toBe("nexus cursor-agent --subscription --resume c_1");
-    expect(AGENT_LAUNCHERS).toEqual(["nexus claude", "nexus codex", "nexus agy", "nexus cursor-agent"]);
+    expect(AGENT_LAUNCHERS).toEqual(["nexus claude", "nexus codex", "nexus agy", "nexus cursor-agent", "nexus grok"]);
   });
 
   it("lists the Gateway route of an agent without one as unavailable, with the reason the Rust client gives", () => {
@@ -210,6 +210,7 @@ describe("each agent's text", () => {
         // Its own test is below.
         agentEntry(undefined, "antigravity"),
         agentEntry(undefined, "cursor"),
+        agentEntry(undefined, "grok"),
       ],
     });
     expect(agentEntry(undefined, "codex")).toEqual(offlineAgentAccess().agents[1]);
@@ -222,7 +223,7 @@ describe("Antigravity", () => {
   const installed = { agent: "antigravity" as const, installed: true };
 
   it("is in the fallback answer with its Gateway route unavailable and no provider", () => {
-    expect(offlineAgentAccess().agents.map((entry) => entry.agent)).toEqual(["claude", "codex", "antigravity", "cursor"]);
+    expect(offlineAgentAccess().agents.map((entry) => entry.agent)).toEqual(["claude", "codex", "antigravity", "cursor", "grok"]);
     expect(antigravity).toEqual({
       agent: "antigravity",
       name: "Antigravity",

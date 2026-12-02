@@ -1,8 +1,8 @@
 # Installs Nexus Desktop from the public stable channel. Run it in PowerShell:
 #
-#   irm https://nexus.inc/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/packaging/install/install.ps1 | iex
 #
-# macOS and Linux have their own script: curl -fsSL https://nexus.inc/install | sh
+# macOS and Linux have their own script: curl -fsSL https://raw.githubusercontent.com/nexus-xyz/nexus/main/apps/desktop/packaging/install/install.sh | sh
 #
 # It reads https://downloads.nexus.inc/desktop/stable/latest.json, downloads the Windows installer, checks its
 # SHA-256 and runs it silently. The installer is per user, in %LOCALAPPDATA%\Programs\Nexus, and needs no

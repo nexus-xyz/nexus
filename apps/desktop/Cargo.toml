@@ -2,7 +2,7 @@
 # It reuses the shared Rust client and the desktop crates (README.md).
 [package]
 name = "nexus-desktop-gpui"
-version = "0.11.2"
+version = "0.11.3"
 edition = "2024"
 rust-version = "1.94"
 publish = false
@@ -19,8 +19,8 @@ name = "nexus-desktop-gpui-helper"
 path = "src/helper.rs"
 
 [features]
-# Grok is off until the Gateway that accepts Grok sessions is live. To offer it, add "grok" here: default = ["grok"].
-default = []
+# Offer Grok on the person's subscription.
+default = ["grok"]
 grok = ["nexus-workbench/grok"]
 
 [dependencies]
@@ -65,7 +65,7 @@ serde = { version = "1", features = ["derive"] }
 # `process`, `io-util` and `macros`: Nexus runs the agent's sign-in and reads it (`pages/subscriptions/login.rs`).
 tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 futures = "=0.3.34"
-# The Code store's files, watched (`src/wakeups.rs`). Renamed: `src/notify.rs` is the notification rules.
+# The Code store's files, watched (`src/services/wakeups.rs`). Renamed: `src/notify.rs` is the notification rules.
 file_watch = { package = "notify", version = "8", default-features = false, features = ["macos_fsevent"] }
 # The body of an agent API call (`src/agent.rs`), as `nexus-client` takes it.
 bytes = "=1.12.1"
@@ -77,10 +77,10 @@ iana-time-zone = "=0.1.65"
 # Settings › Devices: the pairing QR code a new device shows (Project Nayuki's encoder, no dependencies), the `nexus`
 # CLI's pin.
 qrcodegen = "=1.8.0"
-# The interface's translations (`src/i18n.rs`, `locales/app.yml`): the crate and version gpui-kit's components use, so
+# The interface's translations (`src/ui/i18n.rs`, `locales/app.yml`): the crate and version gpui-kit's components use, so
 # one locale switches both. Already in the tree.
 rust-i18n = "=4.2.4"
-# The computer's language, the default before a person picks one (`src/i18n.rs`). Already in the tree through
+# The computer's language, the default before a person picks one (`src/ui/i18n.rs`). Already in the tree through
 # cosmic-text.
 sys-locale = "=0.3.2"
 # Dictation: the microphone through cpal (the OS audio API: CoreAudio,
@@ -108,17 +108,20 @@ uuid = { version = "=1.28.0", features = ["v4"] }
 smallvec = "1"
 # CPU frames: the web host and the app map each page's frame file (`src/web/cpu.rs`). The version the lockfile already has.
 memmap2 = "=0.9.12"
-# GPUI's HTTP client (`src/http.rs`), for remote images: the same pin as nexus-client's, whose TLS setup it uses.
+# GPUI's HTTP client (`src/services/http.rs`), for remote images: the same pin as nexus-client's, whose TLS setup it uses.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
 anyhow = "=1.0.104"
-# A crash report's text, redacted before it leaves the computer (`src/redact.rs`): the Gateway's pin.
+# The app's log lines (`src/logging.rs`): the facade GPUI and most crates under it already log through, at the
+# lockfile's version. The small logger is the app's own, so no new crate comes with it.
+log = { version = "=0.4.35", features = ["std"] }
+# A crash report's text, redacted before it leaves the computer (`src/services/redact.rs`): the Gateway's pin.
 regex = "=1.13.1"
 # Skills promotion name warnings use the web's NFKC rule; same pin as nexus-client's workspace.
 unicode-normalization = "=0.1.26"
 # Voice mode reads an answer's Markdown as sentences to say (`src/voice/spoken.rs`): the parser GPUI Kit's Markdown
 # view already uses, the version the lockfile has.
 markdown = "=1.0.0"
-# Prompt links (`links.rs`): `nexus://new?…` and repository URLs.
+# Prompt links (`services/links.rs`): `nexus://new?…` and repository URLs.
 url = "=2.5.9"
 # Guest chat's Turnstile token, read from the challenge page's handoff address (`src/guest.rs`).
 percent-encoding = "=2.3.2"
@@ -161,10 +164,10 @@ objc2 = "0.6.3"
 # `NSSpeechSynthesizer`: voice mode's voice, the system's (`src/voice/speaker.rs`).
 objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSSound", "NSSpeechSynthesizer", "NSWorkspace"] }
 objc2-foundation = "0.3.2"
-# Touch ID on the grant sheet and before a secret is shown (`src/touch_id.rs`): LocalAuthentication's `LAContext`.
+# Touch ID on the grant sheet and before a secret is shown (`src/services/touch_id.rs`): LocalAuthentication's `LAContext`.
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 block2 = "0.6.1"
-# The panel window's fade and drop (`src/panel_motion.rs`): the timing curve, and the window
+# The panel window's fade and drop (`src/ui/panel_motion.rs`): the timing curve, and the window
 # handle that leads to its NSWindow. Both are already in the lockfile (objc2-app-kit's and GPUI's).
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CAMediaTimingFunction"] }
 # `NEXUS_WEB_SELFTEST=surface` (`src/web/selftest.rs`): an IOSurface-backed BGRA pixel buffer GPUI draws as a surface.
@@ -186,7 +189,7 @@ gpui-apple = { package = "gpui-pre-apple", version = "=0.3.11", features = ["fon
 gtk = "=0.18.2"
 ash = "0.38"
 gpui-wgpu = { package = "gpui-pre-wgpu", version = "=0.3.11", default-features = false }
-# The last light or dark the app saw, for windows that open before the desktop portal answers (`src/appearance.rs`,
+# The last light or dark the app saw, for windows that open before the desktop portal answers (`src/ui/appearance.rs`,
 # the patched copy in `vendor/`).
 gpui-linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features = false }
 # The panel stays on top on X11 (`src/panel.rs`, `x11`): GPUI's X11 windows have no such option.

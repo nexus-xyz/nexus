@@ -27,7 +27,7 @@ fn workbench(cx: &mut TestAppContext, maximized: bool) -> (Entity<Workspace>, &m
         workspace.code = None;
         workspace.runner = None;
         workspace.auth = crate::workspace::Auth::SignedIn;
-        workspace.sidebar_open = true;
+        workspace.sidebar.open = true;
         let mut view = CodeView::new(ID.into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);

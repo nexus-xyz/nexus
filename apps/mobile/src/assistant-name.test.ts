@@ -1,6 +1,6 @@
 import type { AgentProfile } from "@nexus/kit";
 import { describe, expect, it } from "vitest";
-import { assistantNameOf, DEFAULT_ASSISTANT_NAME, known, nameOf, setName, subscribe } from "./assistant-name";
+import { assistantNameEpoch, assistantNameOf, DEFAULT_ASSISTANT_NAME, forgetAssistantNames, known, nameOf, setName, subscribe } from "./assistant-name";
 
 // The Assistant's name on the phone: the person's choice, Nexus by default.
 
@@ -25,6 +25,19 @@ describe("the Assistant's name", () => {
     expect(nameOf("acme")).toBe("Juno");
     expect(nameOf("other")).toBe("Nexus");
     expect(known("acme")).toBe(true);
+    expect(heard).toBe(1);
+    stop();
+  });
+
+  it("is forgotten on sign-out, which starts the next sign-in", () => {
+    setName("acme", "Juno");
+    const before = assistantNameEpoch();
+    let heard = 0;
+    const stop = subscribe(() => (heard += 1));
+    forgetAssistantNames();
+    expect(nameOf("acme")).toBe("Nexus");
+    expect(known("acme")).toBe(false);
+    expect(assistantNameEpoch()).toBe(before + 1);
     expect(heard).toBe(1);
     stop();
   });

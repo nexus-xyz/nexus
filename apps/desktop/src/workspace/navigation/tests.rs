@@ -33,7 +33,7 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = account("org-a", "person-a");
     workspace.accept_navigation_identity(&account, cx);
-    workspace.account = Some(account);
+    workspace.org_scope.account = Some(account);
     workspace
 }
 fn fixture<'a>(cx: &'a mut TestAppContext, backend: &BackendProbe) -> (Entity<Workspace>, &'a mut VisualTestContext) {
@@ -451,7 +451,7 @@ fn local_workspace_uses_the_normal_sidebar_and_settings_without_gateway_calls(cx
         assert!(workspace.is_local());
         assert_eq!(workspace.code_scope.as_deref(), Some("|"));
         assert!(matches!(workspace.view, View::NewCode));
-        workspace.sidebar_open = true;
+        workspace.sidebar.open = true;
         cx.notify();
     });
     cx.run_until_parked();
@@ -465,6 +465,7 @@ fn local_workspace_uses_the_normal_sidebar_and_settings_without_gateway_calls(cx
             sessions: vec![],
             machine: None,
             added_at: 0,
+            empty_workspace: false,
         }];
         workspace.notify_main(cx);
         cx.notify();
@@ -561,7 +562,7 @@ fn sign_out_only_returns_to_local_after_the_choice(cx: &mut TestAppContext) {
         workspace.local_mode.remembered = true;
         workspace.handle(Event::SignedOut, window, cx);
         assert!(workspace.is_local());
-        assert!(workspace.account.is_none());
+        assert!(workspace.org_scope.account.is_none());
         assert_eq!(workspace.code_scope.as_deref(), Some("|"));
         workspace.handle(Event::SignInFailed("cancelled request".into()), window, cx);
         assert!(workspace.is_local());
@@ -590,7 +591,7 @@ fn sign_out_only_returns_to_local_after_the_choice(cx: &mut TestAppContext) {
 }
 
 fn enter_local_fixture(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.account = None;
+    workspace.org_scope.account = None;
     workspace.auth = Auth::SignedOut { error: None };
     workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
     workspace.local_mode.remembered = true;
@@ -627,7 +628,7 @@ fn cancelling_denying_or_expiring_local_sign_in_preserves_the_open_settings(cx: 
             assert!(!workspace.local_mode.signing_in);
             assert_eq!(workspace.code_scope.as_deref(), Some("|"));
             assert!(matches!(workspace.view, View::Settings(SettingsSection::Appearance)));
-            assert_eq!(workspace.notices.current().unwrap().text, error);
+            assert_eq!(workspace.notices.read(cx).current().unwrap().text, error);
         }
     });
 }
@@ -654,11 +655,14 @@ fn a_local_sign_in_code_timing_out_returns_to_the_same_workspace(cx: &mut TestAp
     cx.run_until_parked();
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert!(workspace.is_local());
         assert!(!workspace.local_mode.signing_in);
         assert!(matches!(workspace.view, View::Settings(SettingsSection::Appearance)));
-        assert_eq!(workspace.notices.current().unwrap().text, "The sign-in code expired.");
+        assert_eq!(
+            workspace.notices.read(cx).current().unwrap().text,
+            "The sign-in code expired."
+        );
     });
 }
 
@@ -676,13 +680,13 @@ fn prompt_links_in_local_explain_the_account_requirement_without_waiting_for_sig
             "an initial link must not survive Local entry"
         );
         assert_eq!(
-            workspace.notices.current().map(|notice| notice.text.as_str()),
+            workspace.notices.read(cx).current().map(|notice| notice.text.as_str()),
             Some("Sign in to Nexus, then open the link again.")
         );
         let before = backend.calls.lock().unwrap().len();
         workspace.arrived(crate::links::Arrival::Link("nexus://new?prompt=old".into()), window, cx);
         assert_eq!(
-            workspace.notices.current().map(|notice| notice.text.as_str()),
+            workspace.notices.read(cx).current().map(|notice| notice.text.as_str()),
             Some("Sign in to Nexus, then open the link again.")
         );
         assert!(workspace.pending_links.is_empty());
@@ -705,7 +709,7 @@ fn first_sign_in_from_local_starts_onboarding_without_waiting_for_account_detail
         workspace.handle(Event::SignedIn, window, cx);
         assert!(matches!(workspace.auth, Auth::SignedIn));
         assert!(workspace.onboarding.active());
-        assert!(workspace.account.is_none());
+        assert!(workspace.org_scope.account.is_none());
         assert_eq!(workspace.code_scope.as_deref(), Some("|"));
         assert!(backend.calls.lock().unwrap().contains(&"load_account"));
     });

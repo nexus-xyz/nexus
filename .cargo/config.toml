@@ -2,5 +2,6 @@
 # `target/` so it stays out of git and is removed with `cargo clean`. build.rs points the binary at it at run time.
 [env]
 CEF_PATH = { value = "target/cef", relative = true }
-# The logos pending clearance are not in this repository: build.rs draws a generic stand-in for each.
+# A logo missing from apps/desktop/assets builds with a generic stand-in (build.rs), so a fork that removes Nexus's
+# marks, as TRADEMARKS.md asks, still builds.
 NEXUS_HELD_STAND_INS = "1"

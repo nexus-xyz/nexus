@@ -18,6 +18,7 @@ use nexus_remote::machine::Status;
 use super::super::{row as list, ui};
 use super::ServersPage;
 use super::state::{Facts, RowView, Slot, Tone, row_view};
+use crate::motion::TweenExt as _;
 use crate::palette::Palette;
 use crate::workspace::MenuTrigger as _;
 
@@ -67,13 +68,7 @@ impl ServersPage {
                     .child(
                         h_flex()
                             .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(palette.strong)
-                                    .child(server.name.clone()),
-                            )
+                            .child(self.render_name(server, palette, cx))
                             .child(pill(&server.id, view.label, view.tone, palette)),
                     )
                     .child(
@@ -97,16 +92,27 @@ impl ServersPage {
                     .child(self.menu(server, &status, &view, update_locked, palette, cx)),
             );
         let message = self.message(server, &view, confirm, busy, update_locked, palette, cx);
-        v_flex()
+        let details = open.then(|| self.render_details(server, &status, palette, cx).into_any_element());
+        let row = v_flex()
             .child(head)
             .child(crate::motion::reveal(
                 SharedString::from(format!("server-message-{}", server.id)),
                 message.is_some(),
                 message,
             ))
-            .when(open, |column| {
-                column.child(self.render_details(server, &status, palette, cx))
-            })
+            // The details open and close in the layout: their height eases over COLLAPSE.
+            .child(crate::motion::reveal(
+                SharedString::from(format!("server-details-area-{}", server.id)),
+                open,
+                details,
+            ));
+        // A removed row fades and collapses before it leaves the list (`remove`).
+        let leaving = self.leaving.contains(&server.id);
+        v_flex().child(crate::motion::reveal(
+            SharedString::from(format!("server-row-{}", server.id)),
+            !leaving,
+            Some(row.into_any_element()),
+        ))
     }
 
     /// The row's one action, or an action on its way.
@@ -145,28 +151,39 @@ impl ServersPage {
         let target = server.id.clone();
         Some(
             button
-                .on_click(cx.listener(move |this, _, _, cx| match slot {
+                .on_click(cx.listener(move |this, _, window, cx| match slot {
                     Slot::TryNow | Slot::TryAgain => this.try_now(target.clone(), cx),
-                    Slot::Update { .. } => this.update(target.clone(), cx),
+                    Slot::Update { .. } => this.update(target.clone(), window, cx),
                     Slot::SignIn => this.take_sign_in_for(target.clone(), cx),
                 }))
                 .into_any_element(),
         )
     }
 
+    /// The details' chevron: it turns a quarter, on the details' own curve, as they open.
     fn chevron(&self, server: &MachineSetting, open: bool, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let target = server.id.clone();
-        list::icon_button(
-            SharedString::from(format!("server-details-{}", server.id)),
-            if open {
-                Lucide::ChevronDown
-            } else {
-                Lucide::ChevronRight
-            },
-            "Details",
+        let turn = crate::motion::Tween::new(crate::motion::COLLAPSE, crate::motion::ease_out);
+        let icon = ui::icon(Lucide::ChevronRight, palette.icon).with_tween(
+            SharedString::from(format!("server-chevron-{}", server.id)),
+            if open { 0.25 } else { 0. },
+            turn,
+            |icon, quarter| icon.transform(Transformation::rotate(percentage(quarter))),
+        );
+        ui::focusable(
+            h_flex().id(SharedString::from(format!("server-details-{}", server.id))),
             palette,
         )
+        .flex_none()
+        .size(px(ui::CONTROL_HEIGHT))
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
         .when(open, |button| button.bg(ui::thumb(palette)))
+        .hover(|style| style.bg(ui::thumb(palette)))
+        .aria_label("Details")
+        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Details").build(window, cx))
+        .child(icon)
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_sign_ins(target.clone(), cx)))
         .into_any_element()
     }
@@ -184,13 +201,24 @@ impl ServersPage {
         let open = self.menu.as_deref() == Some(server.id.as_str());
         let item_id = |what: &str| SharedString::from(format!("server-menu-{what}-{}", server.id));
         let mut items: Vec<AnyElement> = Vec::new();
+        if crate::desktop_settings::writable() && !self.saving {
+            let target = server.id.clone();
+            items.push(
+                list::menu_item(item_id("rename"), "Rename", false, 0, palette)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.menu = None;
+                        this.start_rename(target.clone(), window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
         let command = format!("ssh {}", server.ssh);
+        let copied_key = format!("menu-ssh-{}", server.id);
         items.push(
             list::menu_item(item_id("copy"), "Copy SSH command", false, 0, palette)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
-                    cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
-                    cx.notify();
+                    this.copy(copied_key.clone(), command.clone(), cx);
                 }))
                 .into_any_element(),
         );
@@ -216,9 +244,9 @@ impl ServersPage {
             items.push(
                 list::menu_item(item_id("update"), "Update host", false, 0, palette)
                     .child(div().text_size(px(12.)).text_color(palette.faint).child(version))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.menu = None;
-                        this.update(target.clone(), cx);
+                        this.update(target.clone(), window, cx);
                     }))
                     .into_any_element(),
             );
@@ -236,16 +264,43 @@ impl ServersPage {
             items.push(
                 list::menu_item(item_id("remove"), "Remove…", false, 0, palette)
                     .text_color(palette.destructive)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.menu = None;
-                        this.confirm = Some((target.clone(), Confirm::Remove));
-                        cx.notify();
+                        this.ask(target.clone(), Confirm::Remove, window, cx);
                     }))
                     .into_any_element(),
             );
         }
         let key = server.id.clone();
         let toggle = server.id.clone();
+        // The menu opens over MENU_IN and leaves over MENU_OUT, fading back toward its trigger (`motion::presence`).
+        let phase = crate::motion::presence(format!("server-menu-{}", server.id), open, cx);
+        let menu = phase.map(|phase| {
+            let body = v_flex()
+                .occlude()
+                .min_w(px(220.))
+                .p(px(4.))
+                .rounded(px(12.))
+                .bg(palette.menu)
+                .shadow(ui::lift(palette))
+                .text_size(px(13.))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    if this.menu.take().is_some() {
+                        cx.notify();
+                    }
+                }))
+                .children(items);
+            div().absolute().right_0().top(px(ui::CONTROL_HEIGHT)).child(
+                deferred(
+                    anchored()
+                        .anchor(Anchor::TopRight)
+                        .offset(point(px(0.), px(4.)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(phase.menu(format!("server-menu-pop-{}", server.id), -4., body)),
+                )
+                .with_priority(1),
+            )
+        });
         div()
             .relative()
             .child(
@@ -259,17 +314,7 @@ impl ServersPage {
                     },
                 ),
             )
-            .when(open, |anchor| {
-                anchor.child(list::popover(
-                    v_flex()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.menu = None;
-                            cx.notify();
-                        }))
-                        .children(items),
-                    palette,
-                ))
-            })
+            .children(menu)
             .into_any_element()
     }
 
@@ -290,6 +335,20 @@ impl ServersPage {
             return Some(
                 body.child(self.confirm_strip(server, confirm, busy, palette, cx))
                     .into_any_element(),
+            );
+        }
+        // The menu closed on Copy SSH command: the row says it was copied, for as long as a Copy button would.
+        if self.copied(&format!("menu-ssh-{}", server.id)) {
+            return Some(
+                body.child(
+                    h_flex()
+                        .gap(px(6.))
+                        .text_size(px(12.))
+                        .text_color(palette.muted)
+                        .child(ui::icon(Lucide::Check, Palette::success()).size(px(12.)))
+                        .child(format!("Copied: ssh {}", server.ssh)),
+                )
+                .into_any_element(),
             );
         }
         if let Some(problem) = self.problems.get(&server.id) {
@@ -403,17 +462,20 @@ impl ServersPage {
                     .child(text),
             )
             .child(
-                ui::ghost_button(id("cancel"), "Cancel", palette).on_click(cx.listener(|this, _, _, cx| {
-                    this.confirm = None;
-                    cx.notify();
-                })),
+                // The strip's focus starts here (`ask`): Enter cancels, and Esc does too (the page's `escape`).
+                ui::ghost_button(id("cancel"), "Cancel", palette)
+                    .track_focus(&self.confirm_focus)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm = None;
+                        cx.notify();
+                    })),
             )
             .child(act)
     }
 }
 
 /// The pill: a dot by tone and a word.
-fn pill(id: &str, label: &'static str, tone: Tone, palette: Palette) -> Div {
+pub(super) fn pill(id: &str, label: &'static str, tone: Tone, palette: Palette) -> Div {
     h_flex()
         .flex_none()
         .h(px(20.))

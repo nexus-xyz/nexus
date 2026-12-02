@@ -9,8 +9,8 @@ use std::time::Duration;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::Workspace;
 use super::session_drop::{Place, Target};
+use super::sidebar::{Sidebar, SidebarEvent};
 use crate::motion;
 
 /// How long a dragged session must rest over a folded group before it opens: long enough not to open every group
@@ -53,7 +53,7 @@ pub(super) fn spring(target: &Target, folded: impl Fn(&Place) -> bool) -> Option
     (folded(&place) || place == Place::Aside(crate::code::Aside::Snoozed)).then_some(place)
 }
 
-impl Workspace {
+impl Sidebar {
     /// Whether `place` is folded now: a project folded by hand, or a group closed.
     fn folded(&self, place: &Place) -> bool {
         match place {
@@ -112,7 +112,8 @@ impl Workspace {
             }
             Place::Archived => {
                 self.archived_open = true;
-                self.load_archived(cx);
+                // The archived rows are the window's to read.
+                cx.emit(SidebarEvent::LoadArchived);
                 self.archived_fold_motion.retarget(1., motion::UI_LONG);
             }
         }
@@ -148,7 +149,7 @@ impl Workspace {
                         this.session_drag.scroll = None;
                         return false;
                     }
-                    let handle = &this.sidebar_filter.scroll;
+                    let handle = &this.filter.scroll;
                     let offset = handle.offset();
                     let max = f32::from(handle.max_offset().y);
                     let next = scrolled(f32::from(offset.y), speed, max);

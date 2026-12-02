@@ -11,7 +11,7 @@ Admin, staff and internal endpoints are out of scope.
 - `components/schemas.yaml`: the request and response schemas.
 - `components/common.yaml`: the shared parameters, responses and headers.
 - `DEPRECATION.md`: how long an old version keeps working, and how clients learn about a change.
-- `gateway.json`: the Gateway's whole client-callable document in one JSON file, cleaned the same way. Clients that build on every Gateway operation, such as nexus-apps' `nexus-client`, read it. The deprecation windows cover only the operations in `openapi.yaml`.
+- `gateway.json`: the Gateway's whole client-callable document in one JSON file, cleaned the same way. Clients that build on every Gateway operation, such as the desktop app's `nexus-client`, read it. The deprecation windows cover only the operations in `openapi.yaml`.
 
 Every path starts with `/v1`.
 Every operation has an `operationId`, unique in the contract.

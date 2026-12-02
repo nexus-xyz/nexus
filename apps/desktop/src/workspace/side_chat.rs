@@ -4,8 +4,11 @@ mod commands;
 mod composer;
 mod controls;
 mod creation;
+mod dictation;
 mod dock;
 mod echo;
+mod edit;
+mod edit_view;
 mod history;
 mod keys;
 mod menus;
@@ -39,6 +42,8 @@ pub(super) enum SideEvent {
     Slash(super::slash::Action),
     /// Open the draft's images full size at `index`, in the window's image viewer.
     OpenImages(Vec<crate::attachments::Attachment>, usize),
+    /// The composer's message left: its dictation ends, as the session composer's does on send (`workspace.rs`).
+    EndDictation,
 }
 impl EventEmitter<SideEvent> for SideChat {}
 
@@ -74,6 +79,9 @@ pub(super) struct SideChat {
     events: Vec<StoredEvent>,
     blocks: Vec<Block>,
     texts: HashMap<usize, Entity<TextViewState>>,
+    /// The parent session's file chips (`file_chips.rs`), while this side chat shows beside it: a file its answers
+    /// name opens in the Workbench, as in the session.
+    files: Option<super::file_chips::FileChips>,
     streamed: Option<(String, Entity<TextViewState>)>,
     input: Entity<TextareaState>,
     /// The composer's "/" and "@"/"#" menus (`menus.rs`).
@@ -99,10 +107,14 @@ pub(super) struct SideChat {
     held: Option<bool>,
     /// Stacked replies to passages of side answers (`replies.rs`).
     replies: replies::Replies,
+    /// Rewind's confirmation under a message, and a message rewritten in place (`edit.rs`).
+    rewinding: Option<edit::Rewinding>,
+    editing: Option<edit::Editing>,
     answers: Vec<Entity<InputState>>,
     request: Option<String>,
     permission_reason: Entity<InputState>,
     remember_open: bool,
+    permission_scroll: ScrollHandle,
     secret: Entity<InputState>,
     secret_id: Option<String>,
     sending: bool,
@@ -189,6 +201,7 @@ impl SideChat {
             events: vec![],
             blocks: vec![],
             texts: HashMap::new(),
+            files: None,
             streamed: None,
             input,
             menus: Default::default(),
@@ -203,10 +216,13 @@ impl SideChat {
             budget: None,
             held: None,
             replies,
+            rewinding: None,
+            editing: None,
             answers: vec![],
             request: None,
             permission_reason: cx.new(|cx| InputState::new(window, cx).placeholder("Reason (optional)")),
             remember_open: false,
+            permission_scroll: ScrollHandle::new(),
             secret,
             secret_id: None,
             sending: false,

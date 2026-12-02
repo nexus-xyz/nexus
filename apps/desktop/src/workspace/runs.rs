@@ -137,6 +137,23 @@ impl Workspace {
             None => self.runner.clone().map(Runs::Here),
         }
     }
+
+    /// A notification's "Allow once" (`notify::ALLOW`): allows `request_id` of `thread_id` once, as its card's Allow
+    /// does. False when this window has no commands for it (the Nexus app holds this computer's sessions).
+    pub fn allow_notified(&self, thread_id: &str, request_id: &str) -> bool {
+        let Some(runs) = self.runs(thread_id) else {
+            return false;
+        };
+        runs.approve(
+            thread_id.to_string(),
+            request_id.to_string(),
+            Decision::Allow,
+            None,
+            None,
+            None,
+        );
+        true
+    }
 }
 
 impl Relay {

@@ -1,5 +1,8 @@
 //! `nexus devices`: this computer as a trusted device for end-to-end encrypted session sync, as Settings ›
-//! Devices pairs the desktop app and a browser (the key directory ADR's I2 to I4). `pair` registers this computer's
+//! Devices pairs the desktop app and a browser (the key directory ADR's I2 to I4). When Gateway trusts every device the
+//! person signs in on (`trust: "gateway"`), signing in registers this computer (`this_computer.rs`), and `pair` only
+//! registers it and finishes. `trust gateway` is the opt-in of a computer that relied on approvals. Under approvals,
+//! `pair` registers this computer's
 //! key (`device_key.rs`) and shows its 16-character code and a QR code; the person approves it from a device that is
 //! already trusted, which compares the code itself. Gateway is not trusted for that check. Then the person compares the
 //! approver's code the other way (threat model S1): Gateway names the approver, so this computer locks no
@@ -10,9 +13,9 @@
 use std::time::{Duration, Instant};
 
 use nexus_client::e2e::{self, DeviceKey};
-use nexus_workbench::session_sync::KeyStore;
 use nexus_workbench::session_sync::approver::{self, Approval, Approver};
 use nexus_workbench::session_sync::org_key::{self, OrgKeyState, Shown};
+use nexus_workbench::session_sync::{DeviceTrust, KeyStore};
 use serde_json::{Value, json};
 
 use crate::cli::Cmd;
@@ -28,7 +31,7 @@ pub const DEVICES_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "pair [--name N] [--new] [--no-wait] [--approver-code C] [--json]",
-        "Make this computer a trusted device: it shows a code and a QR code, and you approve it from a trusted device (Settings › Devices in Nexus UI or the desktop app). Then confirm the approver's code: sync starts only after that",
+        "Make this computer a trusted device. When Gateway trusts every device you sign in on, it registers and finishes. Otherwise it shows a code and a QR code, and you approve it from a trusted device (Settings › Devices in Nexus UI or the desktop app). Then confirm the approver's code: sync starts only after that",
     ),
     (
         "revoke <device-id> [--yes]",
@@ -40,7 +43,23 @@ pub const DEVICES_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "control [on|off] [--json]",
-        "Phone control for this computer's `nexus claude` and `nexus codex` sessions: off until you turn it on. With no setting, says where it stands",
+        "Phone control for this computer's `nexus claude` and `nexus codex` sessions. When Gateway trusts every device you sign in on, it is on until you turn it off. Otherwise it is off until you turn it on. With no setting, says where it stands",
+    ),
+    (
+        "trust [gateway] [--json]",
+        "Whether this computer follows Gateway's device trust. A computer that approved devices before keeps asking for approvals until you run `nexus devices trust gateway`",
+    ),
+    (
+        "serve [--install] [--uninstall] [--json]",
+        "Let your phone start sessions on this computer without the desktop app, in the folders you add. Runs until you stop it, while Phone control is on. `--install` starts it at login on macOS and Linux, and `--uninstall` stops that. It waits while the desktop app answers your phone here",
+    ),
+    (
+        "phone [list|revoke <device-id>] [--json]",
+        "Connect a phone to this computer, as the desktop's Connect phone does: scan the QR code with the phone's Connect a computer screen, compare its code and approve it here. When your org approves new devices, `nexus devices serve` answers only the phones you connected. `list` shows them and `revoke` disconnects one",
+    ),
+    (
+        "folders [add|remove] [folder] [--json]",
+        "The folders your phone may start sessions in while `nexus devices serve` runs. `add` takes the current folder when you name none",
     ),
 ];
 
@@ -62,9 +81,15 @@ pub fn devices_help(style: &Style) -> Vec<String> {
     );
     lines.push(String::new());
     lines.push(style.dim(&format!(
-        "A trusted computer syncs its `nexus claude` and `nexus codex` sessions when {}=1. Nexus never sees their content.",
+        "A trusted computer syncs its `nexus claude` and `nexus codex` sessions, and {}=0 turns that off. Nexus never sees their content.",
         crate::session_log::SWITCH
     )));
+    lines.push(style.dim(
+        "When Gateway trusts every device you sign in on, `nexus auth login` makes this computer a trusted device.",
+    ));
+    lines.push(
+        style.dim("Your phone starts sessions on a computer that runs the desktop app or `nexus devices serve`."),
+    );
     lines
 }
 
@@ -94,13 +119,13 @@ fn code_of(device: &Value) -> Option<String> {
 }
 
 /// Whether Gateway lists `device` with this key's public halves.
-fn is_mine(device: &Value, key: &DeviceKey) -> bool {
+pub(crate) fn is_mine(device: &Value, key: &DeviceKey) -> bool {
     s(device, "encryptionKey") == Some(e2e::b64u(&key.encryption_key()).as_str())
         && s(device, "signingKey") == Some(e2e::b64u(&key.signing_key()).as_str())
 }
 
 /// `trusted`, `pending`, `expired` (pending past 15 minutes) or `revoked`, as `kit/src/pairing.ts` says.
-fn status(device: &Value) -> String {
+pub(crate) fn status(device: &Value) -> String {
     let state = js_string(device.get("state"));
     if state != "pending" {
         return state;
@@ -129,7 +154,7 @@ pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
             if cmd.json {
                 return Ok(cmd.print(&json!({
                     "usage": "nexus devices <command>",
-                    "commands": ["list", "pair", "revoke", "org-key", "control"],
+                    "commands": ["list", "pair", "revoke", "org-key", "control", "trust", "serve", "phone", "folders"],
                 })));
             }
             cmd.lines(devices_help(cmd.style));
@@ -140,6 +165,10 @@ pub fn devices_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         "revoke" => revoke(args.get(1).map(String::as_str), cmd),
         "org-key" => org_key_command(cmd),
         "control" => crate::phone_control::control_command(args, cmd),
+        "trust" => trust_command(args, cmd),
+        "serve" => crate::devices_serve::serve_command(cmd),
+        "phone" => crate::devices_serve::phone_command(args, cmd),
+        "folders" => crate::devices_serve::folders_command(args, cmd),
         other => usage(
             format!("Unknown devices command: {other}."),
             Some("Run `nexus devices help`."),
@@ -208,15 +237,27 @@ fn list_devices(cmd: &Cmd) -> Result<i32> {
     if mine.is_none() {
         cmd.out(style.dim("This computer is not paired: nexus devices pair"));
     }
+    cmd.lines(crate::devices_serve::Status::of(cmd.ctx).lines(style));
     Ok(0)
 }
 
-fn register(cmd: &Cmd, key: &DeviceKey) -> Result<Value> {
-    let name = cmd.flag_set_str("name").unwrap_or_else(|| match &cmd.ctx.hostname {
+/// This computer's default name in the person's devices.
+pub(crate) fn device_name(ctx: &crate::Context) -> String {
+    match &ctx.hostname {
         Some(host) => format!("nexus CLI on {host}"),
         None => "nexus CLI".to_string(),
-    });
-    cmd.core.post(
+    }
+}
+
+fn register(cmd: &Cmd, key: &DeviceKey) -> Result<Value> {
+    let name = cmd.flag_set_str("name").unwrap_or_else(|| device_name(cmd.ctx));
+    register_key(&cmd.core, &name, key)
+}
+
+/// Registers `key` as one of the person's devices. Under Gateway's trust it is trusted at once; under approvals it
+/// waits for one.
+pub(crate) fn register_key(core: &crate::client::Client, name: &str, key: &DeviceKey) -> Result<Value> {
+    core.post(
         "/v1/devices",
         json!({
             "name": name,
@@ -252,6 +293,12 @@ fn mine_or_register(cmd: &Cmd, gateway: &str) -> Result<(DeviceKey, Value)> {
 fn pair(cmd: &Cmd) -> Result<i32> {
     let style = cmd.style;
     let gateway = cmd.config.url.clone();
+    // The next run asks Gateway again whether this computer can sync.
+    crate::this_computer::forget(cmd.ctx, &gateway);
+    let directory = cmd.core.get("/v1/devices")?;
+    if DeviceTrust::of(&directory) == DeviceTrust::Gateway {
+        return pair_with_gateway(cmd, &gateway, &directory);
+    }
     let (key, device) = mine_or_register(cmd, &gateway)?;
     let id = js_string(device.get("id"));
     let code = e2e::short_code(&key.fingerprint());
@@ -340,6 +387,164 @@ fn pair(cmd: &Cmd) -> Result<i32> {
     }
 }
 
+/// `pair` under Gateway's trust: register this computer and finish. Gateway trusts it at once, so nobody approves it
+/// and it has no approver to confirm. A key left pending from approvals registers again, as a sign-in does.
+fn pair_with_gateway(cmd: &Cmd, gateway: &str, directory: &Value) -> Result<i32> {
+    let style = cmd.style;
+    let whoami = cmd.core.get("/v1/auth/whoami")?;
+    let Some(person) = crate::this_computer::person_of(&whoami) else {
+        return Err(CliError::hint(
+            "Session sync needs a person's sign-in, and this one is not.",
+            "Run `nexus login` as yourself.",
+        )
+        .into());
+    };
+    let (key, mut device) = mine_or_register(cmd, gateway)?;
+    if status(&device) == "pending" {
+        device = register(cmd, &key)?;
+    }
+    if status(&device) != "trusted"
+        && let Some(listed) = devices(cmd)?.into_iter().find(|listed| is_mine(listed, &key))
+    {
+        // The registration's answer may not name the state: the list does.
+        device = listed;
+    }
+    if status(&device) != "trusted" {
+        return Err(CliError::hint(
+            "Gateway did not trust this computer yet.",
+            "Run `nexus devices pair` again in a moment.",
+        )
+        .into());
+    }
+    let trust = crate::this_computer::settle(cmd.ctx, gateway, person, directory)?;
+    let follows = !trust.waits_for_opt_in();
+    let code = e2e::short_code(&key.fingerprint());
+    if cmd.json {
+        cmd.print(&json!({
+            "device": device,
+            "status": status(&device),
+            "code": code,
+            "keyIn": crate::device_key::kept_in(cmd.ctx, gateway),
+            "trust": "gateway",
+            "followsGateway": follows,
+            "approver": null,
+            "confirmed": follows,
+        }));
+        return Ok(if follows { 0 } else { 1 });
+    }
+    cmd.out(format!(
+        "{} This computer is a trusted device: {} {} {}",
+        style.ok,
+        js_string(device.get("name")),
+        style.bullet,
+        grouped(&code)
+    ));
+    if !follows {
+        return Err(CliError::hint(
+            "This computer keeps asking for approvals, and Gateway now trusts every device you sign in on.",
+            crate::this_computer::OPT_IN,
+        )
+        .into());
+    }
+    cmd.out(style.dim(
+        "Gateway trusts every device you sign in on, so nobody needs to approve it. Its `nexus claude` and `nexus codex` sessions sync from now on.",
+    ));
+    Ok(0)
+}
+
+/// `nexus devices trust [gateway]`: whether this computer follows Gateway's device trust. A computer that relied on
+/// approvals keeps them when Gateway starts to trust every device. `gateway` is the person's opt-in, as the desktop's
+/// Settings › Devices › Trust Gateway's list is. Then this computer registers, as a sign-in does.
+fn trust_command(args: &[String], cmd: &Cmd) -> Result<i32> {
+    let style = cmd.style;
+    let opt_in = match args.get(1).map(String::as_str) {
+        None | Some("status") => false,
+        Some("gateway") => true,
+        Some(other) => {
+            return usage(
+                format!("Unknown device trust: {other}."),
+                Some("Run `nexus devices trust gateway` or `nexus devices trust`."),
+            );
+        }
+    };
+    let whoami = cmd.core.get("/v1/auth/whoami")?;
+    let Some(person) = crate::this_computer::person_of(&whoami) else {
+        return Err(CliError::hint(
+            "Device trust needs a person's sign-in, and this one is not.",
+            "Run `nexus login` as yourself.",
+        )
+        .into());
+    };
+    let gateway = cmd.config.url.clone();
+    crate::this_computer::forget(cmd.ctx, &gateway);
+    let directory = cmd.core.get("/v1/devices")?;
+    if opt_in {
+        if DeviceTrust::of(&directory) != DeviceTrust::Gateway {
+            return Err(CliError::hint(
+                "Your organization approves new devices, so there is no Gateway trust to follow.",
+                "Run `nexus devices pair` to pair this computer.",
+            )
+            .into());
+        }
+        crate::this_computer::trust_gateway(cmd.ctx, &gateway, person)?;
+    }
+    let trust = crate::this_computer::settle(cmd.ctx, &gateway, person, &directory)?;
+    let registered = opt_in.then(|| {
+        crate::this_computer::register(
+            &cmd.core,
+            cmd.ctx,
+            &gateway,
+            &device_name(cmd.ctx),
+            crate::session_log::allow_local_cache(),
+        )
+    });
+    if cmd.json {
+        return Ok(cmd.print(&json!({
+            "trust": crate::this_computer::trust_name(trust.offered),
+            "follows": crate::this_computer::trust_name(trust.followed),
+            "registration": registered.as_ref().map(|outcome| match outcome {
+                Ok(registered) => registered.registration.name(),
+                Err(_) => "failed",
+            }),
+        })));
+    }
+    match (trust.offered, trust.followed) {
+        (DeviceTrust::Gateway, DeviceTrust::Gateway) => {
+            cmd.out(format!(
+                "{} This computer follows Gateway's trust: every device you sign in on is trusted, with no approval.",
+                style.ok
+            ));
+            cmd.out(style.dim(
+                "Every device Gateway lists can read your synced sessions and control this computer. Revoke one with `nexus devices revoke`.",
+            ));
+        }
+        (DeviceTrust::Gateway, DeviceTrust::Approvals) => {
+            cmd.out(format!(
+                "{} Gateway now trusts every device you sign in on, with no approval. This computer keeps asking for approvals until you choose otherwise.",
+                style.info
+            ));
+            cmd.out(style.dim(&format!(
+                "{} Then every device Gateway lists can read your synced sessions and control this computer.",
+                crate::this_computer::OPT_IN
+            )));
+        }
+        (DeviceTrust::Approvals, _) => {
+            cmd.out(format!(
+                "{} Your organization approves new devices: a new device waits until a trusted one approves it.",
+                style.info
+            ));
+            cmd.out(style.dim("`nexus devices pair` pairs this computer."));
+        }
+    }
+    if let Some(line) = registered
+        .as_ref()
+        .and_then(|outcome| crate::this_computer::sign_in_line(style, outcome, true))
+    {
+        cmd.out(line);
+    }
+    Ok(0)
+}
+
 /// Whether the code a person typed is `code`: case, spaces and hyphens do not count.
 fn same_code(typed: &str, code: &str) -> bool {
     let typed: String = typed.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
@@ -397,10 +602,7 @@ fn confirm_approver(cmd: &Cmd, key: &DeviceKey, mut summary: Value) -> Result<i3
         )),
         (None, _) => {}
     }
-    cmd.out(style.dim(&format!(
-        "Its `nexus claude` and `nexus codex` sessions sync when {}=1.",
-        crate::session_log::SWITCH
-    )));
+    cmd.out(style.dim("Its `nexus claude` and `nexus codex` sessions sync from now on."));
     Ok(0)
 }
 

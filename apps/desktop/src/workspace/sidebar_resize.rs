@@ -49,7 +49,7 @@ impl Render for Resize {
 
 impl Workspace {
     pub(super) fn sidebar_width(&self) -> f32 {
-        self.sidebar_size.width
+        self.sidebar.size.width
     }
 
     /// What the open sidebar takes from the window's width: its card and the window's inset and gap around it.
@@ -59,11 +59,11 @@ impl Workspace {
 
     fn set_sidebar_width(&mut self, width: f32, cx: &mut Context<Self>) {
         let width = clamp(width);
-        if width == self.sidebar_size.width {
+        if width == self.sidebar.size.width {
             return;
         }
-        self.sidebar_size.width = width;
-        self.sidebar_size._save = Some(cx.spawn(async move |_, cx| {
+        self.sidebar.size.width = width;
+        self.sidebar.size._save = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(Duration::from_millis(400)).await;
             crate::paths::save_sidebar_width(width);
         }));
@@ -80,13 +80,13 @@ impl Workspace {
             .w(px(6.))
             .h_full()
             .cursor_col_resize()
-            .track_focus(&self.sidebar_size.focus)
+            .track_focus(&self.sidebar.size.focus)
             .tab_index(0)
             .tooltip(|window, cx| Tooltip::new(tr("Drag to resize; double-click to reset")).build(window, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    window.focus(&this.sidebar_size.focus, cx);
+                    window.focus(&this.sidebar.size.focus, cx);
                     if event.click_count == 2 {
                         this.set_sidebar_width(DEFAULT, cx);
                         cx.stop_propagation();
@@ -106,7 +106,7 @@ impl Workspace {
             }))
             .on_drag(Resize, |_, _, _, cx| cx.new(|_| Resize))
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<Resize>, _, cx| {
-                if this.sidebar_open {
+                if this.sidebar.open {
                     // The card starts `frost::INSET` in, and the handle sits half the gap past its edge.
                     this.set_sidebar_width(f32::from(event.event.position.x) - 1.5 * crate::frost::INSET, cx);
                 }

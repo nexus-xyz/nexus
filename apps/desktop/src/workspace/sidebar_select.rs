@@ -4,7 +4,6 @@
 //! Snooze (the same presets as a row's menu) and Clear; Esc clears too. A plain click opens a session and lets go of the
 //! picked ones. Only Code sessions can be picked: Gateway chats' rows never take part, so no bulk action reaches them.
 
-use crate::workspace::MenuTrigger;
 use crate::workspace::menu_item_hover;
 use std::collections::HashSet;
 
@@ -16,6 +15,7 @@ use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;
 
 use super::code_dock::menu_box;
+use super::sidebar::Sidebar;
 use super::sidebar::{ROW_TEXT, hint};
 use super::{View, Workspace, glyph};
 use crate::i18n::tr;
@@ -104,50 +104,68 @@ impl Workspace {
         } else {
             modifiers.control
         };
-        if chord {
-            self.sidebar_filter.picked.toggle(id);
-        } else if modifiers.shift {
-            let order = self.drawn_code_ids();
-            let open = match &self.view {
-                View::Code(open) => Some(open.id.clone()),
-                _ => None,
-            };
-            self.sidebar_filter.picked.range(id, &order, open.as_deref());
+        let range = !chord && modifiers.shift;
+        let order = if range {
+            self.drawn_code_ids(self.sidebar.state(cx))
         } else {
-            let picked = &mut self.sidebar_filter.picked;
-            picked.ids.clear();
+            Vec::new()
+        };
+        let open = match &self.view {
+            View::Code(open) if range => Some(open.id.clone()),
+            _ => None,
+        };
+        let id = id.to_string();
+        self.sidebar.edit(cx, move |sb, cx| {
+            let picked = &mut sb.filter.picked;
+            if chord {
+                picked.toggle(&id);
+            } else if range {
+                picked.range(&id, &order, open.as_deref());
+            } else {
+                picked.ids.clear();
+                picked.snooze_open = false;
+                picked.anchor = Some(id);
+                return false;
+            }
             picked.snooze_open = false;
-            picked.anchor = Some(id.to_string());
-            return false;
-        }
-        self.sidebar_filter.picked.snooze_open = false;
-        cx.notify();
-        true
+            cx.notify();
+            true
+        })
     }
 
     /// How many picked sessions still exist.
-    pub(super) fn picked_count(&self) -> usize {
-        self.picked_sessions().len()
+    pub(super) fn picked_count(&self, sb: &Sidebar) -> usize {
+        self.picked_sessions(sb).len()
     }
 
     /// The ids of the picked sessions that still exist, in no order.
-    pub(super) fn picked_ids(&self) -> Vec<String> {
-        self.picked_sessions()
+    pub(super) fn picked_ids(&self, sb: &Sidebar) -> Vec<String> {
+        self.picked_sessions(sb)
             .iter()
             .map(|session| session.id.clone())
             .collect()
     }
 
     /// The Code sessions in the order the sidebar draws them (folded projects' rows are not drawn, so never picked).
-    pub(super) fn drawn_code_ids(&self) -> Vec<String> {
+    pub(super) fn drawn_code_ids(&self, sb: &Sidebar) -> Vec<String> {
         let now = crate::code::now_ms();
-        if self.filtering() {
+        // Recent is drawn above the projects: its sessions with no project come first, newest first.
+        let first = |mut loose: Vec<&crate::code::CodeSession>| -> Vec<String> {
+            loose.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
+            loose.into_iter().map(|session| session.id.clone()).collect()
+        };
+        if self.filtering(sb) {
             // A search draws the same repository groups, and folds nothing.
-            return drawn_order(self.filter_kept().projects, &HashSet::new());
+            let kept = self.filter_kept(sb);
+            return first(kept.loose)
+                .into_iter()
+                .chain(drawn_order(kept.projects, &HashSet::new()))
+                .collect();
         }
         let listed = self
             .projects
             .iter()
+            .filter(|project| !project.empty_workspace)
             .map(|project| {
                 // The open session stays in its project while it is on screen, as the sidebar keeps it.
                 let active = project
@@ -161,39 +179,47 @@ impl Workspace {
                 (project, active)
             })
             .collect();
-        drawn_order(listed, &self.folded_projects)
+        first(self.loose_sessions())
+            .into_iter()
+            .chain(drawn_order(listed, &sb.folded_projects))
+            .collect()
     }
 
     /// Esc lets go of the picked rows, unless an overlay or a title field is open (Esc closes that first).
     pub(super) fn picked_escape(&mut self, cx: &mut Context<Self>) -> bool {
         // Picks whose sessions are gone (deleted since, or another organization's) show no bar: they never take an Esc.
         let gone: Vec<String> = self
-            .sidebar_filter
+            .sidebar
+            .state(cx)
+            .filter
             .picked
             .ids
             .iter()
             .filter(|id| self.session_by_id(id).is_none())
             .cloned()
             .collect();
-        let picked = &mut self.sidebar_filter.picked;
-        for id in &gone {
-            picked.ids.remove(id);
-        }
-        if picked.ids.is_empty() || self.overlay.is_some() || self.renaming.is_some() {
-            return false;
-        }
-        if picked.snooze_open {
-            picked.snooze_open = false;
-        } else {
-            picked.ids.clear();
-        }
-        cx.notify();
-        true
+        let blocked = self.overlay.is_some() || self.renaming.is_some();
+        self.sidebar.edit(cx, move |sb, cx| {
+            let picked = &mut sb.filter.picked;
+            for id in &gone {
+                picked.ids.remove(id);
+            }
+            if picked.ids.is_empty() || blocked {
+                return false;
+            }
+            if picked.snooze_open {
+                picked.snooze_open = false;
+            } else {
+                picked.ids.clear();
+            }
+            cx.notify();
+            true
+        })
     }
 
     /// The picked sessions that still exist (deleted since, or another organization's, drop out), in no order.
-    fn picked_sessions(&self) -> Vec<&crate::code::CodeSession> {
-        self.sidebar_filter
+    fn picked_sessions(&self, sb: &Sidebar) -> Vec<&crate::code::CodeSession> {
+        sb.filter
             .picked
             .ids
             .iter()
@@ -202,15 +228,17 @@ impl Workspace {
     }
 
     fn clear_picked(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_filter.picked.ids.clear();
-        self.sidebar_filter.picked.snooze_open = false;
-        cx.notify();
+        self.sidebar.edit(cx, |sb, cx| {
+            sb.filter.picked.ids.clear();
+            sb.filter.picked.snooze_open = false;
+            cx.notify();
+        });
     }
 
     /// Archive the picked sessions as a row's menu does (`archive.rs`): one notice, with one Undo for all of them.
     fn bulk_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self
-            .picked_sessions()
+            .picked_sessions(self.sidebar.state(cx))
             .iter()
             .map(|session| session.id.clone())
             .collect();
@@ -221,7 +249,7 @@ impl Workspace {
     /// Snooze the picked sessions through the runner a row's menu uses; read-only while the Nexus app holds them.
     fn bulk_update(&mut self, change: impl Fn(&mut UpdateArgs), cx: &mut Context<Self>) {
         let ids: Vec<String> = self
-            .picked_sessions()
+            .picked_sessions(self.sidebar.state(cx))
             .iter()
             .map(|session| session.id.clone())
             .collect();
@@ -245,12 +273,12 @@ impl Workspace {
     }
 
     /// The bar under the list while sessions are picked: "N selected", Snooze, Archive and Clear.
-    pub(super) fn render_bulk_bar(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let count = self.picked_sessions().len();
+    pub(super) fn render_bulk_bar(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let count = self.picked_sessions(sb).len();
         if count == 0 {
             return None;
         }
-        let snooze_open = self.sidebar_filter.picked.snooze_open;
+        let snooze_open = sb.filter.picked.snooze_open;
         // Icon buttons with a tooltip: "N selected" keeps the room in a 244px bar.
         let button = |id: &'static str, icon: Lucide, label: SharedString, tip: bool| {
             div()
@@ -294,8 +322,8 @@ impl Workspace {
                                 }))
                         }),
                 )
-                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.sidebar_filter.picked.snooze_open = false;
+                .on_mouse_down_out(sb.on(|sb, _: &MouseDownEvent, _, cx| {
+                    sb.filter.picked.snooze_open = false;
                     cx.notify();
                 }));
             div().absolute().bottom(px(40.)).left_0().child(
@@ -333,15 +361,17 @@ impl Workspace {
                                 .child(format!("{count} selected")),
                         )
                         .child(
-                            button("bulk-snooze", Lucide::AlarmClock, tr("Snooze"), !snooze_open).menu_trigger(
-                                snooze_open,
-                                cx,
-                                |this| this.sidebar_filter.picked.snooze_open,
-                                |this, _, cx| {
-                                    let picked = &mut this.sidebar_filter.picked;
-                                    picked.snooze_open = !picked.snooze_open;
-                                    cx.notify();
-                                },
+                            // On mouse down, and only while the menu is as it was drawn (`MenuTrigger`).
+                            button("bulk-snooze", Lucide::AlarmClock, tr("Snooze"), !snooze_open).on_mouse_down(
+                                MouseButton::Left,
+                                sb.on(move |sb, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let picked = &mut sb.filter.picked;
+                                    if picked.snooze_open == snooze_open {
+                                        picked.snooze_open = !picked.snooze_open;
+                                        cx.notify();
+                                    }
+                                }),
                             ),
                         )
                         .child(
@@ -392,6 +422,7 @@ mod tests {
             sessions: Vec::new(),
             machine: machine.map(String::from),
             added_at: 0,
+            empty_workspace: false,
         }
     }
 

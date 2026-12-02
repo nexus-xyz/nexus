@@ -3,10 +3,40 @@ use nexus_desktop_core::settings::Settings;
 use super::{AgentUi, ServerSetup};
 use crate::pages::subscriptions::login::Mode;
 
+mod usage;
+
 /// Grok's `grok`: it runs on this computer only, with its own sign-in.
 pub(super) struct Grok;
 
 impl AgentUi for Grok {
+    fn brand_slug(&self) -> &'static str {
+        "xai"
+    }
+
+    fn settings_anchor(&self) -> &'static str {
+        "agent-grok"
+    }
+
+    fn plan_usage_section_title(&self) -> Option<&'static str> {
+        Some("Grok plan usage")
+    }
+
+    fn plan_usage_starts_open(&self) -> bool {
+        true
+    }
+
+    fn plan_sign_in_note(&self) -> Option<&'static str> {
+        Some(self.sign_in_hint())
+    }
+
+    fn plan_usage_details(
+        &self,
+        plan: &nexus_workbench::plans::PlanUsage,
+        now: i64,
+    ) -> Option<super::PlanUsageDetails> {
+        usage::details(self, plan, now)
+    }
+
     fn short_name(&self) -> &'static str {
         "Grok"
     }
@@ -15,13 +45,9 @@ impl AgentUi for Grok {
         "Stop this turn (Esc). The sub-agents it started may stop too."
     }
 
-    fn fast_mode(&self) -> bool {
-        false
-    }
-
-    /// Nexus does not read Grok's plan.
-    fn reads_plan(&self) -> bool {
-        false
+    /// Where to check usage when the log has no supported limit.
+    fn plan_usage_help(&self) -> Option<&'static str> {
+        Some("Run `grok` in a terminal, then type `/usage` to see it.")
     }
 
     fn sign_in_hint(&self) -> &'static str {

@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use nexus_client::agent_entries::Agent;
+use nexus_client::agent_entries::{Agent, Platform};
 use nexus_client::device::{self, Poll};
 use serde_json::{Value, json};
 
@@ -104,6 +104,11 @@ pub fn run_cli(argv: &[String], ctx: &Context) -> i32 {
     }
     if argv.first().map(String::as_str) == Some("__memory_mcp") {
         return crate::mcp::serve_memory(&argv[1..], ctx);
+    }
+    // Hidden: the hook a `nexus claude` run with phone control adds to Claude Code (`claude_remote/hook.rs`).
+    #[cfg(unix)]
+    if argv.first().map(String::as_str) == Some("__claude_hook") {
+        return crate::claude_remote::hook::serve(&argv[1..]);
     }
     if argv.first().map(String::as_str) == Some("__complete") {
         for line in completion::complete(&argv[1..], VERSION) {
@@ -264,7 +269,7 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
                 let (org, who) = identity(config, me.as_ref());
                 return crate::tui::run(ctx, config, style, &[org, who], budget);
             }
-            for line in home_lines(style, config, me.as_ref()) {
+            for line in home_lines(style, config, me.as_ref(), Platform::current()) {
                 out(line);
             }
             return Ok(0);
@@ -901,6 +906,8 @@ fn save(ctx: &Context, config: &Config) -> Result<()> {
 /// A sign-in from `nexus auth login`: `--url` also makes its Gateway the default, as it always did; without it, the
 /// sign-in is saved for the chosen Gateway (`NEXUS_GATEWAY`, else the saved one).
 fn save_login(ctx: &Context, args: &Args, config: &Config) -> Result<()> {
+    // A new sign-in: the next run asks Gateway again whether this computer can sync.
+    crate::this_computer::forget(ctx, &config.url);
     if args.flag("url").is_some() || args.flag("env").is_some() {
         save_with(ctx, config, save_default_config)
     } else {
@@ -1347,6 +1354,24 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         granted.get("tenant"),
                     );
                     save_login(ctx, args, &saved)?;
+                    // A person signed in: under Gateway's device trust, this computer registers now, as the desktop
+                    // app does. A failure here never fails the sign-in.
+                    let had_key = crate::device_key::kept_in(ctx, url).is_some();
+                    let registered = crate::this_computer::register(
+                        &cli_client_with_timeout(url, saved.api_key.as_deref(), Duration::from_secs(30)),
+                        ctx,
+                        url,
+                        &crate::devices::device_name(ctx),
+                        crate::session_log::allow_local_cache(),
+                    );
+                    // What Gateway said holds for the next runs, which then ask nothing until it changes.
+                    if saved.api_key.is_some() {
+                        crate::this_computer::note(ctx, url, &registered);
+                    }
+                    let this_computer = match &registered {
+                        Ok(registered) => registered.registration.name(),
+                        Err(_) => "failed",
+                    };
                     let user = granted.get("user").cloned().unwrap_or(Value::Null);
                     let tenant = granted.get("tenant").cloned().unwrap_or(Value::Null);
                     let who = s(&user, "email")
@@ -1364,6 +1389,7 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                             ("role", granted.get("role").cloned()),
                             ("expiresAt", granted.get("expires_at").cloned()),
                             ("configPath", Some(json!(config_path))),
+                            ("thisComputer", Some(json!(this_computer))),
                         ])));
                         return Ok(0);
                     }
@@ -1399,6 +1425,25 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         ctx.io.out(&line);
                     }
                     ctx.io.out("");
+                    if let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key) {
+                        ctx.io.out(&line);
+                        // Under Gateway's trust the phone can reach this computer now: one line says how it starts
+                        // sessions here. Nothing is installed.
+                        let trusted = matches!(
+                            &registered,
+                            Ok(crate::this_computer::Registered {
+                                registration: crate::this_computer::Registration::Trusted { trust, .. },
+                                ..
+                            }) if !trust.waits_for_opt_in()
+                        );
+                        if let Some(hint) = trusted
+                            .then(|| crate::devices_serve::sign_in_hint(ctx, style))
+                            .flatten()
+                        {
+                            ctx.io.out(&hint);
+                        }
+                        ctx.io.out("");
+                    }
                     ctx.io.out(&format!(
                         "{} Next: {} lists the products on this Gateway.",
                         style.arrow,
@@ -1976,8 +2021,25 @@ fn example_run(manifest: &Value) -> String {
 
 // ---------------------------------------------------------------- home
 
+/// Launchers available on this platform, with short hints for their saved route or plan.
+fn home_launcher_rows(platform: Option<Platform>) -> impl Iterator<Item = (&'static str, String)> {
+    agent_routes::launchers()
+        .filter(move |agent| agent.entry().session.supports_platform(platform))
+        .map(|agent| {
+            let entry = agent.entry();
+            let name = entry.identity.name;
+            let plan = entry.identity.plan;
+            let text = if entry.billing.gateway.is_some() {
+                format!("{name} on your saved Gateway or {plan}-plan route")
+            } else {
+                format!("{name} on your {plan} plan")
+            };
+            (agent.command(), text)
+        })
+}
+
 /// `nexus` alone: a header (version, organization, you) and the commands to start with.
-fn home_lines(style: &Style, config: &Config, me: Option<&Value>) -> Vec<String> {
+fn home_lines(style: &Style, config: &Config, me: Option<&Value>, platform: Option<Platform>) -> Vec<String> {
     let (org, who) = identity(config, me);
     let header: Vec<Option<String>> = if config.api_key.is_some() {
         let mut header = vec![Some(VERSION.to_string()), org.clone(), who.clone()];
@@ -2004,19 +2066,18 @@ fn home_lines(style: &Style, config: &Config, me: Option<&Value>) -> Vec<String>
         ("models", "The models you may use, with their prices"),
         ("models pick", "Choose the model nexus chat uses"),
         ("spend", "Your budget, what is spent and the latest calls"),
-        ("search \"<query>\"", "Your chats, people, teams and models"),
-        ("claude", "Claude Code on your saved Gateway or Claude-plan route"),
-        ("codex", "Codex on your saved Gateway or ChatGPT-plan route"),
-        ("agy", "Antigravity on your Google AI plan"),
+        ("search \"query\"", "Your chats, people, teams and models"),
     ]);
+    let row = |command: &str, text: &str| vec![style.accent(&format!("nexus {command}")), style.dim(text)];
     let mut lines = vec![format!("{} {}", brand(style), meta(style, &header)), String::new()];
     lines.extend(list(
         style,
         &[col(""), flex("")],
         rows_of(
             start
-                .iter()
-                .map(|(command, text)| vec![style.accent(&format!("nexus {command}")), style.dim(text)])
+                .into_iter()
+                .map(|(command, text)| row(command, text))
+                .chain(home_launcher_rows(platform).map(|(command, text)| row(command, &text)))
                 .collect(),
         ),
         None,
@@ -2970,6 +3031,54 @@ fn run_failure_hint(error: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_lists_linux_launchers_in_order() {
+        let rows: Vec<_> = home_launcher_rows(Some(Platform::Linux)).collect();
+        let commands: Vec<_> = rows.iter().map(|(command, _)| *command).collect();
+        #[cfg(feature = "grok")]
+        let expected = ["claude", "codex", "agy", "cursor-agent", "grok"];
+        #[cfg(not(feature = "grok"))]
+        let expected = ["claude", "codex", "agy", "cursor-agent"];
+        assert_eq!(commands, expected);
+        assert_eq!(
+            rows[0],
+            (
+                "claude",
+                "Claude Code on your saved Gateway or Claude-plan route".into()
+            )
+        );
+        assert_eq!(rows[2], ("agy", "Antigravity on your Google AI plan".into()));
+    }
+
+    #[test]
+    fn home_omits_cursor_on_windows() {
+        let commands: Vec<_> = home_launcher_rows(Some(Platform::Windows))
+            .map(|(command, _)| command)
+            .collect();
+        assert!(commands.contains(&"claude"));
+        assert!(!commands.contains(&"cursor-agent"));
+    }
+
+    #[test]
+    fn home_launcher_descriptions_fit_at_80_columns() {
+        let mut style = Style::new(false);
+        style.width = Some(80);
+        let config = Config::with_url(DEFAULT_URL);
+        for platform in [Platform::Linux, Platform::MacOs, Platform::Windows] {
+            let lines = home_lines(&style, &config, None, Some(platform));
+            for (command, text) in home_launcher_rows(Some(platform)) {
+                assert!(text.chars().count() <= 54, "{command}: {text}");
+                let command = format!("nexus {command} ");
+                assert!(
+                    lines
+                        .iter()
+                        .any(|line| line.contains(&command) && line.ends_with(&text)),
+                    "{command}: {text}"
+                );
+            }
+        }
+    }
 
     /// A run's budget hint follows what its 402's message left, and never calls money left "used up".
     #[test]

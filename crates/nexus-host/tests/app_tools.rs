@@ -69,7 +69,15 @@ fn the_launcher_starts_claudes_server_without_credentials() {
     }))
     .expect("handed");
     tools.set_servers(handed);
-    let launched = tools.launch(SessionAgent::Claude, "t1", "gw|acme", "ns_1", "https://gw", "nx_tok");
+    let launched = tools.launch(
+        SessionAgent::Claude,
+        "t1",
+        "gw|acme",
+        "ns_1",
+        "https://gw",
+        "nx_tok",
+        Default::default(),
+    );
     let value = |name: &str| {
         launched
             .env

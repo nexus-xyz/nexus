@@ -95,9 +95,39 @@ fn every_agents_mode_settings() {
                 settings(&[("modeId", expected)])
             );
         }
+        #[cfg(feature = "grok")]
+        for (mode, expected) in [
+            (M::Default, &[("modeId", "ask")][..]),
+            (M::Plan, &[("modeId", "plan")][..]),
+            (M::Auto, &[("modeId", "ask"), ("autoMode", "true")][..]),
+            (M::AcceptEdits, &[][..]),
+            (M::BypassPermissions, &[][..]),
+        ] {
+            assert_eq!(
+                harness(SessionAgent::Grok).mode_settings(mode, &run),
+                settings(expected)
+            );
+        }
+        // OpenCode: its `permission` rules (edit, bash, webfetch, external_directory) and `default_agent`
+        // (harness/opencode.rs `rules`, `agent_of`). It does not offer Auto.
         #[cfg(feature = "opencode")]
-        for mode in EVERY_MODE {
-            assert_eq!(harness(SessionAgent::Opencode).mode_settings(mode, &run), settings(&[]));
+        for (mode, [edit, rest], agent) in [
+            (M::Default, ["ask", "ask"], "build"),
+            (M::AcceptEdits, ["allow", "ask"], "build"),
+            (M::Plan, ["ask", "ask"], "plan"),
+            (M::BypassPermissions, ["allow", "allow"], "build"),
+        ] {
+            assert_eq!(
+                harness(SessionAgent::Opencode).mode_settings(mode, &run),
+                settings(&[
+                    ("edit", edit),
+                    ("bash", rest),
+                    ("webfetch", rest),
+                    ("external_directory", rest),
+                    ("default_agent", agent),
+                ]),
+                "{mode:?} {case}"
+            );
         }
         for mode in EVERY_MODE {
             let (mode_id, permission, forced) = agy(mode, run.auto_offered);
@@ -141,11 +171,19 @@ fn every_agent_has_a_supported_default_mode() {
         let harness = harness(agent);
         let expected: &[PermissionMode] = match agent {
             #[cfg(feature = "grok")]
-            SessionAgent::Grok => &[PermissionMode::Default, PermissionMode::Plan],
+            SessionAgent::Grok => {
+                assert_eq!(harness.default_mode(), PermissionMode::Default);
+                &[PermissionMode::Default, PermissionMode::Plan, PermissionMode::Auto]
+            }
             #[cfg(feature = "cursor")]
             SessionAgent::Cursor => &[PermissionMode::AcceptEdits, PermissionMode::Plan],
             #[cfg(feature = "opencode")]
-            SessionAgent::Opencode => &[PermissionMode::Default],
+            SessionAgent::Opencode => &[
+                PermissionMode::Default,
+                PermissionMode::AcceptEdits,
+                PermissionMode::BypassPermissions,
+                PermissionMode::Plan,
+            ],
             _ => &EVERY_MODE,
         };
         assert_eq!(harness.offered_modes(), expected, "{agent:?}");

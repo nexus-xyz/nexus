@@ -3,7 +3,7 @@
 use super::*;
 use crate::palette::Palette;
 use crate::workspace::code_folds::{self, Head, INDENT, Key, Place};
-use crate::workspace::{answer_footer, code_view, glyph, tool_body};
+use crate::workspace::{answer_footer, code_view, glyph, message_actions, tool_body};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
@@ -14,7 +14,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct History {
     pub folds: HashMap<Key, bool>,
-    pub all_folds: HashSet<isize>,
+    pub all_folds: HashSet<i64>,
     pub(super) open: HashSet<String>,
     pub(super) all_output: HashSet<String>,
     /// The turn (its end's seq) and the message under the pointer: their actions show.
@@ -22,6 +22,8 @@ pub(super) struct History {
     pub(super) hovered_message: Option<i64>,
     /// What Copy last copied: a message's seq, or a turn's as `-seq - 1`.
     pub(super) copied: Option<i64>,
+    /// Each hover footer's fade, keyed as `copied` is: the session's footer motion (`message_actions.rs`).
+    footers: std::cell::RefCell<HashMap<i64, message_actions::Motion>>,
 }
 
 /// The side transcript as a list that lays out only the rows near the screen (`code_view.rs`'s `transcript_list`): one
@@ -32,6 +34,8 @@ pub(super) struct HistoryList {
     /// The blocks and rows the list was last measured for: only the rows that changed are measured again.
     blocks: Vec<Block>,
     places: Vec<Row>,
+    /// The rows a card or fold just showed or hid, easing in or out.
+    moving: code_folds::Moving,
     tail: u64,
     palette: Option<Palette>,
 }
@@ -43,6 +47,8 @@ struct Row {
     place: Place,
     open: (bool, bool),
     text: bool,
+    /// The lines in the editor that rewrites this row's message, which grows as the person types (`edit.rs`).
+    editor: Option<usize>,
 }
 
 impl HistoryList {
@@ -53,6 +59,7 @@ impl HistoryList {
             list,
             blocks: Vec::new(),
             places: Vec::new(),
+            moving: Default::default(),
             tail: 0,
             palette: None,
         }
@@ -81,6 +88,13 @@ impl HistoryList {
             self.list.remeasure_items(prefix..prefix + in_place);
             self.list
                 .splice(prefix + in_place..old_end, new_end - prefix - in_place);
+            let old: Vec<Place> = self.places.iter().map(|row| row.place.clone()).collect();
+            let new: Vec<Place> = places.iter().map(|row| row.place.clone()).collect();
+            let old_starts: Vec<i64> = (0..old.len() as i64).collect();
+            let new_starts: Vec<i64> = (0..new.len() as i64).collect();
+            let old_keys = code_folds::fold_keys(&self.blocks, &old_starts);
+            let new_keys = code_folds::fold_keys(blocks, &new_starts);
+            self.moving.note(&old_keys, &old, &new_keys, &new);
             self.blocks = blocks.to_vec();
             self.places = places;
         }
@@ -94,14 +108,22 @@ impl HistoryList {
 
 impl SideChat {
     /// Bring the history's list up to date with the blocks, their folds and the tail.
-    pub(super) fn sync_history(&mut self, palette: Palette) {
-        let places = code_folds::layout(&self.blocks, &self.history.folds, &self.history.all_folds, 0)
+    pub(super) fn sync_history(&mut self, palette: Palette, cx: &App) {
+        let editor = self.editing.as_ref().map(|editing| {
+            let lines = editing.input.read(cx).value().lines().count();
+            (editing.seq, lines + usize::from(editing.error.is_some()))
+        });
+        let keys: Vec<i64> = (0..self.blocks.len() as i64).collect();
+        let places = code_folds::layout(&self.blocks, &keys, &self.history.folds, &self.history.all_folds)
             .into_iter()
             .enumerate()
             .map(|(ix, place)| Row {
                 place,
                 open: self.row_open(ix),
                 text: self.texts.contains_key(&ix),
+                editor: editor.and_then(|(seq, lines)| {
+                    matches!(self.blocks[ix].inner(), Block::User { seq: at, .. } if *at == seq).then_some(lines)
+                }),
             })
             .collect();
         let tail = {
@@ -143,7 +165,7 @@ impl SideChat {
                 None,
                 p,
                 Arc::new(|href, _, _, cx| crate::external_link::open(href, cx)),
-                None,
+                self.files.clone().map(|files| files.in_palette(p)),
             ));
         }
         tail.extend(self.history_working(p));
@@ -164,6 +186,11 @@ impl SideChat {
             Block::Tool { call, .. } => (
                 self.history.open.contains(&call.id),
                 self.history.all_output.contains(&call.id),
+            ),
+            // The editor in its place, or Rewind's confirmation under it (`edit.rs`).
+            Block::User { seq, .. } => (
+                self.editing.as_ref().is_some_and(|editing| editing.seq == *seq),
+                self.rewinding.as_ref().is_some_and(|rewinding| rewinding.seq == *seq),
             ),
             _ => (false, false),
         }
@@ -239,11 +266,21 @@ impl SideChat {
         }
         let lead = self.history_lead(place, p, cx);
         let lead = (!lead.is_empty()).then(|| v_flex().w_full().pt(px(if ix == 0 { 0. } else { 14. })).children(lead));
-        if place.hidden {
-            return div().w_full().children(lead).into_any_element();
+        // A row in a card or fold eases open and closed, as the session's do (`code_view.rs`).
+        let moving = self.scroll.moving.depth(ix as i64);
+        let in_fold = place.hidden || place.depth > 0 || moving.is_some();
+        let fold_id = ("side-fold-row", ix);
+        if place.hidden && moving.is_none() {
+            return div()
+                .id(("side-row", ix))
+                .w_full()
+                .children(lead)
+                .child(crate::motion::reveal(fold_id, false, None))
+                .into_any_element();
         }
+        let fold_depth = place.depth.max(moving.unwrap_or(0));
         let first = ix == 0 && lead.is_none();
-        let rail = place.depth > 0;
+        let rail = fold_depth > 0;
         let agent_depth = block.path().len();
         let top = px(match (lead.is_some(), first) {
             (true, _) => 4.,
@@ -253,11 +290,10 @@ impl SideChat {
             (false, false) => 14.,
         });
         let column = if rail {
-            let depth = agent_depth + usize::from(place.depth) - 1;
+            let depth = agent_depth + usize::from(fold_depth) - 1;
             v_flex()
-                .w_full()
-                .ml(px(INDENT * depth as f32 + 6.5))
-                .pl(px(15.))
+                .ml(px(INDENT * depth as f32 + 7.))
+                .pl(px(14.))
                 .border_l_1()
                 .border_color(p.border)
         } else {
@@ -268,11 +304,17 @@ impl SideChat {
             Block::User { .. } if !first => px(14.),
             _ => top,
         };
+        let body = column.pt(top).child(self.history_block(ix, block.inner(), p, cx));
+        let body = if in_fold {
+            crate::motion::reveal(fold_id, !place.hidden, Some(body.into_any_element())).into_any_element()
+        } else {
+            body.into_any_element()
+        };
         div()
             .id(("side-row", ix))
             .w_full()
             .children(lead)
-            .child(column.pt(top).child(self.history_block(ix, block.inner(), p, cx)))
+            .child(body)
             .into_any_element()
     }
 
@@ -281,18 +323,24 @@ impl SideChat {
             Block::Text(_) => {
                 let link: crate::workspace::link_menu::LinkHandler =
                     Arc::new(|href, _, _, cx| crate::external_link::open(href, cx));
-                code_view::render_block(ix, block, self.texts.get(&ix).cloned(), None, None, p, link, None)
+                let files = self.files.clone().map(|files| files.in_palette(p));
+                code_view::render_block(ix, block, self.texts.get(&ix).cloned(), None, None, p, link, files)
             }
             Block::User {
-                seq, at, text, from, ..
-            } => self.history_user(*seq, *at, text, from.is_some(), p, cx),
+                seq,
+                at,
+                text,
+                from,
+                rewound,
+                ..
+            } => self.history_user(*seq, *at, text, from.is_some(), *rewound, p, cx),
             Block::Thinking(text, ms) => {
                 let key = format!("thought-{ix}");
                 let open = self.history.open.contains(&key);
                 v_flex()
                     .w_full()
                     .child(
-                        code_folds::thought_head("side-thought", ix, *ms, open, p).on_click(cx.listener(
+                        code_folds::thought_head("side-thought", ix as u64, *ms, open, p).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 if !this.history.open.remove(&key) {
                                     this.history.open.insert(key.clone());
@@ -301,7 +349,11 @@ impl SideChat {
                             },
                         )),
                     )
-                    .when(open, |row| row.child(code_folds::thought_body(text, p)))
+                    .child(crate::motion::reveal(
+                        ("side-thought-body", ix),
+                        open,
+                        Some(code_folds::thought_body(text, p).into_any_element()),
+                    ))
                     .into_any_element()
             }
             Block::Tool {
@@ -400,17 +452,49 @@ impl SideChat {
     }
 
     /// A message, as the session's: the bubble at the right, its time under it, and Copy on hover.
+    #[allow(clippy::too_many_arguments)]
     fn history_user(
         &self,
         seq: i64,
         at: i64,
         text: &str,
         linked: bool,
+        rewound: bool,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let copied = self.history.copied == Some(seq);
-        let shown = copied || self.history.hovered_message == Some(seq);
+        let editing = self.editing.as_ref().filter(|editing| editing.seq == seq);
+        let asking = self.rewinding.as_ref().filter(|rewinding| rewinding.seq == seq);
+        let keep = copied || asking.is_some();
+        let shown = keep || self.history.hovered_message == Some(seq);
+        let frame = self.footer_frame(seq, shown, cx);
+        // Rewind and Edit, as on a session's message: disabled while the agent runs (`edit.rs`).
+        let running = self.summary.status.busy();
+        let actionable = self.can_edit(linked, rewound) && editing.is_none();
+        let action = |id: &'static str, icon: Lucide, tip: &'static str| {
+            answer_footer::hover_button((id, seq as u64), icon, tip, p).when(running, |button| button.opacity(0.4))
+        };
+        let rewind = actionable.then(|| {
+            let tip = if running {
+                "Stop the agent before rewinding"
+            } else {
+                "Rewind to this message"
+            };
+            action("side-user-rewind", Lucide::Undo2, tip)
+                .debug_selector(move || format!("side-rewind-{seq}"))
+                .on_click(cx.listener(move |this, _, _, cx| this.ask_rewind(seq, cx)))
+        });
+        let edit = actionable.then(|| {
+            let tip = if running {
+                "Stop the agent before editing"
+            } else {
+                "Edit this message"
+            };
+            action("side-user-edit", Lucide::Pencil, tip)
+                .debug_selector(move || format!("side-edit-message-{seq}"))
+                .on_click(cx.listener(move |this, _, window, cx| this.start_edit(seq, window, cx)))
+        });
         let copy = {
             let text = text.to_string();
             answer_footer::hover_button(
@@ -423,14 +507,17 @@ impl SideChat {
         };
         let time = (at > 0).then(|| {
             let exact: SharedString = code::message_time_exact(at).into();
-            div()
+            let time = div()
                 .id(("side-user-time", seq as u64))
                 .text_size(px(12.))
                 .text_color(p.faint)
                 .whitespace_nowrap()
                 .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
-                .child(code::message_time(at, code::now_ms()))
+                .child(code::message_time(at, code::now_ms()));
+            message_actions::fade("side-user-time-fade", time, frame)
         });
+        let count = 1 + usize::from(rewind.is_some()) + usize::from(edit.is_some());
+        let actions = h_flex().gap(px(2.)).children(rewind).children(edit).child(copy);
         v_flex()
             .id(("side-user-message", seq as u64))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -453,15 +540,28 @@ impl SideChat {
                         .child("From another session"),
                 )
             })
-            .child(code_view::user_prompt(text.to_string(), vec![], None, p, None))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_end()
+                    // A rewound message stays, dimmed.
+                    .when(rewound, |row| row.opacity(0.5))
+                    .child(match editing {
+                        Some(editing) => self.render_editor(editing, p, cx),
+                        None => code_view::user_prompt(text.to_string(), vec![], None, p, None).into_any_element(),
+                    }),
+            )
             .child(
                 h_flex()
                     .h(px(24.))
-                    .gap(px(2.))
                     .items_center()
                     .children(time)
-                    .child(div().when(!shown, |slot| slot.opacity(0.)).child(copy)),
+                    .child(message_actions::render(seq, actions, count, at > 0, frame)),
             )
+            .when_some(asking, |column, rewinding| {
+                column.child(self.render_rewind_confirm(rewinding, p, cx))
+            })
             .into_any_element()
     }
 
@@ -594,6 +694,7 @@ impl SideChat {
         // The latest answer's actions stay, as the session's do; they carry Bring back.
         let bring_back = (self.bring_back_turn() == Some(ix)).then(|| self.bring_back_action(p, cx));
         let shown = copied || bring_back.is_some() || self.history.hovered_turn == Some(seq);
+        let frame = self.footer_frame(copy_key, shown, cx);
         let copy = code_view::turn_answer(&self.blocks, ix)
             .filter(|text| !text.trim().is_empty())
             .map(|text| {
@@ -639,19 +740,25 @@ impl SideChat {
                 ended.map(str::to_string).unwrap_or_default(),
                 (!about.is_empty()).then(|| about.into()),
                 status == TurnStatus::Error,
-                shown,
+                frame,
                 p,
             ))
             .child(div().flex_1())
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap(px(2.))
-                    .when(!shown, |row| row.opacity(0.))
-                    .children(copy)
-                    .children(bring_back),
-            )
+            .child(message_actions::fade(
+                "side-turn-actions-fade",
+                h_flex().flex_none().gap(px(2.)).children(copy).children(bring_back),
+                frame,
+            ))
             .into_any_element()
+    }
+
+    /// The fade of the hover footer `key` names (a message's seq, a turn's `-seq - 1`): the session's footer motion.
+    fn footer_frame(&self, key: i64, shown: bool, cx: &Context<Self>) -> Option<message_actions::Frame> {
+        self.history.footers.borrow_mut().entry(key).or_default().update(
+            shown,
+            std::time::Instant::now(),
+            cx.reduce_motion(),
+        )
     }
 
     fn history_tool_output(

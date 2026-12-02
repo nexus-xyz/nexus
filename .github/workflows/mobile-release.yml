@@ -8,6 +8,12 @@
 #              No environment and no secret: an Android release build with no release key (Expo's template signs it
 #              with its debug key) and a placeholder application id, and the iOS project generated without Xcode.
 #              It publishes nothing: no store, no GitHub release, no artifact.
+#   request    a run by hand from main with `dry_run` off, by anyone with write access: no admin pushes the tag.
+#              The run refuses a version whose tag exists. Else it makes the tag `mobile-v<apps/mobile/VERSION>` at
+#              the commit it ran on, with this run's own token, and starts this workflow on that tag. That second run
+#              is the release above, in the `mobile-release` environment, with its approval. A run by hand on an
+#              existing `mobile-v<version>` tag with `dry_run` off starts the same release again, until the tag has
+#              a GitHub release. apps/mobile/README.md, "Releases", says which setting a request needs.
 #
 # Secrets and variables are named here, never written. The `mobile-release` environment holds:
 #   secrets    ANDROID_KEYSTORE (the upload key's .jks as base64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
@@ -28,6 +34,16 @@ on:
   push:
     tags: ["mobile-v*"]
   workflow_dispatch:
+    inputs:
+      track:
+        description: The Google Play track of a release. iPhone builds always go to TestFlight.
+        type: choice
+        options: [internal]
+        default: internal
+      dry_run:
+        description: A rehearsal. It reads no secret, makes no tag and publishes nothing. Turn it off to release.
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -49,6 +65,7 @@ jobs:
       mode: ${{ steps.plan.outputs.mode }}
       version: ${{ steps.plan.outputs.version }}
       base-version: ${{ steps.plan.outputs.base-version }}
+      track: ${{ steps.plan.outputs.track }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -56,7 +73,17 @@ jobs:
           fetch-depth: 0
       - name: The mode and the version
         id: plan
+        # The inputs reach the shell through `env:`, never through ${{ }} in the script. A tag push has none.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TRACK: ${{ inputs.track }}
         run: |
+          track="${TRACK:-internal}"
+          if [ "$track" != internal ]; then
+            echo "::error::The track is not internal. Nothing was built."
+            exit 1
+          fi
           base="$(tr -d '[:space:]' < "$MOBILE/VERSION")"
           if ! [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::$MOBILE/VERSION is \"$base\", not a bare MAJOR.MINOR.PATCH"
@@ -67,9 +94,29 @@ jobs:
             echo "::error::app.json's version is $app and $MOBILE/VERSION is $base. Change both together."
             exit 1
           fi
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            mode=rehearsal
-            version="$base-rehearsal.$GITHUB_RUN_NUMBER"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF_TYPE" != tag ]; then
+            if [ "$DRY_RUN" != false ]; then
+              mode=rehearsal
+              version="$base-rehearsal.$GITHUB_RUN_NUMBER"
+            else
+              # A request. The `tag` job makes the tag; this run builds nothing.
+              mode=request
+              version="$base"
+              if [ "$GITHUB_REF" != refs/heads/main ]; then
+                echo "::error::A release is requested from main, and this run is on $GITHUB_REF_NAME. Nothing was built."
+                exit 1
+              fi
+              # A version is released once. --exit-code: 0 when the tag exists, 2 when it does not.
+              found=0
+              git ls-remote --exit-code --tags origin "refs/tags/mobile-v$base" > /dev/null || found=$?
+              if [ "$found" -eq 0 ]; then
+                echo "::error::The tag mobile-v$base exists: $base was released, or its release waits. Raise $MOBILE/VERSION and app.json's version first. Nothing was built."
+                exit 1
+              elif [ "$found" -ne 2 ]; then
+                echo "::error::Could not read the tags of $GITHUB_REPOSITORY. Nothing was built."
+                exit 1
+              fi
+            fi
           else
             version="${GITHUB_REF_NAME#mobile-v}"
             if [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-rehearsal\.[0-9]+$ ]]; then
@@ -86,17 +133,71 @@ jobs:
               echo "::error::$GITHUB_REF_NAME names $tagged, and $MOBILE/VERSION is $base."
               exit 1
             fi
+            # A run by hand on a tag: the release a request started, or a rehearsal.
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$mode" = release ]; then
+              if [ "$DRY_RUN" != false ]; then
+                mode=rehearsal
+                version="$base-rehearsal.$GITHUB_RUN_NUMBER"
+              else
+                # A version is released once: the last job of a release makes the tag's GitHub release.
+                found=0
+                gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" --silent 2> "$RUNNER_TEMP/release-lookup" || found=$?
+                if [ "$found" -eq 0 ]; then
+                  echo "::error::$GITHUB_REF_NAME has a GitHub release: $version was released. Nothing was built."
+                  exit 1
+                elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/release-lookup"; then
+                  cat "$RUNNER_TEMP/release-lookup"
+                  echo "::error::Could not read the releases of $GITHUB_REPOSITORY. Nothing was built."
+                  exit 1
+                fi
+              fi
+            fi
           fi
           # A store build comes only from a commit on main.
           if [ "$mode" = release ] && ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::$GITHUB_REF_NAME points at ${GITHUB_SHA::10}, which is not on main. Nothing was built."
             exit 1
           fi
-          { echo "mode=$mode"; echo "version=$version"; echo "base-version=$base"; } | tee -a "$GITHUB_OUTPUT"
+          { echo "mode=$mode"; echo "version=$version"; echo "base-version=$base"; echo "track=$track"; } | tee -a "$GITHUB_OUTPUT"
           echo "Nexus for Android and iPhone **$version**: **$mode**." >> "$GITHUB_STEP_SUMMARY"
+
+  # A request: the tag, and the release run on it. The tag is made with this run's token, so the ruleset on
+  # `mobile-v*` tags must let that token create one; else this job fails and nothing is built. GitHub starts no run
+  # for a tag that a run's token pushes, so this job starts it. That run is on the tag: the `mobile-release`
+  # environment takes it, and asks for its approval, as it does for a tag an admin pushed.
+  tag:
+    needs: plan
+    if: needs.plan.outputs.mode == 'request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Make the tag and start its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.base-version }}
+          TRACK: ${{ needs.plan.outputs.track }}
+        run: |
+          tag="mobile-v$VERSION"
+          if ! gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" \
+            --silent 2> "$RUNNER_TEMP/tag-error"; then
+            cat "$RUNNER_TEMP/tag-error"
+            echo "::error title=The tag was not made::GitHub refused $tag. Either the tag exists, or the tag ruleset does not let this workflow create it. Nothing was built."
+            exit 1
+          fi
+          gh workflow run mobile-release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag" -f "track=$TRACK" -f dry_run=false
+          {
+            echo "$GITHUB_ACTOR asked for Nexus for Android and iPhone **$VERSION**, track **$TRACK**."
+            echo
+            echo "The tag \`$tag\` is at ${GITHUB_SHA::10}. Its release is a new run of this workflow on that tag."
+            echo "It waits for an approval in the \`mobile-release\` environment."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   android:
     needs: plan
+    if: needs.plan.outputs.mode != 'request'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: ${{ needs.plan.outputs.mode == 'release' && 'mobile-release' || '' }}
@@ -151,10 +252,9 @@ jobs:
             echo "::error title=The mobile-release environment is not set up::Not set: ${missing[*]}. Nothing was built."
             exit 1
           fi
-      # A store build carries Nexus's icons. The tree holds neutral stand-ins (assets/make_stand_ins.py; the icons are
-      # Nexus's marks, TRADEMARKS.md), and a release copies the real ones from the private nexus-xyz/nexus-brand, read
-      # with a read-only deploy key. A release stops when the key is not set, or when an image app.json names is still
-      # the stand-in this commit holds. A rehearsal, and a fork, builds with the stand-ins.
+      # A store build carries Nexus's icons. The tree holds them too (TRADEMARKS.md says what forks may do with them),
+      # and a release still copies them from the private nexus-xyz/nexus-brand, read with a read-only deploy key, so
+      # the brand repo stays the source a store build ships. A release stops when the key is not set.
       - name: Check the brand key
         if: env.MODE == 'release'
         env:
@@ -177,15 +277,6 @@ jobs:
         run: |
           cp .nexus-brand/mobile/*.png "$MOBILE/assets/"
           rm -rf .nexus-brand
-          stand_ins=()
-          for f in $(jq -r '[.expo | .. | strings | select(endswith(".png"))] | unique | .[]' "$MOBILE/app.json"); do
-            f="$MOBILE/${f#./}"
-            [ "$(git hash-object "$f")" != "$(git rev-parse "HEAD:$f")" ] || stand_ins+=("$f")
-          done
-          if [ "${#stand_ins[@]}" -ne 0 ]; then
-            echo "::error::Still the neutral stand-in, not Nexus's icon: ${stand_ins[*]}. Nothing was built."
-            exit 1
-          fi
       - name: The build's version, versionCode and settings
         working-directory: apps/mobile
         env:
@@ -354,7 +445,7 @@ jobs:
           packageName: ${{ secrets.NEXUS_MOBILE_ANDROID_PACKAGE }}
           releaseFiles: ${{ runner.temp }}/play/*.aab
           releaseName: ${{ needs.plan.outputs.version }} (${{ github.run_number }})
-          tracks: internal
+          tracks: ${{ needs.plan.outputs.track }}
           status: draft
       - name: Remove the Play upload credential
         if: always()
@@ -368,6 +459,7 @@ jobs:
   # here from the environment's secrets and never committed. A rehearsal only generates the iOS project.
   ios:
     needs: plan
+    if: needs.plan.outputs.mode != 'request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: ${{ needs.plan.outputs.mode == 'release' && 'mobile-release' || '' }}
@@ -418,10 +510,9 @@ jobs:
             echo "::error title=The mobile-release environment is not set up::Not set: ${missing[*]}. Nothing was built."
             exit 1
           fi
-      # A store build carries Nexus's icons. The tree holds neutral stand-ins (assets/make_stand_ins.py; the icons are
-      # Nexus's marks, TRADEMARKS.md), and a release copies the real ones from the private nexus-xyz/nexus-brand, read
-      # with a read-only deploy key. A release stops when the key is not set, or when an image app.json names is still
-      # the stand-in this commit holds. A rehearsal, and a fork, builds with the stand-ins.
+      # A store build carries Nexus's icons. The tree holds them too (TRADEMARKS.md says what forks may do with them),
+      # and a release still copies them from the private nexus-xyz/nexus-brand, read with a read-only deploy key, so
+      # the brand repo stays the source a store build ships. A release stops when the key is not set.
       - name: Check the brand key
         if: env.MODE == 'release'
         env:
@@ -444,15 +535,6 @@ jobs:
         run: |
           cp .nexus-brand/mobile/*.png "$MOBILE/assets/"
           rm -rf .nexus-brand
-          stand_ins=()
-          for f in $(jq -r '[.expo | .. | strings | select(endswith(".png"))] | unique | .[]' "$MOBILE/app.json"); do
-            f="$MOBILE/${f#./}"
-            [ "$(git hash-object "$f")" != "$(git rev-parse "HEAD:$f")" ] || stand_ins+=("$f")
-          done
-          if [ "${#stand_ins[@]}" -ne 0 ]; then
-            echo "::error::Still the neutral stand-in, not Nexus's icon: ${stand_ins[*]}. Nothing was built."
-            exit 1
-          fi
       # The build profile EAS reads. Its `env` reaches the build on EAS: the store accounts and the build's settings.
       - name: Write eas.json
         if: env.MODE == 'release'

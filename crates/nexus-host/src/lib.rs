@@ -9,6 +9,7 @@
 //! - [`server`]: the hello, the requests and the pushed events. [`client`]: the same from the other end.
 //! - [`cloud`]: a cloud machine's heartbeat to Gateway, which decides when the machine sleeps.
 //! - [`cloud_history`]: a cloud machine's session history, sent to Gateway.
+//! - [`outputs`]: a cloud machine's outputs folder, copied to Nexus's storage so its files outlive the machine.
 //! - [`relay`]: a cloud machine's line out to Gateway, which the desktop app reaches it through (no SSH).
 //!   [`provision`]: the app's setup of the machine on each connection (`host_provision`).
 //! - [`session_sync`]: the server as a trusted device, and its sessions synced, encrypted, through Gateway.
@@ -21,17 +22,20 @@ pub mod app_relay;
 pub mod client;
 pub mod cloud;
 pub mod cloud_history;
+pub mod cloud_tools;
 pub mod files;
 pub mod gateway;
 pub mod local;
 pub mod local_sync;
 pub mod mcp;
+pub mod outputs;
 pub mod provision;
 pub mod relay;
 pub mod server;
 pub mod service;
 pub mod session_runner;
 pub mod session_sync;
+pub mod setup_check;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -178,6 +182,7 @@ pub async fn serve_as(
     let settings = subsession_settings(&mode, subsessions);
     let config = Config {
         orchestration: settings.limits,
+        watch_notice_limit: settings.watch_notice_limit,
         subsessions: settings.on,
         subsessions_first_start: settings.first_start,
         cross_agent_off: settings.cross_agent_off,
@@ -243,6 +248,7 @@ pub async fn serve_as(
     let mut features = workbench.features();
     if subsessions.is_some() {
         features.push(nexus_workbench::orchestra::LIMITS_FEATURE.into());
+        features.push(nexus_workbench::orchestra::WATCH_NOTICE_LIMIT_FEATURE.into());
     }
     if shells.is_some() {
         features.push(nexus_workbench::shell_pty::FEATURE.into());
@@ -331,6 +337,14 @@ pub async fn serve_as(
         }
         None => None,
     };
+    // A cloud machine has no app attached: its agents get the Gateway tools alone, served by this binary
+    // (`cloud_tools`).
+    if local.is_none()
+        && cloud::CloudFile::load(&paths.cloud()).is_some()
+        && let Ok(program) = std::env::current_exe()
+    {
+        host.set_cloud_tools(program);
+    }
 
     // The service's own stop, when it has been idle long enough, joins the caller's.
     let (quit, mut stop) = {
@@ -419,6 +433,21 @@ pub async fn serve_as(
         })
     });
 
+    // A cloud machine tells Gateway when its agent first acts on a thread, to time the start. A server without
+    // `cloud.json` sends nothing; the app's own service never does.
+    if local.is_none() {
+        let sources = cloud::Sources {
+            cloud: paths.cloud(),
+            credentials: paths.credentials(),
+            memory_events: cloud::MEMORY_EVENTS.into(),
+            vmstat: cloud::VMSTAT.into(),
+        };
+        let runtime = tokio::runtime::Handle::current();
+        workbench.set_first_action(Arc::new(move |_thread: &str| {
+            runtime.spawn(cloud::first_action(sources.clone()));
+        }));
+    }
+
     // A cloud machine's own setup at boot: the repository `cloud.json` names, cloned with no app connected.
     // A server without `cloud.json` looks for one, as the line out does; the app's own service never sets up.
     let setup = local.is_none().then(|| {
@@ -436,6 +465,15 @@ pub async fn serve_as(
     let history = local
         .is_none()
         .then(|| tokio::spawn(cloud_history::begin(log, paths.cloud(), paths.credentials())));
+
+    // A cloud machine's outputs folder, copied to Nexus as files appear, so the person downloads them later.
+    let outputs = local.is_none().then(|| {
+        tokio::spawn(outputs::begin(
+            paths.cloud(),
+            paths.credentials(),
+            paths.dir.join("outputs.json"),
+        ))
+    });
 
     // A cloud machine's line out to Gateway. A server without `cloud.json` looks for one every 2 seconds: the cloud provider may write
     // the file after the host starts, and the app waits only 30 seconds for the machine to come online.
@@ -491,6 +529,9 @@ pub async fn serve_as(
     }
     if let Some(history) = history {
         history.abort();
+    }
+    if let Some(outputs) = outputs {
+        outputs.abort();
     }
     if let Some(setup) = setup {
         setup.abort();
@@ -553,6 +594,7 @@ mod tests {
             nexus_workbench::Limits::default()
         );
         let set = nexus_workbench::Subsessions {
+            watch_notice_limit: nexus_workbench::WatchNoticeLimit::UNLIMITED,
             limits: nexus_workbench::Limits {
                 max_starts: Some(3),
                 ..Default::default()
@@ -560,5 +602,9 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(subsession_settings(&local, Some(set)), set);
+        assert_eq!(
+            subsession_settings(&Mode::Server, Some(set)).watch_notice_limit.cap(),
+            Some(10)
+        );
     }
 }

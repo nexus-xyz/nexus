@@ -1,5 +1,5 @@
 import { useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useCore, useStored } from "./auth";
 import { noBilling } from "./billing";
 import { payNoticeOf, planOf, usageOf, type PayNotice, type Plan, type Usage } from "./plan";
@@ -47,6 +47,9 @@ export function usePlan(): Known & { loaded: boolean; error?: string; refresh: (
   const [error, setError] = useState<string | undefined>();
   // After a switch, the new organization's last answer.
   useEffect(() => setKnown(cache.load()), [cache]);
+  // The client this screen shows. A read of the previous organization's that answers after a switch is not shown.
+  const shown = useRef(core);
+  shown.current = core;
   const load = useCallback(
     (now = false) => {
       let entry = reads.get(core);
@@ -57,14 +60,15 @@ export function usePlan(): Known & { loaded: boolean; error?: string; refresh: (
       const current = entry;
       current.read.then(
         (next) => {
+          cache.save(next);
+          if (shown.current !== core) return;
           setKnown(next);
           setError(undefined);
-          cache.save(next);
         },
         // A failed read keeps the last answer and is not kept for the next screen.
         (e: Error) => {
-          setError(e.message);
           if (reads.get(core) === current) reads.delete(core);
+          if (shown.current === core) setError(e.message);
         },
       );
     },

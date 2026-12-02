@@ -275,3 +275,71 @@ fn nested_blocks_keep_their_event_numbers_after_the_tree_reorders_them() {
     assert_eq!(blocks[second].path(), ["second"]);
     assert_eq!(super::super::locate(&starts, 5), Some(first));
 }
+
+fn row(status: AgentStatus) -> super::AgentRow {
+    let mut row = super::AgentRow::of("c", &json!({ "description": "Find the config" }), None);
+    row.status = status;
+    row
+}
+
+#[test]
+fn state_words_and_marks_are_the_canons() {
+    use super::Mark;
+    let word = |status| row(status).state_word();
+    assert_eq!(word(AgentStatus::Running), "Running");
+    assert_eq!(word(AgentStatus::Waiting), "Running");
+    assert_eq!(word(AgentStatus::Needs), "Needs you");
+    assert_eq!(word(AgentStatus::Idle), "Queued");
+    assert_eq!(word(AgentStatus::Done), "Done");
+    assert_eq!(word(AgentStatus::Failed), "Failed");
+    assert_eq!(word(AgentStatus::Stopped), "Stopped");
+    assert_eq!(row(AgentStatus::Idle).mark(), Mark::Idle);
+    // A refusal by a rule is blocked, never a red failure.
+    let mut blocked = row(AgentStatus::Failed);
+    blocked.policy = Some("rule".into());
+    assert_eq!(blocked.state_word(), "Blocked");
+}
+
+#[test]
+fn the_group_head_counts_each_state() {
+    let (a, b, c) = (
+        row(AgentStatus::Running),
+        row(AgentStatus::Needs),
+        row(AgentStatus::Idle),
+    );
+    assert_eq!(
+        super::group_summary(&[&a, &b, &c]),
+        "3 agents · 1 running · 1 needs you · 1 queued"
+    );
+    let (d, e) = (row(AgentStatus::Done), row(AgentStatus::Done));
+    assert_eq!(super::group_summary(&[&d, &e]), "2 agents · all done");
+    let f = row(AgentStatus::Failed);
+    assert_eq!(
+        super::group_summary(&[&a, &c, &f]),
+        "3 agents · 1 running · 1 queued · 1 failed"
+    );
+}
+
+#[test]
+fn four_rows_show_then_the_rest_waits_behind_more() {
+    assert_eq!(super::group_split(3), (3, 0));
+    assert_eq!(super::group_split(24), (4, 20));
+    assert_eq!(super::more_line(20), "+20 more · Open Background tasks");
+}
+
+#[test]
+fn a_row_reads_its_time_and_now_line() {
+    let mut running = row(AgentStatus::Running);
+    running.started_at = 1_000;
+    assert_eq!(running.time_label(1_000 + 3 * 60_000).as_deref(), Some("3m"));
+    assert_eq!(running.time_label(1_000 + 42_000).as_deref(), Some("42s"));
+    assert_eq!(running.now_line(), "Running");
+    running.activity = Some("Running cargo test…".into());
+    assert_eq!(running.now_line(), "Running cargo test…");
+    // Queued: no time yet. Done: its reported run time wins.
+    assert_eq!(row(AgentStatus::Idle).time_label(9_999), None);
+    let mut done = row(AgentStatus::Done);
+    done.started_at = 1_000;
+    done.duration_ms = Some(4 * 60_000);
+    assert_eq!(done.time_label(99_999_999).as_deref(), Some("4m"));
+}

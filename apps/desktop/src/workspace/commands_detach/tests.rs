@@ -337,7 +337,7 @@ fn pending_return_grants_no_access_and_exact_reader_restores_without_replacement
     let (identity, account, proof) = workspace.read_with(cx, |workspace, _| {
         (
             workspace.terminal_identity.clone(),
-            workspace.account.clone(),
+            workspace.org_scope.account.clone(),
             workspace.gateway_account_authority.clone(),
         )
     });
@@ -356,7 +356,7 @@ fn pending_return_grants_no_access_and_exact_reader_restores_without_replacement
                     workspace.fixture_terminal_views();
                     workspace.fixture_commands_auxiliary_runs(THREAD, OTHER, &project, auxiliary.clone());
                     workspace.navigation_place_sink = Some(Rc::new(std::cell::RefCell::new(vec![])));
-                    workspace.account = None;
+                    workspace.org_scope.account = None;
                     workspace.terminal_identity = None;
                     workspace.gateway_account_authority = None;
                     workspace.code = None;
@@ -416,7 +416,7 @@ fn pending_return_grants_no_access_and_exact_reader_restores_without_replacement
         assert!(!files_target.2);
     });
     workspace.update_in(&mut visual, |workspace, window, cx| {
-        workspace.account = account;
+        workspace.org_scope.account = account;
         workspace.terminal_identity = identity;
         workspace.gateway_account_authority = proof;
         workspace.code = crate::code::CodeStore::open_in(&source.data, source.scope.clone())

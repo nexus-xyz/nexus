@@ -15,15 +15,27 @@ use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{McpServer, Values};
 
+pub(crate) const AUTH: crate::acp::SubscriptionAuth = crate::acp::SubscriptionAuth {
+    required: "grok.com",
+    optional: &["cached_token"],
+};
+
+pub(crate) fn stdio_args() -> Vec<String> {
+    vec!["agent".into(), "--no-leader".into(), "stdio".into()]
+}
+
 pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("Grok"),
     sign_in: None,
-    subscription_auth: Some(crate::acp::SubscriptionAuth {
-        required: "grok.com",
-        optional: &["cached_token"],
-    }),
+    subscription_auth: Some(AUTH),
+    #[cfg(feature = "grok")]
+    plan_usage: Some(crate::plans::grok::from_acp),
     sign_in_help: Cow::Borrowed("Run `grok login` in a terminal"),
-    meta: || json!({}),
+    gateway_provider: None,
+    meta: |mode| match auto_setting(mode) {
+        Some((key, enabled)) => json!({key: enabled}),
+        None => json!({}),
+    },
     modes: Some(ModeMapping {
         native: mode_id,
         observed: |id| match id {
@@ -32,6 +44,13 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
             _ => None,
         },
         requested: |mode, _| mode_id(mode),
+        at_start: mode_requires_restart,
+        opening_notice: |mode| {
+            auto_setting(mode).map(|_| {
+                "Grok's Auto-review decides which commands run without asking. If Auto-review is off, Grok asks first. \
+                 To enable it, set `enabled = true` under `[auto_mode]` in `~/.grok/config.toml`."
+            })
+        },
         confirm_opening: true,
         accepts_unreported_opening: true,
     }),
@@ -42,17 +61,27 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     own_turn_quiet: Duration::from_secs(30),
 };
 
+/// Auto uses Grok's base `ask` mode. Confirming `ask` leaves the opening Auto-review setting in effect.
 fn mode_id(mode: PermissionMode) -> Option<&'static str> {
     match mode {
-        PermissionMode::Default => Some("ask"),
+        PermissionMode::Default | PermissionMode::Auto => Some("ask"),
         PermissionMode::Plan => Some("plan"),
         _ => None,
     }
 }
 
+/// Grok reads this flag when it opens a session. Changing the base mode cannot turn Auto-review on or off.
+fn auto_setting(mode: PermissionMode) -> Option<(&'static str, bool)> {
+    (mode == PermissionMode::Auto).then_some(("autoMode", true))
+}
+
+fn mode_requires_restart(started: PermissionMode, mode: PermissionMode) -> bool {
+    auto_setting(started) != auto_setting(mode)
+}
+
 impl Harness for Grok {
     fn args(&self, _start: &Start, _run: &RunFacts) -> Vec<String> {
-        vec!["agent".into(), "--no-leader".into(), "stdio".into()]
+        stdio_args()
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
@@ -137,19 +166,67 @@ impl Harness for Grok {
     }
 
     fn mode_settings(&self, mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
-        ModeSettings(mode_id(mode).map(|id| ("modeId", id.to_owned())).into_iter().collect())
+        ModeSettings(
+            mode_id(mode)
+                .map(|id| ("modeId", id.to_owned()))
+                .into_iter()
+                .chain(auto_setting(mode).map(|(key, value)| (key, value.to_string())))
+                .collect(),
+        )
     }
 
     fn offered_modes(&self) -> &'static [PermissionMode] {
-        &[PermissionMode::Default, PermissionMode::Plan]
+        &[PermissionMode::Default, PermissionMode::Plan, PermissionMode::Auto]
     }
 
     fn default_mode(&self) -> PermissionMode {
         PermissionMode::Default
     }
 
-    fn read_plan(&self, _probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {
-        None
+    fn mode_change_requires_restart(&self, current: PermissionMode, next: PermissionMode) -> bool {
+        mode_requires_restart(current, next)
+    }
+
+    fn reads_plan_usage(&self) -> bool {
+        cfg!(feature = "grok")
+    }
+
+    fn reads_plan_on_demand(&self) -> bool {
+        true
+    }
+
+    fn uses_plan_limits_for_launch(&self) -> bool {
+        false
+    }
+
+    fn plan_reading_updates_login(&self) -> bool {
+        false
+    }
+
+    fn plan_reading_matches_email(&self) -> bool {
+        false
+    }
+
+    fn reports_plan_snapshots(&self) -> bool {
+        true
+    }
+
+    fn offers_local_plan(&self) -> bool {
+        true
+    }
+
+    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
+        #[cfg(feature = "grok")]
+        match depth {
+            PlanDepth::Limits => Some(Box::pin(crate::plans::grok::read_live(probe))),
+            PlanDepth::CachedOnly => Some(Box::pin(crate::plans::grok::read(probe.env))),
+            PlanDepth::TierOnly => None,
+        }
+        #[cfg(not(feature = "grok"))]
+        {
+            let _ = (probe, depth);
+            None
+        }
     }
 
     fn plan_tier(&self, _name: &str) -> Option<&'static str> {

@@ -1,0 +1,107 @@
+# Agent guide: desktop app
+
+This is the native desktop app, built on GPUI.
+Read this before you change code in `apps/desktop`.
+It says where code goes, how state moves, how to keep frames cheap and how to check your work.
+[ARCHITECTURE.md](ARCHITECTURE.md) explains today's shape and the target shape.
+[README.md](README.md) covers install, run, measure and package.
+When a rule does not fit your change, follow its reason and say why in the PR body.
+
+## Where things are
+
+- `src/workspace/`: the window. `Workspace` (`workspace/mod.rs`) is the root view.
+  Feature state lives in structs next to the code that uses it, such as `ChatTurns` (`workspace/live_chat.rs`),
+  `ChatEdits` (`workspace/chat_rewind.rs`), `ChatOpening` (`workspace/warm_chat.rs`),
+  `SidebarFrame` (`workspace/sidebar.rs`, field `sidebar`) and `OrgScope` (`workspace/org_scope.rs`, field `org_scope`).
+  `NoticeHost` (`workspace/notice_host.rs`), `Sidebar` (`workspace/sidebar.rs`, `sidebar.view`) and `SearchPalette`
+  (`workspace/palette_view.rs`) are their own entities.
+  The sidebar's folds, hovers, drags and filter live in `Sidebar`. Read them with `sidebar.state(cx)`, change them with
+  `sidebar.edit(cx, ..)` and `cx.notify()` on the context it gives. While the sidebar draws, its helpers get `sb: &Sidebar`.
+- `src/workspace/overlay.rs`: the one `Option<Overlay>` for menus and dialogs.
+- `src/workspace/org_scope.rs`: what resets when the organization changes.
+- `src/pages/`: native Settings and account pages.
+- `src/side/`: the side pane tools (browser, terminals, files, changes).
+- `src/web/`: the embedded browser (CEF).
+- `src/services/`: code with no views. Config, HTTP, keychain, OS integrations.
+  `services/config.rs` reads every `NEXUS_*` setting.
+  `services/wakeups.rs` paces polling. `services/watchdog.rs` logs UI stalls.
+- `src/ui/`: widgets, tokens, appearance and other view helpers. It never calls Gateway.
+- `src/gateway.rs` and `src/backend.rs`: Gateway calls and the events they send back.
+- `crates/nexus-client`: the typed Gateway client. Every `/v1/` path is named here.
+- `src/code.rs` and `src/code_run.rs`: Code sessions.
+- `src/motion.rs` and `src/motion/`: animation helpers.
+- `crates/`: the other shared crates, such as `nexus-workbench` and `nexus-host`.
+  The `nexus` CLI uses them too.
+
+## Where new code goes
+
+- Give a new feature its own view and model. Never add its state as fields on `Workspace`.
+- Put a rule with no UI in a plain function with unit tests. Sorting, grouping, labels and parsing are rules.
+- Split a file when a new part appears, not by line count.
+  Move a large inline `mod tests` to a sibling `*_tests.rs` file.
+- Reuse `motion::` helpers before you write an animation.
+- Reuse `MenuTrigger::menu_trigger` (`workspace/code_dock.rs`) for a menu trigger.
+- Search before you add a formatter. `usd` and `compact` already exist in several places.
+- Name a Gateway path once, as a fn in `crates/nexus-client`. Do not write a new `"/v1/` literal in the app.
+- Read a `NEXUS_*` setting in one place. Add an accessor in `src/services/config.rs`.
+  Do not call `std::env::var("NEXUS_...")` anywhere else.
+
+## My feature needs state
+
+1. Write a struct for it in the feature's own module, for example `ChatTurns` in `workspace/live_chat.rs`.
+2. Hold it in `Workspace` as one field. Never add a loose field to `Workspace`.
+3. Add it to the reset in `leave_org` if it is scoped to an organization.
+4. When it changes often or has its own view, make it an `Entity` that sends typed events.
+   `NoticeHost`, `Sidebar` and `SearchPalette` are the examples.
+
+## State and data flow
+
+- One state has one owner. Change it through one function.
+  Add a new scoped field to the transition that resets it, such as `leave_org` (`workspace/org_scope.rs`).
+- Model one-of-many state as an enum, not as several `bool` or `Option` fields.
+- Notify the smallest view that changed. A `cx.notify()` on `Workspace` redraws the whole window.
+- Give fast-changing state its own small view. A streamed answer, a timer and a spinner are examples.
+- Say what changed with a typed event (`EventEmitter`, `cx.subscribe`).
+  Keep the `Subscription` in a field.
+- Keep a spawned `Task` in a field, or detach it and log its error.
+  A dropped task stops its work.
+
+## Render rules
+
+1. `render` only builds elements. Do not call `cx.spawn`, `cx.new`, `cx.observe` or `cx.defer` in it.
+2. Do no heavy work in `render`. No sorting of a whole list, file IO or JSON parsing.
+   Compute when the data changes, keep the result and read it.
+3. Use `uniform_list` or `list` for a list that can pass about 50 rows.
+4. Cap a looping animation with `.with_max_fps(30.)`. A `motion::` helper already does this.
+5. Nothing moves while the app is idle. A state that waits for the person uses a still mark.
+6. Run a polling timer only while its result is on screen. Pace it with `wakeups::pace`.
+7. Run slow work on the background executor. Send the result back with `this.update(..)`.
+
+`motion/loops_capped.rs` is a test that fails on an uncapped loop.
+
+## GPUI traps
+
+- A menu closes on a mouse down outside it. A trigger that toggles on click then reopens it.
+  Use `menu_trigger`, which acts on mouse down.
+- Use the closure's own `cx` inside an `update` closure. Updating an entity twice at once panics.
+- Do not write `let _ =` on a `Result`. Log the error.
+- In tests, use GPUI timers, not `smol::Timer`. `run_until_parked` cannot see other timers.
+
+## Check your work
+
+Run `python3 apps/desktop/scripts/architecture_check.py` before you push. It takes about a second.
+When a count grows, it prints what is new and where it should go. The `architecture` CI job runs the same check.
+If the growth is needed, raise the baseline in your PR (`--update`) and say why in the PR body.
+
+Run these from the repository root.
+Set `CARGO_PROFILE_DEV_DEBUG=0` to keep debug info off. It fills disks fast.
+
+- `cargo fmt --check`
+- `cargo clippy --locked -p nexus-desktop-gpui --all-targets`
+- `cargo nextest run --locked -p nexus-desktop-gpui`
+- `cargo run --locked --profile fast -p nexus-desktop-gpui` for the edit loop.
+
+Write a test that fails before a bug fix.
+GPUI tests take a `TestAppContext` and run without a display.
+Look at a UI change in the running app before you open the PR.
+If you could not, say so in the PR body.

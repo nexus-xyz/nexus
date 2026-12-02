@@ -220,7 +220,7 @@ async fn collect(stream: crate::agent::Stream) -> Option<Reply> {
 impl Workspace {
     /// The account on screen, by its key.
     fn account_key(&self) -> Option<String> {
-        self.account.as_ref().map(|account| account.org.clone())
+        self.org_scope.account.as_ref().map(|account| account.org.clone())
     }
 
     /// What the account on screen says now, from the row, the errands and the pause.
@@ -349,7 +349,10 @@ impl Workspace {
             return;
         }
         self.accounts.polled_at = crate::code::now_ms();
-        let base = nexus_desktop_core::agent::base_url(crate::desktop_settings::load().agents_api_url.as_deref());
+        let base = nexus_desktop_core::agent::base_url(
+            crate::desktop_settings::load().agents_api_url.as_deref(),
+            &crate::gateway::app_gateway_url(),
+        );
         let gateway = account_gateway.clone();
         self.accounts._read = Some(cx.spawn(async move |this, cx| {
             for (org, token) in tokens {

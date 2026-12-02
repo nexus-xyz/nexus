@@ -18,6 +18,7 @@ use super::code_dock::Menu;
 use super::new_code::LaunchMenu;
 use super::session_menu::{MenuPage, SessionMenu};
 use super::side_pane::Tool;
+use super::sidebar::Sidebar;
 use super::{View, Workspace};
 use crate::cloud::words::End;
 use crate::code::{CodeProject, CodeSession};
@@ -127,14 +128,18 @@ impl Workspace {
 
     /// The sessions in the sidebar's order, as it lists them now: the filter's matches while it filters, else each
     /// project's sessions but the snoozed and settled ones (the one on screen stays).
-    pub(super) fn jump_order(&self) -> Vec<String> {
+    pub(super) fn jump_order(&self, sb: &Sidebar) -> Vec<String> {
         let now = crate::code::now_ms();
         let open = self.open_session();
-        let listed: Vec<(&CodeProject, Vec<&CodeSession>)> = if self.filtering() {
-            self.filter_kept().projects
+        // Recent is drawn above the projects: its sessions with no project come first.
+        let (loose, listed): (Vec<&CodeSession>, Vec<(&CodeProject, Vec<&CodeSession>)>) = if self.filtering(sb) {
+            let kept = self.filter_kept(sb);
+            (kept.loose, kept.projects)
         } else {
-            self.projects
+            let listed = self
+                .projects
                 .iter()
+                .filter(|project| !project.empty_workspace)
                 .map(|project| {
                     let sessions = project
                         .sessions
@@ -146,7 +151,8 @@ impl Workspace {
                         .collect();
                     (project, sessions)
                 })
-                .collect()
+                .collect();
+            (self.loose_sessions(), listed)
         };
         let machines: Vec<&str> = self
             .servers
@@ -154,14 +160,21 @@ impl Workspace {
             .map(|server| server.id.as_str())
             .chain(self.cloud_machines.iter().map(|machine| machine.id.as_str()))
             .collect();
-        sidebar_order(&listed, &machines)
+        let mut loose = loose;
+        loose.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
+        loose
+            .into_iter()
+            .map(|session| session.id.clone())
+            .chain(sidebar_order(&listed, &machines))
+            .collect()
     }
 
     fn jump(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.take_code_key(window, cx) {
             return;
         }
-        if let Some(id) = self.jump_order().get(place) {
+        let order = self.jump_order(self.sidebar.state(cx));
+        if let Some(id) = order.get(place) {
             let id = id.clone();
             self.open_code(&id, window, cx);
         }
@@ -171,7 +184,7 @@ impl Workspace {
         if !self.take_code_key(window, cx) {
             return;
         }
-        let order = self.jump_order();
+        let order = self.jump_order(self.sidebar.state(cx));
         let current = self.open_session();
         if let Some(id) = nexus_desktop_core::key_bindings::neighbour(&order, current.as_deref(), forward)
             && Some(id) != current.as_ref()
@@ -297,10 +310,7 @@ impl Workspace {
             return;
         }
         if let Some(session) = self.key_session() {
-            let modes = nexus_workbench::harness::harness(session.agent).offered_modes();
-            if let Some(next) = cycle::next_mode(session.mode, modes) {
-                self.update_session(None, None, Some(next), cx);
-            }
+            self.cycle_open_session_mode(session.agent, session.mode, session.live, cx);
         } else {
             let modes = nexus_workbench::harness::harness(self.code_form.agent).offered_modes();
             if let Some(next) = cycle::next_mode(self.code_form.mode, modes) {
@@ -509,6 +519,7 @@ pub(super) mod tests {
             sessions: sessions.iter().map(|id| session(id)).collect(),
             machine: machine.map(Into::into),
             added_at: 0,
+            empty_workspace: false,
         }
     }
 

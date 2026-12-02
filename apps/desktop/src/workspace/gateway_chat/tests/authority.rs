@@ -69,7 +69,7 @@ fn signed_in_aba_is_sticky_even_when_latest_credential_fingerprint_matches_again
     });
     workspace.read_with(cx, |workspace, cx| {
         assert_eq!(workspace.composer.read(cx).value().as_ref(), "keep this draft");
-        assert!(workspace.asking.is_none());
+        assert!(workspace.chat_turns.asking.is_none());
         assert!(workspace.entries.last().expect("stopped answer").stopped);
     });
     assert_eq!(probe.asks().len(), 1);
@@ -172,7 +172,7 @@ fn retained_execution_rejects_fresh_primary_with_different_gateway_and_discards_
     });
     assert_eq!(probe.stops(), vec![(a.side, a.turn)]);
     fresh.read_with(cx, |workspace, _| {
-        assert!(workspace.chat_execution.is_none());
+        assert!(workspace.chat_run.binding.is_none());
         assert!(workspace.entries.is_empty());
     });
 }
@@ -191,7 +191,7 @@ fn pinned_side_epoch_refusal_is_observable_before_auth_events_drain(cx: &mut Tes
     assert_eq!(probe.asks().len(), 1);
     assert_eq!(probe.stops(), vec![(a.side, a.turn)]);
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.asking.is_none());
+        assert!(workspace.chat_turns.asking.is_none());
         assert!(workspace.entries.last().expect("stopped answer").stopped);
     });
 }
@@ -212,8 +212,8 @@ fn queued_next_dispatch_straddling_credential_epoch_cannot_send_or_remain_busy(c
     cx.run_until_parked();
     assert_eq!(probe.asks().len(), 1);
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.asking.is_none());
-        let binding = workspace.chat_execution.as_ref().expect("sticky revoked binding");
+        assert!(workspace.chat_turns.asking.is_none());
+        let binding = workspace.chat_run.binding.as_ref().expect("sticky revoked binding");
         let state = binding.state.borrow();
         assert!(state.revoked);
         assert!(state.runs.is_empty());

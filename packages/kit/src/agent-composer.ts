@@ -19,7 +19,7 @@ export const MODEL_PATH = "/agent/model";
 export const CONTEXT_PATH = "/agent/context";
 
 /** The composer's placeholder, as A24·c writes it. */
-export const COMPOSER_PLACEHOLDER = "Hand off anything, / for skills, @ for context";
+export const COMPOSER_PLACEHOLDER = "Delegate anything, / for skills, @ for context";
 
 /** One chat model the person's policy allows. `maker`: the catalog's `owned_by`. Pricing: USD per million tokens. */
 export interface AgentModelOption {
@@ -198,7 +198,7 @@ export const ASSISTANT_SKILLS: readonly AgentSkill[] = [
   { id: "remember", label: "remember", hint: "Save a note", takesText: true },
   { id: "forget", label: "forget", hint: "Forget the last note", takesText: false },
   { id: "web", label: "web", hint: "Search the web", takesText: true },
-  { id: "handoff", label: "handoff", hint: "Hand off to a session", takesText: true },
+  { id: "handoff", label: "handoff", hint: "Delegate to a session", takesText: true },
 ];
 
 const SKILL_ID = /^[a-z]{1,32}$/;

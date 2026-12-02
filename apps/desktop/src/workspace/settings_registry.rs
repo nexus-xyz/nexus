@@ -12,6 +12,7 @@
 
 use super::SettingsSection;
 use crate::pages::PageId;
+use crate::pages::assistant_views::Part as AssistantPart;
 
 /// Where a setting is kept, as the Nexus app labels it (`SettingsScope`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,9 +96,9 @@ pub(super) enum Dest {
     Data,
     /// This build's own: who is signed in, and Sign out. Opened from the account's name, not a row.
     Account,
-    /// Account › Assistant (brand v5 A4): the Assistant's settings, shown only with an agent API. It has no section
-    /// here: the row opens the Assistant's own What Nexus knows, with Approvals beside it (`open_dest`), and this
-    /// address only without the Assistant.
+    /// Account › Assistant (brand v5 A4): the Assistant's settings, shown with an agent API and in Local mode. Its page
+    /// lists the Assistant's views, and each opens inside Settings (`settings_assistant.rs`). Its web address is the
+    /// browser's way in only where the Assistant is not here.
     Assistant,
 }
 
@@ -600,7 +601,8 @@ impl Dest {
             Dest::Billing => &[S::Page(PageId::Billing)],
             Dest::Usage | Dest::Budgets => &[S::Page(PageId::Usage)],
             Dest::Skills => &[S::Page(PageId::Skills)],
-            Dest::Developer | Dest::Slack | Dest::Assistant => &[],
+            Dest::Assistant => &[S::Assistant],
+            Dest::Developer | Dest::Slack => &[],
         }
     }
 
@@ -813,6 +815,13 @@ impl Dest {
                         &["subsession", "orchestration", "delegation", "subagent", "limits"],
                         S::Page(PageId::Subsessions),
                     ),
+                    field(
+                        "Wake-ups from finished commands",
+                        "Set how many watched commands can wake a session before you send a message.",
+                        "watch-notice-limit",
+                        &["watch", "wake", "notices"],
+                        S::Page(PageId::Subsessions),
+                    ),
                     yours(field(
                         "Project setup scripts",
                         "Commands to run before a coding session starts.",
@@ -892,9 +901,17 @@ impl Dest {
                     ),
                     field(
                         "Shared memory",
-                        "Share local memories between coding agents and worktrees.",
+                        "See and manage notes your coding agents share, for all projects or one repository.",
                         "shared-memory",
-                        &["memory", "remember", "recall", "import", "export"],
+                        &[
+                            "memory",
+                            "remember",
+                            "recall",
+                            "import",
+                            "export",
+                            "notes",
+                            "all projects",
+                        ],
                         S::Page(PageId::SharedMemory),
                     ),
                     field(
@@ -1116,8 +1133,19 @@ impl Dest {
                 &["api explorer", "request"],
                 S::Page(PageId::ApiExplorer),
             )],
-            // The Assistant's own views (A8, A11): search finds them, and `open_hit` opens each here.
-            Dest::Assistant => ASSISTANT_FIELDS.to_vec(),
+            // The Assistant's own views: search finds them, and each opens inside Settings.
+            Dest::Assistant => AssistantPart::ALL
+                .into_iter()
+                .map(|part| Field {
+                    account: None,
+                    label: part.title(),
+                    description: part.description(),
+                    anchor: part.anchor(),
+                    keywords: part.keywords(),
+                    scope: Some(Scope::You),
+                    section: Some(S::AssistantView(part)),
+                })
+                .collect(),
             Dest::ConnectorRules => {
                 let rules = S::Page(PageId::ConnectorRules);
                 vec![
@@ -1139,47 +1167,6 @@ impl Dest {
             }
             _ => Vec::new(),
         }
-    }
-}
-
-/// Account › Assistant's views that search finds by name: Passwords and payments (A8) and Privacy (A11). Each opens the
-/// Assistant's own view (`assistant_view`), not a Settings section.
-const ASSISTANT_FIELDS: [Field; 2] = [
-    Field {
-        account: None,
-        label: "Passwords and payments",
-        description: "The logins and the card Nexus may use, and every use of them.",
-        anchor: "vault",
-        keywords: &[
-            "passwords",
-            "payments",
-            "vault",
-            "logins",
-            "card",
-            "1password",
-            "bitwarden",
-            "freeze",
-        ],
-        scope: Some(Scope::You),
-        section: None,
-    },
-    Field {
-        account: None,
-        label: "Privacy",
-        description: "Pause the Assistant, revoke all its access, and see what it can read.",
-        anchor: "privacy",
-        keywords: &["pause", "revoke", "trust", "what it can see", "training", "disconnect"],
-        scope: Some(Scope::You),
-        section: None,
-    },
-];
-
-/// The Assistant's view an Account › Assistant hit opens: a field's view, else What Nexus knows.
-pub(super) fn assistant_view(anchor: Option<&str>) -> PageId {
-    match anchor {
-        Some("vault") => PageId::AgentVault,
-        Some("privacy") => PageId::AgentPrivacy,
-        _ => PageId::AgentMemory,
     }
 }
 
@@ -1219,6 +1206,7 @@ impl SettingsSection {
     pub(super) fn dest(self) -> Dest {
         match self {
             S::GatewayLink(dest) => dest,
+            S::AssistantView(_) => Dest::Assistant,
             S::Page(PageId::ApiExplorer) => Dest::ApiKeys,
             // Plan usage is part of the Agents section now.
             S::Page(PageId::Subscriptions) => Dest::Subscriptions,
@@ -1240,6 +1228,8 @@ impl SettingsSection {
             S::ApiKeys => "api-keys",
             S::Account => "account",
             S::GatewayLink(dest) => dest.slug(),
+            S::Assistant => "assistant",
+            S::AssistantView(part) => part.anchor(),
             S::Page(PageId::Gateways) => "gateways",
             S::Page(PageId::Worktrees) => "worktrees",
             S::Page(PageId::Hooks) => "hooks",
@@ -1291,7 +1281,7 @@ impl SettingsSection {
 /// The section an address opens: `/settings/computer#servers`, an old page (`/settings/mcp`) or a section's old
 /// address (`/settings/appearance`). None for an address that is not a section drawn here.
 pub(super) fn resolve(path: &str) -> Option<SettingsSection> {
-    if subsessions_anchor(path) {
+    if subsessions_anchor(path).is_some() {
         return Some(S::Page(PageId::Subsessions));
     }
     let (page, anchor) = match path.split_once('#') {
@@ -1319,9 +1309,10 @@ pub(super) fn resolve(path: &str) -> Option<SettingsSection> {
         "/settings/account" => Some(S::Account),
         _ => None,
     };
+    // Account › Assistant's web address is the Assistant's Memory view, which opens beside the chat, not in Settings.
     let dest = Dest::ALL.into_iter().find(|dest| {
         page == format!("/settings/{}", dest.slug())
-            || page == format!("/{}", dest.web_path())
+            || (*dest != Dest::Assistant && page == format!("/{}", dest.web_path()))
             || dest.also().contains(&page.as_str())
     });
     let dest = match (legacy, dest) {
@@ -1353,7 +1344,6 @@ pub(super) fn resolve_local_gateway_link(path: &str) -> Option<SettingsSection> 
     let page = path.split(['?', '#']).next()?.trim_matches('/');
     match page {
         "settings/slack" | "settings/connectors/slack" => Some(S::GatewayLink(Dest::Slack)),
-        "settings/assistant" => Some(S::GatewayLink(Dest::Assistant)),
         _ => None,
     }
 }
@@ -1367,12 +1357,11 @@ pub(super) enum Part {
 }
 
 /// The rows of each part, in order. Some shared destinations sit under another row (`Dest::row`).
-const YOU_ROWS: [Dest; 12] = [
+const YOU_ROWS: [Dest; 11] = [
     Dest::Account,
     Dest::Assistant,
     Dest::Preferences,
     Dest::Computer,
-    Dest::KeepAwake,
     Dest::LocalProviders,
     Dest::Privacy,
     Dest::Subscriptions,
@@ -1412,9 +1401,11 @@ impl Dest {
     }
 
     /// The nav row that holds it: People holds Teams, Model access holds Providers, Usage holds Budgets (its
-    /// Limits tab), and General holds Data (sharing and retention) and Design (its Branding row).
+    /// Limits tab), General holds Data (sharing and retention) and Design (its Branding row), and This computer
+    /// holds Keep awake.
     pub fn row(self) -> Dest {
         match self {
+            Dest::KeepAwake => Dest::Computer,
             Dest::Teams => Dest::Members,
             Dest::Providers => Dest::Policy,
             Dest::Budgets => Dest::Usage,
@@ -1426,6 +1417,7 @@ impl Dest {
     /// The destinations whose sections this row holds, in order. Their sections are its sub-rows in the nav.
     pub fn tabs(self, visibility: &Visibility) -> Vec<Dest> {
         let tabs: &[Dest] = match self {
+            Dest::Computer => &[Dest::Computer, Dest::KeepAwake],
             Dest::Members => &[Dest::Members, Dest::Teams],
             Dest::Policy => &[Dest::Policy, Dest::Providers],
             Dest::General => &[Dest::General, Dest::Design],
@@ -1547,7 +1539,7 @@ mod tests {
     }
 
     #[test]
-    fn destinations_match_the_nexus_apps_registry_in_order() {
+    fn destinations_match_the_nexus_desktop_registry_in_order() {
         let source = nav_source();
         // `entry("slug", "Label", …`: each destination, in the nav's order.
         let theirs: Vec<(String, String)> = source
@@ -1576,7 +1568,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_match_the_nexus_apps_registry() {
+    fn groups_match_the_nexus_desktop_registry() {
         let source = nav_source();
         let ids = quoted_after(&source, "id: ");
         let ours: Vec<String> = Group::ALL
@@ -1600,10 +1592,16 @@ mod tests {
     }
 
     /// Fields managed by this app.
-    const ONLY_HERE: &[&str] = &["transparency", "language", "shared-memory", "subsessions"];
+    const ONLY_HERE: &[&str] = &[
+        "transparency",
+        "language",
+        "shared-memory",
+        "subsessions",
+        "watch-notice-limit",
+    ];
 
     #[test]
-    fn fields_aliases_and_keywords_match_the_nexus_apps_registry() {
+    fn fields_aliases_and_keywords_match_the_nexus_desktop_registry() {
         let source = nav_source();
         // This build's Assistant fields are its own views; the web row's are its Personality page's.
         for dest in Dest::ALL.into_iter().filter(|dest| *dest != Dest::Assistant) {
@@ -1746,7 +1744,14 @@ mod tests {
                 "{id:?} lost its destination"
             );
         }
-        for section in [S::Appearance, S::Notifications, S::Shortcuts, S::ApiKeys, S::Account] {
+        for section in [
+            S::Appearance,
+            S::Notifications,
+            S::Shortcuts,
+            S::ApiKeys,
+            S::Account,
+            S::Assistant,
+        ] {
             assert!(section.dest().sections().contains(&section), "{section:?}");
         }
     }
@@ -1784,6 +1789,30 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn watch_notice_limit_is_searchable_and_opens_its_row() {
+        let section = S::Page(PageId::Subsessions);
+        for path in [
+            "/settings/computer#watch-notice-limit",
+            "/settings/subsessions#watch-notice-limit",
+        ] {
+            assert_eq!(resolve(path), Some(section));
+            assert_eq!(resolve_field(path), Some((section, "watch-notice-limit")));
+        }
+        for term in ["watch", "wake", "notices"] {
+            assert!(
+                super::super::settings_search::search(term, &Visibility::all())
+                    .iter()
+                    .any(|hit| {
+                        hit.dest == Dest::Computer
+                            && hit.section == Some(section)
+                            && hit.anchor == Some("watch-notice-limit")
+                    }),
+                "{term}"
+            );
+        }
     }
 
     /// Subsessions is a section of This computer, after Hooks: no part of the nav holds it alone, and its old
@@ -1879,7 +1908,9 @@ mod tests {
                 .iter()
                 .all(|field| field.section == Some(S::Page(PageId::General)))
         );
-        for dest in Dest::ALL {
+        // Account › Assistant's web address is the Assistant's Memory view, not a Settings page: its fields resolve under
+        // `/settings/assistant` (`the_assistant_page_and_its_views_open_inside_settings`).
+        for dest in Dest::ALL.into_iter().filter(|dest| *dest != Dest::Assistant) {
             for field in dest.fields(&Visibility::all()) {
                 if let Some(section) = field.section {
                     assert_eq!(resolve(&format!("{}#{}", dest.web_path(), field.anchor)), Some(section));
@@ -1923,13 +1954,21 @@ mod tests {
                 .filter(|d| *d == Dest::Account || d.visible(&all))
                 .collect::<Vec<_>>()
         );
-        assert_eq!(parts[0].1.len(), 11);
-        // Keep awake sits right below This computer.
-        assert!(
-            parts[0]
-                .1
-                .windows(2)
-                .any(|rows| rows == [Dest::Computer, Dest::KeepAwake])
+        assert_eq!(parts[0].1.len(), 10);
+        // Keep awake is a page inside This computer's fold, its last, not a row of its own.
+        assert!(!parts[0].1.contains(&Dest::KeepAwake));
+        assert_eq!(Dest::KeepAwake.row(), Dest::Computer);
+        assert_eq!(Dest::Computer.tabs(&all), vec![Dest::Computer, Dest::KeepAwake]);
+        assert_eq!(
+            Dest::Computer.nav_sections(&all).last(),
+            Some(&S::Page(PageId::KeepAwake))
+        );
+        let items = nav_items(&all, Dest::KeepAwake);
+        assert!(items.contains(&NavItem::Section(S::Page(PageId::KeepAwake))));
+        assert_eq!(resolve("/settings/keep-awake"), Some(S::Page(PageId::KeepAwake)));
+        assert_eq!(
+            resolve("/settings/keep-awake#keep-awake-display"),
+            Some(S::Page(PageId::KeepAwake))
         );
         assert_eq!(parts[1].1.first(), Some(&Dest::General));
         assert!(parts[1].1.contains(&Dest::Members) && parts[1].1.contains(&Dest::Policy));
@@ -1953,27 +1992,45 @@ mod tests {
         assert_eq!(Dest::Usage.tabs(&all), vec![Dest::Usage]);
     }
 
-    /// A4: Account › Assistant shows only with an agent API, under Account. It has no section: the row opens the
-    /// Assistant's own What Nexus knows (`open_dest`, `assistant_views_tests.rs`), and its web address is the fallback.
+    /// A4: Account › Assistant shows only with an agent API (and in Local mode), under Account. Its row opens its own
+    /// page in Settings, and each of the Assistant's views opens inside Settings too. Its web address is the browser's
+    /// way in, and never resolves to Settings.
     #[test]
-    fn assistant_shows_with_an_agent_api_and_opens_the_assistants_own_views() {
+    fn the_assistant_page_and_its_views_open_inside_settings() {
         assert_eq!(Dest::Assistant.group(), Group::Account);
         assert_eq!(Dest::Assistant.scope(), Scope::You);
-        assert!(Dest::Assistant.sections().is_empty(), "no Settings section");
+        assert_eq!(Dest::Assistant.sections(), &[S::Assistant]);
+        assert_eq!(
+            Dest::Assistant.first_for(&Visibility::signed_out(false)),
+            Some(S::Assistant)
+        );
+        assert!(!S::Assistant.needs_account(), "it explains itself without an account");
         assert_eq!(Dest::Assistant.web_path(), "agent?view=memory");
         let anchors: Vec<_> = Dest::Assistant
             .fields(&Visibility::all())
             .into_iter()
-            .map(|field| (field.anchor, field.section, assistant_view(Some(field.anchor))))
+            .map(|field| (field.anchor, field.section))
             .collect();
         assert_eq!(
             anchors,
-            [
-                ("vault", None, PageId::AgentVault),
-                ("privacy", None, PageId::AgentPrivacy)
-            ],
-            "Passwords and payments, and Privacy, open the Assistant's own views"
+            AssistantPart::ALL.map(|part| (part.anchor(), Some(S::AssistantView(part)))),
+            "every view is a field that opens inside Settings"
         );
+        for part in AssistantPart::ALL {
+            let view = S::AssistantView(part);
+            assert_eq!(view.dest(), Dest::Assistant);
+            assert!(view.needs_account());
+            let path = format!("/settings/assistant#{}", part.anchor());
+            assert_eq!(resolve(&path), Some(view), "{path}");
+            assert_eq!(resolve_field(&path), None, "a view, not a field to scroll to");
+        }
+        assert_eq!(resolve("/settings/assistant"), Some(S::Assistant));
+        assert_eq!(
+            resolve("/agent?view=memory"),
+            None,
+            "the Memory view's address stays the Assistant's"
+        );
+        assert_eq!(resolve_local_gateway_link("/settings/assistant"), None);
         let without = Visibility::from_account(None, false);
         assert!(!Dest::Assistant.visible(&without));
         assert!(!layout(&without)[0].1.contains(&Dest::Assistant));
@@ -1985,8 +2042,6 @@ mod tests {
                 .iter()
                 .any(|(group, rows)| *group == Group::Account && rows.contains(&Dest::Assistant))
         );
-        // No section is drawn here, so its address is not a native one.
-        assert_eq!(resolve("/settings/assistant"), None);
     }
 
     /// A22·d: the Assistant's contact card opens Accounts natively, and its Settings where Account › Assistant goes
@@ -2076,21 +2131,25 @@ mod tests {
     }
 }
 
-/// These anchors moved from Projects & worktrees to the Subsessions page.
-fn subsessions_anchor(path: &str) -> bool {
+/// Resolve Subsessions fields and their older Projects & worktrees addresses.
+fn subsessions_anchor(path: &str) -> Option<&'static str> {
     let path = path.trim_matches('/');
     let anchor = match path.split_once('#') {
         Some(("settings" | "settings/computer" | "settings/worktrees" | "settings/subsessions", anchor)) => anchor,
-        Some(_) => return false,
+        Some(_) => return None,
         None => path,
     };
-    matches!(anchor, "subsessions" | "session-starts" | "crew-spend-cap")
+    match anchor {
+        "subsessions" | "session-starts" | "crew-spend-cap" => Some("subsessions"),
+        "watch-notice-limit" => Some("watch-notice-limit"),
+        _ => None,
+    }
 }
 
 /// Resolve a known field independently of the caller's permissions. Visibility controls discovery, not routing.
 pub(super) fn resolve_field(path: &str) -> Option<(SettingsSection, &'static str)> {
-    if subsessions_anchor(path) {
-        return Some((S::Page(PageId::Subsessions), "subsessions"));
+    if let Some(field) = subsessions_anchor(path) {
+        return Some((S::Page(PageId::Subsessions), field));
     }
     let (page, anchor) = path.split_once('#').unwrap_or((path, ""));
     let dest = Dest::ALL.into_iter().find(|dest| {
@@ -2100,6 +2159,10 @@ pub(super) fn resolve_field(path: &str) -> Option<(SettingsSection, &'static str
                 .iter()
                 .any(|alias| alias.trim_matches('/') == page.trim_matches('/'))
     })?;
+    // An Assistant view is a place of its own, not a field to scroll to: `resolve` opens it.
+    if dest == Dest::Assistant {
+        return None;
+    }
     if dest == Dest::Budgets && matches!(anchor, "" | "usage-limits" | "usage-limit") {
         return Some((S::Page(PageId::Usage), "usage-limits"));
     }
@@ -2151,10 +2214,9 @@ mod local_provider_tests {
         assert!(!parts[1].1.contains(&Dest::LocalProviders));
 
         let rows = nav_items(&signed_in, Dest::LocalProviders);
-        assert!(rows.windows(4).any(|rows| rows
+        assert!(rows.windows(3).any(|rows| rows
             == [
                 NavItem::Row(Dest::Computer),
-                NavItem::Row(Dest::KeepAwake),
                 NavItem::Row(Dest::LocalProviders),
                 NavItem::Row(Dest::Privacy),
             ]));

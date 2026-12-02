@@ -13,7 +13,7 @@
 //!   running show here again, with what they did while this build was away.
 //! - **At quit** the connection closes, and the service and its agents keep running. That is the hand-over.
 //! - With the switch **off**, or the policy holding it off, nothing here runs. A service still running holds the
-//!   store's lock, so this build reads only and offers Take over (`owner.rs`).
+//!   store's lock, so this build reads only and offers Take over (`services/owner.rs`).
 //! - Never two owners: when the Nexus app holds the lock itself (its switch off), this build does not start a
 //!   service, which would be refused anyway (nexus-host takes the lock before it opens the store).
 //!

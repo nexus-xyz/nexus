@@ -322,7 +322,7 @@ impl Workbench {
     }
 
     /// Uploads only. A host that answers phone commands for its own thread only, as a CLI run does, runs
-    /// `control_thread_once` itself: this computer's other threads belong to other runs.
+    /// `run_thread_control` itself: this computer's other threads belong to other runs.
     pub async fn run_session_uploads(&self, stop: tokio::sync::watch::Receiver<bool>) {
         self.run_sync(stop, false).await;
     }
@@ -335,7 +335,11 @@ impl Workbench {
             let mut ticks = tokio::time::interval(INTERVAL);
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                ticks.tick().await;
+                // Events a CLI run just logged wake the loop at once (`cli_append`). The tick stays the backstop.
+                tokio::select! {
+                    _ = ticks.tick() => {},
+                    () = self.inner.session_sync_wake.notified() => {},
+                }
                 self.sync_sessions_once().await;
             }
         };

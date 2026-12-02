@@ -239,6 +239,8 @@ impl Backend for Probe {
     fn chat_text(&self, _id: String, _title: String, _path: String) {}
     fn load_notification_settings(&self) {}
     fn set_notification_setting(&self, _group: String, _channel: String, _on: bool) {}
+    fn load_month_report(&self) {}
+    fn set_month_report(&self, _on: bool) {}
     fn list_tokens(&self) {}
     fn create_token(&self, _label: String) {}
     fn revoke_token(&self, _id: String) {}

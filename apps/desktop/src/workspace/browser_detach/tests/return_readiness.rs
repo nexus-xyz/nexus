@@ -88,7 +88,7 @@ fn first_account_journal_adoption_preserves_return_until_real_render(cx: &mut Te
     let (primary, _, cx) = setup(cx, &probe, &source, &rpc, page);
     let (account, proof) = primary.read_with(cx, |workspace, _| {
         (
-            workspace.account.clone().expect("verified Account receipt"),
+            workspace.org_scope.account.clone().expect("verified Account receipt"),
             workspace
                 .gateway_account_authority
                 .clone()
@@ -108,7 +108,7 @@ fn first_account_journal_adoption_preserves_return_until_real_render(cx: &mut Te
                     let mut workspace = crate::workspace::gateway_chat::tests::fixture_model(window, cx, &fresh_probe);
                     install_source(&mut workspace, &source_desc, &fresh_rpc);
                     // Publish this fresh presentation before Account readiness, not with pre-seeded authority.
-                    workspace.account = None;
+                    workspace.org_scope.account = None;
                     workspace.terminal_identity = None;
                     workspace.gateway_account_authority = None;
                     workspace.browser_detach_runs = None;
@@ -133,7 +133,7 @@ fn first_account_journal_adoption_preserves_return_until_real_render(cx: &mut Te
     assert_eq!(created.borrow().len(), 1);
     let (window, fresh) = created.borrow()[0].clone();
     fresh.read_with(cx, |workspace, _| {
-        assert!(workspace.account.is_none());
+        assert!(workspace.org_scope.account.is_none());
         assert!(workspace.terminal_identity.is_none());
         assert!(workspace.gateway_account_authority.is_none());
         assert!(
@@ -148,7 +148,7 @@ fn first_account_journal_adoption_preserves_return_until_real_render(cx: &mut Te
                 // Resource startup is deliberately excluded: it opens user stores and starts live Code services.
                 workspace.accept_navigation_identity(&account, cx);
                 workspace.gateway_account_authority = Some(proof);
-                workspace.account = Some(account);
+                workspace.org_scope.account = Some(account);
                 assert!(
                     workspace.restore_primary_terminals(window, cx),
                     "actual saved primary adopted"

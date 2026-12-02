@@ -29,7 +29,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope = self.account.as_ref().map(|account| {
+        let scope = self.org_scope.account.as_ref().map(|account| {
             (
                 self.gateway.url().to_string(),
                 account.org.clone(),
@@ -107,6 +107,20 @@ impl Workspace {
         super::files_detach::identity_changed(identity.as_ref(), cx);
         super::commands_detach::identity_changed(identity.as_ref(), cx);
         self.terminal_identity = identity;
+    }
+
+    /// Every change of the main view goes through here. A native page left behind stops with it, and so do
+    /// Settings' views: their refresh timers end with the view. The checks run on every change, so a move
+    /// between two pages or two Settings sections keeps what the caller just built.
+    pub(super) fn set_view(&mut self, next: View) {
+        self.view = next;
+        if !matches!(self.view, View::Page(_)) {
+            self.native_page = None;
+        }
+        if !matches!(self.view, View::Settings(_)) {
+            self.settings.shell.account_ctx = None;
+            self.settings.shell.views.clear();
+        }
     }
 
     pub(super) fn cancel_navigation_restore(&mut self) {

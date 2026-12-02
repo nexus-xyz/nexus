@@ -246,7 +246,7 @@ impl Workspace {
                 let gap = px(if flight.setup_line { 32. } else { 40. });
                 v_flex()
                     .w_full()
-                    .child(self.render_where_line(false, palette, cx))
+                    .child(self.render_where_line(self.code_form.plain, palette, cx))
                     .children(
                         self.render_setup_line(palette, cx)
                             .map(|line| div().mt(px(12.)).child(line)),

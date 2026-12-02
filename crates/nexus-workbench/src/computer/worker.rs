@@ -122,7 +122,14 @@ impl Api {
         }
         let heartbeats = async {
             let mut marker = None;
+            // A host that yields to another runner here stays out of the list, after one presence that says so.
+            let mut listed = false;
             loop {
+                let serving = self.workbench().inner.host.serves_computer();
+                if !serving && !listed {
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    continue;
+                }
                 if let Ok(backend) = self.computer_backend() {
                     let identity = backend.identity().clone();
                     let enabled = self.computer_enabled(backend.as_ref()).await;
@@ -141,7 +148,9 @@ impl Api {
                         if self.workbench().sync_current(backend.as_ref())
                             && let Some(transport) = backend.computer()
                         {
-                            let _ = bounded(transport.presence(info, enabled)).await;
+                            if bounded(transport.presence(info, enabled)).await.is_ok() {
+                                listed = serving;
+                            }
                             marker = Some(next);
                         }
                     }
@@ -162,6 +171,7 @@ impl Api {
     async fn computer_enabled(&self, backend: &dyn Backend) -> bool {
         let wb = self.workbench();
         wb.sync_current(backend)
+            && wb.inner.host.serves_computer()
             && wb
                 .store()
                 .control_enabled_in(backend.identity(), backend.device_trust())

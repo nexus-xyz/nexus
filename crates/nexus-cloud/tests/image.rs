@@ -13,6 +13,7 @@ use common::{Scratch, script, stubs};
 use nexus_cloud::fake::{Config, FakeBoat};
 use nexus_cloud::link::PLAYWRIGHT_MCP;
 use serde_json::{Value, json};
+use sha2::Digest as _;
 
 fn script_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/cloud-image.sh")
@@ -53,14 +54,9 @@ esac"#
             "echo \"$*\" >> '{h}/.npx'\ncase \"$*\" in *' install chromium') mkdir -p \"$PLAYWRIGHT_BROWSERS_PATH/chromium-1234\" ;; esac"
         ),
     );
-    script(
-        &bin.join("apt-get"),
-        &format!(
-            "case \"$*\" in *install*ffmpeg*) cp '{b}/ffmpeg-real' '{b}/ffmpeg' ;; esac",
-            b = bin.display()
-        ),
-    );
-    script(&bin.join("ffmpeg-real"), "echo ffmpeg");
+    // boat's base image has ffmpeg: the image installs nothing through apt.
+    script(&bin.join("apt-get"), &format!("echo \"$*\" >> '{h}/.apt-get'"));
+    script(&bin.join("ffmpeg"), "echo ffmpeg");
     script(&bin.join("sudo"), "[ \"$1\" = -n ] && shift; exec \"$@\"");
     script(
         &bin.join("loginctl"),
@@ -104,11 +100,24 @@ fn host_file(dir: &Path) -> PathBuf {
     gz
 }
 
+/// The Nexus CLI the build installs: a script that says the pinned version, and its checksum.
+fn cli_file(dir: &Path) -> (PathBuf, String) {
+    let cli = dir.join("nexus-cli");
+    script(&cli, "[ \"$1\" = --version ] && echo 'nexus 0.45.0+test'");
+    let bytes = std::fs::read(&cli).unwrap_or_else(|e| panic!("{e}"));
+    let sha = sha2::Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    (cli, sha)
+}
+
 async fn build(fake: &FakeBoat, host: &Path, version: &str) -> std::process::Output {
     build_with(fake, host, version, &[]).await
 }
 
 async fn build_with(fake: &FakeBoat, host: &Path, version: &str, more: &[(&str, &str)]) -> std::process::Output {
+    let (cli, sha) = cli_file(host.parent().unwrap_or(host));
     nexus_workbench::process::async_command("sh")
         .arg(script_path())
         .env("BOAT_API_KEY", "boat_fake")
@@ -118,6 +127,8 @@ async fn build_with(fake: &FakeBoat, host: &Path, version: &str, more: &[(&str, 
         .env("IMAGE_HOST_VERSION", version)
         .env("CLOUD_IMAGE_POLL_S", "0.2")
         .env("CLOUD_IMAGE_TIMEOUT_S", "60")
+        .env("NEXUS_CLI_URL", format!("file://{}", cli.display()))
+        .env("NEXUS_CLI_SHA256", sha)
         .envs(more.iter().copied())
         .output()
         .await
@@ -235,7 +246,7 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
     let opencode = nexus_workbench::process::command(home.join(".local/bin/opencode"))
         .arg("--version")
         .output();
-    assert!(opencode.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).starts_with("2.3.")));
+    assert!(opencode.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).starts_with("2.4.")));
     assert!(
         !home.join(".local/share/opencode/auth.json").exists(),
         "no OpenCode sign-in"
@@ -252,7 +263,19 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
             .contains("PLAYWRIGHT_BROWSERS_PATH")
     );
     assert!(home.join(".nexus/cloud-image.json").is_file());
-    assert!(dir.path().join("bin/ffmpeg").exists(), "ffmpeg installed through apt");
+    assert!(!home.join(".apt-get").exists(), "nothing installed through apt");
+    // The Nexus CLI, in the installer's layout and on the agents' PATH, not signed in.
+    let nexus = nexus_workbench::process::command(home.join(".local/bin/nexus"))
+        .arg("--version")
+        .output();
+    assert!(nexus.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).starts_with("nexus 0.45.0")));
+    assert!(home.join(".nexus/lib/nexus").is_file());
+    let wrapper = std::fs::read_to_string(home.join(".nexus/bin/nexus")).unwrap_or_default();
+    assert!(
+        wrapper.contains(&format!("exec \"{}\"", home.join(".nexus/lib/nexus").display())),
+        "{wrapper}"
+    );
+    assert!(!home.join(".nexus/factory/config.json").exists(), "no Nexus sign-in");
     assert!(home.join(".boat/pre-stop").is_file());
     assert!(
         std::fs::read_to_string(home.join(".boatignore"))
@@ -305,6 +328,8 @@ async fn a_secret_on_the_builder_stops_the_build_saves_nothing_and_still_deletes
         (".nexus/host/token", "t\n"),
         (".claude/notes.txt", "key sk-ant-test\n"),
         (".codex/config.toml", "token = \"sk-ant-test\"\n"),
+        (".nexus/notes.txt", "key sk-ant-test\n"),
+        (".nexus/factory/config.json", "{}\n"),
     ];
     for (file, content) in cases {
         let dir = Scratch::new("image-secret");
@@ -326,6 +351,22 @@ async fn a_secret_on_the_builder_stops_the_build_saves_nothing_and_still_deletes
         assert_eq!(ids.len(), 1, "{file}");
         assert!(fake.state(&ids[0]).is_none(), "{file}: the builder is gone");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_binary_that_names_the_token_prefix_is_not_a_secret() {
+    // nexus-host and the Nexus CLI hold the text `sk-ant-oat` in their own strings (a hint and a schema pattern). The
+    // check reads text files only, so the image still saves (the 2026-11-30 nightly failed here).
+    let dir = Scratch::new("image-binary");
+    let (fake, home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let binary = home.join(".nexus/lib/strings.bin");
+    std::fs::create_dir_all(binary.parent().unwrap_or(&home)).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&binary, b"\x7fELF\0\0prints (it starts with sk-ant-oat).\0").unwrap_or_else(|e| panic!("{e}"));
+
+    let output = build(&fake, &host, "0.1.0-internal.1").await;
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(names(&fake).await.len(), 2, "the alias and one version");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -477,6 +518,262 @@ fn the_install_refuses_a_download_without_its_checksum_and_a_host_dir_that_is_a_
         assert!(!ok && err.contains("must be one folder name"), "{bad}: {err}");
     }
     assert!(!dir.path().join(".nexus").exists(), "nothing written");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_to_the_hosts_boot_sources_rebuilds_the_image_on_the_same_release() {
+    // The boot setup runs on the image's host before any app connects, so the release line alone is not
+    // enough. Same boot sources: nothing built. Other boot sources: a new image.
+    let dir = Scratch::new("image-boot");
+    let (fake, _home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let with_boot = |boot: &'static str| [("IMAGE_HOST_VERSION", "0.1.0"), ("IMAGE_HOST_BOOT", boot)];
+
+    let first = build_with(&fake, &host, "0.1.0-internal.1", &with_boot("aaaa")).await;
+    assert!(first.status.success(), "{}", text(&first));
+    assert_eq!(sandbox_creates(&fake), 1);
+
+    let same = build_with(&fake, &host, "0.1.0-internal.2", &with_boot("aaaa")).await;
+    assert!(
+        same.status.success() && text(&same).contains("unchanged"),
+        "{}",
+        text(&same)
+    );
+    assert_eq!(sandbox_creates(&fake), 1, "same boot sources: no builder");
+
+    let changed = build_with(&fake, &host, "0.1.0-internal.3", &with_boot("bbbb")).await;
+    assert!(
+        changed.status.success() && !text(&changed).contains("unchanged"),
+        "{}",
+        text(&changed)
+    );
+    assert_eq!(sandbox_creates(&fake), 2, "other boot sources: a new image");
+
+    let again = build_with(&fake, &host, "0.1.0-internal.4", &with_boot("bbbb")).await;
+    assert!(
+        again.status.success() && text(&again).contains("unchanged"),
+        "{}",
+        text(&again)
+    );
+    assert_eq!(sandbox_creates(&fake), 2);
+}
+
+/// The inputs hash as cloud-image.sh computes it without boot sources, for these pins.
+fn hash_before_boot_sources(host_release: &str, pins: &[(&str, &str)]) -> String {
+    let pin = |key: &str| pins.iter().find(|(k, _)| *k == key).map(|(_, v)| *v).unwrap_or("");
+    let install = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/cloud-image-install.sh");
+    let output = nexus_workbench::process::command("sh")
+        .arg("-c")
+        .arg(
+            r#"printf 'host=%s\nclaude=%s\ncodex=%s\nopencode=%s\nplaywright=%s\nuv=%s\nnexus=%s\ninstall=%s\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7" \
+  "$(sha256sum < "$8" | cut -d ' ' -f 1)" | sha256sum | cut -c1-8"#,
+        )
+        .arg("sh")
+        .arg(host_release)
+        .arg(pin("CLAUDE_CODE_VERSION"))
+        .arg(pin("CODEX_VERSION"))
+        .arg(pin("OPENCODE_VERSION"))
+        .arg(PLAYWRIGHT_MCP)
+        .arg(pin("UV_VERSION"))
+        // The script's own default; these tests do not pin the Nexus CLI.
+        .arg("0.45.0")
+        .arg(&install)
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn snapshot_hashes(names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .filter(|n| n.as_str() != "nexus-cloud")
+        .filter_map(|n| n.rsplit('-').next().map(str::to_string))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_boot_sources_the_hash_is_the_one_before_them() {
+    // A run by hand, or an older caller, sets no IMAGE_HOST_BOOT: the hash must be the very one it was, so an image
+    // built without boot sources still reads as unchanged. An empty value is the same as none.
+    let pins = [
+        ("IMAGE_HOST_VERSION", "0.1.0"),
+        ("CLAUDE_CODE_VERSION", "2.1.300"),
+        ("CODEX_VERSION", "0.160.0"),
+        ("OPENCODE_VERSION", "2.0.0"),
+        ("UV_VERSION", "0.13.0"),
+    ];
+    let expected = hash_before_boot_sources("0.1.0", &pins);
+    assert_eq!(expected.len(), 8, "{expected}");
+
+    let dir = Scratch::new("image-noboot");
+    let (fake, _home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let first = build_with(&fake, &host, "0.1.0-internal.1", &pins).await;
+    assert!(first.status.success(), "{}", text(&first));
+    assert_eq!(snapshot_hashes(&names(&fake).await), vec![expected.clone()]);
+
+    let mut empty = pins.to_vec();
+    empty.push(("IMAGE_HOST_BOOT", ""));
+    let again = build_with(&fake, &host, "0.1.0-internal.2", &empty).await;
+    assert!(
+        again.status.success() && text(&again).contains("unchanged"),
+        "{}",
+        text(&again)
+    );
+    assert_eq!(sandbox_creates(&fake), 1);
+
+    // The first run that passes the boot sources makes a new image once (the first scheduled build that passes them).
+    let mut boot = pins.to_vec();
+    boot.push(("IMAGE_HOST_BOOT", "aaaa"));
+    let with = build_with(&fake, &host, "0.1.0-internal.3", &boot).await;
+    assert!(
+        with.status.success() && !text(&with).contains("unchanged"),
+        "{}",
+        text(&with)
+    );
+    assert_eq!(sandbox_creates(&fake), 2);
+}
+
+fn boot_hash_script() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/cloud-image-boot-hash.sh")
+}
+
+/// git in `repo`, with no user or system config.
+fn git(repo: &Path, args: &[&str]) {
+    let done = nexus_workbench::process::command("git")
+        .args(args)
+        .current_dir(repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        done.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+}
+
+fn commit_files(repo: &Path, files: &[(&str, &str)]) {
+    for (path, body) in files {
+        let target = repo.join(path);
+        std::fs::create_dir_all(target.parent().unwrap_or(repo)).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::write(&target, body).unwrap_or_else(|e| panic!("{e}"));
+    }
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "--allow-empty", "-m", "c"]);
+}
+
+/// The boot hash of `root` with the list `list`: Ok(hash) or Err(stderr).
+fn boot_hash(root: &Path, list: &Path) -> Result<String, String> {
+    let output = nexus_workbench::process::command("sh")
+        .arg(boot_hash_script())
+        .arg(root)
+        .arg(list)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if output.status.success() {
+        Ok(out)
+    } else {
+        assert!(out.is_empty(), "a failure prints no hash: {out}");
+        Err(String::from_utf8_lossy(&output.stderr).into_owned())
+    }
+}
+
+#[test]
+fn the_boot_hash_follows_the_committed_boot_sources_and_nothing_else() {
+    let dir = Scratch::new("image-boot-hash");
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap_or_else(|e| panic!("{e}"));
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let list = dir.path().join("boot-sources");
+    std::fs::write(
+        &list,
+        "# the boot path\n\ncrates/host/src/cloud.rs\ncrates/workbench/src/setup_user.rs\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    commit_files(
+        &repo,
+        &[
+            ("crates/host/src/cloud.rs", "fn boot() {}\n"),
+            ("crates/workbench/src/setup_user.rs", "fn user() {}\n"),
+            ("crates/workbench/src/api.rs", "fn api() {}\n"),
+        ],
+    );
+    let first = boot_hash(&repo, &list).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(first.len(), 64, "{first}");
+    assert!(first.chars().all(|c| c.is_ascii_hexdigit()), "{first}");
+
+    // A file outside the list: the same hash, so the scheduled build makes nothing.
+    commit_files(&repo, &[("crates/workbench/src/api.rs", "fn api() { 1; }\n")]);
+    assert_eq!(boot_hash(&repo, &list).as_deref(), Ok(first.as_str()));
+
+    // A listed file: another hash.
+    commit_files(
+        &repo,
+        &[(
+            "crates/workbench/src/setup_user.rs",
+            "fn user() { run_as_its_own(); }\n",
+        )],
+    );
+    let second = boot_hash(&repo, &list).unwrap_or_else(|e| panic!("{e}"));
+    assert_ne!(second, first);
+
+    // Only what is committed counts: the host is built from the commit, not from a working copy.
+    std::fs::write(repo.join("crates/host/src/cloud.rs"), "fn boot() { edited(); }\n")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(boot_hash(&repo, &list).as_deref(), Ok(second.as_str()));
+    git(&repo, &["checkout", "-q", "--", "."]);
+
+    // A listed file that moved, a listed folder or an empty list fails, never a hash that silently drops it.
+    git(&repo, &["mv", "crates/host/src/cloud.rs", "crates/host/src/machine.rs"]);
+    git(&repo, &["commit", "-q", "-m", "move"]);
+    let moved = boot_hash(&repo, &list).err().unwrap_or_default();
+    assert!(
+        moved.contains("crates/host/src/cloud.rs is not a file at HEAD"),
+        "{moved}"
+    );
+    std::fs::write(&list, "crates/host/src\n").unwrap_or_else(|e| panic!("{e}"));
+    assert!(boot_hash(&repo, &list).is_err(), "a folder is not a source file");
+    std::fs::write(&list, "# nothing\n").unwrap_or_else(|e| panic!("{e}"));
+    let empty = boot_hash(&repo, &list).err().unwrap_or_default();
+    assert!(empty.contains("names no path"), "{empty}");
+}
+
+#[test]
+fn every_listed_boot_source_is_a_file_here() {
+    // The real list, against this tree: a move shows up here in the pull request, not in the scheduled image
+    // build.
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.join("../..");
+    let list = std::fs::read_to_string(manifest.join("scripts/cloud-image-boot-sources")).unwrap_or_default();
+    let paths: Vec<&str> = list
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    assert!(paths.len() >= 4, "{paths:?}");
+    for path in &paths {
+        assert!(
+            root.join(path).is_file(),
+            "{path} is listed but not a file under the repository root"
+        );
+    }
+    for boot in [
+        "crates/nexus-host/src/cloud.rs",
+        "crates/nexus-workbench/src/cloud_setup.rs",
+        "crates/nexus-workbench/src/clone.rs",
+        "crates/nexus-workbench/src/setup_user.rs",
+    ] {
+        assert!(paths.contains(&boot), "{boot} runs at boot and must be listed");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -75,7 +75,7 @@ impl PromptStash {
             && let Err(error) = save_to(file, &self.stash)
         {
             // The stash still lasts for this run.
-            eprintln!("nexus: could not keep the prompt stash: {error}");
+            log::warn!("could not keep the prompt stash: {error}");
         }
     }
 }
@@ -462,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn mod_s_is_the_nexus_apps_key() {
+    fn mod_s_is_the_nexus_desktop_key() {
         assert_eq!(
             crate::shortcut_label::label(STASH_KEY),
             if cfg!(target_os = "macos") { "⌘S" } else { "Ctrl+S" }

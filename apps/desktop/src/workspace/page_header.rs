@@ -1,6 +1,6 @@
 //! The open page's header in the Workbench's Artifacts tab, as Claude's artifact header: the title opens the page's
-//! menu, then Share, Full view and Close on the right. The design's Comments button waits for the desktop to draw page
-//! comments (see `render_page_header`).
+//! menu, then Share, Comments, Full view and Close on the right. Comments shows how many threads are open and shows
+//! or hides the page's comments rail (`page_comments.rs`).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -45,21 +45,7 @@ impl Workspace {
                     .child(self.render_page_title(title, palette, cx)),
             )
             .children(self.render_page_share(narrow, cx))
-            // Comments (the design's Comments ⌄): the icon opens the page's comment threads and shows how many are
-            // open; the caret's menu shows them on the page, shows resolved ones, or sends them to a session. Hidden
-            // until the desktop reads and draws page comments (Gateway's `GET /v1/pages/{id}/comments`). Then add it
-            // here, between Share and Full view:
-            //
-            // .child(
-            //     Button::new("page-comments")
-            //         .icon(Lucide::MessageSquare)
-            //         .ghost()
-            //         .dropdown_caret(true)
-            //         .when(open > 0, |button| button.label(open.to_string()))
-            //         .tooltip("Comments")
-            //         .on_click(cx.listener(|this, _, window, cx| this.toggle_page_comments(window, cx)))
-            //         .dropdown_menu_with_anchor(Anchor::TopRight, page_comments_menu),
-            // )
+            .children(self.render_page_comments_button(palette, cx))
             .child(
                 bar_button(
                     "page-full-view",
@@ -123,9 +109,51 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Comments, with the open threads' count: it shows or hides the comments rail. None for a page without comments
+    /// for you (a shared chat, a page Gateway did not name, or one Gateway refuses comments on).
+    fn render_page_comments_button(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (open, shown) = self.page_comments_state(cx)?;
+        let tip: SharedString = if shown {
+            "Hide comments".into()
+        } else {
+            comments_label(open).into()
+        };
+        Some(
+            div()
+                .id("page-comments")
+                .h(px(28.))
+                .min_w(px(28.))
+                .px(px(6.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .gap(px(4.))
+                .rounded(px(crate::tokens::radius::CONTROL))
+                .cursor_pointer()
+                .when(shown, |button| button.bg(palette.selected))
+                .hover(|style| style.bg(palette.hover))
+                .active(|style| style.opacity(0.8))
+                .child(super::glyph(Lucide::MessageSquare, palette.icon).size(px(16.)))
+                .when_some(open.filter(|open| *open > 0), |button, open| {
+                    button.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.foreground)
+                            .child(open.to_string()),
+                    )
+                })
+                .debug_selector(|| "page-comments".into())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_page_comments(cx)))
+                .into_any_element(),
+        )
+    }
+
     /// Share, for a page of yours the Library lists: it opens the Share dialog. None for anything you cannot share.
     fn render_page_share(&self, narrow: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let admin = self
+            .org_scope
             .account
             .as_ref()
             .is_some_and(|a| matches!(a.role.as_str(), "owner" | "admin"));
@@ -149,6 +177,26 @@ impl Workspace {
     }
 }
 
+/// What the Comments button says to a screen reader and in its tooltip.
+fn comments_label(open: Option<usize>) -> String {
+    match open {
+        Some(1) => "Comments, 1 open".into(),
+        Some(open) if open > 0 => format!("Comments, {open} open"),
+        _ => "Comments".into(),
+    }
+}
+
 #[cfg(test)]
 #[path = "page_header_tests.rs"]
 mod view_tests;
+
+#[cfg(test)]
+mod label_tests {
+    #[test]
+    fn the_comments_label_counts_open_threads() {
+        assert_eq!(super::comments_label(None), "Comments");
+        assert_eq!(super::comments_label(Some(0)), "Comments");
+        assert_eq!(super::comments_label(Some(1)), "Comments, 1 open");
+        assert_eq!(super::comments_label(Some(3)), "Comments, 3 open");
+    }
+}

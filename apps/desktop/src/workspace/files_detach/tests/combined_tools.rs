@@ -73,7 +73,7 @@ pub(super) fn fresh_source_factory(
                     if ready {
                         install_source(&mut workspace, &source, &rpc);
                     } else {
-                        workspace.account = None;
+                        workspace.org_scope.account = None;
                         workspace.terminal_identity = None;
                         workspace.gateway_account_authority = None;
                         workspace.code = None;
@@ -344,7 +344,7 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
     let (workspace, _, cx) = setup(cx, &probe, &source, &rpc);
     let (account, proof) = workspace.read_with(cx, |workspace, _| {
         (
-            workspace.account.clone().expect("original accepted Account"),
+            workspace.org_scope.account.clone().expect("original accepted Account"),
             workspace
                 .gateway_account_authority
                 .clone()
@@ -371,7 +371,7 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
     assert_eq!(created.borrow().len(), 1);
     let (window, fresh) = created.borrow()[0].clone();
     fresh.read_with(cx, |workspace, _| {
-        assert!(workspace.account.is_none() && workspace.code.is_none());
+        assert!(workspace.org_scope.account.is_none() && workspace.code.is_none());
         assert_eq!(workspace.browser_return.is_some(), browser_first);
         assert_eq!(workspace.files_return.is_some(), !browser_first);
     });
@@ -390,7 +390,7 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
     );
     draw(window, cx);
     fresh.read_with(cx, |workspace, _| {
-        assert!(workspace.account.is_none() && workspace.code.is_none());
+        assert!(workspace.org_scope.account.is_none() && workspace.code.is_none());
         assert!(workspace.browser_return.is_some() && workspace.files_return.is_some());
         assert!(workspace.fixture_session_browser(THREAD).is_none());
     });
@@ -407,7 +407,7 @@ fn pending_account_returns_coalesce(browser_first: bool, cx: &mut TestAppContext
                 // Exercise Account identity and primary journal adoption without starting live services.
                 workspace.accept_navigation_identity(&account, cx);
                 workspace.gateway_account_authority = Some(proof);
-                workspace.account = Some(account);
+                workspace.org_scope.account = Some(account);
                 install_source(workspace, &source.source(), &rpc);
                 workspace.files_fixture_runs = None;
                 workspace.browser_detach_runs = None;

@@ -675,7 +675,7 @@ struct PhoneLink {
 impl PhoneLink {
     fn new(invitation: nexus_workbench::computer::Invitation) -> Result<Self, String> {
         let bytes = serde_json::to_vec(&invitation).map_err(|error| error.to_string())?;
-        let base = std::env::var("NEXUS_PHONE_APP_URL").unwrap_or_else(|_| "xyz.nexus.app://connect".into());
+        let base = crate::services::config::phone_app_url().unwrap_or_else(|| "xyz.nexus.app://connect".into());
         let address = base.split('#').next().unwrap_or(&base);
         let link = format!("{address}#invite={}", e2e::b64u(&bytes));
         let qr = Arc::new(qr_modules(&link, PHONE_QR_BORDER).ok_or("The connection link is too long for a QR code.")?);
@@ -1087,7 +1087,7 @@ impl DevicesPage {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
-        let request = self.ctx.gateway.query("/v1/devices".into());
+        let request = self.ctx.gateway.query(nexus_client::devices::DEVICES.into());
         super::read(cx, request, |this, answer, cx| {
             match answer {
                 Ok(value) => this.devices = Load::Ready(this.take_directory(&value)),
@@ -1141,7 +1141,10 @@ impl DevicesPage {
         let body = json!({ "name": name, "encryptionKey": key.encryption_key, "signingKey": key.signing_key });
         self.busy = true;
         self.outcome = None;
-        let request = self.ctx.gateway.request(Verb::Post, "/v1/devices".into(), Some(body));
+        let request = self
+            .ctx
+            .gateway
+            .request(Verb::Post, nexus_client::devices::DEVICES.into(), Some(body));
         fetch(cx, request, |this, answer, cx| {
             this.busy = false;
             match answer {
@@ -1226,7 +1229,10 @@ impl DevicesPage {
             }
         };
         self.busy = true;
-        let request = self.ctx.gateway.request(Verb::Get, "/v1/devices".into(), None);
+        let request = self
+            .ctx
+            .gateway
+            .request(Verb::Get, nexus_client::devices::DEVICES.into(), None);
         fetch(cx, request, move |this, answer, _| {
             this.busy = false;
             match answer {
@@ -1268,7 +1274,7 @@ impl DevicesPage {
             }
         };
         let name = device.name.clone();
-        let path = format!("/v1/devices/{}/approve", device.id);
+        let path = nexus_client::devices::approve(&device.id);
         let mut body = json!({ "approverDeviceId": me.id, "signature": signature, "keys": [] });
         let devices = match &self.devices {
             Load::Ready(devices) => devices.clone(),
@@ -1300,7 +1306,10 @@ impl DevicesPage {
     /// Read the list again, then end "Approving…", so the note and the device's row show together.
     /// `load` can skip an answer that matches its saved read, so this reads Gateway directly.
     fn show_approved(&mut self, name: String, cx: &mut Context<Self>) {
-        let request = self.ctx.gateway.request(Verb::Get, "/v1/devices".into(), None);
+        let request = self
+            .ctx
+            .gateway
+            .request(Verb::Get, nexus_client::devices::DEVICES.into(), None);
         fetch(cx, request, move |this, answer, cx| {
             this.busy = false;
             this.found = None;
@@ -1347,7 +1356,7 @@ impl DevicesPage {
                 .unwrap_or_else(|| "The device".into());
             format!("{name} is revoked. It gets no new keys.")
         };
-        let path = format!("/v1/devices/{device_id}/revoke");
+        let path = nexus_client::devices::revoke(&device_id);
         let body = json!({ "revokerDeviceId": me.id, "signature": signature });
         self.busy = true;
         self.outcome = None;

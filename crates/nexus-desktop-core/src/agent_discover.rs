@@ -110,7 +110,7 @@ pub const NEWS: [News; 4] = [
     },
     News {
         id: "2026-11-hand-off",
-        title: "Hand off from ⌘K",
+        title: "Delegate from ⌘K",
         line: "Type anything in ⌘K, then press ⌘J. Nexus takes it from there.",
         opens: View::Chat,
     },

@@ -1193,6 +1193,19 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 const FLAG_TEXT: &[(&str, &str)] = &[
     ("memory --repo", "Choose the repository whose notes to use"),
     (
+        "memory list --all",
+        "List every note on this computer, with where it applies",
+    ),
+    ("memory add --repo", "Save the note for this repository"),
+    (
+        "memory move --to",
+        "Use all for Shared, or give a folder in the target repository",
+    ),
+    (
+        "memory copy --to",
+        "Use all for Shared, or give a folder in the target repository",
+    ),
+    (
         "memory disable --export",
         "Save a Markdown copy to this path before turning off shared memory",
     ),
@@ -1235,13 +1248,18 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ("devices pair --new", "Forget this computer's key and pair a new one"),
     (
         "devices pair --no-wait",
-        "Show the code and return without waiting for the approval",
+        "Show the code and return without waiting for the approval (under approvals)",
     ),
     (
         "devices pair --approver-code",
         "Confirm the approver without a prompt: the code its own screen shows",
     ),
     ("devices revoke --yes", "Revoke without asking"),
+    (
+        "devices serve --install",
+        "Start it at login from now on, and now: a launchd agent on macOS, a systemd user unit on Linux. Not on Windows",
+    ),
+    ("devices serve --uninstall", "Stop it, and no longer start it at login"),
     (
         "devices org-key --fingerprint",
         "Confirm your org's recovery key without a prompt: the fingerprint computed from your vault",
@@ -2964,12 +2982,14 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "memory",
-            "nexus memory [status|enable|disable|list|add|edit|forget|import|export]",
-            "Manage the local shared memory that coding agents use across sessions and worktrees",
+            "nexus memory [status|enable|disable|list|add|edit|forget|move|copy|sharing|import|export]",
+            "Manage the local shared memory that coding agents use across sessions, worktrees and projects",
             &[
                 "nexus memory enable",
                 "nexus memory import claude",
-                "nexus memory list --json",
+                "nexus memory list --all --json",
+                "nexus memory sharing repository",
+                "nexus memory sharing off",
             ],
         )
     }));
@@ -2999,9 +3019,17 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "devices",
-            "nexus devices [list|pair|revoke|org-key] [--json]",
-            "Your devices for end-to-end encrypted session sync: pair this computer so its nexus claude and nexus codex sessions show in Nexus UI, and revoke a device",
-            &["nexus devices pair", "nexus devices", "nexus devices revoke dev_…"],
+            "nexus devices [list|pair|revoke|org-key|control|trust|serve|phone|folders] [--json]",
+            "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here. With serve, your phone starts sessions on this computer without the desktop app",
+            &[
+                "nexus devices pair",
+                "nexus devices",
+                "nexus devices control",
+                "nexus devices trust gateway",
+                "nexus devices folders add ~/code/app",
+                "nexus devices serve --install",
+                "nexus devices revoke dev_…",
+            ],
         )
     }));
     commands.push(command(lit(
@@ -3118,6 +3146,11 @@ mod tests {
         ] {
             assert!(rows.iter().any(|row| row.0 == usage && row.1 == text), "{usage}");
         }
+        #[cfg(feature = "grok")]
+        assert!(
+            rows.iter()
+                .any(|row| row.0 == "grok [args]" && row.1 == "Grok on your Grok plan")
+        );
     }
 
     #[test]

@@ -41,7 +41,7 @@ enum State {
 /// The dial and quiet hours, for the Approvals view.
 pub struct ProactivityPanel {
     ctx: Ctx,
-    /// The Assistant's name, as the person named it: the lede says it.
+    /// The Assistant's name (Nexus): the lede says it.
     name: SharedString,
     state: State,
     /// What the last change did, or why it was not saved.
@@ -53,12 +53,23 @@ pub struct ProactivityPanel {
     start: Entity<InputState>,
     end: Entity<InputState>,
     working: bool,
+    /// Drawn alone (Settings › Assistant › Proactivity), not under Approvals: off says so instead of drawing nothing.
+    alone: bool,
     _read: Task<()>,
     _save: Option<Task<()>>,
 }
 
 /// The panel; `name` is the Assistant's name, Nexus by default.
 pub fn panel(ctx: Ctx, name: SharedString, window: &mut Window, cx: &mut App) -> Entity<ProactivityPanel> {
+    build(ctx, name, false, window, cx)
+}
+
+/// The panel on its own page, in Settings.
+pub fn alone(ctx: Ctx, name: SharedString, window: &mut Window, cx: &mut App) -> Entity<ProactivityPanel> {
+    build(ctx, name, true, window, cx)
+}
+
+fn build(ctx: Ctx, name: SharedString, alone: bool, window: &mut Window, cx: &mut App) -> Entity<ProactivityPanel> {
     cx.new(|cx| {
         let start = cx.new(|cx| {
             InputState::new(window, cx)
@@ -81,6 +92,7 @@ pub fn panel(ctx: Ctx, name: SharedString, window: &mut Window, cx: &mut App) ->
             start,
             end,
             working: false,
+            alone,
             _read: read,
             _save: None,
         }
@@ -225,6 +237,9 @@ fn link(id: impl Into<ElementId>, text: impl Into<SharedString>, palette: Palett
         .child(text.into())
 }
 
+/// The panel alone while the agent API has proactivity off.
+const OFF_ALONE: &str = "Proactivity is off here, so Nexus does not write first.";
+
 /// The panel's lede, with the Assistant's name, as the web's (`agent-proactivity.tsx`).
 pub fn lede(name: &str) -> String {
     format!("How often {name} writes first. It writes first only with a reason it can show.")
@@ -242,7 +257,12 @@ impl Render for ProactivityPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = palette(cx);
         if self.state == State::Off {
-            return div().id("assistant-proactivity");
+            let off = div().id("assistant-proactivity");
+            return if self.alone {
+                off.child(quiet(OFF_ALONE, palette))
+            } else {
+                off
+            };
         }
         let mut panel = v_flex()
             .id("assistant-proactivity")

@@ -43,7 +43,7 @@ fn the_answering_chats_spinner_turns_without_drawing_the_sidebar(cx: &mut TestAp
     named(&probe, &a, "a");
     delta(&probe, &a, "first ");
     cx.run_until_parked();
-    let shown = workspace.read_with(cx, |workspace, _| workspace.sidebar_marks.shown());
+    let shown = workspace.read_with(cx, |workspace, cx| workspace.sidebar.state(cx).marks.shown());
     assert_eq!(
         shown,
         vec![("a".into(), crate::code::Status::Running)],

@@ -129,7 +129,12 @@ pub fn system_prompt(
         servers: &servers,
     });
     if let Some(store) = memory {
-        match store.instructions(workspace, None) {
+        // Desktop names the project's Memory choice; otherwise the repository's CLI choice applies.
+        let notes = match std::env::var(nexus_agent_memory::tools::SHARING_ENV) {
+            Ok(value) => store.instructions_for(workspace, None, nexus_agent_memory::Sharing::from_env_value(&value)),
+            Err(_) => store.instructions(workspace, None),
+        };
+        match notes {
             Ok(memory) if !memory.is_empty() => {
                 prompt.push_str("\n\n");
                 prompt.push_str(&memory);

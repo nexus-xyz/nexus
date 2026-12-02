@@ -1,8 +1,8 @@
 import { errandName, searchErrands, type AgentErrand } from "@nexus/kit";
-import { router } from "expo-router";
+import { Redirect, router } from "expo-router";
 import { useEffect, useState } from "react";
 import { View } from "react-native";
-import { errandGroups, errandLine, historyLine, inProject } from "@/agent-errands";
+import { ERRANDS_ON, errandGroups, errandLine, historyLine, inProject } from "@/agent-errands";
 import { useAuth } from "@/auth";
 import { errandHref } from "@/drawer-places";
 import { useErrandMenu } from "@/errand-menu";
@@ -16,9 +16,14 @@ type Read = { kind: "loading" } | { kind: "off" } | { kind: "problem"; text: str
 /**
  * Errands (A12), from the Assistant's menu: the open errands in their groups, Needs you then Running, and under
  * them the History, the closed and archived errands, which a search narrows (A12·e). A row opens the errand's thread
- * in the drawer; a long press opens its menu. An agent API with errands off says so.
+ * in the drawer; a long press opens its menu. An agent API with errands off says so. A build without errands opens
+ * the Assistant instead (`ERRANDS_ON`).
  */
 export default function Errands() {
+  return ERRANDS_ON ? <ErrandsPage /> : <Redirect href="/agent" />;
+}
+
+function ErrandsPage() {
   const { agent } = useAuth();
   const theme = useTheme();
   const [read, setRead] = useState<Read>({ kind: "loading" });

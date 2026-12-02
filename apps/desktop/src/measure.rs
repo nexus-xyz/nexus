@@ -26,27 +26,25 @@ pub fn on() -> bool {
 
 /// The API key measure signs in with, in memory only (`NEXUS_DESKTOP_MEASURE_KEY`).
 pub fn key() -> Option<String> {
-    on().then(|| std::env::var("NEXUS_DESKTOP_MEASURE_KEY").ok())
+    on().then(crate::services::config::measure_key)
         .flatten()
         .filter(|key| !key.is_empty())
 }
 
 /// The two sessions measure seeded for the switches (`NEXUS_DESKTOP_MEASURE_SESSIONS`, `<first>,<second>`).
 pub fn seeded_sessions() -> Option<(String, String)> {
-    let ids = seeded("NEXUS_DESKTOP_MEASURE_SESSIONS")?;
+    let ids = seeded(crate::services::config::measure_sessions)?;
     let (first, second) = ids.split_once(',')?;
     Some((first.to_string(), second.to_string()))
 }
 
 /// The page measure seeded to open (`NEXUS_DESKTOP_MEASURE_PAGE`).
 pub fn seeded_page() -> Option<String> {
-    seeded("NEXUS_DESKTOP_MEASURE_PAGE")
+    seeded(crate::services::config::measure_page)
 }
 
-fn seeded(name: &str) -> Option<String> {
-    on().then(|| std::env::var(name).ok())
-        .flatten()
-        .filter(|id| !id.is_empty())
+fn seeded(read: fn() -> Option<String>) -> Option<String> {
+    on().then(read).flatten().filter(|id| !id.is_empty())
 }
 
 static PAGE_ARMED: AtomicBool = AtomicBool::new(false);
@@ -112,7 +110,7 @@ pub fn mark_once(name: &str) {
 
 fn write(metrics: &Metrics) {
     if let Err(error) = metrics.write() {
-        eprintln!("nexus-desktop-gpui: measure: {error}");
+        log::warn!("measure: {error}");
     }
 }
 
@@ -122,8 +120,7 @@ pub fn pages() -> Vec<(String, u32)> {
     if !on() {
         return Vec::new();
     }
-    std::env::var("NEXUS_DESKTOP_MEASURE_PAGES")
-        .unwrap_or_default()
+    crate::services::config::measure_pages()
         .split(',')
         .filter_map(|step| {
             let (id, version) = step.trim().rsplit_once('@')?;
@@ -135,19 +132,13 @@ pub fn pages() -> Vec<(String, u32)> {
 /// How long the journey rests on each opened page before the next, in milliseconds
 /// (`NEXUS_DESKTOP_MEASURE_PAGE_DWELL_MS`, 3000 by default: the page's picture is taken 1.5 s after it loads).
 pub fn page_dwell() -> u64 {
-    std::env::var("NEXUS_DESKTOP_MEASURE_PAGE_DWELL_MS")
-        .ok()
-        .and_then(|ms| ms.parse().ok())
-        .unwrap_or(3000)
+    crate::services::config::measure_page_dwell_ms().unwrap_or(3000)
 }
 
 /// How long the pointer rests on a page's card before the click, in milliseconds
 /// (`NEXUS_DESKTOP_MEASURE_PAGE_HOVER_MS`; 0, the default, clicks with no hover).
 pub fn page_hover() -> u64 {
-    std::env::var("NEXUS_DESKTOP_MEASURE_PAGE_HOVER_MS")
-        .ok()
-        .and_then(|ms| ms.parse().ok())
-        .unwrap_or(0)
+    crate::services::config::measure_page_hover_ms().unwrap_or(0)
 }
 
 /// The journey's page under way, from 1; 0 between pages and when there is no journey.

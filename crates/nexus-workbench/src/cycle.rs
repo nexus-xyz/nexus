@@ -3,7 +3,8 @@
 //! organization's default, then the newest model of each family (`splitModels` in `models.tsx`). Nexus GPUI calls
 //! these; the Nexus app keeps its TypeScript copy, and the tests here are its tests.
 
-use crate::event::{Effort, PermissionMode};
+use crate::event::{Effort, PermissionMode, SessionAgent};
+use crate::harness::harness;
 
 /// The value after `current` in `list`, wrapping round; one not in the list steps to the first. None for an empty list.
 pub fn next_of<T: PartialEq + Clone>(list: &[T], current: &T) -> Option<T> {
@@ -37,6 +38,28 @@ pub const CYCLED_MODES: [PermissionMode; 4] = [
 ];
 
 pub fn next_mode(current: PermissionMode, offered: &[PermissionMode]) -> Option<PermissionMode> {
+    next_mode_where(current, |mode| offered.contains(&mode))
+}
+
+/// Skip modes that require a restart. Give the restart instruction if that blocks every other choice.
+pub fn next_session_mode(
+    agent: SessionAgent,
+    current: PermissionMode,
+    live: bool,
+) -> Result<Option<PermissionMode>, String> {
+    let harness = harness(agent);
+    let offered = harness.offered_modes();
+    let can_pick = |mode| mode != current && offered.contains(&mode);
+    let next = next_mode_where(current, |mode| {
+        can_pick(mode) && (!live || !harness.mode_change_requires_restart(current, mode))
+    });
+    if next.is_none() && live && next_mode_where(current, can_pick).is_some() {
+        return Err(crate::harness::mode_restart_notice(harness.label()));
+    }
+    Ok(next)
+}
+
+fn next_mode_where(current: PermissionMode, allowed: impl Fn(PermissionMode) -> bool) -> Option<PermissionMode> {
     let next = CYCLED_MODES
         .iter()
         .position(|mode| *mode == current)
@@ -45,7 +68,7 @@ pub fn next_mode(current: PermissionMode, offered: &[PermissionMode]) -> Option<
         .iter()
         .chain(&CYCLED_MODES[..next])
         .copied()
-        .find(|mode| offered.contains(mode))
+        .find(|mode| allowed(*mode))
 }
 
 /// A model as people say it (`modelLabel`): "claude-opus-5-5" and "anthropic/claude-opus-5.5" read "Opus 5.5";
@@ -192,6 +215,21 @@ mod tests {
         ] {
             assert_eq!(next_mode(current, &CYCLED_MODES), Some(next));
         }
+    }
+
+    #[test]
+    #[cfg(feature = "grok")]
+    fn grok_cycles_through_auto_only_when_stopped() {
+        use PermissionMode::{Auto, Default, Plan};
+        let next = |mode, live| next_session_mode(SessionAgent::Grok, mode, live);
+        assert_eq!(next(Default, true), Ok(Some(Plan)));
+        assert_eq!(next(Plan, true), Ok(Some(Default)));
+        assert_eq!(
+            next(Auto, true),
+            Err("Grok takes this permission mode only as it starts. Stop the session, then pick it.".into())
+        );
+        assert_eq!(next(Default, false), Ok(Some(Auto)));
+        assert_eq!(next(Auto, false), Ok(Some(Plan)));
     }
 
     #[test]

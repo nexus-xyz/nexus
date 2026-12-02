@@ -1,0 +1,323 @@
+//! Many conversations in the Assistant, on the production Workspace with a fixture backend that answers the agent API
+//! from the test: `+` and ⇧⌘J start one, the title opens the list, and a row opens an old one with its history. The
+//! window draws after each answer, so a panic in a render fails the test.
+use super::super::navigation::test_backend::BackendProbe;
+use super::super::overlay::OverlaySlot as _;
+use super::super::{Auth, NewErrand, View, Workspace, machine_source::MachineSource};
+use super::ListState;
+use crate::agent::{Call, Chunk, Entry};
+use crate::gateway::Account;
+use crate::pages::PageId;
+use crate::pages::agent::AgentPage;
+use chrono::{Duration, Utc};
+use gpui_kit::{Context, Entity, Task, TestAppContext, VisualTestContext, Window};
+use nexus_desktop_core::agent_conversations::NEW_TITLE;
+use serde_json::{Value, json};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe) -> Workspace {
+    let (_, events) = futures::channel::mpsc::unbounded();
+    let (_, arrivals) = futures::channel::mpsc::unbounded();
+    let mut workspace = Workspace::with_machine_source(
+        Arc::new(backend.clone()),
+        events,
+        arrivals,
+        false,
+        MachineSource::isolated(),
+        window,
+        cx,
+    );
+    workspace._code_poll = Task::ready(());
+    workspace.auth = Auth::SignedIn;
+    workspace.code_scope = Some(format!("{}|org-a", backend.url));
+    workspace.side.open = false;
+    workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
+    let account = Account::from_json(&json!({"tenant":{"id":"org-a","slug":"org-a","name":"Acme","kind":"company"},"user":{"id":"person-a","personId":"person-a","name":"A","email":"a@example.test"},"role":"member","permissions":[]})).expect("account wire fixture");
+    workspace.accept_navigation_identity(&account, cx);
+    workspace.org_scope.account = Some(account);
+    workspace.agent = true;
+    workspace
+}
+
+fn fixture<'a>(cx: &'a mut TestAppContext, backend: &BackendProbe) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    cx.add_window_view(|window, cx| make(window, cx, backend))
+}
+
+fn sse(event: &str, data: &str) -> Chunk {
+    Chunk::Data(format!("event: {event}\ndata: {data}\n\n").into_bytes())
+}
+
+fn head(status: u16, content_type: &str) -> Chunk {
+    Chunk::Head {
+        status,
+        content_type: content_type.into(),
+    }
+}
+
+/// Answer the last call that `matches` with `body`, then let the window draw.
+fn answer(backend: &BackendProbe, matches: impl Fn(&Call) -> bool, chunks: Vec<Chunk>, cx: &mut VisualTestContext) {
+    let sender = {
+        let calls = backend.agent_calls.lock().expect("agent calls");
+        let (_, sender) = calls
+            .iter()
+            .rev()
+            .find(|(call, _)| matches(call))
+            .expect("the call was made");
+        sender.clone()
+    };
+    for chunk in chunks {
+        sender.unbounded_send(chunk).expect("the call reads its answer");
+    }
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn json_reply(status: u16, body: Value) -> Vec<Chunk> {
+    vec![
+        head(status, "application/json"),
+        Chunk::Data(body.to_string().into_bytes()),
+        Chunk::End,
+    ]
+}
+
+fn is_list(call: &Call) -> bool {
+    matches!(call, Call::Conversations { .. })
+}
+
+fn list_calls(backend: &BackendProbe) -> usize {
+    let calls = backend.agent_calls.lock().expect("agent calls");
+    calls.iter().filter(|(call, _)| is_list(call)).count()
+}
+
+fn open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<AgentPage> {
+    let page = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_agent(None, window, cx);
+        workspace.assistant_kept_page().expect("kept")
+    });
+    cx.run_until_parked();
+    page
+}
+
+/// Ask `text` in the thread and let the answer start in `conversation`; `done` ends it.
+fn ask(
+    workspace: &Entity<Workspace>,
+    backend: &BackendProbe,
+    text: &str,
+    conversation: &str,
+    done: bool,
+    cx: &mut VisualTestContext,
+) {
+    workspace.update_in(cx, |workspace, window, cx| workspace.hand_off(text.into(), window, cx));
+    cx.run_until_parked();
+    let mut chunks = vec![
+        head(200, "text/event-stream"),
+        sse("started", &json!({ "conversation": conversation }).to_string()),
+    ];
+    if done {
+        let reply =
+            json!({ "status": 200, "conversation": conversation, "messages": [{ "kind": "answer", "text": "Done." }] });
+        chunks.extend([sse("done", &reply.to_string()), Chunk::End]);
+    }
+    answer(backend, |call| matches!(call, Call::Ask { .. }), chunks, cx);
+}
+
+fn title(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+    workspace.read_with(cx, |workspace, cx| workspace.assistant_thread_title(cx))
+}
+
+fn row(id: &str, title: &str, updated: chrono::DateTime<Utc>) -> Value {
+    json!({ "id": id, "title": title, "surface": "desktop", "updatedAt": updated.to_rfc3339(), "turns": 2, "preview": "" })
+}
+
+/// Done when: the person starts two conversations, opens the first again from the list, and sees its history. On the
+/// way: `+` and ⇧⌘J open an empty thread with the composer focused, not while an answer streams; the title follows
+/// the open conversation; the list is newest first, with "Inactive" at the bottom, a dot on a reply not seen, and a
+/// search by title; and the next ⌘J opens the conversation used last.
+#[gpui_kit::test]
+fn two_conversations_and_the_first_opens_again_from_the_list(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, cx);
+    // The account is known: the list is read once, and it is empty.
+    assert_eq!(list_calls(&backend), 1);
+    answer(
+        &backend,
+        is_list,
+        json_reply(200, json!({ "conversations": [], "next": null })),
+        cx,
+    );
+    assert_eq!(title(&workspace, cx), NEW_TITLE);
+
+    // The first conversation: its title is its first message until the list has one.
+    ask(&workspace, &backend, "Plan my day\nwith the gym", "c1", true, cx);
+    assert_eq!(title(&workspace, cx), "Plan my day");
+
+    // ⇧⌘J over the thread: a new, empty conversation with the composer focused. The view stays the thread.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.on_new_errand(&NewErrand, window, cx)
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert!(matches!(workspace.view, View::Page(PageId::Agent)))
+    });
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.conversation(), None);
+        assert!(page.entries().is_empty());
+    });
+    assert!(cx.update(|window, cx| page.read(cx).composer_focused(window, cx)));
+    assert_eq!(title(&workspace, cx), NEW_TITLE);
+
+    // The second conversation. While its answer streams, `+` starts nothing.
+    ask(&workspace, &backend, "Book the dentist", "c2", false, cx);
+    let started = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_assistant_conversation(window, cx)
+    });
+    assert!(!started, "not while the answer streams");
+    let done = json!({ "status": 200, "conversation": "c2", "messages": [{ "kind": "answer", "text": "Booked." }] });
+    answer(
+        &backend,
+        |call| matches!(call, Call::Ask { .. }),
+        vec![sse("done", &done.to_string()), Chunk::End],
+        cx,
+    );
+    assert_eq!(
+        page.read_with(cx, |page, _| page.conversation().map(String::from)),
+        Some("c2".into())
+    );
+
+    // The title opens the list and reads it again. c1 has a reply since the person left it (an errand, or Slack).
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_conversation_list(window, cx)
+    });
+    workspace.read_with(cx, |workspace, _| assert!(workspace.overlay.conversation_list()));
+    assert_eq!(list_calls(&backend), 2);
+    let now = Utc::now();
+    let rows = json!({ "conversations": [
+        row("c0", "Trip to Lisbon", now - Duration::days(5)),
+        row("c2", "Book the dentist", now - Duration::minutes(1)),
+        row("c1", "Plan my day", now + Duration::minutes(1)),
+    ], "next": null });
+    answer(&backend, is_list, json_reply(200, rows), cx);
+    workspace.read_with(cx, |workspace, _| {
+        let list = &workspace.assistant.conversations;
+        assert_eq!(list.state, ListState::Ready);
+        let ids: Vec<_> = list.rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, ["c1", "c2", "c0"], "newest first");
+        let shown = nexus_desktop_core::agent_conversations::filter(&list.rows, "");
+        let (recent, inactive) = nexus_desktop_core::agent_conversations::groups(&shown, Utc::now());
+        assert_eq!(recent.len(), 2);
+        assert_eq!(inactive.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["c0"]);
+        let seen = &workspace.assistant.marks.seen;
+        let unread = |id: &str| seen.unread(list.rows.iter().find(|row| row.id == id).expect("a row"), Some("c2"));
+        assert!(unread("c1"), "a reply in c1 since the person left it");
+        assert!(!unread("c2") && !unread("c0"));
+    });
+    assert_eq!(title(&workspace, cx), "Book the dentist");
+
+    // The search box narrows the list by title; the list still draws.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.assistant.conversations.query = "PLAN".into();
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    workspace.read_with(cx, |workspace, _| {
+        let list = &workspace.assistant.conversations;
+        let shown = nexus_desktop_core::agent_conversations::filter(&list.rows, &list.query);
+        assert_eq!(shown.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["c1"]);
+    });
+
+    // A row opens the first conversation again: the list closes, the thread reads it back and shows its history.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_listed_conversation("c1", window, cx)
+    });
+    workspace.read_with(cx, |workspace, _| assert!(!workspace.overlay.conversation_list()));
+    let read = Call::Read {
+        path: "/agent/conversations/c1".into(),
+    };
+    let turns = json!({ "turns": [
+        { "role": "user", "text": "Plan my day\nwith the gym" },
+        { "role": "assistant", "text": "Done." },
+        { "role": "assistant", "text": "The gym moved to 7." },
+    ]});
+    answer(&backend, |call| *call == read, json_reply(200, turns), cx);
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.conversation(), Some("c1"));
+        assert_eq!(page.entries().len(), 3);
+        assert_eq!(page.entries()[0], Entry::User("Plan my day\nwith the gym".into()));
+    });
+    assert!(cx.update(|window, cx| page.read(cx).composer_focused(window, cx)));
+    assert_eq!(title(&workspace, cx), "Plan my day");
+    workspace.read_with(cx, |workspace, _| {
+        let list = &workspace.assistant.conversations;
+        let c1 = list.rows.iter().find(|row| row.id == "c1").expect("c1");
+        assert!(!workspace.assistant.marks.seen.unread(c1, None), "opened, so seen");
+        // The next ⌘J, after a restart too, opens the conversation used last.
+        assert_eq!(workspace.assistant.marks.conversation.as_deref(), Some("c1"));
+    });
+}
+
+/// The agent API has the list off (404): the title is plain text and opens nothing, `+` still starts a conversation,
+/// and the list is not read again. ⇧⌘J away from the thread still opens a new errand.
+#[gpui_kit::test]
+fn a_list_that_is_off_hides_the_list_and_keeps_new_conversation(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, cx);
+    answer(&backend, is_list, json_reply(404, json!({ "error": "not_found" })), cx);
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.assistant.conversations.state, ListState::Hidden);
+        assert!(!workspace.conversation_list_on());
+    });
+    workspace.update(cx, |workspace, cx| workspace.read_conversations(None, cx));
+    assert_eq!(list_calls(&backend), 1, "not read again");
+
+    ask(&workspace, &backend, "Plan my day", "c1", true, cx);
+    assert_eq!(title(&workspace, cx), "Plan my day");
+    let started = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_assistant_conversation(window, cx)
+    });
+    assert!(started);
+    page.read_with(cx, |page, _| assert_eq!(page.conversation(), None));
+    assert_eq!(title(&workspace, cx), NEW_TITLE);
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_assistant(PageId::AgentMemory, None, window, cx);
+        workspace.on_new_errand(&NewErrand, window, cx);
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)))
+    });
+}
+
+/// A list that cannot be read says so in one line, and the chat still works.
+#[gpui_kit::test]
+fn a_list_that_fails_says_so_and_opens(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    open(&workspace, cx);
+    answer(
+        &backend,
+        is_list,
+        json_reply(503, json!({ "error": "conversations_unavailable" })),
+        cx,
+    );
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_conversation_list(window, cx)
+    });
+    answer(
+        &backend,
+        is_list,
+        json_reply(503, json!({ "error": "conversations_unavailable" })),
+        cx,
+    );
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.assistant.conversations.state, ListState::Unavailable);
+        assert!(workspace.overlay.conversation_list());
+        assert!(workspace.conversation_list_on());
+    });
+}

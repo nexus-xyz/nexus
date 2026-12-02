@@ -5,7 +5,7 @@
 //! - The Connect card (`kit/src/agent-chat.ts`'s `answerConnects`): a connector the answer needed.
 //! - The approval card (the agent API's `PendingAsk`): what a waiting write shows.
 //! - The first open (`kit/src/agent-intro.ts`): `GET /agent/intro`'s body.
-//! - The Assistant's name (Nexus UI's `lib/assistant-name.ts`): the person's choice, Nexus by default.
+//! - The Assistant's name: always Nexus (board A17: "The name stays Nexus").
 //! - The exact text in its parts and the two voices (the kit's `agent-writes.ts`).
 
 use serde_json::Value;
@@ -14,27 +14,10 @@ use crate::agent::{Message, safe_url};
 
 /* ------------------------------------------------------------ the Assistant's name */
 
-/// The Assistant's name when the person chose none, or the Gateway keeps no profiles.
-pub const DEFAULT_ASSISTANT_NAME: &str = "Nexus";
-
-/// The person's own Assistant's name, from `GET /v1/agents/profiles`'s body, as Nexus UI's `assistantNameOf`: the
-/// `name` of the profile whose owner is the person, trimmed; Nexus without one. "Nexus" stays where it names the
-/// product, not the agent: "Sent using Nexus", "Review in Nexus".
-pub fn assistant_name_of(body: Option<&Value>) -> String {
-    body.and_then(|body| body.get("data"))
-        .and_then(Value::as_array)
-        .and_then(|profiles| {
-            profiles
-                .iter()
-                .find(|profile| profile.get("owner").and_then(Value::as_str) == Some("person"))
-        })
-        .and_then(|profile| profile.get("name"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(DEFAULT_ASSISTANT_NAME)
-        .to_string()
-}
+/// The name the Assistant goes by wherever the person talks to it: the header, its messages and notifications. It
+/// stays Nexus (board A17, "The name stays Nexus"; ASSISTANT.md: "Nexus is the persona"). A name on the person's
+/// agent profile is not read: tone and habits go in *Instructions for Nexus*, not a separate persona.
+pub const ASSISTANT_NAME: &str = "Nexus";
 
 /* ------------------------------------------------------------ the Connect card */
 
@@ -231,7 +214,7 @@ pub fn connector_name(id: &str) -> String {
 /// The approval card a waiting write carries (the kit's `AgentWriteAsk`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct WriteAsk {
-    /// `always-asks` for a write that is never learned away; else asks first.
+    /// A write that always asks: its tier is anything but `asks-first`, so an unknown or missing tier fails closed.
     pub always_asks: bool,
     /// Who or where it goes.
     pub to: Vec<String>,
@@ -244,6 +227,12 @@ pub struct WriteAsk {
     pub why_at: Option<String>,
     /// The entries of `to` its errand has not written to yet: the To line says "new to this errand".
     pub new_to: Vec<String>,
+}
+
+/// Whether an approval card's tier makes the write always ask: any tier but `asks-first`. A tier this client does not
+/// know, or none, counts as always asking, so it is never approvable in the chat.
+fn asks_always(asks: &Value) -> bool {
+    asks.get("tier").and_then(Value::as_str) != Some("asks-first")
 }
 
 /// A waiting write's approval card, read strictly; None for another message or a write without one.
@@ -260,7 +249,7 @@ pub fn write_ask(message: &Message) -> Option<WriteAsk> {
     };
     let why = asks.get("why");
     Some(WriteAsk {
-        always_asks: asks.get("tier").and_then(Value::as_str) == Some("always-asks"),
+        always_asks: asks_always(asks),
         to: asks
             .get("to")
             .and_then(Value::as_array)
@@ -342,8 +331,13 @@ pub fn write_choices(message: &Message) -> Choices {
     let Message::PendingAction { in_chat, asks, .. } = message else {
         return Choices::default();
     };
-    let approve = in_chat.as_deref() == Some("approve-or-decline");
-    let decline = approve || in_chat.as_deref() == Some("decline-only");
+    // A payment always asks: the card never offers Approve for a write that always asks, whatever `inChat` says.
+    // The agent API's tier is the real control. This only decides what the card draws: a decision sent some other way
+    // is not re-checked here.
+    let always_asks = asks.as_ref().is_some_and(asks_always);
+    let offered_in_chat = in_chat.as_deref() == Some("approve-or-decline");
+    let approve = offered_in_chat && !always_asks;
+    let decline = offered_in_chat || in_chat.as_deref() == Some("decline-only");
     let offered = asks.as_ref().and_then(|asks| asks.get("always")) == Some(&Value::Bool(true));
     Choices {
         approve,
@@ -507,19 +501,19 @@ pub fn write_decision_problem(status: u16, body: Option<&Value>) -> String {
     }
     let code = text(body.and_then(|body| body.get("error")));
     if status == 410 || code == "expired" {
-        return "This approval expired. Nothing was written. Ask again.".into();
+        return "This approval expired, so I didn't do it. Ask me again.".into();
     }
     if code == "already_decided" {
-        return "This write was already approved or declined.".into();
+        return "This was already approved or declined.".into();
     }
     if status == 404 {
-        return "This write no longer waits. Nothing more happens.".into();
+        return "This isn't waiting for you anymore.".into();
     }
     if status == 403 && code == "person_credential_required" {
         return "Only you can approve this, with your own sign-in.".into();
     }
     match text(body.and_then(|body| body.get("detail"))) {
-        "" => "Nexus could not take your answer. Try again in a moment.".into(),
+        "" => "I couldn't take your answer. Try again in a moment.".into(),
         detail => detail.to_string(),
     }
 }
@@ -699,19 +693,19 @@ pub fn write_edit_problem(status: u16, body: Option<&Value>) -> String {
     }
     let code = text(body.and_then(|body| body.get("error")));
     if status == 410 || code == "expired" {
-        return "This approval expired. Nothing was written. Ask again.".into();
+        return "This approval expired, so I didn't do it. Ask me again.".into();
     }
     if code == "already_decided" || status == 404 {
-        return "This write no longer waits, so it cannot change.".into();
+        return "This isn't waiting for you anymore, so it can't change.".into();
     }
     if code == "not_editable" {
-        return "This write cannot be edited. Decline it and ask again.".into();
+        return "This can't be edited. Decline it and ask me again.".into();
     }
     if status == 403 && code == "person_credential_required" {
         return "Only you can edit this, with your own sign-in.".into();
     }
     match text(body.and_then(|body| body.get("detail"))) {
-        "" => "Nexus could not save your edit. Try again in a moment.".into(),
+        "" => "I couldn't save your edit. Try again in a moment.".into(),
         detail => detail.to_string(),
     }
 }
@@ -753,8 +747,8 @@ pub fn write_to_text(ask: &WriteAsk) -> String {
 
 /* ------------------------------------------------------------ the first open */
 
-/// The most starters a shell shows.
-pub const INTRO_STARTERS: usize = 4;
+/// The most starters a shell shows: three (ASSISTANT.md §2, "one line on what it does, then three starters").
+pub const INTRO_STARTERS: usize = 3;
 /// What "See what I can do" sends: `discover` lists example asks, with no model call.
 pub const DISCOVER_LINE: &str = "discover";
 const MAX_LINE: usize = 300;
@@ -762,8 +756,8 @@ const MAX_STARTER: usize = 300;
 const MAX_READS: usize = 12;
 const MAX_NAME: usize = 60;
 
-/// The first open (the kit's `AgentIntro`): one line, up to four starters, what the agent can read, and whether each
-/// quiet link applies.
+/// The first open (the kit's `AgentIntro`): one line, up to three starters, what the agent can read, and whether each
+/// quiet link applies. The desktop draws no link (ASSISTANT.md §2); the flags stay as the API sends them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Intro {
     pub line: String,
@@ -815,6 +809,37 @@ pub fn intro_to_show(status: u16, body: Option<&Value>) -> Option<Intro> {
     })
 }
 
+/// With nothing connected, in Personal (ASSISTANT.md, "Starters"): the starters a conversation opens with when the
+/// API gives none. Nexus UI's `FALLBACK_STARTERS` has the same three.
+pub const FALLBACK_STARTERS: [&str; INTRO_STARTERS] = ["Connect GitHub", "Plan something", "Remember that…"];
+
+/// The three starters of an empty conversation, the first included (ASSISTANT.md, "How a conversation starts"): the
+/// intro's own first, then the fallback ones it does not repeat. "Connect GitHub" is left out when the intro says GitHub
+/// is already connected. Nexus UI's `startersFor` does the same.
+pub fn starters_for(intro: Option<&Intro>) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in intro.into_iter().flat_map(|intro| intro.starters.iter()) {
+        if !found.contains(line) {
+            found.push(line.clone());
+        }
+    }
+    let reads_github = intro.is_some_and(|intro| intro.reads.iter().any(|name| name.eq_ignore_ascii_case("github")));
+    for line in FALLBACK_STARTERS {
+        if (reads_github && line == FALLBACK_STARTERS[0]) || found.iter().any(|own| own == line) {
+            continue;
+        }
+        found.push(line.into());
+    }
+    found.truncate(INTRO_STARTERS);
+    found
+}
+
+/// The line under the name in the thread's profile header (ASSISTANT.md §2: "*Nexus*, *Your assistant in Acme*").
+/// `scope`: the organization's name, or Personal.
+pub fn header_line(scope: &str) -> String {
+    format!("Your assistant in {scope}")
+}
+
 /// The first word of a person's name, for the greeting, as `firstNameOf`.
 pub fn first_name_of(name: &str) -> Option<String> {
     name.split_whitespace()
@@ -855,6 +880,49 @@ mod tests {
 
     fn message(value: Value) -> Message {
         serde_json::from_value(value).expect("a message")
+    }
+
+    fn intro_with(starters: &[&str]) -> Intro {
+        Intro {
+            line: "Hand me anything.".into(),
+            starters: starters.iter().map(|line| line.to_string()).collect(),
+            reads: vec![],
+            accounts: false,
+            discover: false,
+        }
+    }
+
+    /// An empty conversation always opens with exactly three starters (ASSISTANT.md, "How a conversation starts").
+    #[test]
+    fn an_empty_conversation_opens_with_three_starters() {
+        // No intro: after the first open, or while it is off.
+        assert_eq!(
+            starters_for(None),
+            ["Connect GitHub", "Plan something", "Remember that…"]
+        );
+        // The intro's own come first; the fallback fills up without repeating one.
+        assert_eq!(
+            starters_for(Some(&intro_with(&["Summarise my inbox"]))),
+            ["Summarise my inbox", "Connect GitHub", "Plan something"]
+        );
+        assert_eq!(
+            starters_for(Some(&intro_with(&["Connect GitHub"]))),
+            ["Connect GitHub", "Plan something", "Remember that…"]
+        );
+        // A repeat inside the intro's own list shows once.
+        assert_eq!(
+            starters_for(Some(&intro_with(&["a", "a"]))),
+            ["a", "Connect GitHub", "Plan something"]
+        );
+        // GitHub already connected: no "Connect GitHub".
+        let mut connected = intro_with(&["Summarise my open PRs"]);
+        connected.reads = vec!["GitHub".into(), "Linear".into()];
+        assert_eq!(
+            starters_for(Some(&connected)),
+            ["Summarise my open PRs", "Plan something", "Remember that…"]
+        );
+        // Never more than three, as the first open reads at most three.
+        assert_eq!(starters_for(Some(&intro_with(&["a", "b", "c", "d"]))), ["a", "b", "c"]);
     }
 
     /// The Connect card, as the kit's `answerConnects` tests: strict entries, a label from the id, once each,
@@ -954,6 +1022,52 @@ mod tests {
         assert_eq!(write_ask(&old), None);
     }
 
+    /// A write that always asks is never approvable in the chat, whatever `inChat` says, and a tier this client does
+    /// not know fails closed.
+    #[test]
+    fn a_write_that_always_asks_offers_no_approve_and_an_unknown_tier_fails_closed() {
+        let pending = |tier: Option<&str>, always: bool| {
+            let mut asks = json!({ "to": [], "why": {}, "always": always });
+            if let Some(tier) = tier {
+                asks["tier"] = json!(tier);
+            }
+            message(json!({
+                "kind": "pending_action", "card": "card_1", "inChat": "approve-or-decline", "amountUsd": "31.40",
+                "write": { "connector": "x", "operation": "y", "summary": "z", "effect": "irreversible" },
+                "asks": asks
+            }))
+        };
+        let asks_first = pending(Some("asks-first"), true);
+        assert!(!write_ask(&asks_first).expect("a card").always_asks);
+        assert_eq!(
+            write_choices(&asks_first),
+            Choices {
+                approve: true,
+                decline: true,
+                always: true
+            }
+        );
+        for tier in [
+            Some("always-asks"),
+            Some("Always-Asks"),
+            Some("book-travel"),
+            Some(""),
+            None,
+        ] {
+            let message = pending(tier, true);
+            assert!(write_ask(&message).expect("a card").always_asks, "{tier:?}");
+            assert_eq!(
+                write_choices(&message),
+                Choices {
+                    approve: false,
+                    decline: true,
+                    always: false
+                },
+                "{tier:?}"
+            );
+        }
+    }
+
     /// Approvals in the chat, as the kit's `agent-writes.ts` tests: the choices, the path and body, the answer
     /// and refusals.
     #[test]
@@ -1034,12 +1148,22 @@ mod tests {
         assert_eq!(write_decided_of(&Value::Null), None);
         assert!(write_decision_problem(410, Some(&json!({ "error": "expired" }))).contains("expired"));
         assert!(write_decision_problem(409, Some(&json!({ "error": "already_decided" }))).contains("already approved"));
-        assert!(write_decision_problem(404, Some(&json!({ "error": "not_found" }))).contains("no longer waits"));
+        assert!(
+            write_decision_problem(404, Some(&json!({ "error": "not_found" })))
+                .contains("isn't waiting for you anymore")
+        );
         assert_eq!(
             write_decision_problem(500, Some(&json!({ "detail": "Busy." }))),
             "Busy."
         );
-        assert!(write_decision_problem(502, None).starts_with("Nexus could not take your answer"));
+        assert!(write_decision_problem(502, None).starts_with("I couldn't take your answer"));
+    }
+
+    /// The profile header says whose assistant it is, in this organization (ASSISTANT.md §2).
+    #[test]
+    fn the_header_line_names_the_organization() {
+        assert_eq!(header_line("Acme"), "Your assistant in Acme");
+        assert_eq!(header_line("Personal"), "Your assistant in Personal");
     }
 
     /// The first open, as the kit's `agent-intro.ts` and Nexus UI's `introToShow`.
@@ -1052,8 +1176,11 @@ mod tests {
             "reads": ["Gmail", "GitHub", "Linear"], "accounts": true, "discover": true
         });
         let intro = intro_to_show(200, Some(&body)).expect("a first open");
-        assert_eq!(intro.starters.len(), INTRO_STARTERS);
-        assert_eq!(intro.starters[1], "Find a dinner spot");
+        assert_eq!(INTRO_STARTERS, 3);
+        assert_eq!(
+            intro.starters,
+            ["Remind me tomorrow at 9", "Find a dinner spot", "Summarise my inbox"]
+        );
         assert!(intro.accounts && intro.discover);
         assert_eq!(
             intro_headline(&intro, first_name_of("Maya Chen").as_deref(), "Nexus"),
@@ -1093,30 +1220,6 @@ mod tests {
         let bare = intro_to_show(200, Some(&bare)).expect("a first open");
         assert!(bare.reads.is_empty() && !bare.accounts);
         assert_eq!(intro_reads(&bare, Some("Acme"), false, "Nexus"), None);
-    }
-
-    /// As Nexus UI's `assistant-name.test.ts`: the person's own profile's name, trimmed; Nexus without one.
-    #[test]
-    fn the_assistants_name_is_the_persons_own_profiles_and_nexus_without_one() {
-        let profiles = |list: Value| json!({ "data": list });
-        let profile = |owner: &str, name: &str| json!({ "id": format!("agp_{owner}"), "owner": owner, "name": name });
-        assert_eq!(
-            assistant_name_of(Some(&profiles(json!([
-                profile("team", "Support Bot"),
-                profile("person", "  Ada ")
-            ])))),
-            "Ada"
-        );
-        assert_eq!(
-            assistant_name_of(Some(&profiles(json!([profile("team", "Support Bot")])))),
-            "Nexus"
-        );
-        assert_eq!(
-            assistant_name_of(Some(&profiles(json!([profile("person", "   ")])))),
-            "Nexus"
-        );
-        assert_eq!(assistant_name_of(Some(&json!({ "error": "not_found" }))), "Nexus");
-        assert_eq!(assistant_name_of(None), DEFAULT_ASSISTANT_NAME);
     }
 
     /// The exact text, as the kit's `writeTextParts` tests: the subject first, the body, and the end apart.
@@ -1258,9 +1361,9 @@ mod tests {
             write_edited_of(&json!({ "replaces": "x", "action": answer["action"] })),
             None
         );
-        assert!(write_edit_problem(409, Some(&json!({ "error": "not_editable" }))).contains("cannot be edited"));
-        assert!(write_edit_problem(404, None).contains("no longer waits"));
-        assert!(write_edit_problem(502, None).starts_with("Nexus could not save"));
+        assert!(write_edit_problem(409, Some(&json!({ "error": "not_editable" }))).contains("can't be edited"));
+        assert!(write_edit_problem(404, None).contains("isn't waiting for you anymore"));
+        assert!(write_edit_problem(502, None).starts_with("I couldn't save"));
     }
 
     #[test]

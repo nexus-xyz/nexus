@@ -340,7 +340,9 @@ fn computer_line(entry: &AgentEntry, local: Option<&LocalAgent>) -> (String, Hea
 /// accounts check found a signed-in plan for new sessions (`allowance::plan_for`), that login counts.
 fn session_local(local: Option<&LocalAgent>, plans: &[PlanUsage]) -> Option<LocalAgent> {
     let mut local = local?.clone();
-    let Some(agent) = plan_agent(&local.agent).filter(|_| local.installed) else {
+    let Some(agent) = plan_agent(&local.agent)
+        .filter(|agent| local.installed && nexus_workbench::harness::harness(*agent).plan_reading_updates_login())
+    else {
         return Some(local);
     };
     if let Some(plan) = allowance::plan_for(plans, agent, allowance::Login::NewSession, None) {
@@ -446,7 +448,7 @@ impl AgentsPage {
         let Some(account) = &self.account else {
             return;
         };
-        let request = account.gateway.query("/v1/agents/access".into());
+        let request = account.gateway.query(nexus_client::agent_routes::ACCESS.into());
         super::read(cx, request, |this, answer, _| {
             this.access = match answer {
                 Ok(value) => Load::Ready(read_access(&value)),
@@ -518,7 +520,7 @@ impl AgentsPage {
         self.errors.retain(|(each, _)| *each != agent);
         let request = account.gateway.request(
             Verb::Put,
-            "/v1/agents/access".into(),
+            nexus_client::agent_routes::ACCESS.into(),
             Some(json!({ agent.as_str(): route.as_str() })),
         );
         self.plans_refused.retain(|each| *each != agent);

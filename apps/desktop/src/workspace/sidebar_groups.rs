@@ -12,8 +12,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::code_dock::menu_box;
+use super::sidebar::Sidebar;
 use super::sidebar::{ROW, ROW_TEXT, hint, note, small_button};
-use super::{Workspace, glyph};
+use super::{View, Workspace, glyph};
 use crate::code;
 use crate::i18n::tr;
 use crate::model::SessionSummary;
@@ -137,7 +138,10 @@ impl Workspace {
 
     /// A new chat that lands in a plain project.
     pub(super) fn new_chat_in(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_chat(window, cx);
+        if !matches!(self.view, View::NewCode) {
+            self.new_plain_session(window, cx);
+        }
+        self.code_form.plain = true;
         self.groups.pending = Some(Home::Plain(id));
     }
 
@@ -221,7 +225,7 @@ impl Workspace {
                 .min_h(px(44.))
                 .px(px(8.))
                 .gap(px(10.))
-                .rounded(px(8.))
+                .rounded(px(crate::tokens::radius::CONTROL))
                 .cursor_pointer()
                 .hover(|style| menu_item_hover(style, palette))
                 .child(glyph(icon, palette.icon).size(px(16.)))
@@ -292,7 +296,7 @@ impl Workspace {
                 .h(px(ROW))
                 .px(px(8.))
                 .gap(px(8.))
-                .rounded(px(8.))
+                .rounded(px(crate::tokens::radius::CONTROL))
                 .bg(palette.selected)
                 .text_size(px(ROW_TEXT))
                 .child(glyph(Lucide::Folder, palette.icon))
@@ -310,6 +314,7 @@ impl Workspace {
     /// outside a search, lets the person drag it to another place in the list (`project_drag.rs`).
     pub(super) fn render_plain_project(
         &self,
+        sb: &Sidebar,
         project: &project_groups::PlainProject,
         slot: Option<super::project_drag::ProjectSlot>,
         now: i64,
@@ -366,7 +371,7 @@ impl Workspace {
             .h(px(ROW))
             .px(px(8.))
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .text_size(px(ROW_TEXT))
             .text_color(palette.secondary)
             .cursor_pointer()
@@ -398,7 +403,7 @@ impl Workspace {
         } else {
             chats
                 .iter()
-                .map(|chat| self.render_filed_chat(chat, now, palette, cx))
+                .map(|chat| self.render_filed_chat(sb, chat, now, palette, cx))
                 .collect()
         };
         let head = match &slot {
@@ -413,7 +418,7 @@ impl Workspace {
             })
             .into_any_element();
         match slot {
-            Some(slot) => self.project_drop_target(block, slot, palette, cx),
+            Some(slot) => self.project_drop_target(sb, block, slot, palette, cx),
             None => block,
         }
     }
@@ -421,14 +426,15 @@ impl Workspace {
     /// A chat inside a project: the chat's row, set in under the project's name as a Code session's row is.
     pub(super) fn render_filed_chat(
         &self,
+        sb: &Sidebar,
         chat: &SessionSummary,
         now: i64,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
-            .pl(px(16.))
-            .child(self.render_chat_row(chat, false, now, palette, cx))
+            .pl(px(super::sidebar::SESSION_INDENT - 8.))
+            .child(self.render_chat_row(sb, chat, false, now, palette, cx))
             .into_any_element()
     }
 
@@ -446,7 +452,7 @@ impl Workspace {
                 .h(px(30.))
                 .px(px(8.))
                 .gap(px(8.))
-                .rounded(px(8.))
+                .rounded(px(crate::tokens::radius::CONTROL))
                 .cursor_pointer()
                 .hover(|style| menu_item_hover(style, palette))
                 .child(glyph(icon, palette.icon).size(px(16.)))
@@ -575,6 +581,7 @@ mod tests {
             sessions: Vec::new(),
             machine: machine.map(String::from),
             added_at: 0,
+            empty_workspace: false,
         }
     }
 

@@ -9,7 +9,10 @@ import { commandFeed } from "./command-feed";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const missing = () => json({ error: { message: "Not found", code: "not_found" } }, 404);
 
-async function setup({ lose = "none", locked = false, supported = true, delayPost = false, refuseRetry = false, asleep = false, gateway }: { lose?: "none" | "stored" | "missing"; locked?: boolean; supported?: boolean; delayPost?: boolean; refuseRetry?: boolean; asleep?: boolean; gateway?: Map<string, CodeCommand> } = {}) {
+/**
+ * `online`: Gateway lists the runner's computer presence unexpired, though the session's lease has lapsed (`asleep`).
+ */
+async function setup({ lose = "none", locked = false, supported = true, delayPost = false, refuseRetry = false, asleep = false, online = false, gateway }: { lose?: "none" | "stored" | "missing"; locked?: boolean; supported?: boolean; delayPost?: boolean; refuseRetry?: boolean; asleep?: boolean; online?: boolean; gateway?: Map<string, CodeCommand> } = {}) {
   // Gateway's receipts, by command id: a message and a Stop can be outstanding together. `gateway` keeps them across a
   // simulated app restart.
   const stored = gateway ?? new Map<string, CodeCommand>();
@@ -42,6 +45,12 @@ async function setup({ lose = "none", locked = false, supported = true, delayPos
         return json({ ...command, state: "cancelled" });
       }
       if (url.pathname === "/v1/devices") return json({ devices: [fixtureDevice()] });
+      if (url.pathname === "/v1/computers") {
+        const now = Date.now();
+        // Unsigned: the phone reads only whether the runner device's presence is unexpired.
+        const presence = { runnerDeviceId: FIXTURE.deviceId, name: "Studio", expiresAt: now + (online ? 30_000 : -1_000) };
+        return json({ computers: [presence], serverTime: now });
+      }
       if (url.pathname.endsWith("/keys")) return locked ? missing() : json(fixtureKeyCopy());
       if (url.pathname === `/v1/threads/${FIXTURE.threadId}`) return json({ threadId: FIXTURE.threadId, keyVersion: 1 });
       if (url.pathname.endsWith("/commands") && init?.method === "POST") {
@@ -86,6 +95,29 @@ function waitJournal() {
   };
   return { store, saved: () => saved };
 }
+
+describe("a session whose lease lapsed", () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+  afterEach(() => vi.useRealTimers());
+
+  it("says its computer is online when the computer's presence is fresh, and nothing waits for it", async () => {
+    const { session } = await setup({ asleep: true, online: true });
+    try {
+      await vi.waitFor(() => expect(session.snapshot().control).toEqual({ kind: "offline", online: { computer: fixtureDevice().name } }));
+    } finally {
+      session.pause();
+    }
+  });
+
+  it("reads as asleep when the computer's presence expired too", async () => {
+    const { session } = await setup({ asleep: true });
+    try {
+      await vi.waitFor(() => expect(session.snapshot().control).toEqual({ kind: "offline", waits: { computer: fixtureDevice().name } }));
+    } finally {
+      session.pause();
+    }
+  });
+});
 
 describe("a waiting message after an app restart", () => {
   /** Sends a waiting message, then "restarts": a new client and session with the same Gateway and journal. */

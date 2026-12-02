@@ -360,6 +360,8 @@ account_events! {
     fn chat_text(id: String, title: String, path: String);
     fn load_notification_settings();
     fn set_notification_setting(group: String, channel: String, on: bool);
+    fn load_month_report();
+    fn set_month_report(on: bool);
     fn list_tokens();
     fn create_token(label: String);
     fn revoke_tokens(ids: Vec<String>);

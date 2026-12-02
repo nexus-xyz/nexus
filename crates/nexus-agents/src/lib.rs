@@ -62,7 +62,7 @@ agents! { $
     Antigravity,
     Cursor,
     Opencode,
-    // Grok is listed only with the `grok` feature (Cargo.toml), until the Gateway that accepts its sessions is live.
+    // Desktop and the CLI enable the `grok` feature by default.
     #[cfg(feature = "grok")]
     Grok,
 }

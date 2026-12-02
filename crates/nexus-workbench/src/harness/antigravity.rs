@@ -91,14 +91,19 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("Antigravity"),
     sign_in: Some(Cow::Borrowed(SIGN_IN)),
     subscription_auth: None,
+    #[cfg(feature = "grok")]
+    plan_usage: None,
     sign_in_help: Cow::Borrowed("Run `agy` in a terminal and sign in with Google"),
-    meta: || json!({ "antigravity": { "systemPrompt": { "append": instructions() } } }),
+    gateway_provider: None,
+    meta: |_| json!({ "antigravity": { "systemPrompt": { "append": instructions() } } }),
     modes: Some(ModeMapping {
         native: |mode| Some(mode_id(mode)),
         observed: |id| Some(mode_of(id)),
         accepts_unreported_opening: false,
         confirm_opening: false,
         requested: |mode, auto| Some(acp_mode_id(mode, auto)),
+        at_start: |_, _| false,
+        opening_notice: |_| None,
     }),
     auto: Some(AutoMode {
         id: "auto",
@@ -292,9 +297,37 @@ impl Harness for Antigravity {
         PermissionMode::Auto
     }
 
+    fn reads_plan_usage(&self) -> bool {
+        true
+    }
+
+    fn reads_plan_on_demand(&self) -> bool {
+        false
+    }
+
+    fn uses_plan_limits_for_launch(&self) -> bool {
+        true
+    }
+
+    fn plan_reading_updates_login(&self) -> bool {
+        true
+    }
+
+    fn plan_reading_matches_email(&self) -> bool {
+        true
+    }
+
+    fn reports_plan_snapshots(&self) -> bool {
+        false
+    }
+
+    fn offers_local_plan(&self) -> bool {
+        false
+    }
+
     fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
         match depth {
-            PlanDepth::Limits => Some(Box::pin(plans::antigravity(probe.program, probe.env))),
+            PlanDepth::Limits | PlanDepth::CachedOnly => Some(Box::pin(plans::antigravity(probe.program, probe.env))),
             PlanDepth::TierOnly => None,
         }
     }

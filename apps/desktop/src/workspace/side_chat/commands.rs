@@ -141,6 +141,8 @@ impl SideChat {
         self.held = None;
         self.replies.sent();
         let draft = std::mem::take(&mut self.draft);
+        // Dictation stops before the composer empties, so late words do not land in the next message.
+        cx.emit(SideEvent::EndDictation);
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
         self.brought_back = false;
         self.problem = None;

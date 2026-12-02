@@ -73,6 +73,9 @@ impl Backend for ClaimFault {
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<crate::session_sync::control::Command>>> {
         self.inner.control_commands()
     }
+    fn control_thread_commands(&self, t: &str) -> BoxFuture<'_, Result<Vec<crate::session_sync::control::Command>>> {
+        self.inner.control_thread_commands(t)
+    }
     fn control_claim(&self, t: &str, id: &str) -> BoxFuture<'_, Result<bool>> {
         self.inner.control_claim(t, id)
     }

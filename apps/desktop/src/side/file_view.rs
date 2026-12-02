@@ -1559,7 +1559,7 @@ mod tests {
     }
 
     #[test]
-    fn the_messages_are_the_nexus_apps() {
+    fn the_messages_are_the_nexus_desktop() {
         assert_eq!(
             too_large(false),
             "This file exceeds the 16 MB preview limit. Use Open in app to view the full file."
@@ -1609,7 +1609,7 @@ mod tests {
     }
 
     #[test]
-    fn html_opens_as_the_nexus_apps_read_only_document() {
+    fn html_opens_as_the_nexus_desktop_read_only_document() {
         let url = html_url("<p>é</p>");
         let data = url.strip_prefix("data:text/html;base64,").expect("a data address");
         let page = String::from_utf8(STANDARD.decode(data).expect("base64")).expect("UTF-8");
@@ -1637,7 +1637,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pdf_page_line_reads_as_the_nexus_apps() {
+    fn the_pdf_page_line_reads_as_the_nexus_desktop() {
         assert_eq!(page_label(1, None), "Page 1 of …");
         assert_eq!(page_label(2, Some(5)), "Page 2 of 5");
     }
@@ -1676,7 +1676,7 @@ mod tests {
     }
 
     #[test]
-    fn gpui_draws_the_nexus_apps_image_formats_but_avif() {
+    fn gpui_draws_the_nexus_desktop_image_formats_but_avif() {
         let mut png = Vec::new();
         ::image::RgbaImage::new(3, 2)
             .write_to(&mut Cursor::new(&mut png), ::image::ImageFormat::Png)

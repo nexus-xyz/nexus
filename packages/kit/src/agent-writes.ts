@@ -186,12 +186,12 @@ export function writeDecidedOf(body: unknown): AgentWriteDecided | undefined {
 /** What a failed decision tells the person, by the agent API's code. */
 export function writeDecisionProblem(status: number, body?: { error?: unknown; detail?: unknown }): string {
   const code = typeof body?.error === "string" ? body.error : "";
-  if (status === 410 || code === "expired") return "This approval expired. Nothing was written. Ask again.";
-  if (code === "already_decided") return "This write was already approved or declined.";
-  if (status === 404) return "This write no longer waits. Nothing more happens.";
+  if (status === 410 || code === "expired") return "This approval expired, so I didn't do it. Ask me again.";
+  if (code === "already_decided") return "This was already approved or declined.";
+  if (status === 404) return "This isn't waiting for you anymore.";
   if (status === 403 && code === "person_credential_required") return "Only you can approve this, with your own sign-in.";
   if (typeof body?.detail === "string" && body.detail) return body.detail;
-  return "Nexus could not take your answer. Try again in a moment.";
+  return "I couldn't take your answer. Try again in a moment.";
 }
 
 /** What an edited card says (A24·b). */
@@ -288,12 +288,12 @@ export function writeEditedOf(body: unknown): AgentWriteEdited | undefined {
 /** What a failed edit tells the person, by the agent API's code. */
 export function writeEditProblem(status: number, body?: { error?: unknown; detail?: unknown }): string {
   const code = typeof body?.error === "string" ? body.error : "";
-  if (status === 410 || code === "expired") return "This approval expired. Nothing was written. Ask again.";
-  if (code === "already_decided" || status === 404) return "This write no longer waits, so it cannot change.";
-  if (code === "not_editable") return "This write cannot be edited. Decline it and ask again.";
+  if (status === 410 || code === "expired") return "This approval expired, so I didn't do it. Ask me again.";
+  if (code === "already_decided" || status === 404) return "This isn't waiting for you anymore, so it can't change.";
+  if (code === "not_editable") return "This can't be edited. Decline it and ask me again.";
   if (status === 403 && code === "person_credential_required") return "Only you can edit this, with your own sign-in.";
   if (typeof body?.detail === "string" && body.detail) return body.detail;
-  return "Nexus could not save your edit. Try again in a moment.";
+  return "I couldn't save your edit. Try again in a moment.";
 }
 
 /** The To line's entries, each with whether its errand has not written to it yet (A24·b). */

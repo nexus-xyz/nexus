@@ -16,7 +16,7 @@ use super::{Cursor, Frame};
 
 /// Whether pages use Servo instead of CEF.
 pub(super) fn chosen() -> bool {
-    std::env::var("NEXUS_WEB_ENGINE").is_ok_and(|engine| engine == "servo")
+    crate::services::config::web_engine_is_servo()
 }
 
 /// One page in a `nexus-servo-host` process.
@@ -129,7 +129,7 @@ fn read_events(output: std::process::ChildStdout, shared: SharedRef) {
 
 /// `nexus-servo-host`: `NEXUS_SERVO_HOST`, else beside this binary, else the development build in `servo-host/`.
 fn host_binary() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("NEXUS_SERVO_HOST") {
+    if let Some(path) = crate::services::config::servo_host() {
         return Some(PathBuf::from(path));
     }
     let beside = std::env::current_exe().ok()?.parent()?.join("nexus-servo-host");

@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::channel::oneshot;
-use nexus_desktop_core::notify::{AgentNames, Notifier as _};
+use nexus_desktop_core::notify::AgentNames;
 use nexus_desktop_core::servers::ServerCheck;
 use nexus_desktop_core::settings::{MachineSetting, Settings};
 use nexus_remote::client::Pushed;
@@ -868,16 +868,13 @@ impl Machines {
                 let Ok(stored) = serde_json::from_value::<StoredEvent>(push.payload.clone()) else {
                     return false;
                 };
-                if let Some(body) =
+                if let Some(message) =
                     crate::notify::message(&stored.event, agents.read(&stored.thread_id, &stored.event).as_deref())
+                    && let Some(moment) = crate::notify::moment_of(&stored.event)
                 {
-                    let title = server
-                        .threads
-                        .get(&stored.thread_id)
-                        .map(|thread| thread.title.clone())
-                        .filter(|title| !title.trim().is_empty())
-                        .unwrap_or_else(|| "Code session".into());
-                    notify = Some((stored.thread_id.clone(), title, body));
+                    let (title, body) = remote_notice(server, &stored.thread_id, &message);
+                    let buttons = crate::notify::buttons(&stored.event);
+                    notify = Some((moment, stored.thread_id.clone(), title, body, buttons));
                 }
                 crate::stream::event(&stored.thread_id, &stored.event);
                 match server.followed.get_mut(&stored.thread_id) {
@@ -901,8 +898,8 @@ impl Machines {
         if streamed {
             self.tell(machine, true);
         }
-        if let Some((thread, title, body)) = notify {
-            crate::notify::GpuiNotifier.show(Some(machine), &thread, &title, &body);
+        if let Some((moment, thread, title, body, buttons)) = notify {
+            crate::notify::show_moment(moment, Some(machine), &thread, &title, &body, buttons);
         }
         if known == Some(true) {
             self.changed(machine);
@@ -1259,6 +1256,38 @@ fn clone_stage(progress: &Value) -> Option<(String, Option<u8>)> {
         .and_then(Value::as_u64)
         .and_then(|percent| u8::try_from(percent).ok());
     Some((stage, percent))
+}
+
+/// A server session's notification: its title (the session's name, its project and the server's name) and its body
+/// (`message`, then its agent and model).
+fn remote_notice(server: &Server, thread_id: &str, message: &str) -> (String, String) {
+    notice_on(
+        &server.threads,
+        &server.projects,
+        &server.setting.name,
+        thread_id,
+        message,
+    )
+}
+
+/// [`remote_notice`] from what the server pushed: its sessions, its projects and its name.
+fn notice_on(
+    threads: &HashMap<String, ThreadSummary>,
+    projects: &[Project],
+    server: &str,
+    thread_id: &str,
+    message: &str,
+) -> (String, String) {
+    let session = threads.get(thread_id);
+    let project = session.and_then(|session| {
+        projects
+            .iter()
+            .find(|project| project.id == session.project_id)
+            .map(|project| project.name.as_str())
+    });
+    let title = crate::notify::title(session, "", project, Some(server));
+    let context = session.map(crate::notify::context);
+    (title, crate::notify::body(message, context.as_deref()))
 }
 
 /// The hosts the person's `~/.ssh/config` names, for "Add a server".

@@ -11,6 +11,7 @@ mod server_shell;
 pub use run_once::TerminalEvent;
 pub use server_shell::{MachineShells, ServerTarget, ShellHost};
 
+use crate::workspace::glass::FloatingGround;
 use crate::workspace::menu_item_hover;
 use std::cell::Cell;
 use std::io::{Read, Write};
@@ -38,7 +39,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use crate::palette::Palette;
 use crate::shortcut_label;
 
-const FONT_SIZE: f32 = 12.5;
+const FONT_SIZE: f32 = 12.;
 /// One line of the grid. A Commands well is sized in these (`side::well`).
 pub(crate) const LINE_HEIGHT: f32 = 18.;
 /// The grid's inset from the terminal's top and bottom edges.
@@ -780,7 +781,7 @@ impl Terminal {
                     .w(px(200.))
                     .p(px(4.))
                     .rounded(px(10.))
-                    .bg(palette.menu)
+                    .floating_ground(10.0, palette.menu, false, &palette)
                     .shadow(palette.pop_shadow(palette.pop_ring()))
                     .occlude()
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -1040,7 +1041,7 @@ impl Render for Terminal {
                         .px(px(PADDING_X))
                         .py(px(8.))
                         .bg(palette.hover)
-                        .text_size(px(12.5))
+                        .text_size(px(12.))
                         .text_color(palette.muted)
                         .child(note),
                 )
@@ -1066,7 +1067,7 @@ fn spawn(
         .map_err(|error| error.to_string())?;
     // Without it, Backspace in a program that reads a line erases part of a letter and walks into the prompt.
     if let Err(error) = nexus_workbench::pty::utf8_line_editing(&*pair.master) {
-        eprintln!("nexus-desktop-gpui: terminal: UTF-8 line editing: {error}");
+        log::warn!("terminal: UTF-8 line editing: {error}");
     }
     // None: the person's login shell.
     let mut command = match &run {
@@ -1851,5 +1852,45 @@ mod tests {
         let term = term.lock().unwrap_or_else(|error| panic!("{error}"));
         let text: String = term.renderable_content().display_iter.map(|cell| cell.cell.c).collect();
         assert!(text.contains(&format!("at:{}", dir.display())), "{text}");
+    }
+
+    /// A test's shell has the test home and keeps its history there, never in the person's `~/.bash_history`.
+    #[cfg(unix)]
+    #[test]
+    fn a_test_shell_keeps_its_home_and_history_under_the_test_root() {
+        let (input, _) = channel();
+        let term = Arc::new(Mutex::new(Term::new(
+            Config::default(),
+            &TermSize::new(200, 24),
+            Listener::new(input),
+        )));
+        let (shell, ended) = spawn(
+            &std::env::temp_dir(),
+            Some("/bin/sh"),
+            None,
+            200,
+            24,
+            term.clone(),
+            OutputWake::default(),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let _ = shell
+            .input
+            .send(b"echo \"home:$HOME\"; echo \"history:$HISTFILE\"; exit\n".to_vec());
+        for _ in 0..100 {
+            if ended.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let term = term.lock().unwrap_or_else(|error| panic!("{error}"));
+        let text: String = term.renderable_content().display_iter.map(|cell| cell.cell.c).collect();
+        let home = crate::code_run::test_agents::home();
+        assert!(home.starts_with(crate::paths::test_root()), "{}", home.display());
+        assert!(text.contains(&format!("home:{}", home.display())), "{text}");
+        assert!(
+            text.contains(&format!("history:{}", home.join(".sh_history").display())),
+            "{text}"
+        );
     }
 }

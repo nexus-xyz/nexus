@@ -12,6 +12,7 @@
 //! and `/name` alone shows it. `/rename` is the same command: it replaces Claude Code's own `/rename`, which the menu
 //! no longer lists (`REPLACED`).
 
+use crate::workspace::glass::FloatingGround;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::OverlaySlot;
 use std::cell::RefCell;
@@ -525,7 +526,8 @@ impl Workspace {
             Action::Terminal => self.pick_tool(Tool::Terminal, window, cx),
             Action::Status => self.show_connection(window, cx),
             Action::Model if session => self.open_dock_menu(Menu::Model, window, cx),
-            Action::Effort | Action::Permissions if session => self.open_dock_menu(Menu::Effort, window, cx),
+            Action::Effort if session => self.open_dock_menu(Menu::Effort, window, cx),
+            Action::Permissions if session => self.open_dock_menu(Menu::Mode, window, cx),
             Action::Model => self.open_launch_menu(LaunchMenu::Model, window, cx),
             Action::Effort | Action::Permissions => self.open_launch_menu(LaunchMenu::Model, window, cx),
             Action::Mcp => self.open_settings(SettingsSection::Page(crate::pages::PageId::Mcp), window, cx),
@@ -572,8 +574,7 @@ impl Workspace {
     }
 
     fn dismiss_slash_popups(&mut self, cx: &mut Context<Self>) {
-        let changed = self.overlay.model_menu() || self.overlay.launch_menu().is_some();
-        self.overlay.close_model_menu();
+        let changed = self.overlay.launch_menu().is_some();
         self.overlay.close_launch_menu();
         self.close_dock_menu(cx);
         if changed {
@@ -736,7 +737,7 @@ pub(super) fn render_menu<T: 'static>(
         .overflow_y_scroll()
         .p(px(5.))
         .rounded(px(12.))
-        .bg(palette.menu)
+        .floating_scroll_ground(12., palette.menu, &palette)
         .shadow(palette.pop_shadow(palette.border))
         .text_size(px(13.));
     let mut group = None;
@@ -1084,6 +1085,7 @@ mod tests {
                 sessions: vec![session],
                 machine: None,
                 added_at: 0,
+                empty_workspace: false,
             }];
             workspace.view = View::Code(CodeView::new("s1".into(), window, cx));
             // Drawing the open session reads no store in the data folder: no agents read, no project commands read.
@@ -1196,9 +1198,8 @@ mod tests {
                 for (command, menu) in [
                     ("model", Menu::Model),
                     ("effort", Menu::Effort),
-                    ("permissions", Menu::Effort),
+                    ("permissions", Menu::Mode),
                 ] {
-                    workspace.open_overlay(Overlay::ModelMenu);
                     workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
                     if let View::Code(view) = &mut workspace.view {
                         view.dock.menu = Some(Menu::Model);
@@ -1211,7 +1212,6 @@ mod tests {
                     // The global key interceptor runs before the text area's Enter action.
                     workspace.on_keystroke(&Keystroke::parse("enter").unwrap(), window, cx);
                     assert_eq!(workspace.composer.read(cx).value().as_ref(), prompt);
-                    assert!(!workspace.overlay.model_menu());
                     assert!(workspace.slash_submit(&prompt, window, cx));
                     if let View::Code(view) = &workspace.view {
                         assert_eq!(view.dock.menu, Some(menu));
