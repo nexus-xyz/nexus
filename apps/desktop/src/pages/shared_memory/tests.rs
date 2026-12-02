@@ -379,6 +379,72 @@ fn change_lists_clones_and_closes_on_escape_outside_click_or_selection(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn the_exchange_rows_ask_which_checkout_to_use(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().expect("fixture directory");
+    let first = git_checkout(temp.path(), "first");
+    let second = first.parent().expect("fixture root").join("second");
+    for args in [
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.test",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Initial",
+        ][..],
+        &["worktree", "add", "--detach", second.to_str().expect("checkout path")],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&first)
+                .status()
+                .expect("git")
+                .success()
+        );
+    }
+    let repo = Repository::discover(&first).expect("repository");
+    let store = Store::new(temp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    store
+        .remember(repo.scope(), Source::Person, "Repository note")
+        .expect("save note");
+    let (fixture, cx) = cx.add_window_view(|_, cx| {
+        gpui_kit::init(cx);
+        cx.set_global(Theme(Palette::for_choice(ThemeChoice::Dark, WindowAppearance::Dark)));
+        SettingsFixture(build_view(Ok(store), None, cx))
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let repository = cx.debug_bounds("memory-filter-0").expect("repository pill");
+    cx.simulate_click(repository.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("memory-checkout-0").is_some());
+    let choice = cx.debug_bounds("memory-checkout-1").expect("second checkout");
+    cx.update(|_, cx| {
+        let page = fixture.read(cx).0.read(cx);
+        assert!(
+            page.snapshot
+                .checkouts
+                .exchange_checkout(&page.snapshot.selection)
+                .is_none()
+        );
+    });
+    cx.simulate_click(choice.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let page = fixture.read(cx).0.read(cx);
+        assert_eq!(
+            page.snapshot.checkouts.exchange_checkout(&page.snapshot.selection),
+            Some(second.as_path())
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn entries_scroll_and_forget_all_requires_confirmation(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().expect("fixture directory");
     let store = Store::new(temp.path().join("memory"));
