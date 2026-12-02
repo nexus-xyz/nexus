@@ -108,7 +108,7 @@ impl Workspace {
             runner.load_access();
         }
         self.refresh_code(cx);
-        if self.sidebar.archived_open {
+        if self.sidebar.state(cx).archived_open {
             self.load_archived(cx);
         }
         match self.view {

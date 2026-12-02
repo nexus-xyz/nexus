@@ -42,7 +42,9 @@ fn fixture<'a>(folded: &[&str], cx: &'a mut TestAppContext) -> (Entity<Workspace
         workspace.auth = Auth::SignedIn;
         workspace.view = View::Chat;
         workspace.projects = ["a", "b", "c", "d"].into_iter().map(project).collect();
-        workspace.sidebar.folded_projects.extend(folded);
+        workspace
+            .sidebar
+            .edit(cx, |sidebar, _| sidebar.folded_projects.extend(folded));
         workspace
     });
     cx.run_until_parked();
