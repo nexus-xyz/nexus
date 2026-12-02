@@ -14,7 +14,7 @@ use crate::{
 use futures::StreamExt;
 use gpui_kit::{prelude::*, *};
 use model::{Connection, Page, Session, Transcript};
-use serde::Deserialize;
+use nexus_client::team as wire;
 use serde_json::json;
 use std::time::Duration;
 use uuid::Uuid;
@@ -63,10 +63,7 @@ impl Viewer {
     }
 }
 
-#[derive(Deserialize)]
-struct List {
-    threads: Vec<Session>,
-}
+type List = wire::Threads<Session>;
 
 fn refused(error: &nexus_client::Error) -> bool {
     matches!(error, nexus_client::Error::Core(core) if matches!(core.status,401|403|404|410))
@@ -159,7 +156,7 @@ impl Workspace {
             // Only announce leave with the same account that opened it. Account resets use server expiry.
             let call = account_gateway.request_detailed(
                 Verb::Post,
-                format!("/v1/threads/{}/presence", nexus_client::url::enc(thread)),
+                wire::thread_presence(thread),
                 Some(json!({"client":viewer.transcript.incarnation.to_string(),"leave":true})),
             );
             cx.spawn(async move |_, _| {
@@ -211,14 +208,13 @@ impl Workspace {
                         tick = tick.wrapping_add(1);
                         if refresh { this.read_team_session(None, window, cx); }
                         let viewer = &this.team_presence.viewer;
-                        let person = viewer.person.as_ref().map(|person|format!("&person={}",nexus_client::url::enc(person))).unwrap_or_default();
-                        let path = format!("/v1/threads?scope=team&limit=50{person}");
+                        let path = wire::team_threads(viewer.person.as_deref());
                         let thread = viewer.transcript.selected.as_ref();
                         Some((refresh.then(||account.request_detailed(Verb::Get,path,None)),
-                            refresh.then(||account.request_detailed(Verb::Get,"/v1/orgs/settings".into(),None)),
-                            thread.filter(|_|refresh).map(|thread|account.request_detailed(Verb::Get,format!("/v1/threads/{}",nexus_client::url::enc(thread)),None)),
+                            refresh.then(||account.request_detailed(Verb::Get,wire::ORG_SETTINGS.into(),None)),
+                            thread.filter(|_|refresh).map(|thread|account.request_detailed(Verb::Get,wire::thread(thread),None)),
                             thread.filter(|_|viewer.transcript.connection != Connection::Unavailable).map(|thread|account.request_detailed(Verb::Post,
-                                format!("/v1/threads/{}/presence",nexus_client::url::enc(thread)),
+                                wire::thread_presence(thread),
                                 Some(json!({"client":incarnation.to_string(),"seq":viewer.transcript.events.last_key_value().map(|(seq,_)|*seq)}))))))
                     }) else { return; };
                     let optional = |request: Option<crate::backend::DetailedRequest>| async move { match request { Some(request)=>Some(request.await),None=>None } };
@@ -466,7 +462,7 @@ impl Workspace {
         let following = session.followers.contains(self_id);
         let request = account_gateway.request_detailed(
             if following { Verb::Delete } else { Verb::Put },
-            format!("/v1/threads/{}/follow", nexus_client::url::enc(&session.thread_id)),
+            wire::thread_follow(&session.thread_id),
             None,
         );
         let scope = self.team_scope();
