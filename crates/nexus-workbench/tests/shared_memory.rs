@@ -170,8 +170,8 @@ async fn launch_with_and_without_memory(agent: SessionAgent) {
 }
 
 #[tokio::test]
-async fn a_review_worktree_keeps_project_memory_off() {
-    let s = setup_with("review-off", Limits::default(), true, |config| {
+async fn review_worktrees_and_store_errors_keep_memory_to_the_repository() {
+    let s = setup_with("review-repository", Limits::default(), true, |config| {
         let fixture = config
             .worktrees
             .as_deref()
@@ -206,15 +206,11 @@ async fn a_review_worktree_keeps_project_memory_off() {
     let memory = Store::new(s.root.join("shared-memory"));
     memory.set_enabled(true).expect("enable fixture memory");
     memory
-        .remember(
-            Scope::Personal,
-            Source::Person,
-            "A note that must stay out of the review",
-        )
+        .remember(Scope::Shared, Source::Person, "A note that must stay out of the review")
         .expect("save fixture note");
     s.workbench
-        .set_memory_sharing(&s.project, Sharing::Off)
-        .expect("turn project memory off");
+        .set_memory_sharing(&s.project, Sharing::Shared)
+        .expect("set the project to Shared");
 
     let capture = s.root.join("review-prompt");
     s.host
@@ -250,10 +246,24 @@ async fn a_review_worktree_keeps_project_memory_off() {
             .last()
             .expect("review launch")
             .memory_sharing,
-        Sharing::Off
+        Sharing::Repository
     );
     let prompt = std::fs::read_to_string(capture).expect("read captured review prompt");
-    assert!(!prompt.contains("<nexus-shared-memory>"));
-    assert!(!prompt.contains("Nexus Shared memory"));
     assert!(!prompt.contains("A note that must stay out of the review"));
+
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open fixture database");
+    db.execute("drop table project_memory_sharing", [])
+        .expect("break project memory reads");
+    assert!(s.workbench.memory_sharing(&s.project).is_err());
+    root(&s, new_root(&s.project, "Start a regular session")).await;
+    assert_eq!(
+        s.host
+            .launches
+            .lock()
+            .expect("lock fixture host launches")
+            .last()
+            .expect("regular launch")
+            .memory_sharing,
+        Sharing::Repository
+    );
 }

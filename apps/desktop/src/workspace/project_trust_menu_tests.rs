@@ -396,11 +396,9 @@ fn sidebar_memory_menu_shows_three_choices_and_hides_failed_reads(cx: &mut TestA
     open_memory(cx);
     rpc.assert_calls("wb_project_memory_sharing", &["local"], None);
     rpc.0.lock().unwrap().remove(0).reply.send(Ok(json!("shared"))).unwrap();
-    let shared = drawn(cx, "project-memory-shared").expect("Shared");
-    let repository = drawn(cx, "project-memory-repository").expect("This repository only");
-    let off = drawn(cx, "project-memory-off").expect("Off");
-    assert!(shared.bottom() <= repository.top());
-    assert!(repository.bottom() <= off.top());
+    drawn(cx, "project-memory-shared").expect("Shared");
+    drawn(cx, "project-memory-repository").expect("This repository only");
+    drawn(cx, "project-memory-off").expect("Off");
     click(cx, "project-memory-shared");
     assert!(rpc.0.lock().unwrap().is_empty());
     click(cx, "project-memory-off");

@@ -70,14 +70,22 @@ mod tests {
 
     #[test]
     fn the_store_keeps_the_choice_per_project_and_shares_by_default() {
-        let store = crate::store::Store::in_memory().expect("a store");
         let dir = std::env::temp_dir().join(format!("nexus-memory-sharing-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join("workbench.sqlite3");
+        let store = crate::store::Store::open(&path).expect("a store");
         let project = store.add_project(&dir, 1).expect("a project");
         assert_eq!(store.memory_sharing(&project.id), Ok(Sharing::Shared));
         store
             .set_memory_sharing(&project.id, Sharing::Repository)
             .expect("saved");
+        assert_eq!(store.memory_sharing(&project.id), Ok(Sharing::Repository));
+        let db = rusqlite::Connection::open(path).expect("open fixture database");
+        db.execute(
+            "update project_memory_sharing set sharing = 'foo' where project_id = ?1",
+            [&project.id],
+        )
+        .expect("save unknown value");
         assert_eq!(store.memory_sharing(&project.id), Ok(Sharing::Repository));
         store.remove_project(&project.id).expect("removed");
         assert_eq!(store.memory_sharing(&project.id), Ok(Sharing::Shared));

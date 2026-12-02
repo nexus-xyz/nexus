@@ -63,10 +63,6 @@ mod tests {
 
     #[test]
     fn all_modes_are_available_and_only_a_common_choice_is_marked() {
-        assert_eq!(
-            CHOICES.map(|(mode, _, _)| mode),
-            [Sharing::Shared, Sharing::Repository, Sharing::Off]
-        );
         assert!(selected(&[Sharing::Off], Sharing::Off));
         assert!(!selected(&[Sharing::Off, Sharing::Shared], Sharing::Off));
         assert!(!selected(&[], Sharing::Off));

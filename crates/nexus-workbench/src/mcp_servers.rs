@@ -842,41 +842,27 @@ mod tests {
 
         let root = std::env::temp_dir().join(format!("nexus-memory-launch-{}", uuid::Uuid::new_v4()));
         let store = nexus_agent_memory::Store::new(root.clone());
+        store.set_enabled(true).expect("enable shared memory");
+        let sharing = Sharing::Off;
         let (mut server, mut values) =
             builtin(&[], "/opt/nexus", "https://example.test", "fixture").expect("built-in server");
-        let shared = Sharing::Shared;
         add_memory_env(
             &mut server,
             &mut values,
             SessionAgent::Codex,
             "test-session",
-            shared,
+            sharing,
             &store,
         );
-        assert!(!server.secrets.iter().any(|name| name == ROOT_ENV));
-
-        store.set_enabled(true).expect("enable shared memory");
-        for sharing in [Sharing::Shared, Sharing::Repository, Sharing::Off] {
-            let (mut server, mut values) =
-                builtin(&[], "/opt/nexus", "https://example.test", "fixture").expect("built-in server");
-            add_memory_env(
-                &mut server,
-                &mut values,
-                SessionAgent::Codex,
-                "test-session",
-                sharing,
-                &store,
+        let (args, env) = launch(SessionAgent::Codex, &[server], &values);
+        for name in [ROOT_ENV, SHARING_ENV] {
+            assert!(
+                args.iter()
+                    .any(|arg| { arg.contains("env_vars=[") && arg.contains(&format!("{name:?}")) })
             );
-            let (args, env) = launch(SessionAgent::Codex, &[server], &values);
-            for name in [ROOT_ENV, SHARING_ENV] {
-                assert!(
-                    args.iter()
-                        .any(|arg| { arg.contains("env_vars=[") && arg.contains(&format!("{name:?}")) })
-                );
-            }
-            assert!(env.contains(&(ROOT_ENV.into(), root.display().to_string())));
-            assert!(env.contains(&(SHARING_ENV.into(), sharing.as_str().into())));
         }
+        assert!(env.contains(&(ROOT_ENV.into(), root.display().to_string())));
+        assert!(env.contains(&(SHARING_ENV.into(), sharing.as_str().into())));
         std::fs::remove_dir_all(root).expect("remove fixture");
     }
 

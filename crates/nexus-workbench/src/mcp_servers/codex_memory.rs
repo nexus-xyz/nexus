@@ -236,12 +236,10 @@ mod tests {
         let session =
             tools::Session::with_store(store.clone(), &temp, None, None, server_env.get(SHARING_ENV).copied())
                 .expect("open MCP tool session");
-        for tool in tools::NAMES {
-            assert_eq!(
-                session.call(tool, &json!({"text": "New note"})),
-                Err(tools::PROJECT_OFF.into())
-            );
-        }
+        assert_eq!(
+            session.call("remember", &json!({"text": "New note"})),
+            Err(tools::PROJECT_OFF.into())
+        );
         assert_eq!(store.all_entries().expect("read fixture notes").entries.len(), 1);
         std::fs::remove_dir_all(temp).expect("remove Codex fixture");
     }

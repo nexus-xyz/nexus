@@ -169,20 +169,32 @@ fn startup_lists_the_repository_then_shared_then_personal_and_caps_shared() {
     for index in 0..60 {
         store.write_entry(&note(1000 + index, Scope::Shared)).unwrap();
     }
-    store.write_entry(&note(1, repository.scope())).unwrap();
-    store.write_entry(&note(2, Scope::Personal)).unwrap();
+    for (index, scope) in [
+        (1, repository.scope()),
+        (2, Scope::Personal),
+        (3, repository.scope()),
+        (4, Scope::Personal),
+    ] {
+        store.write_entry(&note(index, scope)).unwrap();
+    }
 
     let prompt = store.instructions_for(&a, None, Sharing::Shared).unwrap();
     let rows: Vec<_> = prompt.lines().filter(|line| line.starts_with("- ")).collect();
-    assert!(rows[0].contains("[repo] Note 1:"), "{}", rows[0]);
-    assert!(rows[1].contains("[shared] Note 1059:"), "{}", rows[1]);
-    assert_eq!(rows.len(), 42);
-    assert!(rows[40].contains("[shared] Note 1020:"));
-    assert!(rows.last().unwrap().contains("[shared] Note 2:"));
+    assert_eq!(rows.len(), 44);
+    for (line, label) in [
+        (0, "[repo] Note 3:"),
+        (1, "[repo] Note 1:"),
+        (2, "[shared] Note 1059:"),
+        (41, "[shared] Note 1020:"),
+        (42, "[shared] Note 4:"),
+        (43, "[shared] Note 2:"),
+    ] {
+        assert!(rows[line].contains(label), "{}", rows[line]);
+    }
     assert!(prompt.contains("More notes omitted (20)."));
 
     let only = store.instructions_for(&a, None, Sharing::Repository).unwrap();
-    assert_eq!(only.lines().filter(|line| line.starts_with("- ")).count(), 2);
+    assert_eq!(only.lines().filter(|line| line.starts_with("- ")).count(), 4);
     assert!(only.contains("[repo] Note 1:") && only.contains("[shared] Note 2:"));
 }
 
@@ -315,6 +327,10 @@ fn export_markdown_keeps_the_selected_scope() {
     store
         .remember(Scope::Shared, Source::Person, "Everywhere fixture")
         .unwrap();
+    let (_, other) = repo(tmp.path(), "b");
+    store
+        .remember(other.scope(), Source::Person, "Other repository fixture")
+        .unwrap();
     let file = tmp.path().join("scope.md");
     assert_eq!(store.export_scope_markdown(&repository.scope(), &file).unwrap(), 1);
     assert!(!std::fs::read_to_string(&file).unwrap().contains("Personal fixture"));
@@ -322,7 +338,21 @@ fn export_markdown_keeps_the_selected_scope() {
     let markdown = std::fs::read_to_string(&file).unwrap();
     assert_eq!(markdown.matches("## Shared (").count(), 2);
     assert!(markdown.contains("Personal fixture") && markdown.contains("Everywhere fixture"));
-    assert!(!markdown.contains("Repository fixture"));
+    assert!(!markdown.contains("Repository fixture") && !markdown.contains("Other repository fixture"));
+
+    assert_eq!(store.export_all_markdown(&file).unwrap(), 4);
+    let markdown = std::fs::read_to_string(&file).unwrap();
+    for part in [
+        "## Shared (",
+        "## o/a (",
+        "## o/b (",
+        "Personal fixture",
+        "Everywhere fixture",
+        "Repository fixture",
+        "Other repository fixture",
+    ] {
+        assert!(markdown.contains(part), "{part} in {markdown}");
+    }
 }
 
 #[test]

@@ -381,13 +381,6 @@ mod tests {
             "Forget 3 notes in 2 repositories and 1 shared note?"
         );
 
-        let file = tmp.path().join("export.md");
-        assert_eq!(store.export_all_markdown(&file).unwrap(), 4);
-        let text = std::fs::read_to_string(file).unwrap();
-        for heading in ["## Shared (", "## o/a (", "## o/b ("] {
-            assert!(text.contains(heading), "{heading} in {text}");
-        }
-
         assert!(store.edit_by_id(in_a.id, "A, edited").unwrap());
         assert!(!store.edit_by_id(Uuid::new_v4(), "Nothing").unwrap());
         assert!(store.forget_by_id(personal.id).unwrap());

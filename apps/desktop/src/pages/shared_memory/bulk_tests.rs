@@ -253,47 +253,38 @@ fn new_destination_keeps_the_bulk_panel_selection_and_filter(cx: &mut TestAppCon
 }
 
 #[test]
-fn batch_returns_the_first_error_if_no_notes_succeeded() {
+fn batch_stops_at_the_first_store_error() {
     use super::super::bulk::note_batch;
     use std::io::{Error, ErrorKind};
     use uuid::Uuid;
 
-    let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
-    let mut attempted = Vec::new();
-    let error = note_batch(&ids, "Moved", "moved", " to Shared", |id| {
-        attempted.push(id);
-        if id == ids[0] {
-            Ok(false)
-        } else {
-            Err(Error::new(ErrorKind::PermissionDenied, "Shared memory is off"))
+    for (succeeded, kind, error, expected) in [
+        (false, ErrorKind::PermissionDenied, "Shared memory is off", None),
+        (
+            true,
+            ErrorKind::Other,
+            "Disk is full",
+            Some("Moved 1 note to Shared. 2 notes could not be moved: Disk is full"),
+        ),
+    ] {
+        let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let mut attempted = Vec::new();
+        let result = note_batch(&ids, "Moved", "moved", " to Shared", |id| {
+            attempted.push(id);
+            if id == ids[0] {
+                Ok(succeeded)
+            } else {
+                Err(Error::new(kind, error))
+            }
+        });
+        assert_eq!(attempted, ids[..2]);
+        match expected {
+            Some(expected) => assert_eq!(result.expect("report what moved"), expected),
+            None => {
+                let actual = result.expect_err("the batch had no success");
+                assert_eq!(actual.kind(), kind);
+                assert_eq!(actual.to_string(), error);
+            }
         }
-    })
-    .expect_err("the batch had no success");
-    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
-    assert_eq!(error.to_string(), "Shared memory is off");
-    assert_eq!(attempted, ids[..2]);
-}
-
-#[test]
-fn batch_reports_its_progress_and_stops_on_a_store_error() {
-    use super::super::bulk::note_batch;
-    use std::io::Error;
-    use uuid::Uuid;
-
-    let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
-    let mut attempted = Vec::new();
-    let message = note_batch(&ids, "Moved", "moved", " to Shared", |id| {
-        attempted.push(id);
-        if id == ids[0] {
-            Ok(true)
-        } else {
-            Err(Error::other("Disk is full"))
-        }
-    })
-    .expect("report what moved");
-    assert_eq!(
-        message,
-        "Moved 1 note to Shared. 2 notes could not be moved: Disk is full"
-    );
-    assert_eq!(attempted, ids[..2]);
+    }
 }

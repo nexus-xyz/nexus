@@ -309,6 +309,9 @@ mod memory_tests {
             assert_eq!(args.len(), 2);
             assert_eq!(args[0], if agent == Agent::Claude { "--mcp-config" } else { "-c" });
             assert!(args[1].contains("nexus_memory") && args[1].contains("__memory_mcp"));
+            if agent == Agent::Codex {
+                assert!(args[1].contains(r#"env_vars=["NEXUS_MEMORY_SHARING"]"#));
+            }
         }
         let request = json!({"id": 1, "method": "tools/call", "params": {"name": "ask"}});
         assert_eq!(
