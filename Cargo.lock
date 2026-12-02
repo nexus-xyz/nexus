@@ -5682,7 +5682,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-desktop-gpui"
-version = "0.11.3"
+version = "0.11.4"
 dependencies = [
  "alacritty_terminal",
  "alsa",
