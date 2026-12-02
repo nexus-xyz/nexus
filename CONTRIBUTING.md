@@ -25,8 +25,8 @@ These settings help while you work:
 - `CEF_PATH=$HOME/.cache/nexus-cef` shares one CEF download between checkouts.
 - `NEXUS_BUILD_SHA=local` avoids rebuilds when the commit changes.
 
-A guide for where code goes, how state moves, and the rules that keep frames cheap will come later.
-Until then, follow the patterns in the code next to your change.
+The [contributor guide](docs/guides/contributing.md) says where code goes, how state moves, and the rules that keep frames cheap.
+[ARCHITECTURE.md](ARCHITECTURE.md) maps the repository.
 
 ## Tests and checks
 

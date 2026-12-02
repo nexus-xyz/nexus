@@ -119,8 +119,8 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 The app is one Rust crate that draws its windows with GPUI. A root `Workspace` view holds the sidebar, the main area,
 the side pane and the overlays. Calls to the Gateway go through `nexus-client`. Coding sessions, the workbench and
 the shared host service live in the `nexus-workbench`, `nexus-host` and `nexus-remote` crates. Embedded web pages run
-in CEF, in a separate web host process, so a page crash does not stop the app. Longer
-architecture and contributor guides will come later.
+in CEF, in a separate web host process, so a page crash does not stop the app. [ARCHITECTURE.md](ARCHITECTURE.md)
+maps the repository, and the [contributor guide](docs/guides/contributing.md) says where code goes.
 
 ## Build from source
 
