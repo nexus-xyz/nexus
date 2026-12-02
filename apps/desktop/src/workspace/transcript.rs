@@ -484,7 +484,7 @@ impl Workspace {
     /// other link opens in the browser.
     fn link_opener(&self) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
         let gateway = self.account_gateway();
-        let org = self.account.as_ref().map(|account| account.org.clone());
+        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
         move |href, _, _, cx| match crate::library::page_link(href) {
             Some(id) if let Some(gateway) = &gateway => {
                 let path = match &org {
@@ -505,7 +505,7 @@ impl Workspace {
             return;
         };
         let id = page.page_id.clone();
-        let path = match self.account.as_ref().map(|account| account.org.clone()) {
+        let path = match self.org_scope.account.as_ref().map(|account| account.org.clone()) {
             Some(org) => format!("/app/{org}/pages/{id}"),
             None => format!("/app?next=/pages/{id}"),
         };

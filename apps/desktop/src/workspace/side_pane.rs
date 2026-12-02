@@ -747,6 +747,7 @@ impl Workspace {
         // Home belongs to this primary resource slot, not its retired native window. Keep
         // the CEF/session identity inside Browser intact, remapping only the new UI lookup.
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.org.as_str())
@@ -1149,6 +1150,7 @@ impl Workspace {
                 !identity.matches_credential(self.gateway.url(), self.gateway.marker().as_deref())
             })
             || self
+                .org_scope
                 .account
                 .as_ref()
                 .and_then(|account| self.current_identity(account))
@@ -1274,6 +1276,7 @@ impl Workspace {
     /// Gateway, organization and credential, saved unless the organization keeps nothing on this computer.
     fn browser_profile(&self) -> Profile {
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.org.clone())
@@ -1366,6 +1369,7 @@ impl Workspace {
         self.side.home.home = home;
         if home {
             let org = self
+                .org_scope
                 .account
                 .as_ref()
                 .map(|account| account.org.as_str())

@@ -381,7 +381,7 @@ impl Workspace {
                     .h_full()
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
-            .when(signed_in && self.account.is_some(), |head| {
+            .when(signed_in && self.org_scope.account.is_some(), |head| {
                 head.child(self.render_panel_org(palette, cx))
             })
             .child(
@@ -609,7 +609,8 @@ impl Workspace {
                     .gap(px(6.))
                     .child(fact("Gateway", format!("{}{gateway_note}", self.gateway.url()).into()))
                     .children(
-                        self.account
+                        self.org_scope
+                            .account
                             .as_ref()
                             .map(|account| fact("Organization", account.org_name.clone().into())),
                     )
@@ -650,7 +651,12 @@ impl Workspace {
 
     /// A new chat: the greeting and the chips, the composer at the foot.
     fn render_panel_empty(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = self.account.as_ref().map(|account| account.name.as_str()).unwrap_or("");
+        let name = self
+            .org_scope
+            .account
+            .as_ref()
+            .map(|account| account.name.as_str())
+            .unwrap_or("");
         let [first, second] = greeting(name);
         let chips = SUGGESTIONS.iter().enumerate().map(|(index, chip)| {
             let delay = CHIP_STEP * (index as u32 + 1);

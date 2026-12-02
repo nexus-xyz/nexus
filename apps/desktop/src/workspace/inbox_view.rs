@@ -182,7 +182,7 @@ impl InboxState {
 
 impl Workspace {
     pub(super) fn session_notice_scope(&self) -> Option<String> {
-        let account = self.account.as_ref()?;
+        let account = self.org_scope.account.as_ref()?;
         match &account.person_id {
             Some(person) => Some(serde_json::json!([self.gateway.url(), account.org, person]).to_string()),
             None => Some(format!(
@@ -455,7 +455,7 @@ impl Workspace {
         }
         match &entry.target {
             Some(Target::Artifact(id)) => {
-                let path = match &self.account {
+                let path = match &self.org_scope.account {
                     Some(account) => format!("/app/{}/artifacts/{id}", account.org),
                     None => format!("/app?next=/artifacts/{id}"),
                 };
@@ -472,6 +472,7 @@ impl Workspace {
             Some(target @ (Target::Viewer(_) | Target::Org(_) | Target::Approval(_))) => {
                 // A Nexus UI page shows in the Workbench's Browser tab, not in the person's own browser.
                 let org = self
+                    .org_scope
                     .account
                     .as_ref()
                     .map(|account| account.org.clone())

@@ -18,6 +18,7 @@ impl Workspace {
     /// (`page_card_menu.rs`).
     fn item_menu(&self, mut menu: PopupMenu, row: &Row, skip: &[Action], cx: &Context<Self>) -> PopupMenu {
         let admin = self
+            .org_scope
             .account
             .as_ref()
             .is_some_and(|a| matches!(a.role.as_str(), "owner" | "admin"));
@@ -170,6 +171,7 @@ impl Workspace {
             return;
         };
         let admin = self
+            .org_scope
             .account
             .as_ref()
             .is_some_and(|a| matches!(a.role.as_str(), "owner" | "admin"));
@@ -212,7 +214,7 @@ impl Workspace {
                         account_gateway.clone(),
                         row.clone(),
                         action,
-                        self.account.as_ref().map(|a| a.org_name.clone()),
+                        self.org_scope.account.as_ref().map(|a| a.org_name.clone()),
                         workspace,
                         fixer,
                         window,

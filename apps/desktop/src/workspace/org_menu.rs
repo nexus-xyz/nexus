@@ -200,11 +200,10 @@ impl Workspace {
         // The other organization's sessions and account come with `SignedIn`; until then, nothing of this one shows.
         // The account lands the window on its last place there, else New session (`last_place::landing`).
         self.new_chat(window, cx);
-        self.dismiss_delete_notice(cx);
         // Nor its projects, payer, chats or lists (`org_scope.rs`): New session picks from them before the new store's
         // read lands.
-        self.leave_org();
-        let leaving = self.account.as_ref().map(|account| account.org.clone());
+        self.leave_org(cx);
+        let leaving = self.org_scope.account.as_ref().map(|account| account.org.clone());
         account_gateway.switch_org_keeping(
             org.id.clone(),
             leaving,

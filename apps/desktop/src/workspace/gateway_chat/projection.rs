@@ -47,6 +47,7 @@ impl Workspace {
         };
         if !identity.matches_credential(self.gateway.url(), self.gateway.marker().as_deref())
             || self
+                .org_scope
                 .account
                 .as_ref()
                 .and_then(|account| self.current_identity(account))

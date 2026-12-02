@@ -417,7 +417,7 @@ impl Workspace {
             return;
         };
         use crate::artifact_refs::Target;
-        let org = self.account.as_ref().map(|account| account.org.clone());
+        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
         let path = |tail: String| match &org {
             Some(org) => format!("/app/{org}{tail}"),
             None => format!("/app?next={tail}"),

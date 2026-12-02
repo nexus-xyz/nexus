@@ -140,6 +140,7 @@ impl Workspace {
                 .child(div().min_w(px(0.)).text_color(palette.muted).child(value))
         };
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.org_name.clone())

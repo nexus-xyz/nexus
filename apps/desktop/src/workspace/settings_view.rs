@@ -917,7 +917,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let account = self.account.as_ref().filter(|_| ctx.is_some());
+        let account = self.org_scope.account.as_ref().filter(|_| ctx.is_some());
         let or_dash = |value: Option<&String>| value.filter(|value| !value.is_empty()).cloned().unwrap_or("–".into());
         let name = or_dash(account.map(|account| &account.name));
         let email = or_dash(account.map(|account| &account.email));

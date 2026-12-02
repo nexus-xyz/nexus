@@ -37,7 +37,7 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = account(false);
     workspace.accept_navigation_identity(&account, cx);
-    workspace.account = Some(account);
+    workspace.org_scope.account = Some(account);
     // An agent API, as `NEXUS_AGENTS_API_URL` or the setting gives one.
     workspace.agent = true;
     workspace
@@ -163,7 +163,7 @@ fn the_row_breathes_counts_unread_replies_and_says_needs_you(cx: &mut TestAppCon
     workspace.update(cx, |workspace, cx| {
         let mut other = account(true);
         other.org = "org-b".into();
-        workspace.account = Some(other);
+        workspace.org_scope.account = Some(other);
         workspace.assistant_account(cx);
         assert!(workspace.assistant.kept.is_none());
         assert_eq!(workspace.assistant.row, RowState::default());
@@ -686,7 +686,7 @@ fn a_switch_lands_on_the_same_assistant_view_and_back_returns(cx: &mut TestAppCo
         assert!(!workspace.land_after_switch(window, cx), "still the old account");
         let mut personal = account(true);
         personal.org = "me".into();
-        workspace.account = Some(personal);
+        workspace.org_scope.account = Some(personal);
         assert!(workspace.land_after_switch(window, cx));
         assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)));
         let (back, view) = workspace.accounts.back_target().expect("a way back");

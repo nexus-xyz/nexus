@@ -199,7 +199,11 @@ struct AccountGuard {
 impl AccountGuard {
     fn assert_current(&self, workspace: &Workspace) {
         assert!(matches!(workspace.auth, Auth::SignedIn));
-        let account = workspace.account.as_ref().expect("actual Account read accepted");
+        let account = workspace
+            .org_scope
+            .account
+            .as_ref()
+            .expect("actual Account read accepted");
         assert_eq!(account.org, "attachment-org");
         assert_eq!(account.person_id.as_deref(), Some("attachment-person"));
         assert_eq!(workspace.gateway.marker().as_deref(), Some(self.marker.as_str()));

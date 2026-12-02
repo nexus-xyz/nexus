@@ -77,7 +77,11 @@ impl Workspace {
 
     /// The choices the next question goes with. The open session takes the web search it sends.
     pub(super) fn pending_chat_choices(&self, session: Option<bool>) -> (ChatChoices, Option<bool>) {
-        let default = self.account.as_ref().and_then(|account| account.default_team.clone());
+        let default = self
+            .org_scope
+            .account
+            .as_ref()
+            .and_then(|account| account.default_team.clone());
         let team = send_team(self.choices.team.as_deref(), default.as_deref());
         let (web_search, patch_web_search, flag) = web_search_for(
             self.panel || self.current.is_none(),
@@ -149,14 +153,14 @@ impl Workspace {
 
     /// The team chip after the model, when teams are available.
     pub(super) fn render_chat_team_chip(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let teams = self.account.as_ref().map_or(0, |account| account.teams.len());
+        let teams = self.org_scope.account.as_ref().map_or(0, |account| account.teams.len());
         shows_team_chip(self.panel, self.current.is_some(), teams)
             .then(|| self.render_team_chip(palette, cx).into_any_element())
     }
 
     /// The team (`.picker-team`): the team's name with a chevron, and its menu, "Spend goes to", the default marked.
     fn render_team_chip(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(account) = self.account.as_ref() else {
+        let Some(account) = self.org_scope.account.as_ref() else {
             return div().into_any_element();
         };
         let default = account.default_team.as_deref();

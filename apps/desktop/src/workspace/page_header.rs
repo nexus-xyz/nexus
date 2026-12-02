@@ -126,6 +126,7 @@ impl Workspace {
     /// Share, for a page of yours the Library lists: it opens the Share dialog. None for anything you cannot share.
     fn render_page_share(&self, narrow: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let admin = self
+            .org_scope
             .account
             .as_ref()
             .is_some_and(|a| matches!(a.role.as_str(), "owner" | "admin"));

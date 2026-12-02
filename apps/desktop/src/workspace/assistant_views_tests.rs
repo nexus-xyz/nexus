@@ -35,7 +35,7 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = Account::from_json(&json!({"tenant":{"id":"org-a","slug":"org-a","name":"Acme","kind":"company"},"user":{"id":"person-a","personId":"person-a","name":"A","email":"a@example.test"},"role":"member","permissions":[]})).expect("account wire fixture");
     workspace.accept_navigation_identity(&account, cx);
-    workspace.account = Some(account);
+    workspace.org_scope.account = Some(account);
     workspace.agent = true;
     workspace
 }

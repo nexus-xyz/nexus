@@ -721,6 +721,7 @@ impl Workspace {
         mode: Option<PermissionMode>,
     ) {
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.org.clone())
@@ -772,7 +773,7 @@ impl Workspace {
 
     /// Whether New session opens with No project: the person last picked it, or has no project and did not pick Cloud.
     fn new_session_plain(&self) -> bool {
-        let org = self.account.as_ref().map(|account| account.org.clone());
+        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
         let plain = org.is_some_and(|org| crate::paths::new_session_defaults(&org)["plain"] == true);
         plain || (self.projects.iter().all(|project| project.empty_workspace) && !self.cloud_ui.on)
     }
@@ -827,6 +828,7 @@ impl Workspace {
         self.load_diff_comments();
         self.title = SharedString::default();
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.org.clone())
@@ -873,7 +875,7 @@ impl Workspace {
     pub(super) fn arrived(&mut self, arrival: crate::links::Arrival, window: &mut Window, cx: &mut Context<Self>) {
         window.activate_window();
         if let crate::links::Arrival::Link(url) = arrival {
-            if self.is_local() || self.account.is_some() {
+            if self.is_local() || self.org_scope.account.is_some() {
                 self.open_launch_link(&url, window, cx);
             } else {
                 self.pending_links.push(url);
@@ -1354,7 +1356,7 @@ impl Workspace {
 
     /// Local has a scope immediately. A signed-in workspace needs its account before it can accept a project.
     pub(super) fn project_scope_ready(&self) -> bool {
-        self.is_local() || (self.account.is_some() && self.account_gateway().is_some())
+        self.is_local() || (self.org_scope.account.is_some() && self.account_gateway().is_some())
     }
 
     pub(super) fn show_project_add_failure(&mut self, reason: &str, cx: &mut Context<Self>) {
@@ -2120,6 +2122,7 @@ impl Workspace {
         let efforts = self.form_efforts();
         let effort: SharedString = form.effort.map_or("Default", effort_name).into();
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.org_name.clone())

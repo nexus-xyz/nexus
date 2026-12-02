@@ -60,7 +60,7 @@ impl Workspace {
         };
         if !crate::measure::on()
             || self.measure != MeasureStep::Waiting
-            || self.account.is_none()
+            || self.org_scope.account.is_none()
             || !self.sessions_loaded
         {
             return;

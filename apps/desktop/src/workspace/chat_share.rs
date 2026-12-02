@@ -51,8 +51,9 @@ impl Workspace {
             return;
         };
         let Some(gateway) = self.account_gateway() else { return };
-        let personal = self.account.as_ref().is_some_and(|a| a.personal);
+        let personal = self.org_scope.account.as_ref().is_some_and(|a| a.personal);
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|a| a.org_name.clone())

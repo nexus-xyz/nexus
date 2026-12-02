@@ -119,7 +119,7 @@ fn a_window_still_signing_in_does_the_row_once_its_account_arrives(cx: &mut Test
     cx.executor().allow_parking();
     let (workspace, cx) = fixture(cx, &probe);
     let _data = hold_test_runner(&workspace, cx);
-    workspace.update(cx, |workspace, _| workspace.account = None);
+    workspace.update(cx, |workspace, _| workspace.org_scope.account = None);
     tray(&workspace, cx, Command::Settings);
     assert!(on_chat(&workspace, cx), "nothing to show without the account");
     assert!(workspace.read_with(cx, |workspace, _| workspace.tray_pending.is_some()));

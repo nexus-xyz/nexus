@@ -380,12 +380,17 @@ impl Workspace {
     /// logo, the person's icon, or the initials. The sidebar's switcher and the panel's pill both show them.
     pub(super) fn org_mark(&self, palette: Palette) -> (SharedString, AnyElement) {
         let name: SharedString = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.org_name.clone().into())
             .unwrap_or_else(|| "Nexus".into());
-        let logo = self.account.as_ref().and_then(|account| account.org_logo.clone());
-        let personal = self.account.as_ref().is_some_and(|account| account.personal);
+        let logo = self
+            .org_scope
+            .account
+            .as_ref()
+            .and_then(|account| account.org_logo.clone());
+        let personal = self.org_scope.account.as_ref().is_some_and(|account| account.personal);
         let name: SharedString = if personal { tr("Personal") } else { name };
         let mark = match logo {
             None if personal => glyph(Lucide::User, palette.icon).size(px(16.)).into_any_element(),
@@ -424,7 +429,11 @@ impl Workspace {
     /// the name alone.
     fn render_org(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let (name, mark) = self.org_mark(palette);
-        let has_logo = self.account.as_ref().is_some_and(|account| account.org_logo.is_some());
+        let has_logo = self
+            .org_scope
+            .account
+            .as_ref()
+            .is_some_and(|account| account.org_logo.is_some());
         let label = if has_logo && !crate::assets::WORDMARK_HELD {
             v_flex()
                 .flex_1()
@@ -1221,6 +1230,7 @@ impl Workspace {
     /// The person at the foot (`PersonRow`): initials, name and the settings gear; the row opens the account menu.
     fn render_person(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let name: SharedString = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.name.clone().into())
@@ -1322,6 +1332,7 @@ impl Workspace {
         }
 
         let email = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.email.clone())

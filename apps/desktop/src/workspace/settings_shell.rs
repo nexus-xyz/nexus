@@ -160,8 +160,8 @@ impl Workspace {
         if self.is_local() {
             return Visibility::signed_out(managed);
         }
-        let mut visibility =
-            Visibility::from_account(self.account.as_ref(), managed).with_assistant(self.assistant_available());
+        let mut visibility = Visibility::from_account(self.org_scope.account.as_ref(), managed)
+            .with_assistant(self.assistant_available());
         visibility.local_providers = self.byo_entry();
         visibility
     }
@@ -236,6 +236,7 @@ impl Workspace {
             .as_ref()
             .map(|ctx| (ctx.gateway.url().to_string(), ctx.org.clone(), ctx.email.clone()));
         let access = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| (account.role.clone(), account.permissions.clone()));
@@ -1013,7 +1014,7 @@ impl Workspace {
 
     /// A section this build does not draw: its page opens in the browser, by name.
     fn render_web_section(&self, id: crate::pages::PageId, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let detail = if self.account.is_some() {
+        let detail = if self.org_scope.account.is_some() {
             "This build does not draw it yet. It opens in Nexus in your browser."
         } else {
             "It shows here once your account has loaded. Until then, it opens in your browser."
@@ -1316,7 +1317,7 @@ impl Workspace {
     /// A part's label: a 16 lead (your initials; the organization's logo; the person icon for
     /// Personal), its name, and on the right your role there ("Just you" for Personal).
     fn render_nav_part(&self, part: Part, palette: Palette) -> Div {
-        let account = self.account.as_ref();
+        let account = self.org_scope.account.as_ref();
         let personal = account.is_some_and(|account| account.personal);
         let (lead, name, right): (AnyElement, SharedString, SharedString) = match part {
             Part::You => (

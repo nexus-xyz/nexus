@@ -158,9 +158,10 @@ impl Workspace {
     fn nexus_budget(&self, palette: Palette) -> AnyElement {
         let head = header("Nexus Gateway", None, None, palette);
         let card = self
+            .org_scope
             .spend
             .as_ref()
-            .and_then(|spend| sidebar_budget::card(spend, self.own_budget.as_ref()));
+            .and_then(|spend| sidebar_budget::card(spend, self.org_scope.own_budget.as_ref()));
         let Some(card) = card else {
             return v_flex()
                 .gap(px(8.))

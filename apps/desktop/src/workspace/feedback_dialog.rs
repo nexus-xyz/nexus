@@ -114,7 +114,7 @@ impl Workspace {
 
     /// The screen the person is on, as Nexus UI's route for it (`feedback::screen_of`): never a chat's title or id.
     fn feedback_screen(&self) -> Option<String> {
-        let org = self.account.as_ref().map(|account| account.org.clone())?;
+        let org = self.org_scope.account.as_ref().map(|account| account.org.clone())?;
         let path = match &self.view {
             View::Chat if self.current.is_some() => format!("/app/{org}/sessions/:id"),
             View::Chat => format!("/app/{org}"),
@@ -144,7 +144,7 @@ impl Workspace {
             return;
         };
         let message = text.read(cx).value().to_string();
-        if self.prompts.feedback.busy || message.trim().is_empty() || self.account.is_none() {
+        if self.prompts.feedback.busy || message.trim().is_empty() || self.org_scope.account.is_none() {
             return;
         }
         let kind = self.prompts.feedback.kind;
@@ -227,7 +227,7 @@ impl Workspace {
                 }
             }));
         let dialog = if state.sent {
-            let email = self.account.as_ref().map(|account| account.email.as_str());
+            let email = self.org_scope.account.as_ref().map(|account| account.email.as_str());
             dialog
                 .child(head(feedback::SENT_TITLE))
                 .child(note(feedback::sent_note(email)))
@@ -239,7 +239,7 @@ impl Workspace {
                 )
         } else {
             let text = state.text.as_ref()?;
-            let can_send = !state.busy && !state.empty && self.account.is_some();
+            let can_send = !state.busy && !state.empty && self.org_scope.account.is_some();
             let send_label = if state.busy { "Sending…" } else { "Send" };
             dialog
                 .child(head(feedback::TITLE))

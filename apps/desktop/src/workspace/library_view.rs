@@ -95,7 +95,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let org = self.account.as_ref().map(|account| account.org_name.clone());
+        let org = self.org_scope.account.as_ref().map(|account| account.org_name.clone());
         account_gateway.load_library(org);
     }
 
@@ -138,7 +138,7 @@ impl Workspace {
 
     /// `/app/<org><path>`, Nexus UI's address of an organization's page.
     pub(in crate::workspace) fn org_path(&self, path: &str) -> String {
-        match &self.account {
+        match &self.org_scope.account {
             Some(account) => format!("/app/{}{path}", account.org),
             None => format!("/app?next={path}"),
         }

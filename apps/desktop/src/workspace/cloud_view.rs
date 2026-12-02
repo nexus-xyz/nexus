@@ -309,13 +309,13 @@ impl Workspace {
         };
         self.cloud_ui.repos = None;
         // An answer for the organization before a switch is dropped: the list is the new organization's.
-        let org = self.account.as_ref().map(|account| account.org.clone());
+        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
         on_runtime(
             window,
             cx,
             async move { cloud.repos(None).await },
             move |this, repos, _, _| {
-                if this.account.as_ref().map(|account| account.org.clone()) == org {
+                if this.org_scope.account.as_ref().map(|account| account.org.clone()) == org {
                     this.cloud_ui.repos = Some(repos.map_err(SharedString::from));
                 }
             },
@@ -398,6 +398,7 @@ impl Workspace {
     /// computer" in every state, as the setup card has it.
     fn render_cloud_blocked(&self, blocker: &Blocker, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.org_name.clone())

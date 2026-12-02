@@ -276,7 +276,7 @@ use gpui_kit::*;
 use crate::backend::Backend;
 use crate::code::{CodeProject, CodeStore};
 use crate::code_run::{CodeEvent, CodeRunner};
-use crate::gateway::{Account, Event};
+use crate::gateway::Event;
 use crate::model::{Message, ModelChoice, SessionSummary};
 use crate::owner::Owner;
 use crate::palette::{Palette, ThemeChoice};
@@ -469,13 +469,9 @@ pub struct Workspace {
     #[cfg(test)]
     account_view_fixture: bool,
     view: View,
-    /// Who is signed in and in which organization (`GET /v1/tenants/me`).
-    account: Option<Account>,
+    /// The organization this window shows and what belongs to it alone (`org_scope.rs`).
+    org_scope: org_scope::OrgScope,
     terminal_identity: Option<crate::windows::retention::Identity>,
-    /// This window has had an account before: a later sign-in (another Gateway or organization) may open the last
-    /// place again, as a launch's first window does ([`last_place::landing`]).
-    had_account: bool,
-    team_presence: team_presence::TeamPresence,
     /// Unread notifications, for the Inbox row.
     inbox: usize,
     /// Whether this app has an agent API to ask (`nexus_desktop_core::agent::configured`): the sidebar shows the
@@ -678,10 +674,6 @@ pub struct Workspace {
     /// The composer's placeholder as last set, to set it only when it changes.
     placeholder: SharedString,
     models: Vec<ModelChoice>,
-    /// `GET /v1/spend` as last read, for the composer's pay notice (`pay_notice.rs`).
-    spend: Option<serde_json::Value>,
-    /// `GET /v1/people/me/budget` as last read: an owner's or admin's own month, for the sidebar's budget card.
-    own_budget: Option<serde_json::Value>,
     /// The free start's price cap per million output tokens, for an owner: the model menu marks what it pays for.
     free_start_max: Option<f64>,
     /// `None` is Auto.
@@ -1166,10 +1158,8 @@ impl Workspace {
             #[cfg(test)]
             account_view_fixture: false,
             view: View::Chat,
-            account: None,
+            org_scope: org_scope::OrgScope::default(),
             terminal_identity: None,
-            had_account: false,
-            team_presence: Default::default(),
             inbox: 0,
             agent: agent_configured(),
             theme: settings_view::saved_theme(),
@@ -1287,8 +1277,6 @@ impl Workspace {
             suggestion: None,
             placeholder: PLACEHOLDER.into(),
             models: Vec::new(),
-            spend: None,
-            own_budget: None,
             free_start_max: None,
             model: None,
             model_search,
@@ -1487,9 +1475,8 @@ impl Workspace {
                             Event::MonthReport(_) => account_gateway.load_month_report(),
                             Event::Tokens(_) => account_gateway.list_tokens(),
                             Event::Notifications { .. } if matches!(self.view, View::Inbox) => self.reload_inbox(),
-                            Event::Library(_) if matches!(self.view, View::Library) => {
-                                account_gateway.load_library(self.account.as_ref().map(|account| account.org.clone()))
-                            }
+                            Event::Library(_) if matches!(self.view, View::Library) => account_gateway
+                                .load_library(self.org_scope.account.as_ref().map(|account| account.org.clone())),
                             // The open page's ⋯ waits on the lists too.
                             Event::Library(_) if self.page.is_some() => self.reload_library(),
                             Event::ChatRead { id, .. }
@@ -1534,9 +1521,8 @@ impl Workspace {
                 // Another sign-in or organization: the pages kept loaded are the last one's.
                 self.drop_kept_pages();
                 // A new sign-in over an account, as another window's organization switch: nothing of the old one stays.
-                if self.account.is_some() {
-                    self.dismiss_delete_notice(cx);
-                    self.leave_org();
+                if self.org_scope.account.is_some() {
+                    self.leave_org(cx);
                 }
                 if came_from_local {
                     self.leave_local(Auth::SignedIn, window, cx);
@@ -1606,15 +1592,20 @@ impl Workspace {
                 self.accept_navigation_identity(&account, cx);
                 self.gateway_account_authority = authority.filter(|authority| authority.current());
                 // Another organization with no `SignedIn` before it: leave the old one here, and read the new one's.
-                if self.account.as_ref().is_some_and(|before| before.org != account.org) {
-                    self.dismiss_delete_notice(cx);
-                    self.leave_org();
+                if self
+                    .org_scope
+                    .account
+                    .as_ref()
+                    .is_some_and(|before| before.org != account.org)
+                {
+                    self.leave_org(cx);
                     self.org_pays_changed();
                     if let Some(account) = self.account_gateway() {
                         account.list_sessions();
                         account.load_inbox();
                     }
                 } else if self
+                    .org_scope
                     .account
                     .as_ref()
                     .is_some_and(|before| before.user_id != account.user_id || before.person_id != account.person_id)
@@ -1625,23 +1616,25 @@ impl Workspace {
                 // It does not start local Code resources or background account datasets.
                 #[cfg(test)]
                 if self.account_view_fixture {
-                    self.account = Some(account);
-                    self.had_account = true;
+                    self.org_scope.account = Some(account);
+                    self.org_scope.had_account = true;
                     return;
                 }
                 // Another organization, or the first account after a sign-out or a Gateway switch (`clear_session`).
-                let new_owner =
-                    cloud_view::new_owner(self.account.as_ref().map(|before| before.org.as_str()), &account.org);
+                let new_owner = cloud_view::new_owner(
+                    self.org_scope.account.as_ref().map(|before| before.org.as_str()),
+                    &account.org,
+                );
                 // An organization switch is another sign-in for the cloud machines.
                 if let Some(account) = self.account_gateway() {
                     account.update_workspace_services(false);
                 }
                 self.open_code_store(&account.org.clone(), window, cx);
-                let before = self.account.as_ref().map(|account| account.org.clone());
+                let before = self.org_scope.account.as_ref().map(|account| account.org.clone());
                 self.account_read(before.as_deref(), &account.org);
                 // A chat of the organization left behind is not this one's: sent in, it would go to the old session.
                 // The window lands as an idle one does (`last_place::landing`).
-                if self.had_account
+                if self.org_scope.had_account
                     && before.as_deref() != Some(account.org.as_str())
                     && matches!(self.view, View::Chat)
                     && self.current.is_some()
@@ -1656,13 +1649,13 @@ impl Workspace {
                     before.as_deref(),
                     &account.org,
                     idle,
-                    !self.panel && (launch || self.had_account),
+                    !self.panel && (launch || self.org_scope.had_account),
                 );
                 self.load_groups(&account.org);
                 if before.as_deref() != Some(account.org.as_str()) {
                     self.enter_org_accounts(&account.org, cx);
                 }
-                self.account = Some(account);
+                self.org_scope.account = Some(account);
                 // Who may fix what, for the setup lines (`setup_fix.rs`).
                 self.read_setup_access(cx);
                 self.open_onboarding_plan(window, cx);
@@ -1677,10 +1670,12 @@ impl Workspace {
                     self.reset_cloud_repos(window, cx);
                 }
                 // Not at a window's first account: its view reads what it needs as it opens.
-                if self.had_account && before.as_deref() != self.account.as_ref().map(|account| account.org.as_str()) {
+                if self.org_scope.had_account
+                    && before.as_deref() != self.org_scope.account.as_ref().map(|account| account.org.as_str())
+                {
                     self.org_entered(cx);
                 }
-                self.had_account = true;
+                self.org_scope.had_account = true;
                 match self.view {
                     View::Settings(section) => self.rebind_navigation_settings(section, window, cx),
                     View::Page(id) if self.native_page.is_none() => self.open_native(id, window, cx),
@@ -2049,12 +2044,12 @@ impl Workspace {
             Event::Catalog(models) => self.models_page.models = Some(models),
             Event::Spend(spend) => {
                 if spend.is_some() {
-                    self.spend = spend;
+                    self.org_scope.spend = spend;
                 }
             }
             Event::OwnBudget(own) => {
                 if own.is_some() {
-                    self.own_budget = own;
+                    self.org_scope.own_budget = own;
                 }
             }
             Event::FreeStartMax(cap) => self.free_start_max = cap,
@@ -2161,10 +2156,9 @@ impl Workspace {
         self.files_return = None;
         self.commands_return = None;
         self.discard_private_terminals(cx);
-        self.dismiss_delete_notice(cx);
         self.clear_navigation();
         self.settings.shell.positions.clear();
-        self.leave_org();
+        self.leave_org(cx);
         self.diff_comments.clear();
         self.replies.clear();
         self.forget_assistant();
@@ -2186,8 +2180,8 @@ impl Workspace {
 
     /// Who pays and what was spent belong to one organization: another one reads its own.
     pub(super) fn forget_org_pays(&mut self) {
-        self.spend = None;
-        self.own_budget = None;
+        self.org_scope.spend = None;
+        self.org_scope.own_budget = None;
         self.code_form.access = None;
     }
 
@@ -2932,7 +2926,7 @@ impl Workspace {
     /// Account pages can only be constructed for the signed-in organization.
     pub(super) fn page_ctx(&self, cx: &mut Context<Self>) -> Option<crate::pages::Ctx> {
         let gateway = self.account_gateway()?;
-        let account = self.account.as_ref()?;
+        let account = self.org_scope.account.as_ref()?;
         let this = cx.entity().downgrade();
         Some(crate::pages::Ctx {
             device: self.device_page_ctx(cx),
@@ -3182,6 +3176,7 @@ impl Workspace {
         let Some(gateway) = self.account_gateway() else { return };
         self.overlay.close_person_menu();
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.org.clone())
