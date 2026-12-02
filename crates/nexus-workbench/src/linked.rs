@@ -1225,7 +1225,8 @@ impl Workbench {
                                 id,
                                 WbEvent::Notice {
                                     text: format!(
-                                        "A session above this one lowered its permissions. {} will resume in {}.",
+                                        "A session above this one lowered its permissions, so {} stopped. \
+                                         It runs in {} when it resumes.",
                                         agent.label(),
                                         mode_label(within),
                                     ),

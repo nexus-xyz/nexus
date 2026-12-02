@@ -144,7 +144,8 @@ async fn grok_auto_child_restarts_without_halting_when_its_parent_lowers_the_cei
     assert!(events.iter().any(|row| matches!(
         &row.event,
         WbEvent::Notice { text }
-            if text == "A session above this one lowered its permissions. Grok will resume in Ask first."
+            if text == "A session above this one lowered its permissions, so Grok stopped. \
+                        It runs in Ask first when it resumes."
     )));
     s.workbench
         .message_child(&worker.id, &reviewer.id, "Check the result")
