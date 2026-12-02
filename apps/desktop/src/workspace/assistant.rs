@@ -336,7 +336,7 @@ impl Workspace {
         }
     }
 
-    /// The palette's Hand off (A21·e), or Cmd+J over typed text: the Assistant opens and sends `text`.
+    /// The palette's Delegate (A21·e), or Cmd+J over typed text: the Assistant opens and sends `text`.
     pub(super) fn hand_off(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.open_agent(None, window, cx);
         if !matches!(self.view, View::Page(PageId::Agent)) {

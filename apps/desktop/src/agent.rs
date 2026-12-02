@@ -916,7 +916,7 @@ mod tests {
         let (pane, call) = Pane::new(None);
         assert!(pane.empty());
         assert_eq!(call, None);
-        assert_eq!(placeholder(&pane), "Hand off anything, / for skills, @ for context");
+        assert_eq!(placeholder(&pane), "Delegate anything, / for skills, @ for context");
         let (pane, call) = Pane::new(Some("c1"));
         assert!(pane.loading && !pane.empty());
         assert_eq!(
@@ -958,7 +958,7 @@ mod tests {
         assert_eq!(pane.conversation.as_deref(), Some("c1"));
         assert!(matches!(&pane.entries[..], [Entry::User(text), Entry::Agent(messages)]
             if text == "hi" && matches!(&messages[0], Message::Answer { text, .. } if text == "Done.")));
-        assert_eq!(placeholder(&pane), "Hand off anything, / for skills, @ for context");
+        assert_eq!(placeholder(&pane), "Delegate anything, / for skills, @ for context");
         // The follow-up asks in the same conversation.
         let Some(Call::Ask { body }) = pane.ask("and?", started) else {
             panic!("asks")

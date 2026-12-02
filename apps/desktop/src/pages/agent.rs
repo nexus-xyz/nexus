@@ -673,7 +673,7 @@ impl AgentPage {
         cx.notify();
     }
 
-    /// Hand `text` to Nexus from elsewhere (the palette's Hand off, brand v5 A21·e): it is sent as if typed here. While
+    /// Hand `text` to Nexus from elsewhere (the palette's Delegate, brand v5 A21·e): it is sent as if typed here. While
     /// an answer is written it waits in the composer, so nothing is lost.
     pub fn hand_off(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.trim();
