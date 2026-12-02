@@ -368,7 +368,7 @@ mod tests {
             args,
             [
                 "-c",
-                r#"mcp_servers.nexus={command="/Applications/Nexus.app/nexus-desktop",args=["--mcp"],env_vars=["NEXUS_MCP_URL","NEXUS_MCP_TOKEN"]}"#
+                r#"mcp_servers.nexus={command="/Applications/Nexus.app/nexus-desktop",args=["--mcp"],env_vars=["NEXUS_MCP_URL","NEXUS_MCP_TOKEN","NEXUS_MEMORY_SHARING"]}"#
             ]
         );
     }

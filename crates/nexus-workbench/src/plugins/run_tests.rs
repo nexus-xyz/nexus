@@ -134,12 +134,12 @@ fn under_codex_a_plugin_starts_through_the_launcher_and_settings_servers_as_befo
     let args = launched.args.join(" ");
     assert!(
         args.contains(&format!(
-            r#"mcp_servers.acme-notes={{command="{PROGRAM}",args=["--mcp-launch=acme-notes"],env_vars=["{LAUNCH_ADDRESS_VAR}","{LAUNCH_TOKEN_VAR}","NEXUS_MEMORY_SHARING"]}}"#
+            r#"mcp_servers.acme-notes={{command="{PROGRAM}",args=["--mcp-launch=acme-notes"],env_vars=["{LAUNCH_ADDRESS_VAR}","{LAUNCH_TOKEN_VAR}"]}}"#
         )),
         "{args}"
     );
     assert!(
-        args.contains(r#"mcp_servers.db={command="srv",args=[],env_vars=["DB_TOKEN","NEXUS_MEMORY_SHARING"]}"#),
+        args.contains(r#"mcp_servers.db={command="srv",args=[],env_vars=["DB_TOKEN"]}"#),
         "{args}"
     );
     let env: BTreeMap<_, _> = launched.env.iter().cloned().collect();

@@ -396,9 +396,13 @@ fn codex_launcher(program: &str, servers: &[McpServer], values: &Values) -> Laun
         .cloned()
         .map(|mut server| {
             if server.command.is_some() {
+                let forwards_memory = codex_memory::is_nexus_server(&server);
                 server.command = Some(program.into());
                 server.args = vec![launch_arg(&server.name)];
                 server.secrets = vec![APP_ADDRESS_VAR.into(), APP_TOKEN_VAR.into()];
+                if forwards_memory {
+                    server.secrets.push(nexus_agent_memory::tools::SHARING_ENV.into());
+                }
                 // The entry is the launcher now; the launcher runs the plugin in its folder (`launchable`).
                 server.plugin = None;
             }
@@ -817,7 +821,11 @@ mod tests {
         let mut nexus = server("nexus", true, &["NEXUS_TEAM"]);
         nexus.command = Some("nexus".into());
         nexus.args = vec!["mcp".into()];
-        let config = codex_launcher("/opt/nexus", &[nexus], &Values::new());
+        let linear = server("linear", true, &["LINEAR_KEY"]);
+        let config = codex_launcher("/opt/nexus", &[nexus, linear], &Values::new());
+        assert!(config.args.iter().any(|arg| {
+            arg.starts_with("mcp_servers.linear=") && !arg.contains(nexus_agent_memory::tools::SHARING_ENV)
+        }));
         assert!(config.args.iter().any(|arg| {
             arg.contains("mcp_servers.nexus=")
                 && arg.contains("--mcp-launch=nexus")
@@ -914,7 +922,7 @@ mod tests {
             codex,
             [
                 "-c",
-                r#"mcp_servers.db={command="srv",args=[],env_vars=["DB_TOKEN","NEXUS_MEMORY_SHARING"],tool_timeout_sec=660}"#,
+                r#"mcp_servers.db={command="srv",args=[],env_vars=["DB_TOKEN"],tool_timeout_sec=660}"#,
                 "-c",
                 r#"mcp_servers.remote={url="https://mcp.example.test",env_http_headers={"Authorization"="NEXUS_MCP_1_0","Missing"="NEXUS_MCP_1_1"}}"#,
             ]

@@ -163,8 +163,14 @@ impl AgentFiles {
                 let servers = servers.unwrap_or_default();
                 let mut overrides = codex_overrides(&servers);
                 // Inside a native session, the person's own servers get the fence too (the module's notes).
+                let mut vars = Vec::new();
                 if FENCE_VARS.iter().all(|name| env.contains_key(*name)) {
-                    let vars = nexus_workbench::mcp_servers::codex_memory::env_vars(FENCE_VARS);
+                    vars.extend(FENCE_VARS.map(str::to_owned));
+                }
+                if env.contains_key(nexus_agent_memory::tools::SHARING_ENV) {
+                    vars.push(nexus_agent_memory::tools::SHARING_ENV.into());
+                }
+                if !vars.is_empty() {
                     let own = nexus_workbench::mcp_servers::codex_memory::profile_env_overrides(env, &vars);
                     // A server of `mcp.json` replaces the person's of the same name, and already has the fence.
                     overrides.extend(
@@ -456,12 +462,18 @@ fn codex_overrides(servers: &Map<String, Value>) -> Vec<String> {
             if listed.is_some_and(|listed| listed.len() != args.len()) {
                 continue;
             }
+            let forwards_memory =
+                nexus_workbench::mcp_servers::codex_memory::is_nexus_command(command, args.first().copied());
+            let env_vars: Vec<_> = FENCE_VARS
+                .into_iter()
+                .chain(forwards_memory.then_some(nexus_agent_memory::tools::SHARING_ENV))
+                .collect();
             // The fence's variables, when the agent has them (a name Codex does not find is passed as nothing).
             overrides.push(format!(
                 "mcp_servers.{name}={{command={},args={},env_vars={}}}",
                 json!(command),
                 json!(args),
-                json!(nexus_workbench::mcp_servers::codex_memory::env_vars(FENCE_VARS))
+                json!(env_vars)
             ));
         } else if let Some(url) = server.get("url").and_then(Value::as_str) {
             overrides.push(format!("mcp_servers.{name}={{url={}}}", json!(url)));
@@ -696,10 +708,10 @@ mod tests {
         assert_eq!(
             found,
             vec![
-                r#"mcp_servers.browser={command="npx",args=["-y","@playwright/mcp@0.0.84","--output-dir",".nexus/artifacts"],env_vars=["NEXUS_CLOUD_SESSION","NEXUS_FENCING_TOKEN","NEXUS_MEMORY_SHARING"]}"#,
+                r#"mcp_servers.browser={command="npx",args=["-y","@playwright/mcp@0.0.84","--output-dir",".nexus/artifacts"],env_vars=["NEXUS_CLOUD_SESSION","NEXUS_FENCING_TOKEN"]}"#,
                 r#"mcp_servers.docs={url="https://docs.example/mcp"}"#,
-                r#"mcp_servers.empty-env={command="ok",args=[],env_vars=["NEXUS_CLOUD_SESSION","NEXUS_FENCING_TOKEN","NEXUS_MEMORY_SHARING"]}"#,
-                r#"mcp_servers.quoted={command="say \"hi\"",args=[],env_vars=["NEXUS_CLOUD_SESSION","NEXUS_FENCING_TOKEN","NEXUS_MEMORY_SHARING"]}"#,
+                r#"mcp_servers.empty-env={command="ok",args=[],env_vars=["NEXUS_CLOUD_SESSION","NEXUS_FENCING_TOKEN"]}"#,
+                r#"mcp_servers.quoted={command="say \"hi\"",args=[],env_vars=["NEXUS_CLOUD_SESSION","NEXUS_FENCING_TOKEN"]}"#,
             ]
         );
         assert!(found.iter().all(|line| !line.contains("secret")));
@@ -817,7 +829,7 @@ mod tests {
                 "-c",
                 "x=1",
                 "-c",
-                r#"mcp_servers.playwright={command="npx",args=["@playwright/mcp@latest"],env_vars=["NEXUS_CLOUD_SESSION","NEXUS_FENCING_TOKEN","NEXUS_MEMORY_SHARING"]}"#,
+                r#"mcp_servers.playwright={command="npx",args=["@playwright/mcp@latest"],env_vars=["NEXUS_CLOUD_SESSION","NEXUS_FENCING_TOKEN"]}"#,
                 "app-server"
             ]
         );

@@ -5,8 +5,39 @@ use std::path::{Path, PathBuf};
 use nexus_agent_memory::tools::SHARING_ENV;
 use serde_json::json;
 
+use super::{BUILTIN, McpServer, SERVE_ARG, TOKEN_VAR, URL_VAR};
+
+/// Recognize the Nexus MCP command regardless of the name assigned to the server.
+pub fn is_nexus_command(command: &str, first_arg: Option<&str>) -> bool {
+    let program = command
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let program = program
+        .strip_suffix(".exe")
+        .or_else(|| program.strip_suffix(".cmd"))
+        .unwrap_or(&program);
+    match first_arg {
+        Some("mcp") => program == "nexus",
+        Some(SERVE_ARG) => matches!(program, "nexus" | "nexus-desktop" | "nexus-desktop-gpui"),
+        _ => false,
+    }
+}
+
+pub(crate) fn is_nexus_server(server: &McpServer) -> bool {
+    server.command.as_deref().is_some_and(|command| {
+        is_nexus_command(command, server.args.first().map(String::as_str))
+            || (server.name == BUILTIN
+                && server.args == [SERVE_ARG]
+                && [URL_VAR, TOKEN_VAR]
+                    .iter()
+                    .all(|name| server.secrets.iter().any(|secret| secret == name)))
+    })
+}
+
 /// Environment names for Codex stdio servers. Codex gives them a filtered environment.
-pub fn env_vars(names: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
+pub(crate) fn with_sharing_env(names: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
     let mut names: Vec<_> = names.into_iter().map(|name| name.as_ref().to_owned()).collect();
     if !names.iter().any(|name| name == SHARING_ENV) {
         names.push(SHARING_ENV.into());
@@ -14,7 +45,7 @@ pub fn env_vars(names: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String>
     names
 }
 
-/// Forward the launch's mode to stdio servers in the user's Codex profile.
+/// Forward the launch's mode to Nexus MCP servers in the user's Codex profile.
 pub fn configure(args: &mut Vec<String>, env: &HashMap<String, String>) {
     if !env.contains_key(SHARING_ENV) {
         return;
@@ -73,17 +104,25 @@ pub fn env_overrides(text: &str, names: &[String]) -> Vec<(String, String)> {
                 || !name
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-                || !server.contains_key("command")
                 || server.contains_key("url")
             {
                 return None;
             }
+            let command = server.get("command")?.as_str()?;
+            let first_arg = server
+                .get("args")
+                .and_then(toml::Value::as_array)
+                .and_then(|args| args.first())
+                .and_then(toml::Value::as_str);
             let mut forwarded = match server.get("env_vars") {
                 None => Vec::new(),
                 Some(value) => value.as_array()?.iter().map(env_var).collect::<Option<Vec<_>>>()?,
             };
             let before = forwarded.len();
             for name in names {
+                if name == SHARING_ENV && !is_nexus_command(command, first_arg) {
+                    continue;
+                }
                 if !forwarded.iter().any(|(listed, _)| listed == name) {
                     forwarded.push((name.clone(), json!(name).to_string()));
                 }
@@ -123,6 +162,34 @@ fn env_var(value: &toml::Value) -> Option<(String, String)> {
 mod tests {
     use super::*;
     use nexus_agent_memory::{Scope, Source, Store, tools};
+
+    #[test]
+    fn only_nexus_commands_get_the_memory_choice_from_a_profile() {
+        let overrides = env_overrides(
+            r#"
+            [mcp_servers.nexus]
+            command = "third-party"
+            args = ["mcp"]
+            env_vars = ["KEY"]
+            [mcp_servers.linear]
+            command = "nexus"
+            args = ["status"]
+            [mcp_servers.my_memory]
+            command = 'C:\Tools\nexus.exe'
+            args = ["mcp"]
+            [mcp_servers.docs]
+            url = "https://example.test/mcp"
+            "#,
+            &[SHARING_ENV.into()],
+        );
+        assert_eq!(
+            overrides,
+            [(
+                "my_memory".into(),
+                r#"mcp_servers.my_memory.env_vars=["NEXUS_MEMORY_SHARING"]"#.into(),
+            )],
+        );
+    }
 
     #[test]
     fn an_off_project_refuses_memory_in_a_hand_configured_codex_server() {
