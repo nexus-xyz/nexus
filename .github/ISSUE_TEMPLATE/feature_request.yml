@@ -2,6 +2,18 @@ name: Feature request
 description: Suggest a change or a new feature.
 labels: ["enhancement", "needs-triage"]
 body:
+  - type: dropdown
+    id: product
+    attributes:
+      label: Product
+      description: Which part of Nexus is this about?
+      options:
+        - Desktop app
+        - Command line (nexus)
+        - Phone app (iOS)
+        - Phone app (Android)
+        - Kit or crates
+        - Not sure
   - type: textarea
     id: problem
     attributes:
