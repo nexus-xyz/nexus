@@ -330,10 +330,8 @@ impl Workspace {
             self.settings.shell.status.clear();
             self.settings.scroll.set_offset(point(px(0.), px(0.)));
             if shown.contains(&SettingsSection::Notifications) {
-                self.settings.session_notifications = crate::notify::setting();
-                self.settings.session_note = None;
-                self.settings.path_notifications = crate::path_notices::setting();
-                self.settings.path_note = None;
+                self.settings.notify = crate::desktop_settings::load();
+                self.settings.notify_note = None;
                 self.refresh_channels(cx);
             }
             if shown.contains(&SettingsSection::ApiKeys)

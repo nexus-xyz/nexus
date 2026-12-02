@@ -2155,7 +2155,10 @@ impl GpuiHost {
                         .unbounded_send(CodeEvent::TurnEnded(event.thread_id.clone()));
                 }
                 let asker = self.agents.read(&event.thread_id, &event.event);
-                let Some(message) = crate::notify::message(&event.event, asker.as_deref()) else {
+                let (Some(message), Some(moment)) = (
+                    crate::notify::message(&event.event, asker.as_deref()),
+                    crate::notify::moment_of(&event.event),
+                ) else {
                     return;
                 };
                 let (title, context) = self
@@ -2167,7 +2170,7 @@ impl GpuiHost {
                 // The title is filled in from the store: the session's name and project (`notify::headline`).
                 let body = crate::notify::body(&message, Some(&context));
                 let buttons = crate::notify::buttons(&event.event);
-                crate::notify::show_moment(None, &event.thread_id, &title, &body, buttons);
+                crate::notify::show_moment(moment, None, &event.thread_id, &title, &body, buttons);
             }
             Emit::Thread(thread) => {
                 if let Ok(mut titles) = self.titles.lock() {
