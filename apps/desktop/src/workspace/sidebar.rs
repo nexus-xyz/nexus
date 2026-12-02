@@ -1672,11 +1672,11 @@ pub(super) fn status_mark(id: &str, status: Status, palette: Palette) -> AnyElem
 /// The state dots' size (canon `.nx-part-dot`).
 const DOT: f32 = 7.;
 
-/// The mark a session row ends with, by its state: none once it is done (an idle session whose pull request merged),
-/// as the canon's "no mark done"; else its state.
-pub(super) fn row_mark(status: Status, done: bool) -> Option<Status> {
+/// The mark a session row ends with, by its state: none at rest, so a mark always says something (work, a wait, an
+/// unread reply, a failure, a wake-up); else its state. A grey dot at rest told the person nothing.
+pub(super) fn row_mark(status: Status) -> Option<Status> {
     match status {
-        Status::Idle if done => None,
+        Status::Idle => None,
         status => Some(status),
     }
 }
@@ -1941,11 +1941,9 @@ mod tests {
     }
 
     #[test]
-    fn a_done_session_has_no_mark_and_every_other_state_keeps_its_own() {
+    fn a_session_at_rest_has_no_mark_and_every_other_state_keeps_its_own() {
         use Status::*;
-        assert_eq!(row_mark(Idle, true), None);
-        assert_eq!(row_mark(Idle, false), Some(Idle));
-        // A merged pull request does not hide a wait, a turn at work or a failure.
+        assert_eq!(row_mark(Idle), None);
         for status in [
             NeedsYou,
             Running,
@@ -1955,7 +1953,7 @@ mod tests {
             Scheduled,
             ScheduledUnread,
         ] {
-            assert_eq!(row_mark(status, true), Some(status));
+            assert_eq!(row_mark(status), Some(status));
         }
     }
 
