@@ -803,13 +803,21 @@ pub fn intro_to_show(status: u16, body: Option<&Value>) -> Option<Intro> {
 pub const FALLBACK_STARTERS: [&str; INTRO_STARTERS] = ["Connect GitHub", "Plan something", "Remember that…"];
 
 /// The three starters of an empty conversation, the first included (ASSISTANT.md, "How a conversation starts"): the
-/// intro's own first, then the fallback ones it does not repeat. Nexus UI's `startersFor` does the same.
+/// intro's own first, then the fallback ones it does not repeat. "Connect GitHub" is left out when the intro says GitHub
+/// is already connected. Nexus UI's `startersFor` does the same.
 pub fn starters_for(intro: Option<&Intro>) -> Vec<String> {
-    let mut found: Vec<String> = intro.map(|intro| intro.starters.clone()).unwrap_or_default();
-    for line in FALLBACK_STARTERS {
-        if !found.iter().any(|own| own == line) {
-            found.push(line.into());
+    let mut found: Vec<String> = Vec::new();
+    for line in intro.into_iter().flat_map(|intro| intro.starters.iter()) {
+        if !found.contains(line) {
+            found.push(line.clone());
         }
+    }
+    let reads_github = intro.is_some_and(|intro| intro.reads.iter().any(|name| name.eq_ignore_ascii_case("github")));
+    for line in FALLBACK_STARTERS {
+        if (reads_github && line == FALLBACK_STARTERS[0]) || found.iter().any(|own| own == line) {
+            continue;
+        }
+        found.push(line.into());
     }
     found.truncate(INTRO_STARTERS);
     found
@@ -889,6 +897,18 @@ mod tests {
         assert_eq!(
             starters_for(Some(&intro_with(&["Connect GitHub"]))),
             ["Connect GitHub", "Plan something", "Remember that…"]
+        );
+        // A repeat inside the intro's own list shows once.
+        assert_eq!(
+            starters_for(Some(&intro_with(&["a", "a"]))),
+            ["a", "Connect GitHub", "Plan something"]
+        );
+        // GitHub already connected: no "Connect GitHub".
+        let mut connected = intro_with(&["Summarise my open PRs"]);
+        connected.reads = vec!["GitHub".into(), "Linear".into()];
+        assert_eq!(
+            starters_for(Some(&connected)),
+            ["Summarise my open PRs", "Plan something", "Remember that…"]
         );
         // Never more than three, as the first open reads at most three.
         assert_eq!(starters_for(Some(&intro_with(&["a", "b", "c", "d"]))), ["a", "b", "c"]);
