@@ -207,7 +207,7 @@ fn a_note_moves_or_copies_from_the_list(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.read(|cx| {
         let page = page.read(cx);
-        assert_eq!(page.notice.as_deref(), Some("Moved the note to all your projects."));
+        assert_eq!(page.notice.as_deref(), Some("Moved the note to Shared."));
         assert!(page.moving.is_none());
     });
     // An agent's note for all projects is a shared one, under Shared with the person's.
