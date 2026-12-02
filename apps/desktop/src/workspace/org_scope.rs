@@ -13,10 +13,11 @@ use gpui_kit::Context;
 
 impl Workspace {
     /// Forget everything this window read for the organization it shows. Its chats' answers stop; what streamed stays on
-    /// screen. Navigation and the open view stay: each way out decides where the window goes.
+    /// screen. Navigation and the open view stay: each way out decides where the window goes. A delete question at the
+    /// foot of the window is its own view, which this step cannot reach without `cx`: each way out takes it away with
+    /// `dismiss_delete_notice` first.
     pub(super) fn leave_org(&mut self) {
         self.cancel_live_chats();
-        self.dismiss_delete_notice();
         self.chat_share = None;
         self.forget_org_pays();
         // Auto's preview and its pending answer were the old sign-in's.

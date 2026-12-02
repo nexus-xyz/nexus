@@ -55,7 +55,7 @@ impl Workspace {
         if TAKEN.swap(true, Ordering::Relaxed) {
             return;
         }
-        self.notices.crash_prompt._task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.prompts.crash_prompt._task = Some(cx.spawn_in(window, async move |this, cx| {
             // The file and the OS version are read off the UI thread.
             let found = cx
                 .background_spawn(async { crash::take().map(|seen| (seen, crash::os_version())) })
@@ -85,7 +85,7 @@ impl Workspace {
                 .rows(3)
         });
         let report = crash::report(&crash, &os_version);
-        self.notices.crash_prompt.open = Some(Open {
+        self.prompts.crash_prompt.open = Some(Open {
             crash,
             os_version,
             report,
@@ -110,7 +110,7 @@ impl Workspace {
         };
         let body = crash::feedback(&crash, &os_version, "");
         let request = account_gateway.request(Verb::Post, ENDPOINT.into(), Some(body));
-        self.notices.crash_prompt._task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.prompts.crash_prompt._task = Some(cx.spawn_in(window, async move |this, cx| {
             let sent = request.await;
             let _ = this.update_in(cx, |this, window, cx| match sent {
                 Ok(_) => this.show_sent_note(window, cx),
@@ -120,12 +120,12 @@ impl Workspace {
     }
 
     fn show_sent_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.notices.crash_prompt.sent_note = true;
+        self.prompts.crash_prompt.sent_note = true;
         cx.notify();
-        self.notices.crash_prompt._task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.prompts.crash_prompt._task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SENT_NOTE_FOR).await;
             let _ = this.update(cx, |this, cx| {
-                this.notices.crash_prompt.sent_note = false;
+                this.prompts.crash_prompt.sent_note = false;
                 cx.notify();
             });
         }));
@@ -136,7 +136,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let Some(open) = self.notices.crash_prompt.open.as_mut() else {
+        let Some(open) = self.prompts.crash_prompt.open.as_mut() else {
             return;
         };
         if open.busy {
@@ -148,13 +148,13 @@ impl Workspace {
         open.problem = None;
         let request = account_gateway.request(Verb::Post, ENDPOINT.into(), Some(body));
         cx.notify();
-        self.notices.crash_prompt._task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.prompts.crash_prompt._task = Some(cx.spawn_in(window, async move |this, cx| {
             let sent = request.await;
             let _ = this.update(cx, |this, cx| {
                 match sent {
-                    Ok(_) => this.notices.crash_prompt.open = None,
+                    Ok(_) => this.prompts.crash_prompt.open = None,
                     Err(error) => {
-                        if let Some(open) = this.notices.crash_prompt.open.as_mut() {
+                        if let Some(open) = this.prompts.crash_prompt.open.as_mut() {
                             open.busy = false;
                             open.problem = Some(failure(&error));
                         }
@@ -166,15 +166,15 @@ impl Workspace {
     }
 
     fn close_crash(&mut self, cx: &mut Context<Self>) {
-        if self.notices.crash_prompt.open.as_ref().is_some_and(|open| !open.busy) {
-            self.notices.crash_prompt.open = None;
+        if self.prompts.crash_prompt.open.as_ref().is_some_and(|open| !open.busy) {
+            self.prompts.crash_prompt.open = None;
             cx.notify();
         }
     }
 
     /// The prompt over the window, or the note after a send without asking.
     pub(super) fn render_crash_prompt(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.notices.crash_prompt.sent_note && self.notices.crash_prompt.open.is_none() {
+        if self.prompts.crash_prompt.sent_note && self.prompts.crash_prompt.open.is_none() {
             return Some(
                 deferred(
                     div().absolute().bottom(px(24.)).left_0().w_full().child(
@@ -196,7 +196,7 @@ impl Workspace {
                 .into_any_element(),
             );
         }
-        let open = self.notices.crash_prompt.open.as_ref()?;
+        let open = self.prompts.crash_prompt.open.as_ref()?;
         let always = crate::paths::error_reports();
         let button = |id: &'static str, label: &'static str, primary: bool| {
             div()
@@ -291,7 +291,7 @@ impl Workspace {
                     ))
                     .child("What the report holds")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(open) = this.notices.crash_prompt.open.as_mut() {
+                        if let Some(open) = this.prompts.crash_prompt.open.as_mut() {
                             open.details = !open.details;
                             cx.notify();
                         }

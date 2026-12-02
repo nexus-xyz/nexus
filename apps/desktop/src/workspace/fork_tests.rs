@@ -147,8 +147,8 @@ fn open_id(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<
 }
 
 fn notice(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
-    workspace.read_with(cx, |workspace, _| {
-        workspace.notices.list.current().map(|notice| notice.text.clone())
+    workspace.read_with(cx, |workspace, cx| {
+        workspace.notices.read(cx).current().map(|notice| notice.text.clone())
     })
 }
 

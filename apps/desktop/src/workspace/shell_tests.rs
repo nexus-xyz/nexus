@@ -175,9 +175,9 @@ fn tray_feedback_explains_why_an_account_is_needed_in_local_and_signed_out(cx: &
     for auth in [super::Auth::SignedOut { error: None }, super::Auth::Local] {
         workspace.update(cx, |workspace, _| workspace.auth = auth);
         tray(&workspace, cx, Command::Feedback);
-        workspace.read_with(cx, |workspace, _| {
+        workspace.read_with(cx, |workspace, cx| {
             assert_eq!(
-                workspace.notices.list.current().unwrap().text,
+                workspace.notices.read(cx).current().unwrap().text,
                 "Sign in to send feedback."
             );
             use super::overlay::OverlaySlot as _;

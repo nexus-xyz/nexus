@@ -555,8 +555,10 @@ pub struct Workspace {
     composer_layout: composer::ComposerLayout,
     /// The floating composer's height, for the room under the transcript's end (`floating_dock.rs`).
     dock_height: floating_dock::DockHeight,
-    /// The notices and prompts over the window's content (`notice_host.rs`).
-    notices: notice_host::NoticeHost,
+    /// The notice at the foot of the window, a view of its own (`notice_host.rs`).
+    notices: Entity<notice_host::NoticeHost>,
+    /// The other prompts over the window's content (`notice_host.rs`).
+    prompts: notice_host::Prompts,
     /// Projects the person folded in the sidebar.
     folded_projects: HashSet<String>,
     /// Projects whose session list is expanded past the default five rows (`sidebar.rs`).
@@ -952,6 +954,7 @@ impl Workspace {
         drafts::init(cx);
         subscriptions.push(cx.observe_global::<drafts::ComposerDrafts>(|_, cx| cx.notify()));
         subscriptions.push(cx.observe_global::<stash::PromptStash>(|_, cx| cx.notify()));
+        let notices = notice_host::NoticeHost::mount(&mut subscriptions, window, cx);
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
@@ -1211,7 +1214,8 @@ impl Workspace {
             claude_trust: Default::default(),
             composer_layout: Default::default(),
             dock_height: Default::default(),
-            notices: notice_host::NoticeHost::new(update_toast, revoked_notice, offline_strip),
+            notices,
+            prompts: notice_host::Prompts::new(update_toast, revoked_notice, offline_strip),
             folded_projects: HashSet::new(),
             project_show_all: HashSet::new(),
             groups: Default::default(),
@@ -1534,6 +1538,7 @@ impl Workspace {
                 self.drop_kept_pages();
                 // A new sign-in over an account, as another window's organization switch: nothing of the old one stays.
                 if self.account.is_some() {
+                    self.dismiss_delete_notice(cx);
                     self.leave_org();
                 }
                 if came_from_local {
@@ -1605,6 +1610,7 @@ impl Workspace {
                 self.gateway_account_authority = authority.filter(|authority| authority.current());
                 // Another organization with no `SignedIn` before it: leave the old one here, and read the new one's.
                 if self.account.as_ref().is_some_and(|before| before.org != account.org) {
+                    self.dismiss_delete_notice(cx);
                     self.leave_org();
                     self.org_pays_changed();
                     if let Some(account) = self.account_gateway() {
@@ -2158,6 +2164,7 @@ impl Workspace {
         self.files_return = None;
         self.commands_return = None;
         self.discard_private_terminals(cx);
+        self.dismiss_delete_notice(cx);
         self.clear_navigation();
         self.settings.shell.positions.clear();
         self.leave_org();
@@ -4515,7 +4522,7 @@ impl Render for Workspace {
                     .flatten(),
             )
             .children(self.render_update_restart(palette, cx))
-            .children(self.render_notice(palette, cx))
+            .child(self.notices.clone())
             .children(self.render_file_picker())
             .children(self.render_crash_prompt(palette, cx))
             .children(self.render_usage_prompt(palette, cx))

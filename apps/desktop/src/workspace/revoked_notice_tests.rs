@@ -182,7 +182,7 @@ fn a_refusal_draws_one_card_in_the_app_window(cx: &mut gpui_kit::TestAppContext)
     workspace.read_with(cx, |workspace, _| {
         assert_eq!(
             workspace
-                .notices
+                .prompts
                 .revoked_notice
                 .revoked
                 .as_ref()

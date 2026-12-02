@@ -73,8 +73,8 @@ impl OfflineStrip {
                 loop {
                     let (offline, wait) = crate::connectivity::now();
                     let updated = this.update(cx, |workspace, cx| {
-                        if workspace.notices.offline_strip.offline != offline {
-                            workspace.notices.offline_strip.offline = offline;
+                        if workspace.prompts.offline_strip.offline != offline {
+                            workspace.prompts.offline_strip.offline = offline;
                             cx.notify();
                         }
                     });
@@ -124,10 +124,10 @@ impl Workspace {
 
     /// The strip between the title bar and the panes, while the app is offline.
     pub(super) fn render_offline_strip(&self, palette: Palette) -> Option<AnyElement> {
-        if !enabled() || !self.notices.offline_strip.offline {
+        if !enabled() || !self.prompts.offline_strip.offline {
             return None;
         }
-        let text = copy(self.notices.offline_strip.own.as_deref(), &self.offline_place());
+        let text = copy(self.prompts.offline_strip.own.as_deref(), &self.offline_place());
         Some(
             h_flex()
                 .id("offline-strip")
