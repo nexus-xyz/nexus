@@ -76,6 +76,10 @@
       "description": "subscription: run nexus grok on your Grok plan"
     },
     {
+      "name": "NEXUS_RUNNER_TOKEN",
+      "description": "nexus runner: the runner token from your organization's settings (starts with nxr_; required)"
+    },
+    {
       "name": "NEXUS_RECORDINGS_DIR",
       "description": "Where nexus recordings reads screen recordings (default: Nexus for Mac's folder)"
     },
@@ -3555,6 +3559,37 @@
         }
       ],
       "flags": [
+        {
+          "name": "--json",
+          "description": "Print only JSON on stdout"
+        }
+      ]
+    },
+    {
+      "name": "runner",
+      "usage": "nexus runner <dispatch-script> [--name N] [--concurrency N] [--url U] [--json]",
+      "description": "Run your company's own machines from your cloud account. The runner dials Nexus with NEXUS_RUNNER_TOKEN and waits; for each job (start, sleep or delete a machine) it runs your dispatch script once, with the job in environment variables",
+      "examples": [
+        "NEXUS_RUNNER_TOKEN=nxr_… nexus runner /opt/nexus/dispatch.sh",
+        "NEXUS_RUNNER_TOKEN=nxr_… nexus runner ./dispatch.sh --name aws-production --concurrency 4",
+        "nexus runner help"
+      ],
+      "flags": [
+        {
+          "name": "--name",
+          "value": "<N>",
+          "description": "The name your organization's settings show for this runner (default: this computer's name)"
+        },
+        {
+          "name": "--concurrency",
+          "value": "<N>",
+          "description": "Jobs at once (1 to 256, default 8)"
+        },
+        {
+          "name": "--url",
+          "value": "<U>",
+          "description": "Nexus's address (default: NEXUS_GATEWAY, else the one you logged in to)"
+        },
         {
           "name": "--json",
           "description": "Print only JSON on stdout"
