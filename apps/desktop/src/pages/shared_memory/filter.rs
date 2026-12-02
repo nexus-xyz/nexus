@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use nexus_agent_memory::{Counts, Entry, Scope, checkout_gone, saved_by, scope_label};
 
 /// The pill picked above the list.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub(super) enum Filter {
     #[default]
     All,
@@ -43,15 +43,15 @@ pub(super) struct RepositoryPill {
     pub gone: bool,
 }
 
-/// Every repository with notes, and the chosen folder's repository even with none, by title.
-pub(super) fn repositories(entries: &[Entry], chosen: Option<&Scope>) -> Vec<RepositoryPill> {
+/// Every repository with notes or a known checkout, by title.
+pub(super) fn repositories<'a>(entries: &'a [Entry], known: impl IntoIterator<Item = &'a str>) -> Vec<RepositoryPill> {
     let mut notes: BTreeMap<&str, usize> = BTreeMap::new();
     for entry in entries {
         if let Scope::Repository(key) = &entry.scope {
             *notes.entry(key).or_default() += 1;
         }
     }
-    if let Some(Scope::Repository(key)) = chosen {
+    for key in known {
         notes.entry(key).or_default();
     }
     let mut pills: Vec<_> = notes
@@ -104,9 +104,9 @@ pub(super) fn forget_all_question(counts: &Counts, skipped: usize) -> String {
 pub(super) fn empty_text(filter: &Filter) -> String {
     match filter {
         Filter::All => "No notes yet. Ask an agent to remember something, or add a note.".into(),
-        Filter::Personal => "No notes for all projects yet. Add a note to start.".into(),
+        Filter::Personal => "No shared notes yet. Add a note to start.".into(),
         Filter::Repository(key) => format!(
-            "No notes for {}. Notes for all projects still apply here.",
+            "No notes for {}. Shared notes still apply here.",
             scope_label(&Scope::Repository(key.clone())).title
         ),
     }
@@ -143,13 +143,13 @@ mod tests {
     fn pills_list_each_repository_with_notes_and_the_chosen_one() {
         let b = Scope::Repository("remote:github.com/o/b".into());
         let a = Scope::Repository("remote:github.com/o/a".into());
-        let chosen = Scope::Repository("remote:github.com/o/c".into());
+        let chosen = "remote:github.com/o/c";
         let entries = [note(b.clone()), note(a), note(b), note(Scope::Personal)];
-        let pills = repositories(&entries, Some(&chosen));
+        let pills = repositories(&entries, [chosen]);
         let titles: Vec<_> = pills.iter().map(|pill| (pill.title.as_str(), pill.notes)).collect();
         assert_eq!(titles, [("o/a", 1), ("o/b", 2), ("o/c", 0)]);
         assert!(pills.iter().all(|pill| !pill.gone));
-        let gone = repositories(&[note(Scope::Repository("git:/no/such/.git".into()))], None);
+        let gone = repositories(&[note(Scope::Repository("git:/no/such/.git".into()))], []);
         assert!(gone[0].gone);
     }
 
@@ -166,17 +166,14 @@ mod tests {
         assert_eq!(saved_text(&Scope::Personal), "Saved for all your projects.");
         assert_eq!(
             empty_text(&only_repo),
-            "No notes for o/r. Notes for all projects still apply here."
+            "No notes for o/r. Shared notes still apply here."
         );
     }
 
     #[test]
     fn a_rows_detail_names_scope_source_and_local_date() {
         let utc = chrono::Utc;
-        assert_eq!(
-            detail_in(&note(Scope::Personal), &utc),
-            "All projects · You · Dec 1, 2026"
-        );
+        assert_eq!(detail_in(&note(Scope::Personal), &utc), "Shared · You · Dec 1, 2026");
         let mut agent = note(Scope::Repository("remote:github.com/o/r".into()));
         agent.source = Source::Session {
             agent: "claude".into(),
@@ -197,8 +194,8 @@ mod tests {
         };
         assert_eq!(
             forget_all_question(&counts, 2),
-            "Forget your 1 note for all projects? This also deletes 2 unreadable note files."
+            "Forget 1 shared note? This also deletes 2 unreadable note files."
         );
-        assert_eq!(forget_all_question(&counts, 0), "Forget your 1 note for all projects?");
+        assert_eq!(forget_all_question(&counts, 0), "Forget 1 shared note?");
     }
 }

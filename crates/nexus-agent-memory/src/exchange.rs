@@ -66,7 +66,11 @@ impl Store {
                     entry.source = source;
                     self.write_entry(entry)?;
                 }
-            } else if !text.is_empty() && !entries.iter().any(|entry| entry.text == text) {
+            } else if !text.is_empty()
+                && !entries
+                    .iter()
+                    .any(|entry| entry.scope == note.scope && entry.text == text)
+            {
                 entries.push(self.add(note.scope, source, text, note.name, note.description)?);
                 imported += 1;
             }
@@ -81,17 +85,37 @@ impl Store {
         Ok(entries.len())
     }
 
+    /// Read the notes shown under Shared or one repository pill.
+    pub fn entries_in_scope(&self, scope: &Scope) -> io::Result<Vec<Entry>> {
+        self.require_enabled()?;
+        let _lock = self.lock()?;
+        self.require_enabled()?;
+        let mut result = crate::Entries::default();
+        self.read_scope(scope, &mut result)?;
+        result
+            .entries
+            .sort_by_key(|entry| (entry.created_at, entry.created_at_nanos, entry.id));
+        Ok(result.entries)
+    }
+
+    pub fn export_scope_markdown(&self, scope: &Scope, destination: &Path) -> io::Result<usize> {
+        write_labelled_markdown(self.entries_in_scope(scope)?, destination)
+    }
+
     /// Every note on this computer, each under a heading that says where it applies.
     pub fn export_all_markdown(&self, destination: &Path) -> io::Result<usize> {
-        let entries = self.all_entries()?.entries;
-        let mut markdown = String::from("# Nexus shared memory\n\n");
-        for entry in &entries {
-            let place = crate::scope_label(&entry.scope).title;
-            markdown.push_str(&format!("## {place} ({})\n\n{}\n\n", entry.id, entry.text));
-        }
-        write_atomic(destination, markdown.as_bytes())?;
-        Ok(entries.len())
+        write_labelled_markdown(self.all_entries()?.entries, destination)
     }
+}
+
+fn write_labelled_markdown(entries: Vec<Entry>, destination: &Path) -> io::Result<usize> {
+    let mut markdown = String::from("# Nexus shared memory\n\n");
+    for entry in &entries {
+        let place = crate::scope_label(&entry.scope).title;
+        markdown.push_str(&format!("## {place} ({})\n\n{}\n\n", entry.id, entry.text));
+    }
+    write_atomic(destination, markdown.as_bytes())?;
+    Ok(entries.len())
 }
 
 // Earlier headers did not identify an account. Exact content can identify the old spelling.
@@ -122,7 +146,7 @@ pub fn markdown(entries: &[Entry]) -> String {
     let mut output = String::new();
     for entry in entries {
         let scope = if entry.scope == Scope::Personal {
-            "Personal"
+            "Shared"
         } else {
             "Repository"
         };

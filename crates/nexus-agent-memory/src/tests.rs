@@ -166,7 +166,7 @@ fn full_width_repository_rows_fit_the_default_startup_limit() {
         .collect();
     let codex = tools::launch_guidance("nexus", false);
     let claude = tools::launch_guidance("nexus", true);
-    for (guidance, expected_rows) in [(None, 93), (Some(codex.as_str()), 88), (Some(claude.as_str()), 87)] {
+    for (guidance, expected_rows) in [(None, 94), (Some(codex.as_str()), 88), (Some(claude.as_str()), 87)] {
         let prompt = render_instructions(&entries, guidance, STARTUP_LIMIT);
         let rows: Vec<_> = prompt.lines().filter(|line| line.starts_with("- ")).collect();
         assert_eq!(rows.len(), expected_rows);
@@ -198,7 +198,7 @@ fn startup_index_lists_the_repository_first_then_personal_notes() {
     ];
     let prompt = render_instructions(&entries, None, STARTUP_LIMIT);
     let rows: Vec<_> = prompt.lines().filter(|line| line.starts_with("- ")).collect();
-    let expected = [(3, "[repo]"), (1, "[repo]"), (4, "[personal]"), (2, "[personal]")];
+    let expected = [(3, "[repo]"), (1, "[repo]"), (4, "[shared]"), (2, "[shared]")];
     assert_eq!(rows.len(), expected.len());
     for (row, (index, label)) in rows.iter().zip(expected) {
         assert!(

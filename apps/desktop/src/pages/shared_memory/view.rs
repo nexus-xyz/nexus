@@ -4,7 +4,6 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_agent_memory::{Scope, scope_label};
-use nexus_workbench::event::SessionAgent;
 
 use super::filter::{self, Filter, RepositoryPill};
 use super::{ForgetConfirmation, MemoryRow, SharedMemory, notes_word};
@@ -64,7 +63,12 @@ impl Render for SharedMemory {
 }
 
 /// A filter pill: a chip with a hairline border.
-fn pill(id: impl Into<ElementId>, text: impl Into<SharedString>, picked: bool, palette: Palette) -> Stateful<Div> {
+pub(super) fn pill(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    picked: bool,
+    palette: Palette,
+) -> Stateful<Div> {
     ui::chip(id, text, picked, palette)
         .border_1()
         .border_color(palette.border)
@@ -100,71 +104,6 @@ impl SharedMemory {
             )
     }
 
-    fn exchange_controls(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let ready = !self.busy;
-        let checkout = self.snapshot.checkout.as_deref();
-        let chosen = self.snapshot.chosen.as_ref().map(|scope| scope_label(scope).title);
-        let native = |agent: SessionAgent, importing: bool, cx: &mut Context<Self>| {
-            let label = match agent {
-                SessionAgent::Claude => "Claude Code",
-                _ => "Codex",
-            };
-            let available = ready && (agent != SessionAgent::Claude || checkout.is_some());
-            ui::button(
-                SharedString::from(format!("memory-{importing}-{label}")),
-                label,
-                palette,
-            )
-            .debug_selector(move || format!("memory-{importing}-{label}"))
-            .when(!available, |button| button.opacity(0.5))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if available {
-                    this.exchange(agent, importing, cx);
-                }
-            }))
-        };
-        let import_detail = match &chosen {
-            Some(title) => format!("Notes for all projects and for {title}."),
-            None => "Notes for all projects. Choose a folder to include a repository. Claude Code needs one.".into(),
-        };
-        ui::group(
-            [
-                Some(
-                    ui::setting_row(
-                        "Import from",
-                        import_detail,
-                        h_flex()
-                            .gap_2()
-                            .child(native(SessionAgent::Claude, true, cx))
-                            .child(native(SessionAgent::Codex, true, cx)),
-                        palette,
-                    )
-                    .into_any_element(),
-                ),
-                Some(
-                    ui::setting_row(
-                        "Export to",
-                        "Codex reads exported notes in every session of its main sign-in.",
-                        h_flex()
-                            .gap_2()
-                            .child(native(SessionAgent::Claude, false, cx))
-                            .child(native(SessionAgent::Codex, false, cx))
-                            .child(ui::button("memory-markdown", "Markdown", palette).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    if !this.busy {
-                                        this.export_markdown(false, cx);
-                                    }
-                                },
-                            ))),
-                        palette,
-                    )
-                    .into_any_element(),
-                ),
-            ],
-            palette,
-        )
-    }
-
     fn confirm_forget_all(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         v_flex()
             .gap_2()
@@ -191,22 +130,22 @@ impl SharedMemory {
             )
     }
 
-    /// All · All projects · each repository, and Choose folder.
+    /// All notes · Shared · each repository, and Choose folder.
     fn filters(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let choice = |id: SharedString, text: String, filter: Filter, cx: &mut Context<Self>| {
             let picked = self.filter == filter;
             pill(id.clone(), text, picked, palette)
                 .debug_selector(move || id.to_string())
-                .on_click(cx.listener(move |this, _, _, cx| this.set_filter(filter.clone(), cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_filter(filter.clone(), cx)))
         };
         let mut row = h_flex()
             .flex_wrap()
             .gap_2()
             .mb(px(8.))
-            .child(choice("memory-filter-all".into(), "All".into(), Filter::All, cx))
+            .child(choice("memory-filter-all".into(), "All notes".into(), Filter::All, cx))
             .child(choice(
                 "memory-filter-personal".into(),
-                "All projects".into(),
+                "Shared".into(),
                 Filter::Personal,
                 cx,
             ));
@@ -218,22 +157,9 @@ impl SharedMemory {
                 cx,
             ));
         }
-        let row = row
-            .child(
-                ui::ghost_button("memory-repository", "Choose folder", palette).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        if !this.busy {
-                            this.browse(cx);
-                        }
-                    },
-                )),
-            )
-            .when(self.snapshot.checkout.is_some(), |row| {
-                row.child(
-                    ui::ghost_button("memory-clear-folder", "Clear folder", palette)
-                        .on_click(cx.listener(|this, _, _, cx| this.clear_folder(cx))),
-                )
-            });
+        let row = row.when(!matches!(self.filter, Filter::Repository(_)), |row| {
+            row.child(self.choose_folder_button(palette, cx))
+        });
         // A repository with no origin reads as a folder; say what its notes cover.
         let covers = match &self.filter {
             Filter::Repository(key) => {

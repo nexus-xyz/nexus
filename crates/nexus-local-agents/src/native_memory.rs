@@ -12,6 +12,9 @@ use crate::agents::local;
 pub(crate) mod claude;
 pub(crate) mod codex;
 mod marked;
+mod scoped;
+
+pub use scoped::{ExchangeScope, export_scoped, import_scoped};
 
 pub fn supported(agent: Agent) -> bool {
     matches!(agent, Agent::Claude | Agent::Codex)

@@ -3,12 +3,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use nexus_agent_memory::{Entry, NativeEntry, Repository, preview};
+use nexus_agent_memory::{Entry, NativeEntry, Repository, Scope, markdown, preview};
 
 use crate::agents::claude_project_name;
 
 use super::{lock, marked, note_metadata, read as read_file, write as write_file};
 
+const GLOBAL: &str = "CLAUDE.md";
 const INDEX: &str = "MEMORY.md";
 const EXPORTED_TOPIC: &str = "<!-- nexus-shared-memory:topic -->";
 
@@ -50,7 +51,6 @@ fn profile_override(home: &Path) -> io::Result<Option<PathBuf>> {
 
 pub(crate) fn read(home: &Path, cwd: &Path) -> io::Result<Vec<NativeEntry>> {
     let repo = Repository::discover(cwd).ok_or_else(no_repo)?;
-    let mut notes = Vec::new();
     let mut folders: BTreeSet<_> = Repository::worktrees(cwd)
         .iter()
         .map(|checkout| folder(home, checkout))
@@ -58,6 +58,32 @@ pub(crate) fn read(home: &Path, cwd: &Path) -> io::Result<Vec<NativeEntry>> {
     if let Some(custom) = profile_override(home)? {
         folders.insert(custom);
     }
+    read_folders(home, &repo, folders)
+}
+
+pub(super) fn read_checkout(home: &Path, checkout: &Path, repo: &Repository) -> io::Result<Vec<NativeEntry>> {
+    read_folders(home, repo, [folder(home, checkout)])
+}
+
+pub(super) fn read_global(home: &Path) -> io::Result<Vec<NativeEntry>> {
+    Ok(read_file(&home.join(GLOBAL))?
+        .map(|text| NativeEntry {
+            scope: Scope::Personal,
+            file: GLOBAL.into(),
+            name: None,
+            description: None,
+            text: marked::without(&text, |_| true),
+        })
+        .into_iter()
+        .collect())
+}
+
+fn read_folders(
+    home: &Path,
+    repo: &Repository,
+    folders: impl IntoIterator<Item = PathBuf>,
+) -> io::Result<Vec<NativeEntry>> {
+    let mut notes = Vec::new();
     let mut seen = HashSet::new();
     for dir in folders {
         let canonical = dir.canonicalize().unwrap_or_else(|_| dir.clone());
@@ -110,7 +136,25 @@ pub(crate) fn write(home: &Path, cwd: &Path, entries: &[Entry]) -> io::Result<()
     // Claude's canonical Git root follows a linked checkout back to the primary checkout.
     let primary = Repository::worktrees(cwd).into_iter().next().unwrap_or(checkout);
     let dir = profile_override(home)?.unwrap_or_else(|| folder(home, &primary));
-    let _lock = lock(&dir)?;
+    write_folder(&dir, entries)
+}
+
+pub(super) fn write_checkout(home: &Path, checkout: &Path, entries: &[Entry]) -> io::Result<()> {
+    write_folder(&folder(home, checkout), entries)
+}
+
+pub(super) fn write_global(home: &Path, entries: &[Entry]) -> io::Result<()> {
+    let _lock = lock(home)?;
+    let path = home.join(GLOBAL);
+    let old = read_file(&path)?.unwrap_or_default();
+    if old.is_empty() && entries.is_empty() {
+        return Ok(());
+    }
+    write_file(&path, &marked::replace(&old, "shared", &markdown(entries)))
+}
+
+fn write_folder(dir: &Path, entries: &[Entry]) -> io::Result<()> {
+    let _lock = lock(dir)?;
     let index = dir.join(INDEX);
     let old = read_file(&index)?.unwrap_or_default();
     let mut links = String::new();
@@ -130,7 +174,7 @@ pub(crate) fn write(home: &Path, cwd: &Path, entries: &[Entry]) -> io::Result<()
     if !entries.is_empty() || !old.is_empty() {
         write_file(&index, &marked::replace(&old, "", &links))?;
     }
-    for file in fs::read_dir(&dir)? {
+    for file in fs::read_dir(dir)? {
         let file = file?;
         if !file.file_type()?.is_file() {
             continue;

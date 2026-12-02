@@ -14,13 +14,13 @@ const OFF_BY_CHOICE: &str = "off";
 /// How a scope reads in the person's views.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopeLabel {
-    /// "All projects", "owner/repo", or a short folder path.
+    /// "Shared", "owner/repo", or a short folder path.
     pub title: String,
     /// What the scope covers, when the title alone does not say it.
     pub detail: Option<&'static str>,
 }
 
-/// The label for `scope`: "All projects" for personal notes, `owner/repo` for a GitHub origin (other hosts keep
+/// The label for `scope`: "Shared" for personal notes, `owner/repo` for a GitHub origin (other hosts keep
 /// their name), and a short folder path for a repository with no origin.
 pub fn scope_label(scope: &Scope) -> ScopeLabel {
     scope_label_in(scope, std::env::home_dir().as_deref())
@@ -30,7 +30,7 @@ pub(crate) fn scope_label_in(scope: &Scope, home: Option<&Path>) -> ScopeLabel {
     let key = match scope {
         Scope::Personal => {
             return ScopeLabel {
-                title: "All projects".into(),
+                title: "Shared".into(),
                 detail: None,
             };
         }
@@ -277,7 +277,7 @@ impl Counts {
         counts
     }
 
-    /// "Forget 3 notes in 2 repositories and your 4 notes for all projects?"
+    /// "Forget 3 notes in 2 repositories and 4 shared notes?"
     pub fn forget_question(&self) -> String {
         let plural = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
         let repositories = format!(
@@ -285,7 +285,7 @@ impl Counts {
             plural(self.repository_notes, "note", "notes"),
             plural(self.repositories, "repository", "repositories")
         );
-        let personal = format!("your {} for all projects", plural(self.personal_notes, "note", "notes"));
+        let personal = plural(self.personal_notes, "shared note", "shared notes");
         match (self.repository_notes, self.personal_notes) {
             (0, 0) => "Forget all notes?".into(),
             (0, _) => format!("Forget {personal}?"),
@@ -346,7 +346,7 @@ mod tests {
     fn labels_say_where_a_note_applies() {
         let home = Path::new("/home/me");
         let label = |key: &str| scope_label_in(&Scope::Repository(key.into()), Some(home));
-        assert_eq!(scope_label_in(&Scope::Personal, Some(home)).title, "All projects");
+        assert_eq!(scope_label_in(&Scope::Personal, Some(home)).title, "Shared");
         assert_eq!(
             label("remote:github.com/nexus-xyz/nexus-apps").title,
             "nexus-xyz/nexus-apps"
@@ -393,7 +393,7 @@ mod tests {
         let counts = Counts::of(&all.entries);
         assert_eq!(
             counts.forget_question(),
-            "Forget 3 notes in 2 repositories and your 1 note for all projects?"
+            "Forget 3 notes in 2 repositories and 1 shared note?"
         );
 
         assert!(store.edit_by_id(in_a.id, "A, edited").unwrap());
@@ -419,7 +419,7 @@ mod tests {
         let file = tmp.path().join("export.md");
         assert_eq!(store.export_all_markdown(&file).unwrap(), 3);
         let text = std::fs::read_to_string(file).unwrap();
-        for part in ["## All projects (", "Mine", "## o/a (", "In a", "## o/b (", "In b"] {
+        for part in ["## Shared (", "Mine", "## o/a (", "In a", "## o/b (", "In b"] {
             assert!(text.contains(part), "{part} in {text}");
         }
     }
@@ -431,10 +431,7 @@ mod tests {
             repositories,
             personal_notes,
         };
-        assert_eq!(
-            counts(0, 0, 2).forget_question(),
-            "Forget your 2 notes for all projects?"
-        );
+        assert_eq!(counts(0, 0, 2).forget_question(), "Forget 2 shared notes?");
         assert_eq!(counts(1, 1, 0).forget_question(), "Forget 1 note in 1 repository?");
         assert_eq!(counts(0, 0, 0).forget_question(), "Forget all notes?");
     }

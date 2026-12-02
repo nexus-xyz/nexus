@@ -218,7 +218,7 @@ fn codex_export_has_exact_content_and_preserves_other_repository_blocks() -> io:
     let second = store.remember(b.scope(), Source::Person, "Second repository")?;
 
     let personal_block = format!(
-        "<!-- nexus-shared-memory:personal:begin -->\n## Personal memory ({})\n\nShared note\n\n<!-- nexus-shared-memory:personal:end -->\n",
+        "<!-- nexus-shared-memory:personal:begin -->\n## Shared memory ({})\n\nShared note\n\n<!-- nexus-shared-memory:personal:end -->\n",
         personal.id,
     );
     let repository_block = |repo: &Repository, entry: &nexus_agent_memory::Entry| {
@@ -269,4 +269,72 @@ fn git(cwd: &Path, args: &[&str]) {
         .output()
         .expect("run git for the worktree fixture");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn scoped_exchange_uses_global_agent_files_for_shared_notes() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let checkout = repository(temp.path(), "checkout")?;
+    let repository = Repository::discover(&checkout).unwrap();
+    let store = Store::new(temp.path().join("store"));
+    store.set_enabled(true)?;
+    store.remember(Scope::Personal, Source::Person, "Shared fixture note")?;
+    store.remember(repository.scope(), Source::Person, "Repository fixture note")?;
+
+    for (agent, file) in [(Agent::Claude, "CLAUDE.md"), (Agent::Codex, "AGENTS.md")] {
+        let profile = temp.path().join(agent.as_str());
+        fs::create_dir(&profile)?;
+        let original = format!("A native {} instruction", agent.as_str());
+        fs::write(profile.join(file), &original)?;
+        assert_eq!(import_scoped(&store, agent, &[&profile], ExchangeScope::Shared)?, 1);
+        export_scoped(&store, agent, &profile, ExchangeScope::Shared)?;
+        let exported = fs::read_to_string(profile.join(file))?;
+        assert!(exported.contains(&original));
+        assert!(exported.contains("Shared fixture note"));
+        assert!(!exported.contains("Repository fixture note"));
+        assert_eq!(import_scoped(&store, agent, &[&profile], ExchangeScope::Shared)?, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn scoped_claude_exchange_uses_only_the_selected_checkout() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let checkout = repository(temp.path(), "first")?.canonicalize()?;
+    let worktree = temp.path().canonicalize()?.join("second");
+    git(&checkout, &["worktree", "add", "--detach", worktree.to_str().unwrap()]);
+    let repo = Repository::discover(&checkout).unwrap();
+    let store = Store::new(temp.path().join("store"));
+    store.set_enabled(true)?;
+    store.remember(Scope::Personal, Source::Person, "Shared fixture note")?;
+    store.remember(repo.scope(), Source::Person, "Repository fixture note")?;
+    let profile = temp.path().join("claude");
+    let memory_dir = |path: &Path| {
+        profile
+            .join("projects")
+            .join(crate::agents::claude_project_name(path))
+            .join("memory")
+    };
+    let original = memory_dir(&checkout);
+    let selected = memory_dir(&worktree);
+    fs::create_dir_all(&original)?;
+    fs::create_dir_all(&selected)?;
+    fs::write(profile.join("CLAUDE.md"), "Global note")?;
+    fs::write(original.join("MEMORY.md"), "First checkout")?;
+    fs::write(selected.join("MEMORY.md"), "Second checkout")?;
+
+    let scope = ExchangeScope::Checkout(&worktree);
+    assert_eq!(import_scoped(&store, Agent::Claude, &[&profile], scope)?, 1);
+    let entries = store.entries_in_scope(&repo.scope())?;
+    assert!(entries.iter().any(|entry| entry.text == "Second checkout"));
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| entry.text == "First checkout" || entry.text == "Global note")
+    );
+    assert_eq!(export_scoped(&store, Agent::Claude, &profile, scope)?, 1);
+    assert!(fs::read_to_string(selected.join("MEMORY.md"))?.contains("Repository fixture note"));
+    assert_eq!(fs::read_to_string(original.join("MEMORY.md"))?, "First checkout");
+    assert_eq!(fs::read_to_string(profile.join("CLAUDE.md"))?, "Global note");
+    Ok(())
 }

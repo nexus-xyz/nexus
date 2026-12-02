@@ -41,7 +41,7 @@ fn shared_memory_restores_the_chosen_folder_across_app_restarts(cx: &mut TestApp
     let selection_file = temp.path().join("config/shared-memory-repository.json");
     let page = cx.update(|cx| build_view(Ok(store.clone()), Some(selection_file.clone()), cx));
     cx.run_until_parked();
-    page.update(cx, |page, cx| page.select_repository(Some(checkout.clone()), cx));
+    page.update(cx, |page, cx| page.select_repository(checkout.clone(), cx));
     cx.run_until_parked();
     cx.read(|cx| {
         let page = page.read(cx);
@@ -57,9 +57,12 @@ fn shared_memory_restores_the_chosen_folder_across_app_restarts(cx: &mut TestApp
     cx.run_until_parked();
     cx.read(|cx| {
         let page = reopened.read(cx);
-        assert_eq!(page.snapshot.checkout.as_ref(), Some(&checkout));
-        assert_eq!(page.snapshot.chosen, Some(repo.scope()));
-        assert_eq!(shown(page), ["For all projects."]);
+        assert_eq!(
+            page.snapshot.checkouts.exchange_checkout(&page.snapshot.selection),
+            Some(checkout.as_path())
+        );
+        assert_eq!(page.filter, Filter::Repository(scope_key(&repo.scope())));
+        assert!(shown(page).is_empty());
     });
 }
 
@@ -96,7 +99,7 @@ fn the_list_shows_every_scope_and_filters_by_pill(cx: &mut TestAppContext) {
         assert!(page.snapshot.entries[1].detail.starts_with("o/a · You · "));
         assert_eq!(
             page.snapshot.counts.forget_question(),
-            "Forget 2 notes in 2 repositories and your 1 note for all projects?"
+            "Forget 2 notes in 2 repositories and 1 shared note?"
         );
     });
     page.update(cx, |page, cx| page.set_filter(Filter::Personal, cx));
@@ -144,7 +147,7 @@ fn a_deleted_chosen_folder_does_not_stop_the_page(cx: &mut TestAppContext) {
     let note = store.remember(Scope::Personal, Source::Person, "Mine").expect("save");
     let page = cx.update(|cx| build_view(Ok(store.clone()), None, cx));
     cx.run_until_parked();
-    page.update(cx, |page, cx| page.select_repository(Some(checkout.clone()), cx));
+    page.update(cx, |page, cx| page.select_repository(checkout.clone(), cx));
     cx.run_until_parked();
     std::fs::remove_dir_all(&checkout).expect("delete the folder");
 
@@ -154,7 +157,12 @@ fn a_deleted_chosen_folder_does_not_stop_the_page(cx: &mut TestAppContext) {
         let page = page.read(cx);
         assert_eq!(page.error, None);
         assert_eq!(page.notice.as_deref(), Some("Forgot the note."));
-        assert!(page.snapshot.checkout.is_none());
+        assert!(
+            page.snapshot
+                .checkouts
+                .exchange_checkout(&page.snapshot.selection)
+                .is_none()
+        );
     });
 }
 
@@ -177,7 +185,7 @@ fn forget_all_asks_with_counts_read_when_it_opens(cx: &mut TestAppContext) {
         assert!(page.confirming_forget == Some(super::ForgetConfirmation::All));
         assert_eq!(
             page.snapshot.counts.forget_question(),
-            "Forget 1 note in 1 repository and your 1 note for all projects?"
+            "Forget 1 note in 1 repository and 1 shared note?"
         );
     });
 }
@@ -229,7 +237,7 @@ fn entries_scroll_and_forget_all_requires_confirmation(cx: &mut TestAppContext) 
         assert!(page.entries_scroll.0.borrow().base_handle.offset().y < px(0.));
     });
 
-    let pill = cx.debug_bounds("memory-filter-personal").expect("All projects pill");
+    let pill = cx.debug_bounds("memory-filter-personal").expect("Shared pill");
     cx.simulate_click(pill.center(), Modifiers::default());
     cx.run_until_parked();
     cx.update(|_, cx| assert_eq!(fixture.read(cx).0.read(cx).filter, Filter::Personal));
