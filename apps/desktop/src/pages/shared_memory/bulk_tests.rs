@@ -135,7 +135,14 @@ fn bulk_forget_confirms_once_and_forgets_only_checked_notes(cx: &mut TestAppCont
         assert_eq!(page.notice.as_deref(), Some("Forgot 2 notes."));
         assert!(page.selected_notes.is_empty());
     });
-    assert_eq!(store.all_entries().expect("read").entries[0].id, kept.id);
+    let remaining: Vec<_> = store
+        .all_entries()
+        .expect("read")
+        .entries
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(remaining, [kept.id]);
 }
 
 #[gpui_kit::test]
@@ -177,4 +184,116 @@ fn bulk_copy_keeps_originals_and_skips_notes_already_in_the_destination(cx: &mut
             .any(|note| note.id != from_repo.id && note.text == from_repo.text && note.scope == Scope::Personal)
     );
     assert!(notes.iter().any(|note| note.id == shared.id));
+}
+
+fn choose_new_destination(cx: &mut TestAppContext, bulk: bool) {
+    let temp = tempfile::tempdir().expect("fixture directory");
+    let folder = git_checkout(temp.path(), "destination");
+    git(&folder, &["remote", "add", "origin", "https://github.com/o/z.git"]);
+    let destination = Repository::discover(&folder).expect("destination repository").scope();
+    let source = Scope::Repository("remote:github.com/o/a".into());
+    let store = Store::new(temp.path().join("memory"));
+    store.set_enabled(true).expect("enable");
+    let first = store.remember(source.clone(), Source::Person, "First").expect("save");
+    let second = store.remember(source.clone(), Source::Person, "Second").expect("save");
+    let selection_file = temp.path().join("selection.json");
+    let (fixture, cx) = cx.add_window_view(|_, cx| {
+        gpui_kit::init(cx);
+        cx.set_global(Theme(Palette::for_choice(ThemeChoice::Dark, WindowAppearance::Dark)));
+        SettingsFixture(build_view(Ok(store.clone()), Some(selection_file.clone()), cx))
+    });
+    cx.run_until_parked();
+    let page = fixture.read_with(cx, |fixture, _| fixture.0.clone());
+    let source_filter = Filter::Repository(scope_key(&source));
+    click(cx, "memory-filter-0");
+    if bulk {
+        click(cx, "memory-select-all");
+        click(cx, "memory-bulk-copy");
+    } else {
+        page.update_in(cx, |page, _, cx| page.start_moving(first.id, cx));
+    }
+    click(cx, "memory-move-folder");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files && !options.multiple);
+        Some(vec![folder.clone()])
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.filter, source_filter);
+        let moving = page.moving.as_ref().expect("destination panel remains open");
+        assert_eq!(moving.is_bulk(), bulk);
+        if bulk {
+            assert_eq!(page.selected_notes, [first.id, second.id].into());
+        }
+    });
+    let saved = super::super::selection::Selection::read(&selection_file);
+    assert_eq!(saved.filter, source_filter);
+    assert_eq!(saved.known(Vec::new()).for_repo(&scope_key(&destination)), [folder]);
+    click(cx, "memory-move-1");
+    click(cx, if bulk { "memory-copy" } else { "memory-move" });
+    let entries = store.entries_in_scope(&destination).expect("destination notes");
+    if bulk {
+        assert_eq!(entries.len(), 2);
+        assert_eq!(store.entries_in_scope(&source).expect("source notes").len(), 2);
+    } else {
+        assert_eq!(entries.iter().map(|entry| entry.id).collect::<Vec<_>>(), [first.id]);
+        assert_eq!(store.locate(second.id).expect("scope"), Some(source));
+    }
+}
+
+#[gpui_kit::test]
+fn new_destination_keeps_the_single_note_panel_and_filter(cx: &mut TestAppContext) {
+    choose_new_destination(cx, false);
+}
+
+#[gpui_kit::test]
+fn new_destination_keeps_the_bulk_panel_selection_and_filter(cx: &mut TestAppContext) {
+    choose_new_destination(cx, true);
+}
+
+#[test]
+fn batch_returns_the_first_error_if_no_notes_succeeded() {
+    use super::super::bulk::note_batch;
+    use std::io::{Error, ErrorKind};
+    use uuid::Uuid;
+
+    let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    let mut attempted = Vec::new();
+    let error = note_batch(&ids, "Moved", "moved", " to Shared", |id| {
+        attempted.push(id);
+        if id == ids[0] {
+            Ok(false)
+        } else {
+            Err(Error::new(ErrorKind::PermissionDenied, "Shared memory is off"))
+        }
+    })
+    .expect_err("the batch had no success");
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    assert_eq!(error.to_string(), "Shared memory is off");
+    assert_eq!(attempted, ids[..2]);
+}
+
+#[test]
+fn batch_reports_its_progress_and_stops_on_a_store_error() {
+    use super::super::bulk::note_batch;
+    use std::io::Error;
+    use uuid::Uuid;
+
+    let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    let mut attempted = Vec::new();
+    let message = note_batch(&ids, "Moved", "moved", " to Shared", |id| {
+        attempted.push(id);
+        if id == ids[0] {
+            Ok(true)
+        } else {
+            Err(Error::other("Disk is full"))
+        }
+    })
+    .expect("report what moved");
+    assert_eq!(
+        message,
+        "Moved 1 note to Shared. 2 notes could not be moved: Disk is full"
+    );
+    assert_eq!(attempted, ids[..2]);
 }

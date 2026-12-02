@@ -75,6 +75,13 @@ impl Selection {
         Ok(())
     }
 
+    pub fn add_destination(&mut self, folder: &Path) -> io::Result<()> {
+        let (key, checkout) =
+            identify(folder).ok_or_else(|| io::Error::other("Choose a folder in a Git repository."))?;
+        self.added.entry(key).or_default().insert(checkout);
+        Ok(())
+    }
+
     pub fn pick_checkout(&mut self, folder: &Path) -> io::Result<()> {
         self.select_checkout(folder).map(|_| ())
     }

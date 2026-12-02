@@ -84,6 +84,7 @@ fn build_view_with(
 enum RepositoryRequest {
     Restore,
     Choose(PathBuf),
+    AddDestination(PathBuf),
     PickCheckout(PathBuf),
     Pick(Filter),
     Current,
@@ -276,13 +277,17 @@ impl SharedMemory {
             move || {
                 let persist = matches!(
                     request,
-                    RepositoryRequest::Choose(_) | RepositoryRequest::PickCheckout(_) | RepositoryRequest::Pick(_)
+                    RepositoryRequest::Choose(_)
+                        | RepositoryRequest::AddDestination(_)
+                        | RepositoryRequest::PickCheckout(_)
+                        | RepositoryRequest::Pick(_)
                 );
                 match request {
                     RepositoryRequest::Restore => {
                         selection = selection_file.as_deref().map(Selection::read).unwrap_or_default();
                     }
                     RepositoryRequest::Choose(folder) => selection.choose_folder(&folder)?,
+                    RepositoryRequest::AddDestination(folder) => selection.add_destination(&folder)?,
                     RepositoryRequest::PickCheckout(folder) => selection.pick_checkout(&folder)?,
                     RepositoryRequest::Pick(filter) => selection.filter = filter,
                     RepositoryRequest::Current => {}
@@ -292,21 +297,29 @@ impl SharedMemory {
                 if persist && let Some(file) = selection_file {
                     selection.write(&file)?;
                 }
-                let snapshot = Snapshot::load(&store, selection, checkouts, &read_projects)?;
+                let snapshot = Snapshot::load(&store, selection, checkouts, &read_projects);
                 Ok::<_, io::Error>((snapshot, update))
             },
             move |this, result, cx| {
                 this.busy = false;
                 match result {
                     Ok((snapshot, update)) => {
-                        this.confirming_off = snapshot.enabled && matches!(update, Update::ConfirmDisable);
-                        let filter = snapshot.selection.filter.clone();
-                        this.snapshot = snapshot;
                         let forget_all = matches!(update, Update::ConfirmForgetAll);
+                        let confirm_disable = matches!(update, Update::ConfirmDisable);
                         this.notice = match update {
                             Update::Finished(notice) => notice,
                             Update::ConfirmDisable | Update::ConfirmForgetAll => None,
                         };
+                        let snapshot = match snapshot {
+                            Ok(snapshot) => snapshot,
+                            Err(error) => {
+                                this.error = Some(error.to_string());
+                                return;
+                            }
+                        };
+                        this.confirming_off = snapshot.enabled && confirm_disable;
+                        let filter = snapshot.selection.filter.clone();
+                        this.snapshot = snapshot;
                         this.editor = None;
                         this.set_filter(filter, cx);
                         if forget_all {
@@ -350,6 +363,10 @@ impl SharedMemory {
     }
 
     fn browse(&mut self, cx: &mut Context<Self>) {
+        self.browse_repository(Self::select_repository, cx);
+    }
+
+    fn browse_repository(&mut self, apply: fn(&mut Self, PathBuf, &mut Context<Self>), cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -359,7 +376,7 @@ impl SharedMemory {
         cx.spawn(async move |this, cx| match picked.await {
             Ok(Ok(Some(paths))) => {
                 if let Some(folder) = paths.into_iter().next()
-                    && let Err(error) = this.update(cx, |view, cx| view.select_repository(folder, cx))
+                    && let Err(error) = this.update(cx, |view, cx| apply(view, folder, cx))
                 {
                     eprintln!("Shared memory page closed: {error}");
                 }

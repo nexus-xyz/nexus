@@ -55,11 +55,7 @@ impl SharedMemory {
         let ids = self.selected_notes.iter().copied().collect::<Vec<_>>();
         self.clear_note_selection();
         self.operate(
-            move |store, _| {
-                Ok(Some(note_batch(&ids, "Forgot", "forgotten", "", |id| {
-                    Store::forget_by_id(store, id)
-                })))
-            },
+            move |store, _| note_batch(&ids, "Forgot", "forgotten", "", |id| Store::forget_by_id(store, id)).map(Some),
             cx,
         );
     }
@@ -191,12 +187,29 @@ pub(super) fn note_batch(
     action: &str,
     destination: &str,
     mut apply: impl FnMut(Uuid) -> std::io::Result<bool>,
-) -> String {
-    let succeeded = ids.iter().filter(|&&id| matches!(apply(id), Ok(true))).count();
+) -> std::io::Result<String> {
+    let mut succeeded = 0;
+    let mut first_error = None;
+    for &id in ids {
+        match apply(id) {
+            Ok(true) => succeeded += 1,
+            Ok(false) => {}
+            Err(error) if succeeded == 0 => return Err(error),
+            Err(error) => {
+                first_error = Some(error);
+                break;
+            }
+        }
+    }
     let mut message = format!("{done} {succeeded} {}{destination}.", notes_word(succeeded));
     let failed = ids.len() - succeeded;
     if failed > 0 {
-        message.push_str(&format!(" {failed} {} could not be {action}.", notes_word(failed)));
+        message.push_str(&format!(" {failed} {} could not be {action}", notes_word(failed)));
+        if let Some(error) = first_error {
+            message.push_str(&format!(": {error}"));
+        } else {
+            message.push('.');
+        }
     }
-    message
+    Ok(message)
 }

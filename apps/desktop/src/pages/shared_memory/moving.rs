@@ -7,7 +7,7 @@ use nexus_agent_memory::{Destination, Scope, scope_label};
 use uuid::Uuid;
 
 use super::view::pill;
-use super::{SharedMemory, bulk::note_batch, notes_word};
+use super::{RepositoryRequest, SharedMemory, Update, bulk::note_batch, notes_word};
 use crate::pages::ui;
 use crate::palette::Palette;
 
@@ -96,7 +96,7 @@ impl SharedMemory {
                         let (done, action) = if copy { ("Copied", "copied") } else { ("Moved", "moved") };
                         let mut message = note_batch(&ids, done, action, &destination, |id| {
                             transfer_note(store, id, &to, copy).map(|entry| entry.is_some())
-                        });
+                        })?;
                         if already_there > 0 {
                             let verb = if already_there == 1 { "was" } else { "were" };
                             message.push_str(&format!(
@@ -189,11 +189,28 @@ impl SharedMemory {
         Some(
             v_flex()
                 .gap_2()
-                .child(ui::footnote(
-                    format!("{description} To add a repository, select All notes, then Choose folder."),
-                    palette,
-                ))
-                .child(places)
+                .child(ui::footnote(description, palette))
+                .child(
+                    places.child(
+                        ui::ghost_button("memory-move-folder", "Choose folder…", palette)
+                            .debug_selector(|| "memory-move-folder".into())
+                            .when(self.busy, |button| button.opacity(0.5))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if !this.busy {
+                                    this.browse_repository(
+                                        |this, folder, cx| {
+                                            this.run(
+                                                RepositoryRequest::AddDestination(folder),
+                                                |_, _| Ok(Update::Finished(None)),
+                                                cx,
+                                            )
+                                        },
+                                        cx,
+                                    );
+                                }
+                            })),
+                    ),
+                )
                 .child(
                     h_flex()
                         .gap_2()
