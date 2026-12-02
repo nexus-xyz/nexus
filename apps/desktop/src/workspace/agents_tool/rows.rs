@@ -201,6 +201,42 @@ impl Workspace {
         body.children(self.render_background_commands(&rows.commands, state, p, fit, cx))
     }
 
+    /// The background commands (`commands.rs`), or nothing when no command runs.
+    fn render_background_commands(
+        &self,
+        commands: &[&AgentNode],
+        state: &AgentsTool,
+        p: Palette,
+        fit: Fit,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if commands.is_empty() {
+            return None;
+        }
+        let shown = model::shown_commands(commands, state.show_all_commands, state.cursor.as_deref());
+        let rows = shown
+            .shown
+            .iter()
+            .map(|node| self.command_row(node, state, p, fit, cx))
+            .collect();
+        let fold = (shown.hidden > 0 || (state.show_all_commands && commands.len() > model::COMMANDS_SHOWN))
+            .then_some(shown.hidden);
+        let on_toggle = cx.listener(|this, _, _, cx| {
+            if let Some(state) = &mut this.side.agents {
+                state.show_all_commands = !state.show_all_commands;
+            }
+            cx.notify();
+        });
+        Some(commands::background_commands(
+            commands.len(),
+            rows,
+            fold,
+            state.show_all_commands,
+            on_toggle,
+            p,
+        ))
+    }
+
     /// Children on a hairline branch: a 1px line down their left, a short tick to each row.
     #[allow(clippy::too_many_arguments)]
     fn crew_branch(
