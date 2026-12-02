@@ -7220,7 +7220,7 @@ impl Workbench {
             return Err("This session is not waiting for a plan's usage limit to reset.".into());
         }
         // A linked session never runs above the sessions it was started under.
-        let lowered = patch.permission_mode;
+        let mut lowered = patch.permission_mode;
         if let Some(mode) = lowered {
             self.check_mode(thread_id, mode)?;
         }
@@ -7249,6 +7249,10 @@ impl Workbench {
                     mode,
                 })?
             {
+                // A mode the running driver must refuse gives its descendants the same ceiling.
+                if harness::harness(live.agent).mode_change_requires_restart(before.permission_mode, mode) {
+                    lowered = None;
+                }
                 patch.permission_mode = None;
             }
             if let Some(model) = patch.model.clone() {

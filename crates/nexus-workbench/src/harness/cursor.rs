@@ -23,7 +23,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     plan_usage: None,
     sign_in_help: Cow::Borrowed("Run `cursor-agent login` in a terminal"),
     gateway_provider: None,
-    meta: || json!({}),
+    meta: |_| json!({}),
     modes: Some(ModeMapping {
         native: mode_id,
         observed: |id| match id {
@@ -33,6 +33,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         },
         requested: |mode, _| mode_id(mode),
         at_start: |_, _| false,
+        opening_notice: |_| None,
         accepts_unreported_opening: false,
         confirm_opening: true,
     }),
@@ -172,6 +173,10 @@ impl Harness for Cursor {
 
     fn offered_modes(&self) -> &'static [PermissionMode] {
         &[PermissionMode::AcceptEdits, PermissionMode::Plan]
+    }
+
+    fn mode_change_requires_restart(&self, _current: PermissionMode, _next: PermissionMode) -> bool {
+        false
     }
 
     fn default_mode(&self) -> PermissionMode {

@@ -32,7 +32,10 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     plan_usage: Some(crate::plans::grok::from_acp),
     sign_in_help: Cow::Borrowed("Run `grok login` in a terminal"),
     gateway_provider: None,
-    meta: || json!({}),
+    meta: |mode| match auto_setting(mode) {
+        Some((key, enabled)) => json!({key: enabled}),
+        None => json!({}),
+    },
     modes: Some(ModeMapping {
         native: mode_id,
         observed: |id| match id {
@@ -41,7 +44,12 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
             _ => None,
         },
         requested: |mode, _| mode_id(mode),
-        at_start: |_, _| false,
+        at_start: mode_requires_restart,
+        opening_notice: |mode| {
+            auto_setting(mode).map(|_| {
+                "Grok's Auto-review decides which commands run without asking. If Auto-review is off, Grok asks first."
+            })
+        },
         confirm_opening: true,
         accepts_unreported_opening: true,
     }),
@@ -52,12 +60,22 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     own_turn_quiet: Duration::from_secs(30),
 };
 
+/// Auto uses Grok's base `ask` mode. Confirming `ask` leaves the opening Auto-review setting in effect.
 fn mode_id(mode: PermissionMode) -> Option<&'static str> {
     match mode {
-        PermissionMode::Default => Some("ask"),
+        PermissionMode::Default | PermissionMode::Auto => Some("ask"),
         PermissionMode::Plan => Some("plan"),
         _ => None,
     }
+}
+
+/// Grok reads this flag when it opens a session. Changing the base mode cannot turn Auto-review on or off.
+fn auto_setting(mode: PermissionMode) -> Option<(&'static str, bool)> {
+    (mode == PermissionMode::Auto).then_some(("autoMode", true))
+}
+
+fn mode_requires_restart(started: PermissionMode, mode: PermissionMode) -> bool {
+    auto_setting(started) != auto_setting(mode)
 }
 
 impl Harness for Grok {
@@ -147,15 +165,25 @@ impl Harness for Grok {
     }
 
     fn mode_settings(&self, mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
-        ModeSettings(mode_id(mode).map(|id| ("modeId", id.to_owned())).into_iter().collect())
+        ModeSettings(
+            mode_id(mode)
+                .map(|id| ("modeId", id.to_owned()))
+                .into_iter()
+                .chain(auto_setting(mode).map(|(key, value)| (key, value.to_string())))
+                .collect(),
+        )
     }
 
     fn offered_modes(&self) -> &'static [PermissionMode] {
-        &[PermissionMode::Default, PermissionMode::Plan]
+        &[PermissionMode::Default, PermissionMode::Plan, PermissionMode::Auto]
     }
 
     fn default_mode(&self) -> PermissionMode {
         PermissionMode::Default
+    }
+
+    fn mode_change_requires_restart(&self, current: PermissionMode, next: PermissionMode) -> bool {
+        mode_requires_restart(current, next)
     }
 
     fn reads_plan_usage(&self) -> bool {

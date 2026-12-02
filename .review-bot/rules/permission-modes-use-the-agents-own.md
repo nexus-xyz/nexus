@@ -31,7 +31,7 @@ Report once when the agent cannot confirm the mode.
 - Antigravity uses [`tool_permission`, `sandboxed`, `mode_id` and `acp_mode_id`](../../crates/nexus-workbench/src/harness/antigravity.rs).
 - The built-in agent uses [`approval_level`](../../crates/nexus-workbench/src/harness/nexus.rs).
 - Cursor uses [`mode_id`](../../crates/nexus-workbench/src/harness/cursor.rs).
-- Grok maps modes with [`mode_id` and `mode_settings`](../../crates/nexus-workbench/src/harness/grok.rs).
+- Grok uses [`mode_id` and `auto_setting`](../../crates/nexus-workbench/src/harness/grok.rs) to start Auto-review in `ask` mode.
 - OpenCode maps modes with [`mode_settings`](../../crates/nexus-workbench/src/harness/opencode.rs).
 
 Read the per-agent settings through `Harness::mode_settings`.

@@ -180,6 +180,10 @@ impl Harness for Codex {
         &EVERY_MODE
     }
 
+    fn mode_change_requires_restart(&self, _current: PermissionMode, _next: PermissionMode) -> bool {
+        false
+    }
+
     fn default_mode(&self) -> PermissionMode {
         PermissionMode::Auto
     }

@@ -1138,14 +1138,12 @@ impl Workspace {
         }
         match &self.view {
             View::Code(_) => {
-                let Some((agent, mode)) = self
-                    .code_session()
-                    .map(|session| (session.agent, session.picker_values().mode))
-                else {
+                let Some(session) = self.code_session() else {
                     return false;
                 };
-                let offered = nexus_workbench::harness::harness(agent).offered_modes();
-                if let Some(next) = next_prompt_mode(mode, offered) {
+                if let Some(next) =
+                    nexus_workbench::cycle::next_session_mode(session.agent, session.picker_values().mode, session.live)
+                {
                     self.update_session(None, None, Some(next), cx);
                 }
                 true

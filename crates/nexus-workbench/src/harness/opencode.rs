@@ -44,7 +44,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     plan_usage: None,
     sign_in_help: Cow::Borrowed("Configure a provider with `opencode auth login` in a terminal"),
     gateway_provider: Some("nexus"),
-    meta: || json!({}),
+    meta: |_| json!({}),
     modes: Some(ModeMapping {
         native: agent_of,
         observed: |id| match id {
@@ -57,6 +57,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         accepts_unreported_opening: false,
         // Plan only always switches live: its agent changes nothing, whatever rules the session started with.
         at_start: |started, mode| mode != PermissionMode::Plan && rules(started) != rules(mode),
+        opening_notice: |_| None,
     }),
     auto: None,
     reports_auto_offered: false,
@@ -227,6 +228,10 @@ impl Harness for Opencode {
 
     fn offered_modes(&self) -> &'static [PermissionMode] {
         &MODES
+    }
+
+    fn mode_change_requires_restart(&self, _current: PermissionMode, _next: PermissionMode) -> bool {
+        false
     }
 
     fn default_mode(&self) -> PermissionMode {

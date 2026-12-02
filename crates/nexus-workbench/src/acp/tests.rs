@@ -5,6 +5,8 @@ use crate::harness::{
 };
 use nexus_agents::Antigravity;
 
+mod grok;
+
 fn antigravity(start: &Start) -> Driver {
     Driver::new(start, ACP_PROFILE)
 }

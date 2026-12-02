@@ -1215,7 +1215,18 @@ impl Workbench {
                 // The highest mode its agent offers at or below. An agent with none (OpenCode, which offers only Ask
                 // first, under Plan only) stops, halted, and its next launch refuses to run (`clamp_to_ancestors`).
                 match modes_within(child.summary.agent, mode).last() {
-                    Some(within) => patch.permission_mode = Some(*within),
+                    Some(&within) => {
+                        // Stop a process that cannot take the lower mode live. Its next launch uses the saved mode.
+                        if harness(child.summary.agent)
+                            .mode_change_requires_restart(child.summary.permission_mode, within)
+                            && self.is_live(id)
+                            && let Err(error) = self.stop(id)
+                        {
+                            eprintln!("nexus-workbench: {id}: {error}");
+                            continue;
+                        }
+                        patch.permission_mode = Some(within);
+                    }
                     None => {
                         if let Err(error) = self.stop(id) {
                             eprintln!("nexus-workbench: {id}: {error}");

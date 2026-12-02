@@ -296,6 +296,8 @@ pub trait Harness: Sync {
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings;
     /// The Nexus modes the agent supports.
     fn offered_modes(&self) -> &'static [PermissionMode];
+    /// Whether these modes require a restart even without knowing the agent's launch mode.
+    fn mode_change_requires_restart(&self, current: PermissionMode, next: PermissionMode) -> bool;
     /// The mode a new desktop Code session uses when the person has no saved choice.
     fn default_mode(&self) -> PermissionMode;
     /// Whether `read_plan` supports `PlanDepth::Limits`. The composer checks this without creating a probe.
