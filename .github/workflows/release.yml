@@ -942,9 +942,17 @@ jobs:
             echo "\`SHA256SUMS\` lists each file's checksum; each \`.sig\` is the file's updater signature."
           } >> "$notes"
           # The notes start from the app's previous release, never from a kit-<sha>, mobile or rehearsal tag, which
-          # GitHub would pick as the newest release. With no previous one, GitHub picks.
-          previous="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate \
-            --jq '.[].ref | ltrimstr("refs/tags/")' | .github/scripts/previous-release-tag.sh "$TAG")"
+          # GitHub would pick as the newest release. With no previous one, GitHub picks. The pick never stops a
+          # release: a tag on a commit older than the script, or a failed lookup, falls back to GitHub's pick.
+          previous=""
+          picker=.github/scripts/previous-release-tag.sh
+          if [[ ! -x "$picker" ]]; then
+            echo "::warning::$picker is not in this commit. GitHub picks where the release notes start."
+          elif ! previous="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --paginate \
+            --jq '.[].ref | ltrimstr("refs/tags/")' | "$picker" "$TAG")"; then
+            previous=""
+            echo "::warning::The previous release tag was not found. GitHub picks where the release notes start."
+          fi
           if [[ -n "$previous" ]]; then
             flags+=(--notes-start-tag "$previous")
           fi
