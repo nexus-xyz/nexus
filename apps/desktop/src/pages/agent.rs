@@ -1011,6 +1011,8 @@ impl AgentPage {
                 // The answer may have asked for a login: its sheet shows over the chat. Read once per answer.
                 if ended {
                     self.vault.update(cx, |vault, cx| vault.reread(window, cx));
+                    // It may also have started a session, or a child may have moved.
+                    self.read_children(cx);
                 }
             }
             _ => {}
@@ -1099,7 +1101,7 @@ impl AgentPage {
         let before = self.pane.entries.len();
         let ended = matches!(chunk, Chunk::End);
         self.pane.read_chunk(chunk);
-        // An answer ended: it may have started a session, or a child may have moved.
+        // A read-back ended (the Mac chat bar's turns included): a child may have moved.
         if ended {
             self.read_children(cx);
         }

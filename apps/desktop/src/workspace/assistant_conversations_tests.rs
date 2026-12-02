@@ -327,6 +327,7 @@ fn a_list_that_fails_says_so_and_opens(cx: &mut TestAppContext) {
 /// the conversation drops them.
 #[gpui_kit::test]
 fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut TestAppContext) {
+    use nexus_client::agent_routes;
     use nexus_desktop_core::agent_children::Lifecycle;
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
@@ -352,7 +353,9 @@ fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut 
     cx.run_until_parked();
     let reads = backend.reads.lock().expect("reads").clone();
     assert!(
-        reads.iter().any(|path| path == "/v1/agents/conversations/c_1/children"),
+        reads
+            .iter()
+            .any(|path| *path == agent_routes::conversation_children("c_1")),
         "{reads:?}"
     );
     let states: Vec<_> = page.read_with(cx, |page, _| {
@@ -361,10 +364,12 @@ fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut 
     assert_eq!(states, [Some(Lifecycle::NeedsYou), Some(Lifecycle::Failed), None]);
 
     let id = "cs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    // Only what Stop sends: the shell may have written before (presence).
+    backend.writes.lock().expect("writes").clear();
     page.update(cx, |page, cx| page.stop_child(id, cx));
     cx.run_until_parked();
     let writes = backend.writes.lock().expect("writes").clone();
-    assert_eq!(writes, [(format!("/v1/sessions/{id}/stop"), None)]);
+    assert_eq!(writes, [(agent_routes::session_stop(id), None)]);
 
     // A body that is not a list keeps the cards as they were.
     *backend.children.lock().expect("children") = Some(json!({ "error": "down" }));
@@ -383,7 +388,9 @@ fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut 
     assert!(page.read_with(cx, |page, _| page.child_list().is_empty()));
     let reads = backend.reads.lock().expect("reads").clone();
     assert!(
-        reads.iter().any(|path| path == "/v1/agents/conversations/c_2/children"),
+        reads
+            .iter()
+            .any(|path| *path == agent_routes::conversation_children("c_2")),
         "{reads:?}"
     );
 }

@@ -104,19 +104,17 @@ impl Backend for BackendProbe {
         let count = self.member_count;
         let profiles = self.profiles.lock().expect("fixture profiles").clone();
         Box::pin(async move {
-            Ok(
-                if path.starts_with("/v1/agents/conversations/") && path.ends_with("/children") {
-                    children.unwrap_or_else(|| json!({}))
-                } else if path == "/v1/agents/profiles" {
-                    profiles.unwrap_or_else(|| json!({}))
-                } else if path == "/v1/tenants/me" {
-                    json!({"tenant":{"id":"org-a","slug":"org-a","name":"Fixture organization","kind":"company"},"user":{"id":"user-a","personId":"person-a","name":"A","email":"a@example.test"},"role":"member","permissions":[]})
-                } else if path == "/v1/orgs/members" {
-                    members_body(count)
-                } else {
-                    json!({})
-                },
-            )
+            Ok(if path.ends_with("/children") {
+                children.unwrap_or_else(|| json!({}))
+            } else if path == "/v1/agents/profiles" {
+                profiles.unwrap_or_else(|| json!({}))
+            } else if path == "/v1/tenants/me" {
+                json!({"tenant":{"id":"org-a","slug":"org-a","name":"Fixture organization","kind":"company"},"user":{"id":"user-a","personId":"person-a","name":"A","email":"a@example.test"},"role":"member","permissions":[]})
+            } else if path == "/v1/orgs/members" {
+                members_body(count)
+            } else {
+                json!({})
+            })
         })
     }
     fn open_session(&self, id: String) -> u64 {
