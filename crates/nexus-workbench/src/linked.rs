@@ -193,6 +193,7 @@ pub enum OrchCode {
     OrgMismatch,
     /// The host has no list prices at all, so the tree's spend can't be counted.
     UnpricedModel,
+    UnknownModel,
     /// The person turned off "Enable cross-agent subsessions", so a subsession runs only its parent's agent, or turned
     /// the agent off for subsessions ([`SubsessionAgents`]).
     AgentNotAllowed,
@@ -224,6 +225,8 @@ pub struct OrchError {
     /// Gateway's own code when Gateway refused (`depth_limit`, `fan_out_limit`, `invalid_started_by`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) candidates: Option<Vec<String>>,
 }
 
 impl OrchError {
@@ -232,6 +235,7 @@ impl OrchError {
             code,
             message: message.into(),
             gateway_code: None,
+            candidates: None,
         }
     }
 }
@@ -1431,6 +1435,7 @@ mod tests {
             (OrchCode::CrossProject, "cross_project"),
             (OrchCode::WorktreesUnavailable, "worktrees_unavailable"),
             (OrchCode::BadInput, "bad_input"),
+            (OrchCode::UnknownModel, "unknown_model"),
             (OrchCode::NotYourSession, "not_your_session"),
             (OrchCode::NoParent, "no_parent"),
             (OrchCode::Halted, "halted"),

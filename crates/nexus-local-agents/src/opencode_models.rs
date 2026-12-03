@@ -52,6 +52,7 @@ pub(crate) async fn discover(program: &Path, path: &str, env: Option<&HashMap<St
                 id: DEFAULT_ENTRY.into(),
                 name: "Default".into(),
                 efforts,
+                effort_in_id: false,
                 resolved_id: Some(id),
                 fast: false,
             },
@@ -158,6 +159,7 @@ fn parse(text: &str) -> Option<Vec<Model>> {
                 id,
                 name,
                 efforts,
+                effort_in_id: false,
                 resolved_id: None,
                 fast: false,
             }

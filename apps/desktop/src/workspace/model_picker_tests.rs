@@ -76,6 +76,7 @@ fn agent(agent: SessionAgent, models: &[&str]) -> AgentInfo {
                 .map(|id| nexus_workbench::agent_models::Model {
                     id: (*id).into(),
                     name: (*id).into(),
+                    effort_in_id: false,
                     resolved_id: None,
                     fast: false,
                     efforts: Vec::new(),

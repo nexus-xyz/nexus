@@ -70,6 +70,7 @@ fn fold(listed: &[(String, String)], gemini_only: bool) -> Vec<Model> {
                     id: base,
                     name: plain_name(label),
                     efforts: vec![effort],
+                    effort_in_id: true,
                     resolved_id: None,
                     fast: false,
                 }),
@@ -78,6 +79,7 @@ fn fold(listed: &[(String, String)], gemini_only: bool) -> Vec<Model> {
                 id: id.clone(),
                 name: plain_name(label),
                 efforts: Vec::new(),
+                effort_in_id: false,
                 resolved_id: None,
                 fast: false,
             }),
@@ -98,6 +100,7 @@ fn fold(listed: &[(String, String)], gemini_only: bool) -> Vec<Model> {
             id: "default".into(),
             name: "Default".into(),
             efforts: first.efforts.clone(),
+            effort_in_id: false,
             resolved_id: Some(first.id.clone()),
             fast: false,
         };
@@ -151,6 +154,10 @@ mod tests {
             ]
         );
         assert_eq!(models[0].resolved_id.as_deref(), Some("gemini-3.8-flash"));
+        assert_eq!(
+            crate::model_alias::resolve(&models, "gemini-3.8-flash-high"),
+            Ok(("gemini-3.8-flash", Some(Effort::High)))
+        );
     }
 
     #[test]

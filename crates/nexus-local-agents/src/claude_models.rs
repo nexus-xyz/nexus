@@ -100,6 +100,7 @@ fn parse(message: &Value) -> Option<Vec<Model>> {
             id: id.into(),
             name: entry.get("displayName").and_then(Value::as_str).unwrap_or(id).into(),
             efforts,
+            effort_in_id: false,
             resolved_id: entry
                 .get("resolvedModel")
                 .and_then(Value::as_str)

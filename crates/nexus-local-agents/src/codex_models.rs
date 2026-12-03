@@ -79,6 +79,7 @@ fn parse(text: &str) -> Option<Vec<Model>> {
             id: id.into(),
             name: entry.get("display_name").and_then(Value::as_str).unwrap_or(id).into(),
             efforts,
+            effort_in_id: false,
             resolved_id: None,
             fast,
         });

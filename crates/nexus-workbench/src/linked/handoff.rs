@@ -37,7 +37,10 @@ impl Workbench {
     /// Refused: not in this organization (`org_mismatch`); halted, or under a halted session (`halted`); orchestration
     /// off (`off`); a subsession in another project than its parent's (`cross_project`); Plan only (`plan_mode`); already archived, an empty or overlong prompt or title (`bad_input`); an
     /// agent the person turned off for subsessions (`agent_not_allowed`); a paused tree (`paused`); past the tree's starts (`starts_limit`).
-    pub async fn hand_off(&self, caller_id: &str, hand_off: HandOff) -> Result<ThreadSummary, OrchError> {
+    pub async fn hand_off(&self, caller_id: &str, mut hand_off: HandOff) -> Result<ThreadSummary, OrchError> {
+        if let Some(effort) = self.resolve_linked_model(hand_off.agent, &mut hand_off.model).await? {
+            hand_off.effort = Some(effort);
+        }
         if self.missing_spend_prices() {
             self.inner.host.ensure_prices().await;
         }

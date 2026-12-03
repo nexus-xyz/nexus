@@ -411,13 +411,21 @@ impl Machine for ServeMachine {
         if agent == SessionAgent::Nexus {
             return nexus_runtime::info(&nexus_runtime::select(&self.host.env));
         }
+        let path = self.host.find(agent, &self.home);
+        let version = path.as_ref().and_then(|path| {
+            let mut command = nexus_workbench::process::command(path);
+            command.arg("--version").envs(&self.host.env);
+            let (status, output) =
+                nexus_workbench::process::stdout_within(command, nexus_client::local_agents::STATUS_TIMEOUT)?;
+            status
+                .success()
+                .then(|| nexus_client::local_agents::read_version(&output))
+                .flatten()
+        });
         AgentInfo {
             agent,
-            path: self
-                .host
-                .find(agent, &self.home)
-                .map(|p| p.to_string_lossy().into_owned()),
-            version: None,
+            path: path.map(|path| path.to_string_lossy().into_owned()),
+            version,
             models: None,
             problem: None,
         }

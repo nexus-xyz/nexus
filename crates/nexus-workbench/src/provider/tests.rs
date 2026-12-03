@@ -180,6 +180,7 @@ fn model(id: &str, resolved: Option<&str>, name: &str) -> Model {
         id: id.into(),
         name: name.into(),
         efforts: Vec::new(),
+        effort_in_id: false,
         resolved_id: resolved.map(String::from),
         fast: false,
     }

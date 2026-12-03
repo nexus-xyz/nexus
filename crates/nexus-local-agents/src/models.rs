@@ -8,6 +8,9 @@ pub struct Model {
     pub id: String,
     pub name: String,
     pub efforts: Vec<Effort>,
+    /// The agent lists each effort as an id ending in `-<effort>`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effort_in_id: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_id: Option<String>,
     /// The agent reports a fast speed for it: Codex's `priority` service tier. Claude Code reports none; nexus-workbench's

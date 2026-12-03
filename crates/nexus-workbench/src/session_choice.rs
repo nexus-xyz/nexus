@@ -380,8 +380,14 @@ impl Workbench {
         if self.missing_spend_prices() {
             self.inner.host.ensure_prices().await;
         }
-        let (preview, project) =
+        let (mut preview, project) =
             self.admit_child(&record, child.clone(), None, None, &self.config().orchestration, false)?;
+        if let Some(effort) = self.resolve_linked_model(child.agent, &mut child.model).await? {
+            child.effort = Some(effort);
+        }
+        if let Some(model) = &child.model {
+            preview.summary.model = Some(model.trim().to_string());
+        }
         // A later permission increase cannot silently exceed the mode the person saw on this card.
         // A later decrease still clamps it again in start_child.
         child.permission_mode = Some(preview.summary.permission_mode);

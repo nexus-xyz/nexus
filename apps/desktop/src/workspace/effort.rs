@@ -134,6 +134,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             efforts: efforts.to_vec(),
+            effort_in_id: false,
             resolved_id: None,
             fast: false,
         }

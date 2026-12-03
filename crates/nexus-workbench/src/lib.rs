@@ -160,7 +160,7 @@ pub mod work_folds;
 use crate::session_scope::SessionScope;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
@@ -1108,6 +1108,8 @@ struct Inner {
     /// Reads that must not wait for the store's lock (the log replayed on open, scope checks on every event).
     reader: Reader,
     host: Arc<dyn Host>,
+    /// The API's machine supplies installed models to linked-session tools.
+    machine: OnceLock<Arc<dyn api::Machine>>,
     config: Mutex<Config>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
@@ -1859,6 +1861,7 @@ impl Workbench {
                 reader,
                 store,
                 host,
+                machine: OnceLock::new(),
                 config: Mutex::new(config),
                 live: Mutex::new(HashMap::new()),
                 update_restart: std::sync::atomic::AtomicBool::new(false),
