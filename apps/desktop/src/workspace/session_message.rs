@@ -187,9 +187,12 @@ impl Workspace {
             .child(agent_tag(result.agent, palette))
             .child(div().flex_1())
             .child(motion::fade_to(
-                div()
-                    .flex_none()
-                    .child(self.open_button(("session-result-open", key), &result.session_id, palette, cx)),
+                div().flex_none().child(self.open_button(
+                    ("session-result-open", key),
+                    &result.session_id,
+                    palette,
+                    cx,
+                )),
                 ("session-result-actions", key),
                 if shown { 1. } else { 0. },
             ))
