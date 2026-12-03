@@ -3,6 +3,7 @@
 //! to the agent, queues behind a running turn, stops it, and answers what the agent asks: a question, a plan or a
 //! request to use a tool. While the Nexus app runs them, the session is read-only here and follows the store, polled.
 
+use crate::ui::format;
 use crate::workspace::glass::FloatingGround;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -2552,8 +2553,8 @@ impl Workspace {
         let name = model.as_deref().map(code::model_label);
         let about = [
             Some(super::answer_footer::words(name.as_deref(), cost_usd, None)).filter(|words| !words.is_empty()),
-            (duration_ms > 0).then(|| format!("Worked for {}", code::duration(duration_ms))),
-            (tokens > 0).then(|| format!("{} tokens", code::compact(tokens))),
+            (duration_ms > 0).then(|| format!("Worked for {}", format::duration_precise(duration_ms))),
+            (tokens > 0).then(|| format!("{} tokens", format::compact(tokens))),
         ]
         .into_iter()
         .flatten()
@@ -3419,7 +3420,7 @@ pub(super) fn working_line(
                 .flex_none()
                 .text_size(px(13.))
                 .text_color(palette.faint)
-                .child(format!("· {}", elapsed(since.elapsed()))),
+                .child(format!("· {}", format::elapsed_clock(since.elapsed()))),
         )
         .child(div().flex_1())
         .when(stoppable, |line| {
@@ -3464,16 +3465,6 @@ pub(super) fn jump_circle(id: &'static str, palette: Palette) -> Stateful<Div> {
         .hover(|style| style.bg(palette.hover))
         .active(|style| style.opacity(0.8))
         .child(glyph(gpui_kit::component::IconName::ArrowDown, palette.foreground))
-}
-
-/// An elapsed time as the working line shows it: `8s`, `2m 05s`, `1h 03m`.
-pub(super) fn elapsed(time: Duration) -> String {
-    let seconds = time.as_secs();
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
-    }
 }
 
 /// What the agent asks to do, as the card's title says it (`askVerb`).

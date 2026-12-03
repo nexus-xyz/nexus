@@ -2,6 +2,7 @@
 //! heads and rails, thoughts, tool rows, answers, messages and turn footers. Folds survive polling and tab switches.
 use super::*;
 use crate::palette::Palette;
+use crate::ui::format;
 use crate::workspace::code_folds::{self, Head, INDENT, Key, Place};
 use crate::workspace::{answer_footer, code_view, glyph, message_actions, tool_body};
 use gpui_kit::assets::IconName as Lucide;
@@ -714,8 +715,8 @@ impl SideChat {
         let name = model.map(code::model_label);
         let about = [
             Some(answer_footer::words(name.as_deref(), cost_usd, None)).filter(|words| !words.is_empty()),
-            (duration_ms > 0).then(|| format!("Worked for {}", code::duration(duration_ms))),
-            (tokens > 0).then(|| format!("{} tokens", code::compact(tokens))),
+            (duration_ms > 0).then(|| format!("Worked for {}", format::duration_precise(duration_ms))),
+            (tokens > 0).then(|| format!("{} tokens", format::compact(tokens))),
         ]
         .into_iter()
         .flatten()

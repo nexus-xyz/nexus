@@ -1725,46 +1725,6 @@ pub fn message_time_exact(at_ms: i64) -> String {
         .unwrap_or_default()
 }
 
-/// Nexus UI's `milliseconds`: "850 ms", "2.4 s", "3 min 5 s".
-pub(crate) fn duration(ms: u64) -> String {
-    if ms < 1000 {
-        return format!("{ms} ms");
-    }
-    let seconds = ms as f64 / 1000.;
-    if seconds < 60. {
-        format!("{seconds:.1} s")
-    } else {
-        format!("{} min {} s", (seconds / 60.).floor(), (seconds % 60.).round())
-    }
-}
-
-/// Nexus UI's `usd`: cents when they say it all, else four places, six under a cent.
-pub(crate) fn usd(value: f64) -> String {
-    let abs = value.abs();
-    if abs == 0. {
-        "$0.00".into()
-    } else if abs >= 100. || (value * 100. - (value * 100.).round()).abs() < 1e-9 {
-        format!("${value:.2}")
-    } else if abs >= 0.01 {
-        format!("${value:.4}")
-    } else {
-        format!("${value:.6}")
-    }
-}
-
-/// Nexus UI's `compact`: 1.2k, 34k, 1.5M.
-pub(crate) fn compact(n: u64) -> String {
-    let short = |value: f64, places: usize| {
-        let text = format!("{value:.places$}");
-        text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
-    };
-    match n {
-        0..1000 => n.to_string(),
-        1000..1_000_000 => format!("{}k", short(n as f64 / 1000., if n < 10_000 { 1 } else { 0 })),
-        _ => format!("{}M", short(n as f64 / 1_000_000., 1)),
-    }
-}
-
 /// How long ago, as the sidebar's mono ages say it: `now`, `5m`, `3h`, `2d`, `4w`.
 /// How long ago, as the Nexus app's `shortAgo` (`status.tsx`): "now", "5m", "3h", "6d", then the
 /// local date ("Oct 26").
@@ -3276,15 +3236,6 @@ mod tests {
         assert_eq!(message_time(now - 40 * 86_400_000, now), "1 month ago");
         assert_eq!(message_time(now + 5_000, now), "Just now");
         assert!(message_time_exact(now).contains(" at "));
-    }
-
-    #[test]
-    fn durations_counts_and_costs_read_as_nexus_ui_says_them() {
-        assert_eq!(duration(850), "850 ms");
-        assert_eq!(duration(185_000), "3 min 5 s");
-        assert_eq!(compact(1_500_000), "1.5M");
-        assert_eq!(compact(34_000), "34k");
-        assert_eq!(usd(0.004), "$0.004000");
     }
 
     #[test]
