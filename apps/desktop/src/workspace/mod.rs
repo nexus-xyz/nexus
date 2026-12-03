@@ -4229,8 +4229,9 @@ impl Render for Workspace {
             self.focus_approval(window, cx);
             self.settle_last_place(window, cx);
         }
-        // Also follows the plan book and its freshness, which change without notifying the Workspace.
-        if matches!(self.view, View::Code(_) | View::NewCode) {
+        // The working tick notifies the Workspace when the plans go stale or the plan book learns something, and
+        // `controlled_from` wakes it when its next ask is due, so both read only on a frame that may have changed.
+        if due && matches!(self.view, View::Code(_) | View::NewCode) {
             self.probe_plans(cx);
             self.probe_controlled_from(cx);
         }
