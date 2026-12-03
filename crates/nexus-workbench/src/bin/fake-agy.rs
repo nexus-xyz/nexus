@@ -255,7 +255,8 @@ fn main() {
                         );
                     }
                 }
-                // The same option `session/new` lists. A value outside low, medium, high, and xhigh is the error Grok returns.
+                // The same option `session/new` lists.
+                // A value outside low, medium, high, and xhigh is the error Grok returns.
                 Some("reasoning_effort") => {
                     let level = params["value"].as_str().unwrap_or_default();
                     append("efforts", level);

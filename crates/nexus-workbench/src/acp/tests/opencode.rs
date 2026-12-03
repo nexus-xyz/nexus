@@ -32,7 +32,9 @@ fn a_refused_thinking_level_says_what_opencode_accepts() {
     );
     assert_eq!(
         notices(&refused),
-        [format!("OpenCode did not take this session's thinking level: {UNSUPPORTED}")]
+        [format!(
+            "OpenCode did not take this session's thinking level: {UNSUPPORTED}"
+        )]
     );
     assert_eq!(methods(&refused), ["session/prompt"]);
 
