@@ -34,6 +34,17 @@ pub(crate) fn is_read(method: &Method) -> bool {
     *method == Method::GET || *method == Method::HEAD
 }
 
+/// The `Idempotency-Key` a caller gave among `extra`, if any, and the other headers.
+pub(crate) fn take_key(extra: &[(String, String)]) -> (Option<String>, Vec<(String, String)>) {
+    let is_key = |name: &str| name.eq_ignore_ascii_case("idempotency-key");
+    let given = extra
+        .iter()
+        .find(|(name, value)| is_key(name) && !value.trim().is_empty())
+        .map(|(_, value)| value.trim().to_string());
+    let rest = extra.iter().filter(|(name, _)| !is_key(name)).cloned().collect();
+    (given, rest)
+}
+
 /// How many times a call may be sent: a read, or a write with an idempotency key, up to three times; else once.
 pub(crate) fn attempts(read: bool, keyed: bool) -> usize {
     if read || keyed { RETRY_DELAYS_MS.len() + 1 } else { 1 }
@@ -347,7 +358,15 @@ impl Client {
         body: Option<Bytes>,
     ) -> Result<Exchange> {
         let read = is_read(&method);
-        let key = (!read && self.options.idempotency).then(|| uuid::Uuid::new_v4().to_string());
+        // A caller that keeps one write across its own retries (a step tried again later) gives its key; it replaces
+        // the fresh one, and is never sent twice.
+        let (given, extra) = take_key(extra);
+        let key = if read {
+            None
+        } else {
+            given.or_else(|| self.options.idempotency.then(|| uuid::Uuid::new_v4().to_string()))
+        };
+        let extra = extra.as_slice();
         let attempts = if self.options.retry {
             attempts(read, key.is_some())
         } else {
@@ -549,6 +568,20 @@ impl From<reqwest::Error> for Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caller_s_idempotency_key_is_taken_out_of_the_extra_headers() {
+        let extra = vec![
+            ("x-other".to_string(), "1".to_string()),
+            ("Idempotency-Key".to_string(), " step-1 ".to_string()),
+        ];
+        let (key, rest) = take_key(&extra);
+        assert_eq!(key.as_deref(), Some("step-1"));
+        assert_eq!(rest, vec![("x-other".to_string(), "1".to_string())]);
+        let (key, rest) = take_key(&[("idempotency-key".into(), " ".into())]);
+        assert_eq!(key, None, "an empty key is no key");
+        assert!(rest.is_empty());
+    }
 
     #[test]
     fn advertises_launchers_on_agent_access_requests() {

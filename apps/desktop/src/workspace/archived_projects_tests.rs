@@ -66,7 +66,7 @@ fn an_archived_project_waits_in_the_archive_with_unarchive(cx: &mut TestAppConte
     cx.run_until_parked();
     workspace.update_in(cx, |workspace, _, _| {
         assert!(
-            workspace.composer_note.is_some(),
+            workspace.composer.note.is_some(),
             "the click asked to unarchive the project"
         );
     });

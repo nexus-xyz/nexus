@@ -64,6 +64,18 @@ pub struct GatewayBackend {
     clock: control::Clock,
     /// Why the last directory read refused this device, for the Devices page. None after one verifies.
     hindrance: std::sync::Mutex<Option<super::control::Hindrance>>,
+    /// The trusted devices the last verified directory named.
+    holders: std::sync::Mutex<Holders>,
+}
+
+/// The trusted devices a verified directory named.
+#[derive(Default)]
+struct Holders {
+    /// How many times a read found one not named before ([`Backend::holders_gained`]).
+    gained: u64,
+    ids: BTreeSet<String>,
+    /// The ones other than this device that may send it commands ([`Backend::controllers`]).
+    controllers: Vec<String>,
 }
 
 /// How long a verified directory names this device for a call that names only this device.
@@ -240,6 +252,7 @@ impl GatewayBackend {
             verified_me: std::sync::Mutex::new(None),
             clock: control::Clock::default(),
             hindrance: std::sync::Mutex::new(None),
+            holders: std::sync::Mutex::new(Holders::default()),
         };
         // The device list's trust, read now so the Remote control default is right before the first sync. An
         // unanswered read leaves approvals, and the next read of the list sets it.
@@ -291,7 +304,31 @@ impl GatewayBackend {
                 .any(|device| trust::key32(&device.encryption_key) == Some(self.me.encryption));
             hindrance(error, listed_here)
         });
+        self.note_holders(verified.as_ref().ok());
         Ok(verified?)
+    }
+
+    /// Keeps the holders a verified directory named, or none when it refused this device. A holder not named before,
+    /// or the first read, counts as gained.
+    fn note_holders(&self, trusted: Option<&Trusted>) {
+        let mut seen = self.holders.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(trusted) = trusted else {
+            seen.ids.clear();
+            seen.controllers.clear();
+            return;
+        };
+        let ids: BTreeSet<String> = trusted.holders.iter().map(|holder| holder.id.clone()).collect();
+        if seen.gained == 0 || !ids.is_subset(&seen.ids) {
+            seen.gained += 1;
+        }
+        seen.ids = ids;
+        // A command opens only with a holder's signing key: a recovery key sends none.
+        seen.controllers = trusted
+            .holders
+            .iter()
+            .filter(|holder| holder.id != trusted.me.id && holder.keys.signing.is_some())
+            .map(|holder| holder.id.clone())
+            .collect();
     }
 
     /// This device's id when the directory verified it within [`ME_FRESH`]. A refused verification forgets it.
@@ -598,6 +635,35 @@ impl Backend for GatewayBackend {
     fn control_claim(&self, thread: &str, id: &str) -> BoxFuture<'_, Result<bool>> {
         let (thread, id) = (thread.to_string(), id.to_string());
         Box::pin(async move { self.claim_control(&thread, &id).await })
+    }
+
+    fn holders_gained(&self) -> u64 {
+        self.holders.lock().unwrap_or_else(|p| p.into_inner()).gained
+    }
+
+    fn controllers(&self) -> Vec<String> {
+        self.holders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .controllers
+            .clone()
+    }
+
+    fn lacking_copies(&self, threads: &[String]) -> Vec<String> {
+        let holders = self.holders.lock().unwrap_or_else(|p| p.into_inner()).ids.clone();
+        if holders.is_empty() {
+            return Vec::new();
+        }
+        threads
+            .iter()
+            .filter(|thread| {
+                // A key store this computer cannot read is left to the idle wave.
+                self.keys
+                    .all(thread)
+                    .is_ok_and(|stored| stored.iter().any(|key| !holders.is_subset(&key.holders)))
+            })
+            .cloned()
+            .collect()
     }
 
     fn control_finish(&self, thread: &str, id: &str, completed: bool) -> BoxFuture<'_, Result<()>> {

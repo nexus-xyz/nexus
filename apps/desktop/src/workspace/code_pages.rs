@@ -74,10 +74,7 @@ impl Workspace {
             self.side.pending_pages.remove(id);
         }
 
-        let path = match self.org_scope.account.as_ref().map(|account| account.org.clone()) {
-            Some(org) => format!("/app/{org}/pages/{id}"),
-            None => format!("/app?next=/pages/{id}"),
-        };
+        let path = self.page_path(id);
         // The engine starts while Gateway answers with the page's address.
         crate::web::warm();
         self.code_page_seen = Some((id.to_string(), self.newest_page_write(id)));

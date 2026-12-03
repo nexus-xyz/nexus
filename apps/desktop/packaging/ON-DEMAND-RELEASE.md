@@ -14,17 +14,17 @@ who release Nexus for desktop and for the people who set up the repository. The 
 - The internal build also runs each day at 08:00 in São Paulo, with no person. It builds only when `main` has a green
   commit that is newer than the last internal build.
 - The app already reads an internal feed. Nothing in this repository published one until now.
-- The work has two stages. Stage 1 needs no settings change to merge. Stage 2 lets a request publish beta and stable.
-- Until stage 2, one ruleset change lets a person with write access push a stable tag. The second person still approves.
+- A request also publishes beta and stable. After the second person approves, the `release` job creates the tag. It
+  needs two settings first: see "Settings".
 
-| Channel | By request, stage 1 | By request, stage 2 | By tag | Second person | Environment |
-| --- | --- | --- | --- | --- | --- |
-| internal | yes, once it is turned on | yes | no tag exists | no | `release-internal` |
-| rehearsal | yes | yes | `v0.0.0-test.<N>` | no for a request, yes for a tag | none for a request, `release` for a tag |
-| beta | `dry_run` only | yes | `v<x.y.z>-beta.<N>` | yes | `release` |
-| stable | `dry_run` only | yes | `v<x.y.z>` | yes | `release` |
+| Channel | By request | By tag | Second person | Environment |
+| --- | --- | --- | --- | --- |
+| internal | yes, once it is turned on | no tag exists | no | `release-internal` |
+| rehearsal | yes | `v0.0.0-test.<N>` | no for a request, yes for a tag | none for a request, `release` for a tag |
+| beta | yes: `<version>-beta.<next N>` | `v<x.y.z>-beta.<N>` | yes | `release` |
+| stable | yes: the app's version | `v<x.y.z>` | yes | `release` |
 
-A tag works as before in both stages.
+A tag pushed by hand works as before.
 
 ## Who can do what
 
@@ -33,7 +33,7 @@ A tag works as before in both stages.
 | Ask for a `dry_run` or a rehearsal | Anyone with write access | It reads no secret and publishes nothing |
 | Ask for an internal build | Anyone with write access | The commit is on `main` and green. The files go to Nexus staff only |
 | Run the daily internal build | Nobody: the schedule | The same checks |
-| Start a stable or beta release | Today a repository admin, with a tag. See "Tags" | The `release` environment waits for a reviewer |
+| Start a stable or beta release | Anyone with write access, by request. A tag by hand needs an admin today. See "Tags" | The `release` environment waits for a reviewer |
 | Approve a stable or beta release | A reviewer of `release` who did not start the run | GitHub refuses the person who started it |
 
 There is no team check. GitHub lets only people with write access use "Run workflow", and a request builds only a
@@ -50,14 +50,18 @@ request builds nothing.
 
 1. The request runs from `main`. The workflow that reads a secret is always code that a pull request merged.
 2. The channel takes requests. Internal is off until the repository variable `DESKTOP_INTERNAL_RELEASES` is `true`.
-   In stage 1, a request for beta or stable must set `dry_run`.
+   Beta and stable need no switch: they wait in `release` for a second person.
 3. The commit is on `main`, and its `desktop` run on `main` is green. An empty `sha` takes the newest such commit.
    `main` cancels a run when the next merge lands, so the head of `main` is often not green.
 4. The version comes from `apps/desktop/Cargo.toml` at that commit. An internal build is
    `<version>-internal.<run number>`. The run number only grows, so a later build is always the newer version.
+   A beta is `<version>-beta.<N>`, with the next `N` of its tags. Stable is `<version>`. A GitHub release of that
+   version, or its tag on another commit, refuses the request: set the next version in `Cargo.toml`.
 5. `dry_run` stops here. The run's summary says who asked, which commit, which version and which channel. It costs
    about one minute.
-6. The builds run, then the `release` job runs in the channel's environment.
+6. The builds run, then the `release` job runs in the channel's environment. For beta and stable it first creates
+   the tag `v<version>` on the commit, with the workflow's own token, so the tag starts no second run. Then it
+   uploads, creates the GitHub release and moves the feed, as for a tag.
 7. One internal run builds and publishes at a time. A second one waits, and a third one replaces the one that
    waits. The feed moves only forward.
 8. After the feed moves, the job records the build as a deployment on its commit. The daily build reads that record.
@@ -122,6 +126,8 @@ What is missing:
    Turn it off before this one is turned on.
 3. A version rule. An internal build of `0.11.3` sorts below stable `0.11.3`. Raise `version` in
    `apps/desktop/Cargo.toml` on `main` after each stable release, or stable installs of employees get no internal build.
+   Builds from 0.11.4 on also read the stable feed, so a late bump no longer leaves staff behind stable. It still
+   delays their internal builds.
 4. The manual fallback. A build made here does not set `NEXUS_DESKTOP_INTERNAL_INSTALL`, so a stuck internal build
    offers the public download page. The command names the staff bucket, and this repository's logs are public.
 5. The installer bootstrap and the cleanup of old internal versions. The earlier pipeline did both. The publisher
@@ -136,8 +142,8 @@ repository admins create one. The options, shortest first:
 
 | Option | How the tag is made | Settings it needs |
 | --- | --- | --- |
-| A, proposed now | A person with write access pushes the tag, as an admin does today. No workflow change. | Remove the rule "restrict creations" from "release tags". Keep the rules on updates and deletions. |
-| B, proposed for stage 2 | The requested run goes on from `main`. After the approval, the `release` job creates the tag with the workflow's own token. | Option A's change, and `release` takes the branch `main`. |
+| A | A person with write access pushes the tag, as an admin does today. No workflow change. | Remove the rule "restrict creations" from "release tags". Keep the rules on updates and deletions. |
+| B, built | The requested run goes on from `main`. After the approval, the `release` job creates the tag with the workflow's own token. | Option A's change, and `release` takes the branch `main`. |
 | C, rejected | A GitHub App pushes or creates the tag. | The App on this repository, a ruleset bypass for it, and its secrets in an environment. |
 
 Option A is safe because a tag only starts a run. The `plan` job refuses a tag that is not on `main`, and a stable tag
@@ -182,7 +188,7 @@ gets a higher run number. It is refused only when that commit's app version is l
 
 ## Settings
 
-Stage 1 merges with none of these. The first four turn the internal channel on. The others are for stable.
+The first four turn the internal channel on. The next three let a request publish beta and stable.
 
 | Setting | Value | Without it |
 | --- | --- | --- |
@@ -190,6 +196,7 @@ Stage 1 merges with none of these. The first four turn the internal channel on. 
 | The internal publisher | A service account that may write `desktop/internal/` only, and that the identity provider lets sign in only from `release-internal` | The upload fails, and nothing is published |
 | The earlier internal pipeline | Off | Two pipelines write `desktop/internal/` |
 | Repository variable `DESKTOP_INTERNAL_RELEASES` | `true`, set last | Requests for internal are refused, and the daily build does nothing |
-| Ruleset "release tags" | Remove "restrict creations" | Only an admin starts a stable or beta release |
-| Stage 2: `release` deployment branches | Add the branch `main` | A requested stable run cannot enter `release` |
+| Ruleset "release tags" | Remove "restrict creations" | Only an admin pushes a tag, and a request stops at "Create the tag" after its approval |
+| `release` deployment branches | Add the branch `main` | A requested beta or stable run stops when its first job enters `release`, before it builds |
+| The beta and stable publishers | The identity provider lets them sign in from `release` on a run of `main`, not only on a `v*` tag. Check its condition first | A requested beta or stable run stops at "Sign in to the downloads bucket", before the tag |
 | Optional: reviewers of `release` | Add the app's owner | The owner starts stable releases, and cannot approve one that another person starts |

@@ -8,6 +8,7 @@ import { useCore, useStored } from "@/auth";
 import { ChatMenu } from "@/chat-menu";
 import type { DrawerOrganization } from "@/drawer-organization";
 import { CLOUD_ON } from "@/cloud-on";
+import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { cloudHref } from "@/cloud-sessions";
 import { allEntries, drawerAgents, entrySections, filterDrawerSessions, stateWord, type DrawerEntry, type RowState } from "@/drawer-groups";
 import { useCloudRows } from "@/use-cloud-rows";
@@ -182,6 +183,14 @@ export default function Sessions() {
             </Pressable>
           ) : null}
           {history.error ? <Text style={[styles.note, { color: theme.danger }]}>{history.error}</Text> : null}
+          {/* Trusted on Gateway, approver not confirmed here: every computer session stays locked until it is. */}
+          {history.approver ? (
+            <Pressable style={styles.notice} onPress={() => { haptic("tap"); router.push(CONFIRM_HREF); }} accessibilityRole="button"
+              accessibilityLabel={`${UNCONFIRMED_TEXT} ${confirmLabel(history.approver.name)}`}>
+              <Text style={[styles.noticeText, { color: theme.muted }]}>{UNCONFIRMED_TEXT}</Text>
+              <Text style={[styles.noticeAction, { color: theme.primary }]}>{confirmLabel(history.approver.name)}</Text>
+            </Pressable>
+          ) : null}
         </View>
       }
       ListFooterComponent={history.more ? (
@@ -247,6 +256,9 @@ const styles = StyleSheet.create({
   more: { alignSelf: "center", padding: 24, minHeight: 44 },
   moreText: { ...text.body, fontFamily: font.medium },
   note: { ...text.body, fontFamily: font.regular, padding: 20 },
+  notice: { paddingHorizontal: 20, paddingVertical: 12, gap: 4, minHeight: 44 },
+  noticeText: { ...text.secondary, fontFamily: font.regular },
+  noticeAction: { ...text.secondary, fontFamily: font.medium },
   foot: { position: "absolute", left: 0, right: 0, bottom: 0, paddingHorizontal: 16, gap: 12 },
   newHost: { alignSelf: "flex-end" },
   // 44 pt, sized to its words; the plus side 4 pt tighter so it reads centred.

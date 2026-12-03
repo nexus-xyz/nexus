@@ -79,6 +79,10 @@ pub(crate) struct Coordinator {
     next_keys: Option<Instant>,
     /// Set when a pass met [`FailureKind::ApproverUnconfirmed`]: no pass runs before it, and any success clears it.
     approver_wait: Option<Instant>,
+    /// The backend's [`Backend::holders_gained`] at the last look, and the threads whose keys a device that joined since
+    /// still lacks, the most recently updated first. Each pass takes as many as it has room for.
+    holders_seen: Option<(Identity, u64)>,
+    backfill: std::collections::VecDeque<String>,
 }
 
 #[derive(Clone)]
@@ -249,13 +253,47 @@ impl Workbench {
             report.failures.push((String::new(), FailureKind::ApproverUnconfirmed));
             return report;
         }
+        let gained = Some((backend.identity().clone(), backend.holders_gained()));
+        if gained != coordinator.holders_seen {
+            // A trusted device joined: it gets every synced thread's keys now, not a few idle threads at a time.
+            coordinator.holders_seen = gained;
+            match self.store().sync_keyed_targets(backend.identity()) {
+                Ok(keyed) => {
+                    let ids: Vec<String> = keyed.iter().map(|target| target.sync_id.clone()).collect();
+                    let lacking: HashSet<String> = backend.lacking_copies(&ids).into_iter().collect();
+                    coordinator.backfill = keyed
+                        .into_iter()
+                        .filter(|target| lacking.contains(&target.sync_id))
+                        .map(|target| target.local)
+                        .collect();
+                }
+                Err(_) => report.failures.push((String::new(), FailureKind::LocalStore)),
+            }
+        }
+        while targets.len() < MAX_THREADS
+            && let Some(local) = coordinator.backfill.pop_front()
+        {
+            // Read again: the thread may have been deleted, or bound again, since the list was made.
+            if let Ok(Some(target)) = self.store().sync_target(&local)
+                && target.identity == *backend.identity()
+                && target.epoch.is_some()
+                && !targets.iter().any(|queued| queued.sync_id == target.sync_id)
+            {
+                targets.push(target);
+            }
+        }
         if targets.len() < MAX_THREADS && coordinator.next_keys.is_none_or(|due| due <= now) {
             // Uploads and deletions keep priority. Idle history advances in a bounded, oldest-attempt-first wave.
             match self.store().sync_idle_targets(backend.identity()) {
-                Ok(idle) => targets.extend(
-                    idle.into_iter()
-                        .take((MAX_THREADS - targets.len()).min(MAX_IDLE_THREADS)),
-                ),
+                Ok(idle) => {
+                    let room = (MAX_THREADS - targets.len()).min(MAX_IDLE_THREADS);
+                    let idle: Vec<Target> = idle
+                        .into_iter()
+                        .filter(|target| !targets.iter().any(|queued| queued.sync_id == target.sync_id))
+                        .take(room)
+                        .collect();
+                    targets.extend(idle);
+                }
                 Err(_) => report.failures.push((String::new(), FailureKind::LocalStore)),
             }
             coordinator.next_keys = Some(now + KEY_REFRESH_INTERVAL);

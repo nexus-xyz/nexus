@@ -1056,6 +1056,15 @@
             }
           },
           {
+            "name": "x-nexus-assistant-proof",
+            "in": "header",
+            "required": false,
+            "description": "The agents service's platform secret, sent only by the Assistant beside the person's own credential or an agent link. With the Gateway's a server setting on, a matching proof makes the call a Nexus feature, so Nexus usage may pay it; a wrong one leaves it raw access. It adds no identity. Off, it is ignored.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
@@ -1675,7 +1684,7 @@
           "Nexus Gateway › Agents"
         ],
         "operationId": "agentPolicy",
-        "summary": "Deprecated: an alias of `GET /v1/policies/agents/{agent}`. Allowed and default models for each coding agent (`provider/model` ids), as the model policy resolves them. An agent without a Gateway route (`antigravity`, `cursor`) allows none, and its `defaultModel` is empty.",
+        "summary": "Deprecated: an alias of `GET /v1/policies/agents/{agent}`. Allowed and default models for each coding agent (`provider/model` ids), as the model policy resolves them. An agent without a Gateway route (such as `antigravity`, `cursor` or `grok`) allows none, and its `defaultModel` is empty.",
         "responses": {
           "200": {
             "description": "OK",
@@ -1842,7 +1851,7 @@
             }
           },
           "400": {
-            "description": "`agent` is not `claude`, `codex`, `antigravity` or `cursor`, or `allowedModels` (a non-empty list) or `defaultModel` is missing (`invalid_request`); `agent` runs only on the person's own plan (`route_unsupported`); or the rule it makes is not valid (`invalid_policy`).",
+            "description": "`agent` is not a catalog agent id, or `allowedModels` (a non-empty list) or `defaultModel` is missing (`invalid_request`); `agent` runs only on the person's own plan (`route_unsupported`); or the rule it makes is not valid (`invalid_policy`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1904,7 +1913,7 @@
           "Nexus Gateway › Agents"
         ],
         "operationId": "checkAgent",
-        "summary": "May the agent launch on this model (no model: what `nexus/default` resolves to)? The model policy's decision, the same the gateway makes on every call. An agent without a Gateway route (`antigravity`, `cursor`) is a 400 `route_unsupported`.",
+        "summary": "May the agent launch on this model (no model: what `nexus/default` resolves to)? The model policy's decision, the same the gateway makes on every call. An agent without a Gateway route (such as `antigravity`, `cursor` or `grok`) is a 400 `route_unsupported`.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2292,7 +2301,7 @@
             }
           },
           "400": {
-            "description": "The body is not valid: `agent` not claude, codex, antigravity or cursor, `via` not nexus, subscription or ori, `model`, `person` or `cwd` not a string, `team` not a slug, or a bad `Idempotency-Key`; or `via` nexus or ori for an agent that runs only on the person's own plan (`route_unsupported`).",
+            "description": "The body is not valid: unknown `agent`, `via` not nexus, subscription or ori, `model`, `person` or `cwd` not a string, `team` not a slug, or a bad `Idempotency-Key`; or `via` nexus or ori for an agent that runs only on the person's own plan (`route_unsupported`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2300,7 +2309,7 @@
                 },
                 "example": {
                   "error": {
-                    "message": "agent must be one of: claude, codex, antigravity, cursor",
+                    "message": "agent must be one of: claude, codex, antigravity, cursor, opencode, grok",
                     "type": "invalid_request_error",
                     "code": "invalid_request"
                   }
@@ -2733,7 +2742,7 @@
           "Nexus Gateway › Agents"
         ],
         "operationId": "reportAgentSessionUsage",
-        "summary": "Usage from a subscription session as an OpenTelemetry logs export (OTLP/HTTP JSON). Cursor sessions return 409 `usage_unsupported`. A record whose event.name (else its body) is api_request or claude_code.api_request counts as one model call. A request_id seen among the session's last 512 does not count again. Codex's codex.sse_event for response.completed counts too, once per conversation.id and event.timestamp. Other records are dropped unread. A body without resourceLogs is a 400.",
+        "summary": "Usage from a subscription session as an OpenTelemetry logs export (OTLP/HTTP JSON). Grok and Cursor sessions return 409 `usage_unsupported`. A record whose event.name (else its body) is api_request or claude_code.api_request counts as one model call. A request_id seen among the session's last 512 does not count again. Codex's codex.sse_event for response.completed counts too, once per conversation.id and event.timestamp. Other records are dropped unread. A body without resourceLogs is a 400.",
         "parameters": [
           {
             "name": "id",
@@ -2814,7 +2823,12 @@
           "Nexus Gateway › Agents"
         ],
         "operationId": "getAgentAccess",
-        "summary": "Routes for coding agents with a released Nexus launcher: for each agent, the route it takes when you name none (`from`: your preference, the default, or the organization when it turned subscriptions off), each route with who pays (the organization's own key, Nexus, or your plan), whether it can run, and the commands that install and sign in the agent.",
+        "summary": "Routes for the coding agents this client supports: for each agent, the route it takes when you name none (`from`: your preference, the default, or the organization when it turned subscriptions off), each route with who pays (the organization's own key, Nexus, or your plan), whether it can run, and the commands that install and sign in the agent.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentLaunchers"
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -2849,6 +2863,9 @@
         "operationId": "setAgentAccess",
         "summary": "Choose the route each of your coding agents takes when you name none (`nexus agents use`), in every client: `gateway` or `subscription`; null forgets it (the default: subscription, or gateway when the organization turned subscription mode off). Yours in every organization, not audited (each session records its route). 403 `subscriptions_disabled` for a subscription the organization turned off; 400 `route_unsupported` for the gateway route of an agent that runs only on the person's own plan; 400 for a key-only organization key (a route belongs to a person).",
         "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentLaunchers"
+          },
           {
             "$ref": "#/components/parameters/IdempotencyKey"
           }
@@ -2912,6 +2929,17 @@
                       "null"
                     ],
                     "description": "OpenCode uses its configured provider. Gateway refuses `gateway` with `route_unsupported`.",
+                    "enum": [
+                      "subscription",
+                      null
+                    ]
+                  },
+                  "grok": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Grok runs only on the person's Grok plan. Gateway refuses `gateway` with `route_unsupported`.",
                     "enum": [
                       "subscription",
                       null
@@ -6571,7 +6599,11 @@
                               "boolean",
                               "null"
                             ],
-                            "description": "Whether the organization made it available to the caller (GET /v1/policies/connectors); null when it could not be read; false for one this Gateway does not offer"
+                            "description": "Whether the organization made it available to the caller (GET /v1/policies/connectors), or, for a personal account's connector, whether the caller's own account serves them here; null when it could not be read; false for one this Gateway does not offer"
+                          },
+                          "personal": {
+                            "type": "boolean",
+                            "description": "A personal account's connector: a person's own connection to it belongs to the person and serves only them and their own agents, in every organization, with no owner or admin step"
                           },
                           "connects": {
                             "type": "array",
@@ -6677,7 +6709,11 @@
                         "boolean",
                         "null"
                       ],
-                      "description": "Whether the organization made it available to the caller (GET /v1/policies/connectors); null when it could not be read; false for one this Gateway does not offer"
+                      "description": "Whether the organization made it available to the caller (GET /v1/policies/connectors), or, for a personal account's connector, whether the caller's own account serves them here; null when it could not be read; false for one this Gateway does not offer"
+                    },
+                    "personal": {
+                      "type": "boolean",
+                      "description": "A personal account's connector: a person's own connection to it belongs to the person and serves only them and their own agents, in every organization, with no owner or admin step"
                     },
                     "connects": {
                       "type": "array",
@@ -6867,7 +6903,7 @@
           "Connectors"
         ],
         "operationId": "readConnector",
-        "summary": "Run one connector operation that only reads, as the caller, with the credential the connector resolves for the call. 403 `not_a_read` when the operation changes something (use writeConnector), and 403 `connector_disabled` when the organization has not made the connector available to the caller. A scoped read is audited as `connector.write`. A repeat is safe, so it takes no idempotency key.",
+        "summary": "Run one connector operation that only reads, as the caller, with the credential the connector resolves for the call. 403 `not_a_read` when the operation changes something (use writeConnector), and 403 `connector_disabled` when the organization has not made the connector available to the caller. A personal account's connector (Gmail, Drive…) serves only the person's own call and their own agent's: 403 `personal_connection_only` for a module or a service account, and 403 `personal_connectors_blocked` where the organization blocks personal accounts. A scoped read is audited as `connector.write`. A repeat is safe, so it takes no idempotency key.",
         "parameters": [
           {
             "name": "name",
@@ -12515,7 +12551,7 @@
           "Nexus Gateway › Orgs"
         ],
         "operationId": "getBilling",
-        "summary": "The organization's billing (owner only): the Stripe mode of this Gateway, whether the organization has a Stripe customer yet, its payment method on file (`defaultPaymentMethod`, of any type; `paymentMethod` only when it is a card), how it pays for what Nexus runs (pricing v2.0: `freeStart`, `credits` and `autoTopup`, `afterTheFact`; `plan` where this Gateway sells plans), the numbers a page shows (`pricing`), and `pastDue`. `pastDue` is null, or names the oldest month Stripe could not collect: when it first failed (`since`), its period, and when model calls stop (`blockedFrom`, `since` plus a server setting, 7 days by default). From `blockedFrom` until an owner pays, every model call is refused with 402 `payment_past_due`. Never Stripe's customer id or the card number. A customer made in the other mode (test or live) is not shown. 503 `not_configured` until the server settings are both set and well formed (the message says which is wrong).",
+        "summary": "The organization's billing (owner only): the Stripe mode of this Gateway, whether the organization has a Stripe customer yet, its payment method on file (`defaultPaymentMethod`, of any type; `paymentMethod` only when it is a card), the additional payment method that off-session charges try when it is declined (`additionalPaymentMethod`), how it pays for what Nexus runs (pricing v2.0: `freeStart`, `credits` and `autoTopup`, `afterTheFact`; `plan` where this Gateway sells plans), the numbers a page shows (`pricing`), and `pastDue`. `pastDue` is null, or names the oldest month Stripe could not collect: when it first failed (`since`), its period, and when model calls stop (`blockedFrom`, `since` plus a server setting, 7 days by default). From `blockedFrom` until an owner pays, every model call is refused with 402 `payment_past_due`. Never Stripe's customer id or the card number. A customer made in the other mode (test or live) is not shown. 503 `not_configured` until the server settings are both set and well formed (the message says which is wrong).",
         "responses": {
           "200": {
             "description": "OK",
@@ -12692,7 +12728,7 @@
           "Nexus Gateway › Orgs"
         ],
         "operationId": "startPaymentMethodSetup",
-        "summary": "Start saving a card for the organization (owner only): a link to a card page hosted by Stripe Checkout. Open `url` in a browser before `expiresAt`. Stripe sends the person back to the organization's billing page in Nexus UI (<web app>/<org>/billing?checkout=done` or `=cancelled`). Gateway makes the organization's Stripe customer on the first call and reuses it after; each call makes a new link. Takes no body, or `{\"embedded\": true}`: the same card setup as a form Nexus UI shows inside its billing page. With a server setting on Gateway, that answer is `EmbeddedCardSetup` (Stripe.js's `clientSecret` and the `publishableKey`, no `url`), and Stripe sends the page to `?checkout=done` once the card is saved; without it, the hosted link as without the body. 400 when `embedded` is not a boolean. Audited as `billing.customer_created` when the customer is made, and as `billing.customer_deleted` when Stripe no longer has it; neither event names Stripe's customer id. 502 `stripe_error` when Stripe refuses or does not answer (the message names Stripe's type and code). 503 `not_configured` until Stripe is set up, or without the web app's address on Gateway; 503 `billing_setup_in_progress` while a first call for the organization is still running (try again in a moment).",
+        "summary": "Start saving a card for the organization (owner only): a link to a card page hosted by Stripe Checkout. Open `url` in a browser before `expiresAt`. Stripe sends the person back to the organization's billing page in Nexus UI (<web app>/<org>/billing?checkout=done` or `=cancelled`). Gateway makes the organization's Stripe customer on the first call and reuses it after; each call makes a new link. Takes no body, or a body with `embedded` and `role`. `{\"embedded\": true}`: the same card setup as a form Nexus UI shows inside its billing page. With a server setting on Gateway, that answer is `EmbeddedCardSetup` (Stripe.js's `clientSecret` and the `publishableKey`, no `url`), and Stripe sends the page to `?checkout=done` once the card is saved; without it, the hosted link as without the body. `{\"role\": \"additional\"}` saves the card as the additional payment method and keeps the one on file (409 `no_payment_method` when there is none yet); once Stripe saves it, it is audited as `billing.payment_method_changed`, with `role: additional`, `change: saved`, and the `type`, `brand` and `last4` of the saved card (never its id). 400 when `embedded` is not a boolean, or `role` is neither `primary` nor `additional`. Audited as `billing.customer_created` when the customer is made, and as `billing.customer_deleted` when Stripe no longer has it; neither event names Stripe's customer id. 502 `stripe_error` when Stripe refuses or does not answer (the message names Stripe's type and code). 503 `not_configured` until Stripe is set up, or without the web app's address on Gateway; 503 `billing_setup_in_progress` while a first call for the organization is still running (try again in a moment).",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -12730,7 +12766,7 @@
             }
           },
           "400": {
-            "description": "`embedded` is not a boolean (`invalid_request`)",
+            "description": "`embedded` is not a boolean, or `role` is not `primary` or `additional` (`invalid_request`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -12741,6 +12777,16 @@
           },
           "403": {
             "description": "Not the owner (`permission_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`role` is `additional` and there is no payment method on file (`no_payment_method`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13094,7 +13140,7 @@
           "Nexus Gateway › Orgs"
         ],
         "operationId": "setAutoTopup",
-        "summary": "Turn the organization's auto top-up of Nexus credits on or off (owner only). Body: `enabled`, and `belowUsd` and `addUsd` as decimal strings in whole cents (or the ones set before). On needs the payment method on file (409 `no_payment_method`), and not a card whose payment was disputed (409 `card_disputed`). A closed organization cannot turn it on (409 `organization_closed`). When the credits left fall below `belowUsd`, Gateway's Stripe sweep charges that payment method `addUsd` off session and credits it, one top-up at a time, at most 3 top-ups or $500 a UTC day. A decline, a bank that wants the person, no payment method, a bank debit that fails later (`payment_intent.payment_failed`), a dispute, or a refund that takes the credits below zero turns it off, and `offReason` says why. Off keeps the amounts; turning off what was never set answers `autoTopup: null`. Audited as `credit.auto_topup_changed`. 400 `invalid_amount`; 503 `not_configured` until Stripe is set up.",
+        "summary": "Turn the organization's auto top-up of Nexus credits on or off (owner only). Body: `enabled`, and `belowUsd` and `addUsd` as decimal strings in whole cents (or the ones set before). On needs the payment method on file (409 `no_payment_method`), and not a card whose payment was disputed (409 `card_disputed`). A closed organization cannot turn it on (409 `organization_closed`). When the credits left fall below `belowUsd`, Gateway's Stripe sweep charges that payment method `addUsd` off session and credits it, one top-up at a time, at most 3 top-ups or $500 a UTC day. A declined charge is tried once more on the additional payment method, when there is one. A decline, a bank that wants the person, no payment method, a bank debit that fails later (`payment_intent.payment_failed`), a dispute, or a refund that takes the credits below zero turns it off, and `offReason` says why. Off keeps the amounts; turning off what was never set answers `autoTopup: null`. Audited as `credit.auto_topup_changed`. 400 `invalid_amount`; 503 `not_configured` until Stripe is set up.",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -17954,7 +18000,7 @@
             }
           },
           "400": {
-            "description": "The path names no coding agent: `agent` must be `claude`, `codex`, `antigravity` or `cursor` (`invalid_request`); or it names one without a Gateway route, which has no model policy (`route_unsupported`).",
+            "description": "The path names no coding agent: `agent` must be a catalog agent id (`invalid_request`); or it names one without a Gateway route, which has no model policy (`route_unsupported`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -17962,7 +18008,7 @@
                 },
                 "example": {
                   "error": {
-                    "message": "agent must be one of: claude, codex, antigravity, cursor",
+                    "message": "agent must be one of: claude, codex, antigravity, cursor, opencode, grok",
                     "type": "invalid_request_error",
                     "code": "invalid_request"
                   }
@@ -18288,7 +18334,7 @@
             }
           },
           "400": {
-            "description": "A field has the wrong type or value: `agent` is not `claude`, `codex`, `antigravity` or `cursor`, `surface` is not one of its values, or `as`, `team` or `model` is not a string (`invalid_request`); or `agent` has no Gateway route (`route_unsupported`).",
+            "description": "A field has the wrong type or value: `agent` is not a catalog agent id, `surface` is not one of its values, or `as`, `team` or `model` is not a string (`invalid_request`); or `agent` has no Gateway route (`route_unsupported`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -21876,6 +21922,7 @@
         ],
         "operationId": "getPage",
         "summary": "A page and its versions, newest first. Each version lists its title and size. Read its content with `getPageSource`.",
+        "description": "A read by artifact id uses the same view check as `getArtifact` and `frameArtifact`. Anyone who may open the active share may read it. A pinned share returns only its pinned version.",
         "parameters": [
           {
             "name": "id",
@@ -21885,7 +21932,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id. or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           }
         ],
         "responses": {
@@ -21914,8 +21961,7 @@
           }
         },
         "x-nexus-permission": "chat.use",
-        "x-nexus-untrusted-answer": true,
-        "description": "A read by artifact id uses the same view check as `getArtifact` and `frameArtifact`. Anyone who may open the active share may read it. A pinned share returns only its pinned version."
+        "x-nexus-untrusted-answer": true
       },
       "delete": {
         "tags": [
@@ -21973,6 +22019,7 @@
         ],
         "operationId": "writePageVersion",
         "summary": "Write the next version of a page you own or have edit access to (403 `page_read_only` without edit access). With `baseVersion`, refused with 409 `page_version_conflict` when that is no longer the latest. Audited as page.version_written.",
+        "description": "To write by artifact id, you must own the page or have access through an active share with the `edit` role.",
         "parameters": [
           {
             "name": "id",
@@ -21982,7 +22029,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id. or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           },
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -22023,8 +22070,7 @@
             }
           }
         },
-        "x-nexus-permission": "chat.use",
-        "description": "To write by artifact id, you must own the page or have access through an active share with the `edit` role."
+        "x-nexus-permission": "chat.use"
       }
     },
     "/v1/pages/{id}/restore": {
@@ -22103,7 +22149,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id. or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           },
           {
             "name": "version",
@@ -22209,6 +22255,7 @@
         ],
         "operationId": "getPageSource",
         "summary": "A version's source as written, as plain text: the HTML, Markdown or JSX to edit and write back with writePageVersion. It is never rendered on the API's origin.",
+        "description": "A read by artifact id uses the same view check as `getArtifact` and `frameArtifact`. Anyone who may open the active share may read it. The same view check lets a view-only reader read source by page id. Use `latest` for the newest version. For a pinned share, `latest` resolves to the pinned version. A request for any other version returns 404.",
         "parameters": [
           {
             "name": "id",
@@ -22218,7 +22265,7 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]+$"
             },
-            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
+            "description": "The page's id (`pag_…`) or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id. or a share's artifact id (`art_…`), the last segment of an organization share link (`/app/<org>/artifacts/<id>`). A public link's token is not an id."
           },
           {
             "name": "version",
@@ -22258,8 +22305,7 @@
         },
         "x-nexus-permission": "chat.use",
         "x-nexus-mcp-answer-chars": 200000,
-        "x-nexus-untrusted-answer": true,
-        "description": "A read by artifact id uses the same view check as `getArtifact` and `frameArtifact`. Anyone who may open the active share may read it. The same view check lets a view-only reader read source by page id. Use `latest` for the newest version. For a pinned share, `latest` resolves to the pinned version. A request for any other version returns 404."
+        "x-nexus-untrusted-answer": true
       }
     },
     "/v1/pages/{id}/events": {
@@ -22670,6 +22716,53 @@
           }
         },
         "x-nexus-permission": "artifacts.share"
+      }
+    },
+    "/v1/pages/{id}/link": {
+      "get": {
+        "tags": [
+          "Nexus Gateway › Pages"
+        ],
+        "operationId": "getPageLink",
+        "summary": "Where the fast viewer's /a/<page id> takes the caller. The page's owner gets the page's organization, to open /app/<org>/pages/<id>. Anyone else gets the share of the page they may read with the most access, to open /a/<artifactId>. By person: the caller needs no organization. 404 page_not_found when the caller owns no such page and reads no share of it; 403 pages_off.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "description": "The page's id (`pag_…`)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageLink"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-nexus-permission": "artifacts.read"
       }
     },
     "/v1/pages/{id}/comments": {
@@ -31034,7 +31127,7 @@
             }
           },
           "403": {
-            "description": "The organization's needs an owner or admin (`role_required`); the connector is not available to you (`connector_disabled`)",
+            "description": "The organization's needs an owner or admin (`role_required`); the connector is not available to you (`connector_disabled`); the organization blocks personal accounts (`personal_connectors_blocked`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -31291,7 +31384,7 @@
             }
           },
           "403": {
-            "description": "The organization's needs an owner or admin (`role_required`); the connector is not available to you (`connector_disabled`)",
+            "description": "The organization's needs an owner or admin (`role_required`); the connector is not available to you (`connector_disabled`); the organization blocks personal accounts (`personal_connectors_blocked`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -31407,7 +31500,7 @@
             }
           },
           "403": {
-            "description": "The organization's needs an owner or admin (`role_required`); the connector is no longer available to you (`connector_disabled`)",
+            "description": "The organization's needs an owner or admin (`role_required`); the connector is no longer available to you (`connector_disabled`); the organization blocks personal accounts (`personal_connectors_blocked`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -33068,7 +33161,7 @@
           "Nexus Gateway › Orgs"
         ],
         "operationId": "setAfterTheFact",
-        "summary": "Turn paying after the fact on or off, or change its monthly usage limit (owner only; pricing v2.0). Body: `enabled`, and `limitUsd` as a decimal string in whole cents. Turning it on needs the payment method on file (409 `no_payment_method`), and so does turning it on again with no `limitUsd`; a call with `limitUsd` changes the limit of a setting already on without one. A closed organization cannot turn it on (409 `organization_closed`). Calls the free start and the credits cannot pay then go on the card, at provider price plus Nexus's rate, up to the limit in a UTC month (past it, 402 `usage_limit_reached`). Gateway's Stripe sweep charges the card off session each time the unpaid usage reaches `pricing.thresholdUsd` (less carries over, and what is left is charged once it is turned off); a charge that fails stops the calls the card pays (402 `payment_failed`) and tells the owners, until a charge goes through. A disputed payment (`charge.dispute.created`) stops its card the same way (`failed.reason`: `disputed`) until an owner adds another card, and that card never pays again (409 `card_disputed` on turning it on with that card, or on again with no `limitUsd`; a limit change still works). Off stops new calls on the card and still charges what is owed. Off with `limitUsd` keeps the limit, even when it was never on. Audited as `billing.after_the_fact_changed`. 400 `invalid_amount`; 503 `not_configured` until Stripe is set up.",
+        "summary": "Turn paying after the fact on or off, or change its monthly usage limit (owner only; pricing v2.0). Body: `enabled`, and `limitUsd` as a decimal string in whole cents. Turning it on needs the payment method on file (409 `no_payment_method`), and so does turning it on again with no `limitUsd`; a call with `limitUsd` changes the limit of a setting already on without one. A closed organization cannot turn it on (409 `organization_closed`). Calls the free start and the credits cannot pay then go on the card, at provider price plus Nexus's rate, up to the limit in a UTC month (past it, 402 `usage_limit_reached`). Gateway's Stripe sweep charges the card off session each time the unpaid usage reaches `pricing.thresholdUsd` (less carries over, and what is left is charged once it is turned off); a charge that fails stops the calls the card pays (402 `payment_failed`) and tells the owners, until a charge goes through. A declined charge is tried once more on the additional payment method, when there is one, before it counts as failed. A disputed payment (`charge.dispute.created`) stops its card the same way (`failed.reason`: `disputed`) until an owner adds another card, and that card never pays again (409 `card_disputed` on turning it on with that card, or on again with no `limitUsd`; a limit change still works). Off stops new calls on the card and still charges what is owed. Off with `limitUsd` keeps the limit, even when it was never on. Audited as `billing.after_the_fact_changed`. 400 `invalid_amount`; 503 `not_configured` until Stripe is set up.",
         "parameters": [
           {
             "$ref": "#/components/parameters/IdempotencyKey"
@@ -38551,7 +38644,7 @@
           "Nexus Gateway › Projects"
         ],
         "operationId": "getProjectSetup",
-        "summary": "Read the project's setup: the current version's script, or null when the repository's own committed `.agents/setup` runs, and whether a cloud machine verified it (`unknown`, `verifying`, `ok` or `failed`, with the version and commit the last finished verification ran on). Anyone in the project reads it. 404 project_not_found when you are not in it. Behind a server setting: off, a 404. No agent link and no operator grant holds `projects.use`. 503 not_configured when Gateway has no database.",
+        "summary": "Read the project's setup: the current version's script, or null when the repository's own committed `.agents/setup` runs, and whether a cloud machine verified it (`unknown`, `verifying`, `ok` or `failed`, with the version and commit the last finished verification ran on). A failed check names the step that failed in `failedStep`. A check that ran past its deadline reads as `failed`. Anyone in the project reads it. 404 project_not_found when you are not in it. Behind a server setting: off, a 404. No agent link and no operator grant holds `projects.use`. 503 not_configured when Gateway has no database.",
         "parameters": [
           {
             "name": "id",
@@ -38643,7 +38736,7 @@
           "Nexus Gateway › Projects"
         ],
         "operationId": "saveProjectSetupVersion",
-        "summary": "Save the next version of the project's setup script. It wins over the repository's `.agents/setup`, and the status goes back to `unknown`. Versions are never changed or deleted. A script is 1 to 65536 bytes (400 setup_script_invalid); at most 500 versions (409 setup_version_limit). Audited as `project.setup_saved`. A project admin only (403 project_admin_required), never while it is archived (409 project_archived). Behind a server setting: off, a 404. No agent link and no operator grant holds `projects.use`. 503 not_configured when Gateway has no database.",
+        "summary": "Save the next version of the project's setup script. It wins over the repository's `.agents/setup`. The status goes back to `unknown`, and Gateway starts a check of the new version on a clean cloud machine (`verifying`) when it can. Versions are never changed or deleted. A script is 1 to 65536 bytes (400 setup_script_invalid); at most 500 versions (409 setup_version_limit). Audited as `project.setup_saved`. A project admin only (403 project_admin_required), never while it is archived (409 project_archived). Behind a server setting: off, a 404. No agent link and no operator grant holds `projects.use`. 503 not_configured when Gateway has no database.",
         "parameters": [
           {
             "name": "id",
@@ -38738,8 +38831,7 @@
             }
           }
         },
-        "x-nexus-permission": "projects.use",
-        "x-nexus-gateway": "rust"
+        "x-nexus-permission": "projects.use"
       }
     },
     "/v1/projects/{id}/setup/status": {
@@ -38748,7 +38840,7 @@
           "Nexus Gateway › Projects"
         ],
         "operationId": "reportProjectSetupStatus",
-        "summary": "A cloud machine's host reports a verification of the project's current setup, with the machine's own Nexus token (403 not_machine_token for any other). The machine's owner must be in the project (404 project_not_found). The report names the version it ran; 409 setup_version_stale when that is not the current one. `ok` and `failed` name the commit (400 setup_commit_invalid). 503 cloud_unavailable without cloud machines. Behind a server setting: off, a 404. 503 not_configured when Gateway has no database.",
+        "summary": "A cloud machine's host reports a verification of the project's current setup, with the machine's own Nexus token (403 not_machine_token for any other). The machine's owner must be in the project (404 project_not_found). The report names the version it ran; 409 setup_version_stale when that is not the current one. `ok` and `failed` name the commit (400 setup_commit_invalid). A `failed` report names the step that failed in `failedStep`, and may omit the commit when no repository was checked out. The machine Gateway started for the check alone reports (403 setup_verification_not_started); Gateway deletes it after an `ok` or `failed` report. 503 cloud_unavailable without cloud machines. Behind a server setting: off, a 404. 503 not_configured when Gateway has no database.",
         "parameters": [
           {
             "name": "id",
@@ -41492,6 +41584,149 @@
         },
         "x-nexus-permission": "models.use"
       }
+    },
+    "/v1/billing/payment-method/additional": {
+      "delete": {
+        "tags": [
+          "Nexus Gateway › Orgs"
+        ],
+        "operationId": "removeAdditionalPaymentMethod",
+        "summary": "Remove the additional payment method (owner only). Gateway first detaches it from the organization's Stripe customer, then stops keeping it, so nothing charges it again. A detach that Stripe answers with 400 or 404 counts as already gone, so a remove that stopped halfway finishes when you send it again. Gateway never detaches a payment method that has become the payment method on file (in Stripe's portal, for example): it only stops keeping it as the additional one. The payment method on file stays. A card saved as the additional payment method after the detach stays. With no additional payment method, it changes nothing and also answers 204. Audited as `billing.payment_method_changed`, with `role: additional`, `change: removed`, and the `type`, `brand` and `last4` of the removed payment method (never its id). 502 `stripe_error` when Stripe refuses the detach otherwise or does not answer, and then nothing changes; 503 `not_configured` until Stripe is set up.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "403": {
+            "description": "Not the owner (`permission_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "description": "Stripe refused the detach with a status other than 400 or 404, or did not answer (`stripe_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Stripe is not configured (`not_configured`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-nexus-permission": "org.billing"
+      }
+    },
+    "/v1/billing/payment-method/additional/promote": {
+      "post": {
+        "tags": [
+          "Nexus Gateway › Orgs"
+        ],
+        "operationId": "promoteAdditionalPaymentMethod",
+        "summary": "Make the additional payment method the payment method on file (owner only). The payment method on file becomes the additional one, so the organization keeps both. When a card was saved as the additional payment method during the swap, that card stays the additional one instead. The answer is both, after the swap. Audited as `billing.payment_method_changed`, with `role: additional`, `change: promoted`, and the `type`, `brand` and `last4` of the new payment method on file (never its id). 409 `no_additional_payment_method` when there is no additional payment method. 409 `payment_method_changing` when a card setup that finished at the same moment wins: the payment method on file is that card, so read the billing again before you retry. 409 `default_card_contended` when card setups keep finishing during the call. 502 `stripe_error` when Stripe refuses or does not answer; 503 `not_configured` until Stripe is set up.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaymentMethods"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the owner (`permission_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "There is no additional payment method (`no_additional_payment_method`), a card setup that finished at the same moment won (`payment_method_changing`), or card setups kept finishing during the call (`default_card_contended`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "description": "Stripe refused the call or did not answer (`stripe_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Stripe is not configured (`not_configured`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-nexus-permission": "org.billing"
+      }
     }
   },
   "components": {
@@ -43237,7 +43472,8 @@
           "codex",
           "antigravity",
           "cursor",
-          "opencode"
+          "opencode",
+          "grok"
         ]
       },
       "AgentPolicy": {
@@ -43303,6 +43539,20 @@
                 }
               },
               "opencode": {
+                "type": "object",
+                "properties": {
+                  "allowedModels": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "defaultModel": {
+                    "type": "string"
+                  }
+                }
+              },
+              "grok": {
                 "type": "object",
                 "properties": {
                   "allowedModels": {
@@ -50478,6 +50728,26 @@
         },
         "description": "A signed frame URL for one version of a page, on the sandbox origin."
       },
+      "PageLink": {
+        "type": "object",
+        "required": [
+          "pageId"
+        ],
+        "properties": {
+          "pageId": {
+            "type": "string"
+          },
+          "org": {
+            "type": "string",
+            "description": "For the page's owner: the page's organization as Nexus UI's paths name it (its slug, else its id)"
+          },
+          "artifactId": {
+            "type": "string",
+            "description": "For anyone else: the share to open at /a/<artifactId>"
+          }
+        },
+        "description": "Where /a/<page id> takes the caller. Exactly one of org and artifactId is set."
+      },
       "PageComment": {
         "type": "object",
         "description": "A comment on a page. A thread's first comment quotes a passage or pins a point on a design's board; a reply names its thread.",
@@ -52026,7 +52296,8 @@
           "paymentMethod",
           "defaultPaymentMethod",
           "pastDue",
-          "pricing"
+          "pricing",
+          "additionalPaymentMethod"
         ],
         "properties": {
           "sharedPaymentTokens": {
@@ -52327,6 +52598,17 @@
           "promotionalCreditUsd": {
             "type": "string",
             "description": "Available referral and promotional credit, excluding the welcome free start."
+          },
+          "additionalPaymentMethod": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PaymentMethodSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The additional payment method, of any type. When the payment method on file is declined in an auto top-up or in a charge for usage after the fact, Gateway tries this one once with the same amount. It does not when the bank asks the person to confirm the payment (`authentication_required`), and a credit purchase never uses it. When Gateway could not read its details from Stripe, it is `{\"type\": \"unknown\"}`, with no other field. Null when there is none."
           }
         }
       },
@@ -52601,6 +52883,15 @@
           "embedded": {
             "type": "boolean",
             "description": "Ask for the card form inside Nexus UI's billing page instead of Stripe's own page. Gateway answers the hosted link when it has no publishable key."
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "primary",
+              "additional"
+            ],
+            "default": "primary",
+            "description": "What the saved card becomes. `primary` replaces the payment method on file. `additional` keeps the payment method on file and saves the card as the additional payment method, replacing the one before; it needs a payment method on file (409 `no_payment_method`). When there is none any more by the time Stripe saves the card, the card becomes the payment method on file instead. Works with and without `embedded`."
           }
         }
       },
@@ -53093,7 +53384,7 @@
         "properties": {
           "repo": {
             "type": "string",
-            "description": "The GitHub repository, `owner/name` (a github.com URL also works). Required for now."
+            "description": "The GitHub repository, `owner/name` (a github.com URL also works). Absent with `projectId` absent too: a plain session, whose machine makes an empty workspace and clones nothing."
           },
           "projectId": {
             "type": "string",
@@ -53121,6 +53412,15 @@
           },
           "startedBy": {
             "$ref": "#/components/schemas/SessionStartedBy"
+          },
+          "payer": {
+            "type": "string",
+            "enum": [
+              "nexus",
+              "plan",
+              "key"
+            ],
+            "description": "Who pays for the agent's model calls, as the person picked it with the model: `nexus` (the organization's credits through Gateway), `plan` (your own Claude or Codex plan) or `key` (your own API key). Absent: `nexus`. A payer this Gateway cannot run yet is refused with `payer_unsupported`."
           }
         }
       },
@@ -53152,6 +53452,7 @@
         "required": [
           "id",
           "repo",
+          "payer",
           "agent",
           "model",
           "title",
@@ -53172,8 +53473,20 @@
             "description": "`cs_` and 40 hex characters"
           },
           "repo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "GitHub `owner/name`, lowercased. Null for a plain session: no project and no repository."
+          },
+          "payer": {
             "type": "string",
-            "description": "GitHub `owner/name`, lowercased"
+            "enum": [
+              "nexus",
+              "plan",
+              "key"
+            ],
+            "description": "Who pays for the agent's model calls: `nexus`, `plan` or `key`."
           },
           "agent": {
             "type": "string",
@@ -57085,6 +57398,10 @@
           "suspended": {
             "type": "boolean",
             "description": "Its connector is in preview and this Gateway does not offer it: no call uses the connection until the connector is offered. It can still be disconnected"
+          },
+          "personal": {
+            "type": "boolean",
+            "description": "The person's personal connection, kept in their personal organization and listed in every organization they belong to. Only they and their own agents use it. Absent when false"
           },
           "kind": {
             "type": "string",
@@ -64789,9 +65106,50 @@
             "type": "string"
           }
         }
+      },
+      "PaymentMethods": {
+        "type": "object",
+        "required": [
+          "defaultPaymentMethod",
+          "additionalPaymentMethod"
+        ],
+        "description": "The organization's payment methods after a change.",
+        "properties": {
+          "defaultPaymentMethod": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PaymentMethodSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The payment method on file. Null when there is none."
+          },
+          "additionalPaymentMethod": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PaymentMethodSummary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The additional payment method. When Gateway could not read its details from Stripe, it is `{\"type\": \"unknown\"}`, with no other field. Null when there is none."
+          }
+        }
       }
     },
     "parameters": {
+      "AgentLaunchers": {
+        "name": "x-nexus-agent-launchers",
+        "in": "header",
+        "required": false,
+        "description": "Comma-separated executable names this client supports (for example, `claude,codex,agy,cursor-agent,grok`). The response lists matching setup entries. Without the header it lists Claude Code, Codex and Antigravity.",
+        "schema": {
+          "type": "string"
+        }
+      },
       "IdempotencyKey": {
         "name": "Idempotency-Key",
         "in": "header",
@@ -64948,7 +65306,7 @@
         "name": "agent",
         "in": "query",
         "required": false,
-        "description": "`claude`, `codex`, `antigravity` or `cursor`",
+        "description": "A coding agent id from the catalog.",
         "schema": {
           "$ref": "#/components/schemas/AgentId"
         }

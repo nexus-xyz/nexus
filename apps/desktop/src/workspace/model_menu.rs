@@ -10,19 +10,53 @@ use super::overlay::OverlaySlot;
 use crate::model::maker_name;
 use crate::palette::Palette;
 
+/// The model panel's search, whether it browses every model (All models), the row under the cursor and the list's
+/// scroll. The composer holds it (`ComposerState::picker`).
+pub(super) struct ModelPicker {
+    pub(super) search: Entity<gpui_kit::component::input::InputState>,
+    pub(super) query: String,
+    pub(super) browse: bool,
+    pub(super) cursor: usize,
+    pub(super) cursor_on_open: bool,
+    /// The row whose Who pays select is open; `None` when it is closed.
+    pub(super) who_pays_open: Option<super::new_code::LaunchRow>,
+    pub(super) visible_rows: Vec<String>,
+    pub(super) scroll: ScrollHandle,
+}
+
+impl ModelPicker {
+    pub(super) fn new(search: Entity<gpui_kit::component::input::InputState>) -> Self {
+        ModelPicker {
+            search,
+            query: String::new(),
+            browse: false,
+            cursor: 0,
+            cursor_on_open: false,
+            who_pays_open: None,
+            visible_rows: Vec::new(),
+            scroll: ScrollHandle::new(),
+        }
+    }
+}
+
 impl Workspace {
     /// Empty the search and show the list from the top.
     pub(super) fn reset_model_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        super::picker_navigation::clear_search(&mut self.model_query, &self.model_search, window, cx);
-        self.model_cursor = 0;
-        self.model_cursor_on_open = false;
-        self.model_visible_rows.clear();
-        self.model_scroll.set_offset(point(px(0.), px(0.)));
+        super::picker_navigation::clear_search(
+            &mut self.composer.picker.query,
+            &self.composer.picker.search,
+            window,
+            cx,
+        );
+        self.composer.picker.cursor = 0;
+        self.composer.picker.cursor_on_open = false;
+        self.composer.picker.visible_rows.clear();
+        self.composer.picker.scroll.set_offset(point(px(0.), px(0.)));
         self.reveal_model_cursor();
     }
 
     pub(super) fn reveal_model_cursor(&self) {
-        self.model_scroll.scroll_to_item(self.model_cursor);
+        self.composer.picker.scroll.scroll_to_item(self.composer.picker.cursor);
     }
 
     /// Keep the active identity through asynchronous catalog changes and Favorites edits.
@@ -43,19 +77,23 @@ impl Workspace {
                 .chain(self.missing_panel_rows().into_iter().map(|row| row.key()))
                 .collect()
         } else {
-            self.model_visible_rows.clear();
+            self.composer.picker.visible_rows.clear();
             return;
         };
-        if keys != self.model_visible_rows {
-            self.model_cursor = super::picker_navigation::reconcile(self.model_cursor, &self.model_visible_rows, &keys);
-            if self.model_cursor_on_open && !keys.is_empty() {
+        if keys != self.composer.picker.visible_rows {
+            self.composer.picker.cursor = super::picker_navigation::reconcile(
+                self.composer.picker.cursor,
+                &self.composer.picker.visible_rows,
+                &keys,
+            );
+            if self.composer.picker.cursor_on_open && !keys.is_empty() {
                 let (agent, model) = self.picked_pair();
                 let model = self.listed_pick(agent, model.as_deref());
                 let picked = format!("code:{}:{}", agent.as_str(), model.as_deref().unwrap_or("<default>"));
-                self.model_cursor = keys.iter().position(|key| key == &picked).unwrap_or(0);
-                self.model_cursor_on_open = false;
+                self.composer.picker.cursor = keys.iter().position(|key| key == &picked).unwrap_or(0);
+                self.composer.picker.cursor_on_open = false;
             }
-            self.model_visible_rows = keys;
+            self.composer.picker.visible_rows = keys;
             self.reveal_model_cursor();
         }
     }

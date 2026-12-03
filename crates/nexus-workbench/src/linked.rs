@@ -1176,12 +1176,32 @@ impl Workbench {
 
     /// Refuses `effort` for a linked session above what its ancestors allow ([`effort_under`]). Back to the model's
     /// default too, under an ancestor with an effort of its own: the default may be higher.
-    pub(crate) fn check_effort(&self, thread_id: &str, effort: Option<Effort>) -> crate::Result<()> {
+    pub(crate) fn check_effort(
+        &self,
+        thread_id: &str,
+        effort: Option<Effort>,
+        changes_model: bool,
+    ) -> crate::Result<()> {
         let record = self.record(thread_id)?;
         let ancestors = self.ancestors(&record)?;
         let agent = record.summary.agent;
-        if self.effort_under_all(agent, effort, &ancestors) == effort {
+        let allowed = self.effort_under_all(agent, effort, &ancestors);
+        if allowed == effort {
             return Ok(());
+        }
+        if effort.is_none()
+            && let Some(top) = allowed
+        {
+            let top = top.as_str();
+            let alternative = if changes_model {
+                format!("pick a model that offers {top} effort or lower")
+            } else {
+                format!("pick {top} effort or lower")
+            };
+            return Err(format!(
+                "This session can't use the model's default level while a session it was started under runs at {top} \
+                 effort. Set the sessions it was started under to Default, or {alternative}."
+            ));
         }
         Err(match self.effort_under_all(agent, Some(Effort::Max), &ancestors) {
             Some(top) => format!(
@@ -1417,6 +1437,25 @@ mod tests {
         // Under an ancestor on its default, as for the same agent.
         assert_eq!(effort_across(Codex, Some(High), None), None);
         assert_eq!(effort_across(Codex, Some(Low), None), Some(Low));
+    }
+
+    /// Grok's levels are low to xhigh: a ceiling below them is low, and one above them is no ceiling.
+    #[cfg(feature = "grok")]
+    #[test]
+    fn a_grok_subsession_takes_the_nearest_level_it_has() {
+        use Effort::*;
+        use SessionAgent::Grok;
+        for shared in [Low, Medium, High, Xhigh] {
+            assert_eq!(effort_across(Grok, None, Some(shared)), Some(shared));
+            assert_eq!(effort_across(Grok, Some(Xhigh), Some(shared)), Some(shared));
+        }
+        assert_eq!(effort_across(Grok, None, Some(Disabled)), Some(Low));
+        assert_eq!(effort_across(Grok, Some(High), Some(Minimal)), Some(Low));
+        for above in [Max, Ultra] {
+            assert_eq!(effort_across(Grok, None, Some(above)), None);
+            assert_eq!(effort_across(Grok, Some(High), Some(above)), Some(High));
+            assert_eq!(effort_across(Grok, Some(Xhigh), Some(above)), Some(Xhigh));
+        }
     }
 
     /// Antigravity's levels are low to xhigh: a ceiling below them is low, and one above them is no ceiling.

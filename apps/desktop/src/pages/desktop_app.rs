@@ -68,7 +68,7 @@ fn home() -> Option<PathBuf> {
 }
 
 /// A path with the home folder as `~`.
-pub(super) fn tilde(path: &str) -> String {
+pub(crate) fn tilde(path: &str) -> String {
     match home().and_then(|home| home.to_str().map(String::from)) {
         Some(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
         _ => path.to_string(),

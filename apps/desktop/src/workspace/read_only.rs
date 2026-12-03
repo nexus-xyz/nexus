@@ -129,7 +129,7 @@ impl Workspace {
     /// already says why and offers Take over; elsewhere the composer's note says it.
     pub(super) fn refuse_read_only(&mut self) {
         if !self.shows_read_only_line() {
-            self.composer_note = Some(self.read_only_note());
+            self.composer.note = Some(self.read_only_note());
         }
     }
 

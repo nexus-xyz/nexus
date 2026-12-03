@@ -274,12 +274,12 @@ impl Runs {
         match self {
             Runs::Here(runner) => runner.send(thread_id, text, attachments, queued),
             Runs::There(relay) => {
-                let (machines, machine, events) = (relay.machines.clone(), relay.machine.clone(), relay.events.clone());
+                let (relay, events) = (relay.clone(), relay.events.clone());
                 let mut place = crate::outbox::join(&thread_id);
                 crate::code_run::runtime().spawn(async move {
                     place.wait().await;
                     let sent = async {
-                        let files = machines.upload(&machine, &thread_id, &attachments).await?;
+                        let files = relay.machines.upload(&relay.machine, &thread_id, &attachments).await?;
                         let images = crate::attachments::session_images(&attachments);
                         // An older host must refuse files rather than take the text and drop them (`relayedCall`).
                         let call = if files.is_empty() { "wb_send" } else { "wb_send_files" };
@@ -288,8 +288,8 @@ impl Runs {
                         if queued {
                             args["queued"] = Value::Bool(true);
                         }
-                        machines
-                            .call(&machine, call, args)
+                        relay
+                            .request(call, args)
                             .await
                             .map_err(|_| "The server's answer was lost.".to_string())?
                     };
@@ -487,24 +487,24 @@ impl Runs {
         }
     }
 
-    /// Change the session's model, effort or permission mode, as [`CodeRunner::update`].
+    /// A missing field keeps its value. `Some(None)` restores the default model or effort.
     pub fn update(
         &self,
         thread_id: String,
         model: Option<Option<String>>,
         effort: Option<Option<Effort>>,
         mode: Option<PermissionMode>,
-    ) {
-        match self {
-            Runs::Here(runner) => runner.update(thread_id, model, effort, mode),
-            Runs::There(_) => self.update_session(UpdateArgs {
+    ) -> oneshot::Receiver<Result<Value, String>> {
+        self.call(
+            "wb_thread_update",
+            json!(UpdateArgs {
                 thread_id,
                 model: model.map(Option::unwrap_or_default),
                 effort: effort.map(|effort| effort.map(|effort| effort.as_str().to_string()).unwrap_or_default()),
                 permission_mode: mode.map(|mode| mode.as_str().to_string()),
                 ..UpdateArgs::default()
             }),
-        }
+        )
     }
 
     pub fn update_session(&self, args: UpdateArgs) {

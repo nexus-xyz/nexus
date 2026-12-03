@@ -190,6 +190,7 @@ pub(super) struct Dock {
     /// The plan bar above the composer shows its whole list.
     todos_open: bool,
     pub(super) menu: Option<Menu>,
+    update_refusal: Option<SharedString>,
     /// The agent's request for a secret (`secret_card.rs`).
     pub(super) secret: super::secret_card::SecretCard,
     /// The keys that answer a tool approval (`approval_keys.rs`).
@@ -198,6 +199,11 @@ pub(super) struct Dock {
 }
 
 impl Dock {
+    /// The queued message being rewritten, if one is.
+    pub(super) fn rewriting(&self) -> Option<i64> {
+        self.editing.as_ref().map(|hold| hold.seq())
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Dock {
         let reason =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("Tell the agent what to do instead (optional)")));
@@ -262,6 +268,7 @@ impl Dock {
             plan: None,
             todos_open: false,
             menu: None,
+            update_refusal: None,
             secret,
             keys: super::approval_keys::ApprovalKeys::new(cx),
             _subscriptions: subscriptions,
@@ -740,7 +747,7 @@ impl Workspace {
     }
 
     /// Marks queued message `seq` as being sent now or taken back. False when a request for it is already on its way.
-    fn begin_queue_action(&mut self, seq: i64) -> bool {
+    pub(super) fn begin_queue_action(&mut self, seq: i64) -> bool {
         self.dock_mut().is_some_and(|dock| dock.acting.insert(seq))
     }
 
@@ -819,7 +826,7 @@ impl Workspace {
             return;
         };
         runs.approve(thread, request, decision, message, suggestion, answers);
-        self.composer_note = None;
+        self.composer.note = None;
         if let Some(dock) = self.dock_mut() {
             dock.menu = None;
         }
@@ -866,7 +873,7 @@ impl Workspace {
             mode,
             super::code_title::code_meter::permissions(agent, mode),
         );
-        self.composer_note = None;
+        self.composer.note = None;
         cx.notify();
     }
 
@@ -1108,17 +1115,68 @@ impl Workspace {
         mode: Option<PermissionMode>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = self.code_session().map(|session| session.id.clone())
-            && let Some(runs) = self.runs(&id)
+        if let Some(session) = self.code_session()
+            && let Some(runs) = self.runs(&session.id)
         {
-            if let Some(session) = self.code_session() {
-                let values = session.picker_values();
-                let agent = session.agent;
-                let pair = (model.is_some() || effort.is_some())
-                    .then(|| (model.clone().unwrap_or(values.model), effort.unwrap_or(values.effort)));
-                self.remember_session_pick(agent, pair, mode);
-            }
-            runs.update(id, model, effort, mode);
+            let id = session.id.clone();
+            let values = session.picker_values();
+            let agent = session.agent;
+            let next = match (&model, effort) {
+                (Some(model), None) => effort::effort_after_model_change(
+                    agent,
+                    &self.agent_catalog(agent),
+                    model.as_deref(),
+                    effort::ModelEffort::for_session(session.parent.as_deref(), values.effort),
+                ),
+                (_, explicit) => explicit.unwrap_or(values.effort),
+            };
+            let pair = (model.is_some() || effort.is_some()).then(|| (model.clone().unwrap_or(values.model), next));
+            let effort = effort.or_else(|| {
+                model.as_ref().and_then(|_| {
+                    effort::model_effort_update(
+                        next,
+                        effort::EffortState {
+                            confirmed: session.effort,
+                            shown: values.effort,
+                        },
+                    )
+                })
+            });
+            let org = self.session_pick_org();
+            let pick = self.code_form.start_session_pick(agent, pair, mode);
+            let answer = runs.update(id.clone(), model, effort, mode);
+            cx.spawn(async move |this, cx| {
+                let answer = answer.await.unwrap_or_else(|_| {
+                    Err("The settings update answer was lost. Check the current settings before retrying.".into())
+                });
+                if let Err(error) = this.update(cx, |this, cx| {
+                    if let View::Code(view) = &mut this.view
+                        && view.id == id
+                    {
+                        match &answer {
+                            Ok(_) => {
+                                let refusal = view.dock.update_refusal.take();
+                                if this.composer.note == refusal {
+                                    this.composer.note = None;
+                                }
+                            }
+                            Err(error) => {
+                                let note: SharedString = crate::machine_view::plain_error(error).into();
+                                view.dock.update_refusal = Some(note.clone());
+                                this.composer.note = Some(note);
+                            }
+                        }
+                    }
+                    if answer.is_ok() && org == this.session_pick_org() {
+                        this.accept_session_pick(org, pick);
+                    }
+                    this.refresh_code(cx);
+                    cx.notify();
+                }) {
+                    log::debug!("Could not show the session settings update: {error}");
+                }
+            })
+            .detach();
         }
         if let Some(dock) = self.dock_mut() {
             dock.menu = None;
@@ -1132,7 +1190,7 @@ impl Workspace {
         if !crate::canon_preview::shift_tab_modes() {
             return false;
         }
-        let composer = self.composer.read(cx);
+        let composer = self.composer.text.read(cx);
         if composer.cursor() != 0 || !composer.selected_range().is_empty() {
             return false;
         }
@@ -1634,7 +1692,7 @@ impl Workspace {
                                 "code-effort-chip",
                                 effort_label.clone(),
                                 open == Some(Menu::Effort),
-                                self.composer_layout.control_icons,
+                                self.composer.layout.control_icons,
                                 Lucide::Brain,
                                 palette,
                             )
@@ -1677,7 +1735,7 @@ impl Workspace {
                             session.agent,
                             shown.mode,
                             open == Some(Menu::Mode),
-                            self.composer_layout.control_icons,
+                            self.composer.layout.control_icons,
                             shown.waiting_mode,
                             palette,
                         )
@@ -2187,7 +2245,7 @@ impl Workspace {
         if let Some(line) = self.render_card_limit(palette, cx) {
             return line;
         }
-        match &self.composer_note {
+        match &self.composer.note {
             Some(note) => div()
                 .text_size(px(13.))
                 .text_color(palette.destructive)
@@ -2877,6 +2935,19 @@ pub(crate) fn menu_row(
     picked: bool,
     palette: Palette,
 ) -> Stateful<Div> {
+    menu_row_still(id, label, hint, picked, palette)
+        .cursor_pointer()
+        .hover(|style| menu_item_hover(style, palette))
+}
+
+/// [`menu_row`] with no pointer and no hover, for a row that is drawn but unavailable.
+pub(crate) fn menu_row_still(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    hint: Option<SharedString>,
+    picked: bool,
+    palette: Palette,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
         .w_full()
@@ -2885,8 +2956,6 @@ pub(crate) fn menu_row(
         .py(px(6.))
         .gap(px(8.))
         .rounded(px(8.))
-        .cursor_pointer()
-        .hover(|style| menu_item_hover(style, palette))
         .child(
             v_flex()
                 .flex_1()

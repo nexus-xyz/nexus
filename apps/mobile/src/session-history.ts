@@ -1,7 +1,7 @@
 import type { createCoreClient } from "@nexus/kit";
 import { compareSessions, createUnifiedHistory, originLabel, sessionKey, type UnifiedSession } from "@nexus/kit/session-history";
 import { useCallback, useMemo, useRef, useState } from "react";
-import { useHeldThreads, useReader, useTitles } from "./code-reader";
+import { useHeldThreads, useReader, useTitles, useUnconfirmedApprover } from "./code-reader";
 import { accessOf, STATUS_WORDS, titleText, type TitleState } from "./code-sessions";
 
 export { sessionKey };
@@ -57,16 +57,24 @@ export function useSessionHistory(core: Core, limit = 50, includeTeam = false) {
       if (current.current === owner && generation === owner.revision) { owner.pending = false; setLoading(false); }
     }
   }, [pager, owner, limit, includeTeam]);
-  const titles = useHistoryTitles(core, active.sessions);
+  const { titles, approver } = useHistoryReader(core, active.sessions);
   const remove = (session: Pick<UnifiedSession, "source" | "id">) => setState((previous) => previous.owner === pager ? { ...previous, sessions: previous.sessions.filter((row) => sessionKey(row) !== sessionKey(session)) } : previous);
-  return { ...active, loading, titles, remove, refresh: useCallback(() => { void load(true); }, [load]), refreshQuiet: useCallback(() => { void load(true, true); }, [load]), loadMore: () => active.more && void load(false) };
+  // `approver`: only while a computer session is listed, since only those lock.
+  const locked = active.sessions.some((session) => session.source === "synced") ? approver : undefined;
+  return { ...active, loading, titles, approver: locked, remove, refresh: useCallback(() => { void load(true); }, [load]), refreshQuiet: useCallback(() => { void load(true, true); }, [load]), loadMore: () => active.more && void load(false) };
 }
 
 /** Opens titles through the current account’s existing key cache. */
 export function useHistoryTitles(core: Core, sessions: readonly UnifiedSession[]) {
+  return useHistoryReader(core, sessions).titles;
+}
+
+/** The titles, and the unconfirmed approver that keeps every session locked (`useUnconfirmedApprover`). */
+function useHistoryReader(core: Core, sessions: readonly UnifiedSession[]) {
   const reader = useReader(core);
   const ready = reader.state.kind === "ready" ? reader.state : undefined;
   const threads = useMemo(() => sessions.flatMap((s) => s.source === "synced" ? [s.thread] : []), [sessions]);
   const held = useHeldThreads(core, ready?.reader, threads);
-  return useTitles(core, ready, threads, (thread) => accessOf(thread, held) === "sealed");
+  const approver = useUnconfirmedApprover(ready);
+  return { titles: useTitles(core, ready, threads, (thread) => accessOf(thread, held) === "sealed"), approver };
 }

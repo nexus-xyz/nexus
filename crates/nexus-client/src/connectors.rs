@@ -42,6 +42,14 @@ pub fn availability(connector: &str) -> String {
     format!("{AVAILABILITY}/{}", enc(connector))
 }
 
+/// `POST`: start connecting an account through the connector's own sign-in page (`scope`).
+pub fn oauth(connector: &str) -> String {
+    format!("{CONNECTIONS}/{}/oauth", enc(connector))
+}
+
+/// `POST`: read Linear issues through the connector (`assignee`).
+pub const LINEAR_ISSUES_READ: &str = "/v1/connectors/linear/issues/read";
+
 /// Read an answer into its shape. An answer that is not an object reads as the empty shape.
 pub fn read<T: DeserializeOwned + Default>(answer: &Value) -> T {
     crate::lenient::read(answer)

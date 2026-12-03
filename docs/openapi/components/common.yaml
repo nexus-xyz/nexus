@@ -1,10 +1,19 @@
 # Shared parameters, responses and headers.
 parameters:
+  AgentLaunchers:
+    name: x-nexus-agent-launchers
+    in: header
+    required: false
+    description: >-
+      Comma-separated executable names this client supports (for example, `claude,codex,agy,cursor-agent,grok`). The
+      response lists matching setup entries. Without the header it lists Claude Code, Codex and Antigravity.
+    schema:
+      type: string
   AgentSessionAgent:
     name: agent
     in: query
     required: false
-    description: "`claude`, `codex`, `antigravity` or `cursor`"
+    description: A coding agent id from the catalog.
     schema:
       $ref: ./schemas.yaml#/AgentId
   AgentSessionFrom:

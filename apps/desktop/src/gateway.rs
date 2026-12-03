@@ -725,7 +725,7 @@ impl Gateway {
 
     /// Who is signed in (`GET /v1/tenants/me`).
     pub fn load_account(&self) {
-        self.read_event("/v1/tenants/me", |answer, _| {
+        self.read_event(nexus_client::account::TENANT, |answer, _| {
             answer
                 .ok()
                 .as_ref()
@@ -982,6 +982,26 @@ impl Gateway {
         async move { read.await.answer }
     }
 
+    /// `request_typed` for a write that keeps its own `Idempotency-Key` across tries: a step the person retries later
+    /// is sent with the key of its first try, so the Gateway applies it once.
+    pub fn write_keyed(
+        &self,
+        verb: Verb,
+        path: impl Into<String>,
+        body: Option<Value>,
+        key: String,
+    ) -> impl std::future::Future<Output = nexus_client::Result<Value>> + 'static {
+        let read = self.request_result_keyed(verb, path.into(), body, Some(key));
+        async move { read.await.answer }
+    }
+
+    /// This account's saved answer to `path` and when it was saved (`Backend::saved`). Another account's key differs,
+    /// so it never reads one.
+    pub fn saved(&self, path: &str) -> Option<(Value, i64)> {
+        let client = self.inner.client.lock().expect("client lock").clone();
+        self.inner.cache.get_saved(&crate::warm_cache::key(&client, path)?)
+    }
+
     /// The saved value arrives independently of the refresh; stale accounts never update a live page.
     pub fn query(&self, path: String) -> crate::backend::Query {
         let (client, expected) = {
@@ -1072,10 +1092,13 @@ impl Gateway {
     pub fn start_budget_snapshot(&self) -> impl std::future::Future<Output = Result<Value, String>> + 'static {
         let client = self.client();
         let task = self.inner.runtime.spawn(async move {
-            tokio::time::timeout(std::time::Duration::from_secs(25), client.get("/v1/spend"))
-                .await
-                .map_err(|_| "The budget check timed out.".to_string())?
-                .map_err(|error| error.to_string())
+            tokio::time::timeout(
+                std::time::Duration::from_secs(25),
+                client.get(nexus_client::spend::SPEND),
+            )
+            .await
+            .map_err(|_| "The budget check timed out.".to_string())?
+            .map_err(|error| error.to_string())
         });
         async move { task.await.map_err(|error| error.to_string())? }
     }
@@ -1606,6 +1629,8 @@ impl Gateway {
         }
         if signed_out {
             self.inner.cache.wipe();
+            // The projects snapshots (`project_store.rs`) are saved reads too.
+            crate::project_store::wipe_snapshots();
         }
         // Page addresses belong to the signed-in organization.
         if changed {
@@ -1845,7 +1870,7 @@ impl Gateway {
                     // This grant never became the session. Revoke it after a refusal or a cancellation.
                     let _ = client
                         .with_api_key(Some(grant.token))
-                        .post("/v1/auth/logout", json!({}))
+                        .post(nexus_client::account::LOGOUT, json!({}))
                         .await;
                     if verdict != Verdict::Allowed && !cancelled.load(Ordering::SeqCst) {
                         failed(verdict.message().into());
@@ -2002,7 +2027,7 @@ impl Gateway {
         let gateway = self.clone();
         let client = self.client().with_api_key(Some(key.clone()));
         self.inner.runtime.spawn(async move {
-            let me = client.get("/v1/tenants/me").await;
+            let me = client.get(nexus_client::account::TENANT).await;
             if let Err(error) = &me {
                 nexus_desktop_core::signals::key_sign_in_failed(error);
             }
@@ -2137,7 +2162,7 @@ impl Gateway {
 
     /// The chat models the person may pick, for the composer's model menu.
     pub fn list_models(&self) {
-        self.read_event("/v1/models?status=all", |answer, _| {
+        self.read_event(nexus_client::models::ALL, |answer, _| {
             let page = answer.ok();
             let choices = page
                 .as_ref()
@@ -2154,8 +2179,10 @@ impl Gateway {
     /// Whether Nexus can pay the next call (`GET /v1/spend`'s `nexusPays`) and, for an owner, the free start's price
     /// cap: the composer's pay notice and the model menu's "Free start" marks.
     pub fn load_pays(&self) {
-        self.read_event("/v1/spend", |answer, _| vec![Event::Spend(answer.ok())]);
-        self.read_event("/v1/people/me/budget", |answer, _| vec![Event::OwnBudget(answer.ok())]);
+        self.read_event(nexus_client::spend::SPEND, |answer, _| vec![Event::Spend(answer.ok())]);
+        self.read_event(nexus_client::spend::OWN_BUDGET, |answer, _| {
+            vec![Event::OwnBudget(answer.ok())]
+        });
         self.read_event(nexus_client::billing::SUMMARY, |answer, _| {
             let cap = answer
                 .ok()
@@ -2229,7 +2256,7 @@ impl Gateway {
 
     /// The person's API keys and sign-ins.
     pub fn list_tokens(&self) {
-        self.read_event("/v1/auth/tokens", |answer, _| {
+        self.read_event(nexus_client::account::TOKENS, |answer, _| {
             vec![Event::Tokens(answer.map(|response| crate::settings::tokens(&response)))]
         });
     }
@@ -2237,11 +2264,11 @@ impl Gateway {
     /// Make a personal API key named `label`. The key comes back once; the list is read again after.
     pub fn create_token(&self, label: String) {
         let gateway = self.clone();
-        let mut write = self.begin_write("/v1/auth/tokens");
+        let mut write = self.begin_write(nexus_client::account::TOKENS);
         let client = write.client();
         self.inner.runtime.spawn(async move {
             let made = client
-                .post("/v1/auth/tokens", json!({ "label": label }))
+                .post(nexus_client::account::TOKENS, json!({ "label": label }))
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|response| {
@@ -2257,13 +2284,13 @@ impl Gateway {
     /// Revoke keys or sign-ins one after another, then read the list again once. A failure does not stop the rest.
     pub fn revoke_tokens(&self, ids: Vec<String>) {
         let gateway = self.clone();
-        let mut write = self.begin_write("/v1/auth/tokens");
+        let mut write = self.begin_write(nexus_client::account::TOKENS);
         let client = write.client();
         self.inner.runtime.spawn(async move {
             let mut failed = 0;
             let mut first_error = None;
             for id in &ids {
-                let path = format!("/v1/auth/tokens/{}", nexus_client::url::enc(id));
+                let path = nexus_client::account::token(id);
                 if let Err(error) = client.delete(&path).await {
                     failed += 1;
                     first_error.get_or_insert(error.to_string());
@@ -2531,7 +2558,7 @@ async fn switch_org_token(client: &Client, id: String) -> Option<Result<String, 
     }
     Some(
         client
-            .post("/v1/orgs/switch", json!({ "org": id }))
+            .post(nexus_client::account::SWITCH_ORG, json!({ "org": id }))
             .await
             .map_err(|error| friendly(&error))
             .and_then(|answer| {
@@ -2897,6 +2924,130 @@ mod tests {
             assert!(request.contains("authorization: bearer tok\r\n"), "{request}");
             assert!(request.contains("idempotency-key: "), "{request}");
         }
+    }
+
+    /// A project rename (`project_store.rs`) the Gateway could not take at once is sent again with the same
+    /// idempotency key, so the Gateway applies it once.
+    #[test]
+    fn a_retried_project_rename_keeps_its_idempotency_key() {
+        use std::io::{Read, Write};
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut keys = Vec::new();
+            for answer in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                while !String::from_utf8_lossy(&request).ends_with('}') {
+                    let read = stream.read(&mut buffer).unwrap();
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let text = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                let line = format!("patch {} http/1.1\r\n", nexus_client::projects::one("web"));
+                assert!(text.starts_with(&line), "{text}");
+                keys.push(
+                    text.lines()
+                        .find_map(|line| line.strip_prefix("idempotency-key: "))
+                        .map(str::to_string),
+                );
+                let (status, body) = if answer == 0 {
+                    (
+                        "503 Service Unavailable",
+                        r#"{"error":{"code":"busy","message":"busy"}}"#,
+                    )
+                } else {
+                    ("200 OK", r#"{"id":"web","name":"Web"}"#)
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            keys
+        });
+        let (gateway, _events) = super::Gateway::at(runtime.handle().clone(), &url);
+        gateway.set_token(Some("tok".into()));
+        let answer = runtime.block_on(gateway.request_typed(
+            super::Verb::Patch,
+            nexus_client::projects::one("web"),
+            Some(serde_json::json!({"name": "Web"})),
+        ));
+        assert_eq!(answer.unwrap()["name"], "Web");
+        let keys = server.join().unwrap();
+        assert!(keys[0].is_some(), "the write carries a key");
+        assert_eq!(keys[0], keys[1], "the retry sends the same key");
+    }
+
+    /// A step of New project or Import (`project_writes.rs`) keeps its own key across tries: the write carries the
+    /// caller's key, once, with no body for a PUT that has none, and the client's own retry sends it again.
+    #[test]
+    fn a_keyed_write_sends_the_caller_s_key_once_and_retries_with_it() {
+        use std::io::{Read, Write};
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for answer in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                    let read = stream.read(&mut buffer).unwrap();
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let text = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                assert!(
+                    text.starts_with("put /v1/projects/chk/repos/github%3a7 http/1.1\r\n"),
+                    "{text}"
+                );
+                let keys: Vec<String> = text
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("idempotency-key: "))
+                    .map(str::to_string)
+                    .collect();
+                seen.push(keys);
+                let (status, body) = if answer == 0 {
+                    (
+                        "503 Service Unavailable",
+                        r#"{"error":{"code":"busy","message":"busy"}}"#,
+                    )
+                } else {
+                    ("200 OK", r#"{"id":"chk","name":"Checkout"}"#)
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            seen
+        });
+        let (gateway, _events) = super::Gateway::at(runtime.handle().clone(), &url);
+        gateway.set_token(Some("tok".into()));
+        let answer = runtime.block_on(gateway.write_keyed(
+            super::Verb::Put,
+            nexus_client::projects::repo("chk", "github:7"),
+            None,
+            "step-key-1".into(),
+        ));
+        assert_eq!(answer.unwrap()["id"], "chk");
+        let seen = server.join().unwrap();
+        assert_eq!(seen[0], ["step-key-1"], "the caller's key, sent once");
+        assert_eq!(seen[1], ["step-key-1"], "and again on the client's retry");
     }
 
     /// Every window shares the sign-in: a sign-out reaches each open window, and a closed window's side drops out.

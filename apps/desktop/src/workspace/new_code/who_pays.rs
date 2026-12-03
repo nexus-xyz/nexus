@@ -119,7 +119,7 @@ impl Workspace {
                 .and_then(|via| form.access.as_ref().map(|access| access.payer(agent, via, &org).0));
             auto_row_hint(resolved, plans, agent, &org)
         };
-        let open = self.who_pays_open.as_ref() == Some(row);
+        let open = self.composer.picker.who_pays_open.as_ref() == Some(row);
         let name = options
             .iter()
             .find(|option| option.pick == marked)
@@ -139,7 +139,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|style| menu_item_hover(style, palette))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.who_pays_open = if this.who_pays_open.as_ref() == Some(&toggle) {
+                this.composer.picker.who_pays_open = if this.composer.picker.who_pays_open.as_ref() == Some(&toggle) {
                     None
                 } else {
                     Some(toggle.clone())
@@ -189,7 +189,7 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|style| menu_item_hover(style, palette).text_color(palette.foreground))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.who_pays_open = None;
+                        this.composer.picker.who_pays_open = None;
                         this.close_launch_menu(cx);
                         this.open_native(crate::pages::PageId::Subscriptions, window, cx);
                     }))
@@ -283,7 +283,7 @@ impl Workspace {
                     .cursor_pointer()
                     .when(!on, |choice| choice.hover(|style| menu_item_hover(style, palette)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.who_pays_open = None;
+                        this.composer.picker.who_pays_open = None;
                         this.select_launch_row(row.clone());
                         match pick {
                             Some(Via::Subscription) => this.code_form.pick_plan(row.agent),

@@ -95,6 +95,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      # Boat machines have no Android SDK; ubuntu-latest has one. This sets ANDROID_HOME on both, installs the command
+      # line tools and platform-tools where they are missing, and accepts the licenses, so Gradle fetches the rest.
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        if: steps.native.outputs.build == 'true'
+        with:
+          log-accepted-android-sdk-licenses: false
       # main writes the cache, every other ref only restores it.
       - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         id: gradle-cache

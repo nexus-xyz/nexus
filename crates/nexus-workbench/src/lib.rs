@@ -106,6 +106,7 @@ mod private_fs;
 pub mod process;
 pub mod project_defaults;
 pub mod project_files;
+pub mod project_links;
 pub mod project_lookup;
 pub mod prompt_cache;
 pub mod prompt_stash;
@@ -1075,6 +1076,8 @@ struct Inner {
     session_sync_wake: tokio::sync::Notify,
     /// The last content policy Phone control read, for whom, and when: a brief read failure keeps it.
     control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
+    /// The last presence this computer published, for whom: whether it said Remote control is on, or why it failed.
+    computer_presence: Mutex<Option<session_sync::control::Presence>>,
     /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
     /// `control_loop::UNVERIFIED_NOTICE_EVERY`.
     control_notices: Mutex<HashMap<String, tokio::time::Instant>>,
@@ -1826,6 +1829,7 @@ impl Workbench {
                 session_sync_stop: watch::channel(false).0,
                 session_sync_wake: tokio::sync::Notify::new(),
                 control_policy: Mutex::new(None),
+                computer_presence: Mutex::new(None),
                 control_notices: Mutex::new(HashMap::new()),
                 reader,
                 store,
@@ -2361,6 +2365,13 @@ impl Workbench {
         self.store().set_project_state(project_id, pinned, archived)?;
         self.inner.host.emit(Emit::Projects(self.projects()?));
         self.project(project_id)
+    }
+
+    /// Replaces `gateway`'s automatic links to its projects (`wb_project_links_set`); the person's own links stay, and
+    /// one given (`manual`) is saved. No session moves: the links only say which Gateway project a local project's
+    /// sessions show in.
+    pub fn set_project_links(&self, gateway: &str, links: &[project_links::ProjectLink]) -> Result<()> {
+        self.store().set_project_links(gateway, links)
     }
 
     /// Removes the project from the list and archives its sessions. Then a subsession another project's session
@@ -5267,7 +5278,7 @@ impl Workbench {
         // An agent that takes its servers in its session says which it skipped itself; for the others, the host lists
         // the servers it could not start (`mcp_servers::through_launcher_or_builtin`).
         if !mcp_servers::in_session(agent)
-            && let Some(text) = mcp_servers::left_out_notice(&launch.session_mcp.skipped)
+            && let Some(text) = mcp_servers::left_out_notice(&launch.session_mcp.left_out)
             && let Err(error) = self.append(&thread_id, WbEvent::Notice { text })
         {
             eprintln!("nexus-workbench: {thread_id}: {error}");
@@ -7259,7 +7270,8 @@ impl Workbench {
         }
         let effort = patch.effort;
         if let Some(effort) = effort {
-            self.check_effort(thread_id, effort)?;
+            let changes_model = patch.model.as_ref().is_some_and(|model| model != &before.model);
+            self.check_effort(thread_id, effort, changes_model)?;
         }
         if patch.orchestration == Some(true) {
             self.check_orchestration(thread_id)?;

@@ -433,6 +433,11 @@ impl Reader {
         self.with(projects)
     }
 
+    /// Where `gateway`'s projects are on this computer (`project_links.rs`).
+    pub fn project_links(&self, gateway: &str) -> Result<Vec<crate::project_links::ProjectLink>> {
+        self.with(|db| crate::project_links::read(db, gateway))
+    }
+
     /// Indexed project locator, without reading Git metadata or scanning other projects.
     pub fn project_path(&self, id: &str) -> Result<Option<String>> {
         self.with(|db| {
@@ -734,6 +739,7 @@ impl Store {
         db.execute_batch(claude_trust::SCHEMA).map_err(sql)?;
         db.execute_batch(memory_sharing::SCHEMA).map_err(sql)?;
         db.execute_batch(terminal_history::SCHEMA).map_err(sql)?;
+        db.execute_batch(crate::project_links::SCHEMA).map_err(sql)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;
@@ -862,6 +868,16 @@ impl Store {
 
     pub fn projects(&self) -> Result<Vec<Project>> {
         projects(&self.db)
+    }
+
+    /// Where `gateway`'s projects are on this computer (`project_links.rs`).
+    pub fn project_links(&self, gateway: &str) -> Result<Vec<crate::project_links::ProjectLink>> {
+        crate::project_links::read(&self.db, gateway)
+    }
+
+    /// Replace `gateway`'s automatic links; manual ones stay (`project_links.rs`).
+    pub fn set_project_links(&self, gateway: &str, links: &[crate::project_links::ProjectLink]) -> Result<()> {
+        crate::project_links::replace_automatic(&self.db, gateway, links)
     }
 
     pub fn project(&self, id: &str) -> Result<Option<Project>> {

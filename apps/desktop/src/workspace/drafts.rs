@@ -356,7 +356,7 @@ impl Workspace {
     }
     fn capture_draft(&self, cx: &App) -> ParkedDraft {
         ParkedDraft {
-            text: self.composer.read(cx).value().to_string(),
+            text: self.composer.text.read(cx).value().to_string(),
             images: self.draft.images.clone(),
             files: self.draft.files.clone(),
             problem: None,
@@ -370,16 +370,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let different = self.composer.read(cx).value().as_ref() != draft.text;
+        let different = self.composer.text.read(cx).value().as_ref() != draft.text;
         self.draft_at = Some(owner);
         self.draft_revision = revision;
         self.draft_text = draft.text.clone().into();
         self.draft.images = draft.images;
         self.draft.files = draft.files;
         self.draft_attachments = signature(&self.draft);
-        self.composer_empty = self.draft_text.trim().is_empty();
+        self.composer.empty = self.draft_text.trim().is_empty();
         if different {
             self.composer
+                .text
                 .update(cx, |state, cx| state.set_value(draft.text, window, cx));
         }
         self.capture_gateway_draft();
@@ -483,7 +484,9 @@ impl Workspace {
         self.draft_revision = 0;
         self.draft_text = "".into();
         self.draft_attachments.clear();
-        self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+        self.composer
+            .text
+            .update(cx, |state, cx| state.set_value("", window, cx));
     }
     pub(super) fn draft_problem(&self, cx: &App) -> Option<SharedString> {
         let owner = self.draft_at.as_ref()?;
@@ -545,7 +548,7 @@ impl Workspace {
                 }
             });
             // The next render applies the merged snapshot, including edits from another window.
-            self.draft_text = self.composer.read(cx).value();
+            self.draft_text = self.composer.text.read(cx).value();
             self.draft_attachments = signature(&self.draft);
             schedule_save(true, cx);
             return problem;

@@ -11,7 +11,7 @@ Admin, staff and internal endpoints are out of scope.
 - `components/schemas.yaml`: the request and response schemas.
 - `components/common.yaml`: the shared parameters, responses and headers.
 - `DEPRECATION.md`: how long an old version keeps working, and how clients learn about a change.
-- `gateway.json`: the Gateway's whole client-callable document in one JSON file, cleaned the same way. Clients that build on every Gateway operation, such as the desktop app's `nexus-client`, read it. The deprecation windows cover only the operations in `openapi.yaml`.
+- `gateway.json`: the Gateway's whole client-callable document in one JSON file, cleaned the same way. Clients that build on every Gateway operation, such as `nexus-client` in the public repo nexus-xyz/nexus, read it. The deprecation windows cover only the operations in `openapi.yaml`.
 
 Every path starts with `/v1`.
 Every operation has an `operationId`, unique in the contract.
@@ -309,6 +309,9 @@ The same table is in `components/schemas.yaml`, as `x-error-codes` on the `Error
 | `invalid_period` | 400 | no | The period is not valid. |
 | `invalid_mode` | 400 | no | The budget mode is not valid. |
 | `mode_not_available` | 400 | no | The budget mode is not available yet. |
+| `no_additional_payment_method` | 409 | no | The organization has no additional payment method. Save one first. |
+| `payment_method_changing` | 409 | no | A card setup that finished at the same moment changed the payment method on file first. Read the billing state, then try again. |
+| `default_card_contended` | 409 | no | Card setups kept finishing while the payment method on file changed. Read the billing state, then try again. |
 | `billing_setup_in_progress` | 503 | yes | A card setup for this organization is starting. Retry in a moment. |
 | `stripe_error` | 502 | yes | The payment processor failed or did not answer. |
 | `settlement_unconfirmed` | 504 | no | The payment outcome is not confirmed yet. Read the billing state before you retry. |

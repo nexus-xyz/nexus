@@ -136,13 +136,13 @@ fn is_loopback(authority: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// The TLS setup, made once: ring, the system's roots, HTTP/1.1 (a WebSocket upgrade is HTTP/1.1).
+/// The TLS setup, made once: aws-lc-rs (X25519MLKEM768 first, X25519 beside it), the system's roots, HTTP/1.1 (a WebSocket upgrade is HTTP/1.1).
 fn tls() -> std::result::Result<Arc<rustls::ClientConfig>, String> {
     static CONFIG: OnceLock<std::result::Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
             use rustls_platform_verifier::BuilderVerifierExt as _;
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
             let mut config = rustls::ClientConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()
                 .map_err(|e| e.to_string())?

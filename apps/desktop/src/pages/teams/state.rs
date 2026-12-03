@@ -119,7 +119,7 @@ impl TeamsPage {
 
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
         self.me = Load::Loading;
-        let me = self.ctx.gateway.query("/v1/tenants/me".into());
+        let me = self.ctx.gateway.query(nexus_client::account::TENANT.into());
         super::read(cx, me, |this, answer, cx| match answer {
             Ok(value) => {
                 let me = parse_me(&value);
@@ -193,10 +193,11 @@ impl TeamsPage {
         self.add_outcome = None;
         self.edit_outcome = None;
         self.spend = None;
-        let request = self
-            .ctx
-            .gateway
-            .query(format!("/v1/analytics/usage?team={}&groupBy=person", encode(&slug)));
+        let request = self.ctx.gateway.query(format!(
+            "{}?team={}&groupBy=person",
+            nexus_client::spend::USAGE,
+            encode(&slug)
+        ));
         let open = slug.clone();
         super::read(cx, request, move |this, answer, _| {
             if this.open.as_deref() == Some(open.as_str()) {
@@ -206,7 +207,7 @@ impl TeamsPage {
         });
         self.load_team(slug, true, window, cx);
         if self.manage() && self.org_members.is_none() {
-            let request = self.ctx.gateway.query("/v1/orgs/members".into());
+            let request = self.ctx.gateway.query(nexus_client::account::MEMBERS.into());
             super::read(cx, request, |this, answer, _| {
                 if let Ok(value) = answer {
                     this.org_members = Some(parse_org_members(&value));

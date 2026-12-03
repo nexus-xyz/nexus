@@ -291,7 +291,7 @@ impl Workspace {
                     Ok(()) => {}
                     Err(error) => {
                         this.followed_shares.remove(&id);
-                        this.composer_note = Some(
+                        this.composer.note = Some(
                             format!("Keep updated stopped for a shared session: {error} Share it again to resume.")
                                 .into(),
                         );

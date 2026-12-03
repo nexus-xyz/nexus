@@ -13,10 +13,10 @@ describe("the drawer's places", () => {
     expect(assistantPlace(undefined)).toBeNull();
   });
 
-  it("shows the phone's primary destinations and opens Customize on Connectors", () => {
+  it("shows the phone's primary destinations, Customize as one page with its tabs", () => {
     expect(drawerPlaces().map(({ label, href }) => [label, href])).toEqual([
       ["Artifacts", "/pages"],
-      ["Customize", { pathname: "/integrations", params: { customize: "1" } }],
+      ["Customize", "/customize"],
       ["More", "/settings-group/more"],
     ]);
   });

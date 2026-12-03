@@ -1,4 +1,5 @@
 //! Grok sessions use the shared ACP protocol on the person's Grok plan.
+//! The reasoning level is Grok's `reasoning_effort` option. The session sets it as it opens, and again when it changes.
 
 use std::borrow::Cow;
 use std::time::Duration;
@@ -10,10 +11,17 @@ use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
     PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
 };
-use crate::acp::{Driver, ModeMapping, Profile};
+use crate::acp::{Driver, ModeMapping, Profile, SessionOpen, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
-use crate::mcp_servers::{McpServer, Values};
+use crate::mcp_servers::{McpServer, Values, session_servers};
+
+#[path = "grok_mcp.rs"]
+mod mcp;
+
+#[cfg(all(test, feature = "grok"))]
+#[path = "grok_tests.rs"]
+mod tests;
 
 pub(crate) const AUTH: crate::acp::SubscriptionAuth = crate::acp::SubscriptionAuth {
     required: "grok.com",
@@ -32,9 +40,16 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     plan_usage: Some(crate::plans::grok::from_acp),
     sign_in_help: Cow::Borrowed("Run `grok login` in a terminal"),
     gateway_provider: None,
-    meta: |mode| match auto_setting(mode) {
-        Some((key, enabled)) => json!({key: enabled}),
-        None => json!({}),
+    meta: |mode, open| {
+        let mut meta = json!({});
+        // Grok 1.0.100 keeps the session/new rules in its system prompt and reuses them on session/load.
+        if let SessionOpen::New = open {
+            meta["rules"] = json!(mcp::instructions(Grok.instructions().text()));
+        }
+        if let Some((key, enabled)) = auto_setting(mode) {
+            meta[key] = json!(enabled);
+        }
+        meta
     },
     modes: Some(ModeMapping {
         native: mode_id,
@@ -56,8 +71,15 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     }),
     auto: None,
     reports_auto_offered: false,
-    levels: None,
+    levels: Some(ThinkingLevels {
+        option: "reasoning_effort",
+        value: nexus_local_agents::grok::reasoning_effort,
+        unsupported: Cow::Borrowed("Grok thinks at low, medium, high or extra high, as its model lists them."),
+    }),
     tool_presentation: None,
+    mcp_tool_name: Some(mcp::tool_name),
+    mcp_tool_output: Some(mcp::tool_output),
+    wait_for_tool_kind: true,
     own_turn_quiet: Duration::from_secs(30),
 };
 
@@ -106,7 +128,7 @@ impl Harness for Grok {
             live_rename: false,
             reads_account: false,
             discovers_skills: false,
-            effort_selection: false,
+            effort_selection: true,
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: true,
@@ -128,13 +150,21 @@ impl Harness for Grok {
         }
     }
 
+    /// Grok's levels run from low to xhigh ([`nexus_local_agents::grok::reasoning_effort`]). A ceiling below them
+    /// (`none` or `minimal`) becomes low. One above them (`max` or `ultra`) is no ceiling: every level Grok has is
+    /// under it, so the child's own level stays, and a child on the model's default stays on the default.
     fn child_effort(&self, effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
-        effort_under(effort, ceiling)
+        match ceiling {
+            Some(Effort::Disabled | Effort::Minimal) => effort_under(effort, Some(Effort::Low)),
+            Some(Effort::Max | Effort::Ultra) => effort,
+            ceiling => effort_under(effort, ceiling),
+        }
     }
 
-    /// Grok uses its own reasoning default.
+    /// Offered when the model's own list is unknown: low, medium and high, the levels every listed Grok model takes.
+    /// Only some models take xhigh.
     fn usual_efforts(&self) -> &'static [Effort] {
-        &[]
+        &[Effort::Low, Effort::Medium, Effort::High]
     }
 
     fn label(&self) -> &'static str {
@@ -241,8 +271,8 @@ impl Harness for Grok {
         false
     }
 
-    fn mcp_servers(&self, _servers: &[McpServer], _values: &Values) -> McpDelivery {
-        McpDelivery::NotOffered
+    fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
+        McpDelivery::Session(session_servers(servers, values))
     }
 
     fn mcp_launcher(
@@ -263,7 +293,7 @@ impl Harness for Grok {
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::OwnPrompt
+        Instructions::SessionTools
     }
 
     fn accounts(&self) -> Option<AccountFolders> {

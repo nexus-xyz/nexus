@@ -9,7 +9,7 @@ use std::time::Duration;
 pub(super) async fn bounded<T>(f: BoxFuture<'_, Result<T>>) -> Result<T> {
     tokio::time::timeout(Duration::from_secs(5), f)
         .await
-        .map_err(|_| "Computer request timed out.".to_string())?
+        .map_err(|_| TIMED_OUT.to_string())?
 }
 pub(super) fn hash(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))
@@ -148,9 +148,12 @@ impl Api {
                         if self.workbench().sync_current(backend.as_ref())
                             && let Some(transport) = backend.computer()
                         {
-                            if bounded(transport.presence(info, enabled)).await.is_ok() {
+                            let published = bounded(transport.presence(info, enabled)).await;
+                            if published.is_ok() {
                                 listed = serving;
                             }
+                            // Kept for the Devices page: why the phone can't see this computer, or sees it off.
+                            self.workbench().note_presence(&identity, published.map(|()| enabled));
                             marker = Some(next);
                         }
                     }

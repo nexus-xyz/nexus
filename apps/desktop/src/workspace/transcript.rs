@@ -505,10 +505,7 @@ impl Workspace {
             return;
         };
         let id = page.page_id.clone();
-        let path = match self.org_scope.account.as_ref().map(|account| account.org.clone()) {
-            Some(org) => format!("/app/{org}/pages/{id}"),
-            None => format!("/app?next=/pages/{id}"),
-        };
+        let path = self.page_path(&id);
         self.page_opening = Some((id.clone(), page.version));
         // A version the person had open lately is still loaded: it shows at once, without asking Gateway.
         if !auto && self.show_kept_page(&format!("{id}@{}", page.version), cx) {

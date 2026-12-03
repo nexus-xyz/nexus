@@ -19,7 +19,7 @@
 #   1. `<folder>/<version>/` on the downloads bucket: the packages, the hosts, each file's `.sig`, that version's own
 #      `latest.json`, and `SHA256SUMS` last, which marks the folder complete. Each object is written only if it does
 #      not exist yet, so a version is never written twice.
-#   2. A GitHub release with the same files (a prerelease for a beta).
+#   2. A GitHub release with the same files. Stable also includes install.sh. A beta is a prerelease.
 #   3. `<folder>/latest.json`, the feed. It moves last, only forward, and only over the generation it read, so an
 #      installed build never sees a version whose files are not there yet, nor an older one.
 #
@@ -34,7 +34,11 @@
 #               It has no tag and no GitHub release. Off until the repository variable DESKTOP_INTERNAL_RELEASES is
 #               `true`.
 #   rehearsal   as a `v0.0.0-test.<N>` tag, with no environment: it reads no secret and publishes nothing.
-#   beta, stable  with `dry_run` only, for now: they publish from a tag.
+#   beta        `<app version>-beta.<next N>`, as its tag would: `desktop-oss/beta/`, in `release`.
+#   stable      the app version, as its tag would: `desktop/stable/`, in `release`.
+#               A second person approves `release`, then the `release` job creates the tag `v<version>` on the
+#               commit, before it uploads anything. The workflow's own token creates it, so the tag starts no
+#               second run. A tag pushed by hand still works as before.
 # `dry_run` runs `plan` alone: it says who asked, which commit and which version, and builds nothing. The commit is
 # on main and its `desktop` run there is green; empty takes the newest such commit.
 # Who may ask: anyone with write access to this repository, which is what GitHub asks for "Run workflow". A request
@@ -52,7 +56,7 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: internal (Nexus staff), rehearsal (publishes nothing), or beta and stable (dry_run only, for now).
+        description: internal (Nexus staff), rehearsal (publishes nothing), beta or stable (a second person approves).
         type: choice
         options: [internal, rehearsal, beta, stable]
         default: internal
@@ -102,6 +106,8 @@ jobs:
       folder: ${{ steps.plan.outputs.folder || steps.request.outputs.folder }}
       publish: ${{ steps.plan.outputs.publish || steps.request.outputs.publish }}
       pubkey: ${{ steps.plan.outputs.pubkey || steps.request.outputs.pubkey }}
+      # The stable feed's keys. Internal and beta builds also read the stable feed and check its files with them.
+      stable_pubkey: ${{ steps.plan.outputs.stable_pubkey || steps.request.outputs.stable_pubkey }}
       # A request's commit. Empty on a tag: the jobs then check out the tag itself. "Check the request" sets it only
       # after it found the commit on main with a green `desktop` run, so the jobs below build no other code.
       candidate: ${{ steps.request.outputs.candidate }}
@@ -110,6 +116,9 @@ jobs:
       environment: ${{ github.event_name == 'push' && 'release' || steps.request.outputs.environment }}
       # `false` stops before any build: a dry run, or a daily run with nothing new.
       build: ${{ github.event_name == 'push' && 'true' || steps.request.outputs.build }}
+      # The release's tag: the pushed tag, or the one a beta or stable request creates after its approval. Empty for an
+      # internal build and a requested rehearsal.
+      tag: ${{ github.event_name == 'push' && github.ref_name || steps.request.outputs.tag }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -169,6 +178,12 @@ jobs:
             { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
               stop "A line of $keyfile is not the base64 of a minisign public key file."
           done
+          # The stable feed's keys, in every build: a beta build checks the stable feed's files with them.
+          stable="$({ grep -Ev '^[[:space:]]*(#|$)' apps/desktop/packaging/updater-keys-stable.txt || true; } | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+          for key in $stable; do
+            { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
+              stop "A line of updater-keys-stable.txt is not the base64 of a minisign public key file."
+          done
 
           {
             echo "version=$version"
@@ -176,21 +191,18 @@ jobs:
             echo "folder=$folder"
             echo "publish=$publish"
             echo "pubkey=$keys"
+            echo "stable_pubkey=$stable"
           } >> "$GITHUB_OUTPUT"
           echo "Version $version, channel $channel, publish: $publish, $(wc -w <<< "$keys") update key(s)." >> "$GITHUB_STEP_SUMMARY"
 
-      # A request that publishes: the internal channel only, and only once a person turned it on. GitHub creates a
-      # missing environment the first time a job names it, so `release-internal` is named only after this passes.
+      # An internal request publishes only once a person turned the channel on. GitHub creates a missing environment
+      # the first time a job names it, so `release-internal` is named only after this passes. Beta and stable need no
+      # switch: they wait in `release` for a second person, as a tag does.
       - name: The channel takes requests
-        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.channel != 'rehearsal'
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.channel == 'internal'
         env:
-          CHANNEL: ${{ inputs.channel }}
           INTERNAL_ON: ${{ vars.DESKTOP_INTERNAL_RELEASES }}
         run: |
-          if [[ "$CHANNEL" != internal ]]; then
-            echo "::error title=Not by request yet::A request does not publish $CHANNEL yet: it publishes from a tag. With dry_run, a request shows the plan."
-            exit 1
-          fi
           if [[ "$INTERNAL_ON" != true ]]; then
             echo "::error title=Internal channel off::The repository variable DESKTOP_INTERNAL_RELEASES is not true. ON-DEMAND-RELEASE.md lists what the channel needs first. Nothing was built."
             exit 1
@@ -236,7 +248,7 @@ jobs:
 
           app="$(git show "$sha:apps/desktop/Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)"
           [[ "$app" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop "apps/desktop/Cargo.toml at $sha has no version x.y.z."
-          environment=''
+          environment='' tag=''
           case "$CHANNEL_INPUT" in
             internal)
               # The run number only grows, so a later build is always the newer version.
@@ -250,17 +262,32 @@ jobs:
             beta)
               last="$(git tag --list "v$app-beta.*" | sed 's/.*-beta\.//' | sort -n | tail -1)"
               version="$app-beta.$(( ${last:-0} + 1 ))" channel=beta folder=desktop-oss/beta
-              keyfile=updater-keys.txt publish=true ;;
+              keyfile=updater-keys.txt publish=true environment=release tag="v$version" ;;
             stable)
               version="$app" channel=stable folder=desktop/stable
-              keyfile=updater-keys-stable.txt publish=true ;;
+              keyfile=updater-keys-stable.txt publish=true environment=release tag="v$version" ;;
             *) stop "channel is internal, rehearsal, beta or stable, not \"$CHANNEL_INPUT\"." ;;
           esac
+          # A beta or stable request releases under the tag its `release` job creates. A version is published once: a
+          # GitHub release of it, or its tag on another commit, refuses the request. Its tag on this same commit is a
+          # run that stopped after it made the tag, and may go on.
+          if [[ -n "$tag" ]]; then
+            if found="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" 2>&1)"; then
+              stop "A GitHub release for $tag exists. Set the next version in apps/desktop/Cargo.toml: a published version never changes."
+            elif ! grep -qi 'not found' <<< "$found"; then
+              stop "Could not check for a GitHub release of $tag: $found"
+            fi
+            if tagged="$(git rev-parse -q --verify "refs/tags/$tag^{commit}")" && [[ "$tagged" != "$sha" ]]; then
+              stop "The tag $tag is on $tagged, not on $sha. Set the next version in apps/desktop/Cargo.toml."
+            fi
+          fi
+
           build=true
           note=''
           if [[ "$DRY_RUN" == true ]]; then
             build=false publish=false environment=''
             note="Dry run: nothing is built."
+            [[ -z "$tag" ]] || note="Dry run: nothing is built. A real run waits for a reviewer of \`release\`, then creates the tag $tag."
           fi
 
           # The daily build: only a commit newer than the last internal build's. That build left a deployment on its
@@ -286,6 +313,12 @@ jobs:
             { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
               stop "A line of $keyfile is not the base64 of a minisign public key file."
           done
+          # The stable feed's keys, in every build: a beta build checks the stable feed's files with them.
+          stable="$({ git show "$sha:apps/desktop/packaging/updater-keys-stable.txt" | grep -Ev '^[[:space:]]*(#|$)' || true; } | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+          for key in $stable; do
+            { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
+              stop "A line of updater-keys-stable.txt is not the base64 of a minisign public key file."
+          done
 
           {
             echo "version=$version"
@@ -293,9 +326,11 @@ jobs:
             echo "folder=$folder"
             echo "publish=$publish"
             echo "pubkey=$keys"
+            echo "stable_pubkey=$stable"
             echo "candidate=$sha"
             echo "environment=$environment"
             echo "build=$build"
+            echo "tag=$tag"
           } >> "$GITHUB_OUTPUT"
           {
             echo "$asked Version $version, channel $channel, publish: $publish, $(wc -w <<< "$keys") update key(s)."
@@ -330,6 +365,7 @@ jobs:
       # The version the build carries. It picks the update channel and names the packages.
       NEXUS_DESKTOP_BUILD_VERSION: ${{ needs.plan.outputs.version }}
       NEXUS_UPDATER_PUBKEY: ${{ needs.plan.outputs.pubkey }}
+      NEXUS_UPDATER_STABLE_PUBKEY: ${{ needs.plan.outputs.stable_pubkey }}
       # Nexus's own OAuth client. Without it the build signs in as the shared client of builds from source.
       NEXUS_DESKTOP_CLIENT_ID: ${{ vars.NEXUS_DESKTOP_CLIENT_ID }}
       # The packaging scripts read the binaries and CEF from the app's own folder, not from the workspace's.
@@ -882,6 +918,29 @@ jobs:
           [[ "$at" == 0 ]] || version="$(version_at "$PREFIX/latest.json" "$at")"
           echo "- Signed in as the $CHANNEL publisher; $FOLDER/latest.json is at $version. Nothing was written." >> "$GITHUB_STEP_SUMMARY"
 
+      # A beta or stable request: its tag, made only now that a second person approved `release`, and before anything
+      # is uploaded. The workflow's own token makes it, which starts no `push` run. The ruleset "release tags" must let
+      # the workflow create `v*` tags (apps/desktop/packaging/ON-DEMAND-RELEASE.md, "Tags").
+      - name: Create the tag
+        if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.candidate != '' && needs.plan.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          if out="$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha 2>&1)"; then
+            [[ "$out" == "$COMMIT" ]] || { echo "::error::The tag $TAG is on $out, not on $COMMIT. Nothing was uploaded."; exit 1; }
+            echo "- The tag $TAG was already on $COMMIT." >> "$GITHUB_STEP_SUMMARY"
+          elif grep -qiE 'no commit found|not found|422' <<< "$out"; then
+            if ! made="$(gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" 2>&1)"; then
+              echo "::error title=Tag refused::Could not create $TAG: $made. The ruleset \"release tags\" must let this workflow create v* tags (ON-DEMAND-RELEASE.md, \"Settings\"). Nothing was uploaded."
+              exit 1
+            fi
+            echo "- Created the tag $TAG on $COMMIT." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::Could not read the tag $TAG: $out"
+            exit 1
+          fi
+
       - name: Upload the version's folder
         if: needs.plan.outputs.publish == 'true'
         run: |
@@ -922,9 +981,10 @@ jobs:
         if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.channel != 'internal'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
           notes="$RUNNER_TEMP/notes.md"
+          assets=("$OUT"/*)
           if [[ "$CHANNEL" == beta ]]; then
             flags=(--prerelease)
             {
@@ -935,13 +995,14 @@ jobs:
               echo "updates from the beta feed."
             } > "$notes"
           else
-            flags=()
+            flags=(--latest)
+            assets+=(apps/desktop/packaging/install/install.sh)
             echo "Nexus $VERSION. Installed stable builds update to it." > "$notes"
           fi
           {
             echo
             echo "The Windows installer is not signed yet: SmartScreen's \"More info\", then \"Run anyway\"."
-            echo "\`SHA256SUMS\` lists each file's checksum; each \`.sig\` is the file's updater signature."
+            echo "\`SHA256SUMS\` lists the build files' checksums; each \`.sig\` is the file's updater signature."
           } >> "$notes"
           # The notes start from the app's previous release, never from a kit-<sha>, mobile or rehearsal tag, which
           # GitHub would pick as the newest release. With no previous one, GitHub picks. The pick never stops a
@@ -960,7 +1021,7 @@ jobs:
           fi
           echo "- Release notes start from ${previous:-the tag GitHub picks}." >> "$GITHUB_STEP_SUMMARY"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
-            --title "Nexus $VERSION" --notes-file "$notes" --generate-notes "$OUT"/*
+            --title "Nexus $VERSION" --notes-file "$notes" --generate-notes "${assets[@]}"
 
       # Over the generation it reads here, so a pointer another run moved meanwhile is never overwritten.
       - name: Move the feed to this version

@@ -4,7 +4,8 @@
 //! The rules it draws by are in `page_comment_rules.rs`.
 //!
 //! A new thread may be on a doc's passage or a canvas's pin (`page_comment_anchors.rs`): the page reports them, and
-//! the rail hands the Workspace the scripts that draw the threads' pins and marks in the page.
+//! the rail hands the Workspace the scripts that draw the threads' pins and marks in the page. A pin or passage is
+//! written and read in the comment card over the page (`page_comment_card.rs`), which reads its threads from here.
 //!
 //! In full view the rail sits beside the page. A narrower Workbench shows it as a drawer over the page, so the page
 //! keeps its width and does not lay itself out again.
@@ -71,6 +72,8 @@ pub(crate) struct PageCommentsRail {
     /// The version shown, for a new thread on the whole page.
     version: Option<u32>,
     load: Load,
+    /// How many reads of the comments finished.
+    reads: u64,
     filter: Filter,
     /// The thread a reply goes to, while Reply is picked.
     reply_to: Option<String>,
@@ -113,6 +116,7 @@ impl PageCommentsRail {
             page_id,
             version,
             load: Load::Loading,
+            reads: 0,
             filter: Filter::default(),
             reply_to: None,
             anchor: None,
@@ -134,6 +138,12 @@ impl PageCommentsRail {
             Load::Ready { threads, .. } => Some(rules::open_count(threads)),
             _ => None,
         }
+    }
+
+    /// Whether the rail's field has the keys.
+    #[cfg(test)]
+    pub(crate) fn field_focused(&self, window: &Window, cx: &App) -> bool {
+        self.field.focus_handle(cx).is_focused(window)
     }
 
     /// Whether the header shows the Comments button.
@@ -158,15 +168,82 @@ impl PageCommentsRail {
         ]
     }
 
-    /// The next new thread is on `anchor`: a passage selected in a doc, or a pin placed on a canvas.
+    /// The next new thread is on `anchor`, and the rail's field takes the keys to write it.
     pub(crate) fn anchor_on(&mut self, anchor: Anchor, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_anchor(anchor, cx);
+        self.field.update(cx, |field, cx| field.focus(window, cx));
+    }
+
+    /// The next new thread is on `anchor`: a passage selected in a doc, or a pin placed on a canvas. The page draws a
+    /// pin being placed.
+    pub(crate) fn pick_anchor(&mut self, anchor: Anchor, cx: &mut Context<Self>) {
         self.anchor = Some(anchor);
         self.reply_to = None;
         self.active = None;
         self.error = None;
-        self.field.update(cx, |field, cx| field.focus(window, cx));
         cx.emit(RailEvent::Changed);
         cx.notify();
+    }
+
+    /// What the next new thread is on, if not the whole page.
+    pub(crate) fn anchor(&self) -> Option<&Anchor> {
+        self.anchor.as_ref()
+    }
+
+    /// The version shown, for a new thread.
+    pub(crate) fn version(&self) -> Option<u32> {
+        self.version
+    }
+
+    /// Whether the comments were read and the page is yours.
+    pub(crate) fn owner(&self) -> bool {
+        matches!(&self.load, Load::Ready { comments, .. } if comments.owner)
+    }
+
+    /// How many reads of the comments finished: a read after a change of ours has it.
+    pub(crate) fn reads(&self) -> u64 {
+        self.reads
+    }
+
+    /// Thread `id`, when the comments were read and it is there.
+    pub(crate) fn thread(&self, id: &str) -> Option<&Thread> {
+        match &self.load {
+            Load::Ready { threads, .. } => threads.iter().find(|thread| thread.root.id == id),
+            _ => None,
+        }
+    }
+
+    /// Thread `id`'s pin number, when it is pinned.
+    pub(crate) fn pin_number(&self, id: &str) -> Option<usize> {
+        match &self.load {
+            Load::Ready { threads, .. } => anchors::pin_number(threads, id),
+            _ => None,
+        }
+    }
+
+    /// `POST` a comment's `body` (`rules::new_comment`): the caller reads the answer, then `reload`s.
+    pub(crate) fn post(&self, body: Value) -> impl std::future::Future<Output = nexus_client::Result<Value>> + 'static {
+        self.gateway
+            .request_typed(Verb::Post, nexus_client::page_comments::list(&self.page_id), Some(body))
+    }
+
+    /// Ask Nexus to make the change thread `id` asks for.
+    pub(crate) fn ask_thread(&mut self, id: String, cx: &mut Context<Self>) {
+        self.ask(Asking::Thread(id), cx);
+    }
+
+    /// Whether Ask Nexus is running on thread `id`.
+    pub(crate) fn asking_thread(&self, id: &str) -> bool {
+        matches!(&self.asking, Some(Asking::Thread(asked)) if asked == id)
+    }
+
+    /// The page marks thread `id`, or none.
+    pub(crate) fn set_active(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.active != id {
+            self.active = id;
+            cx.emit(RailEvent::Changed);
+            cx.notify();
+        }
     }
 
     /// The canvas dropped the pin it was placing.
@@ -176,7 +253,7 @@ impl PageCommentsRail {
         }
     }
 
-    fn clear_anchor(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_anchor(&mut self, cx: &mut Context<Self>) {
         self.anchor = None;
         cx.emit(RailEvent::Changed);
         cx.notify();
@@ -217,6 +294,7 @@ impl PageCommentsRail {
     }
 
     fn loaded(&mut self, answer: nexus_client::Result<Value>, cx: &mut Context<Self>) {
+        self.reads += 1;
         self.load = match answer {
             Ok(answer) => match serde_json::from_value::<Comments>(answer) {
                 Ok(comments) => {
@@ -295,7 +373,7 @@ impl PageCommentsRail {
     }
 
     /// Resolve the thread `id` or open it again.
-    fn resolve(&mut self, id: String, resolved: bool, cx: &mut Context<Self>) {
+    pub(crate) fn resolve(&mut self, id: String, resolved: bool, cx: &mut Context<Self>) {
         let path = nexus_client::page_comments::comment(&self.page_id, &id);
         let request = self
             .gateway
@@ -304,7 +382,7 @@ impl PageCommentsRail {
     }
 
     /// Delete the comment `id`; a thread's first comment takes its replies with it.
-    fn delete(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn delete(&mut self, id: String, cx: &mut Context<Self>) {
         let path = nexus_client::page_comments::comment(&self.page_id, &id);
         let request = self.gateway.request_typed(Verb::Delete, path, None);
         if self.reply_to.as_deref() == Some(id.as_str()) {
@@ -392,7 +470,7 @@ fn asked_chat(asked: &Value) -> Option<(SessionSummary, String)> {
 }
 
 /// What a refused change says: Gateway's own reason when it has one we word, else `fallback`.
-fn failure(error: &nexus_client::Error, fallback: &str) -> String {
+pub(crate) fn failure(error: &nexus_client::Error, fallback: &str) -> String {
     match error {
         nexus_client::Error::Core(error) => rules::refusal(error.code.as_deref()).unwrap_or(fallback).to_string(),
         nexus_client::Error::Transport(_) => format!("{fallback} Check your connection."),
@@ -675,20 +753,7 @@ impl PageCommentsRail {
         h_flex()
             .gap(px(8.))
             .text_size(px(12.5))
-            .child(
-                div()
-                    .size(px(22.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(palette.selected)
-                    .text_size(px(10.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(palette.foreground)
-                    .child(rules::initials(&name)),
-            )
+            .child(avatar(&name, palette))
             .child(
                 div()
                     .min_w(px(0.))
@@ -757,7 +822,11 @@ impl PageCommentsRail {
             .border_1()
             .border_color(palette.border)
             .children(anchor)
-            .child(Textarea::new(&self.field).appearance(false))
+            .child(
+                div()
+                    .debug_selector(|| "page-comments-field".into())
+                    .child(Textarea::new(&self.field).appearance(false)),
+            )
             .child(
                 h_flex()
                     .gap(px(8.))
@@ -782,14 +851,31 @@ impl PageCommentsRail {
                             },
                             palette,
                         )
+                        .debug_selector(|| "page-comment-send".into())
                         .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     ),
             )
     }
 }
 
+/// A comment author's initials in a round badge.
+pub(super) fn avatar(name: &str, palette: Palette) -> Div {
+    div()
+        .size(px(22.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(palette.selected)
+        .text_size(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(palette.foreground)
+        .child(rules::initials(name))
+}
+
 /// A pin's numbered dot, as the canvas draws it: `+` for the one being placed.
-fn pin_dot(text: String, palette: Palette) -> Div {
+pub(super) fn pin_dot(text: String, palette: Palette) -> Div {
     div()
         .size(px(18.))
         .flex_none()

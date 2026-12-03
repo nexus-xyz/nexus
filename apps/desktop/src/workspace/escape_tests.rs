@@ -106,6 +106,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
         Overlay::MicMenu,
         Overlay::TeamMenu,
         Overlay::AddGroupMenu,
+        Overlay::LocalHeadMenu,
         Overlay::StashMenu,
         Overlay::UsageMeter,
         Overlay::TeamSharing,
@@ -132,7 +133,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
     every
 }
 
-const KINDS: usize = 23;
+const KINDS: usize = 24;
 
 fn kind(overlay: &Overlay) -> usize {
     match overlay {
@@ -159,6 +160,7 @@ fn kind(overlay: &Overlay) -> usize {
         Overlay::TeamSharing => 20,
         Overlay::ConversationList => 21,
         Overlay::CardMenu(_) => 22,
+        Overlay::LocalHeadMenu => 23,
     }
 }
 

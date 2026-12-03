@@ -17,7 +17,7 @@ mod browse;
 pub(super) mod browser;
 #[cfg(test)]
 mod interaction_tests;
-mod view;
+pub(super) mod view;
 
 use super::Workspace;
 use browser::{BrowserEvent, Fetch, FolderBrowser};

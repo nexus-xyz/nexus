@@ -3,8 +3,9 @@
 //! Off unless [`enable`] was called: every hook starts with [`enabled`], one relaxed atomic load, and records nothing.
 //! On, each window's paint pass records its boxes (bounds, padding, border widths, corner radii, fill and border
 //! colors, the source location that built them in debug builds), the text lines it painted (the rows' bounds, the
-//! glyph band inside them, size, weight, color) and the icons (an `svg()`'s path), as a tree. View caching is off
-//! while it records, so every frame paints every element. [`flush`] writes the last frame of every window to the
+//! glyph band inside them, size, weight, color) and the icons (an `svg()`'s path), as a tree. View caching stays on
+//! while it records, so a measure of what draws sees what the app does: a cached view that reuses its last paint
+//! records the nodes it recorded when it last painted ([`view_painted`], [`view_reused`]). [`flush`] writes the last frame of every window to the
 //! path given to [`enable`], as JSON, when something was painted since the last flush.
 //!
 //! The format (`"version": 1`) is documented in `desktop-gpui/polish/README.md`.
@@ -26,6 +27,9 @@ thread_local! {
 
 #[derive(Default)]
 struct State {
+    /// What each cached view (window, entity) recorded when it last painted: its nodes, with `i` and `parent` counted
+    /// from its first node, and `parent` null for a node whose parent is outside the view.
+    views: std::collections::HashMap<(u64, u64), Vec<Value>>,
     path: Option<PathBuf>,
     /// The frame being painted, by window.
     current: Option<Frame>,
@@ -135,6 +139,53 @@ pub(crate) fn end_frame() {
             state.frames += 1;
         }
     });
+}
+
+/// Where a cached view's paint starts: pass it to [`view_painted`] once the view painted.
+pub(crate) fn view_start() -> Option<usize> {
+    STATE.with(|state| state.borrow().current.as_ref().map(|frame| frame.nodes.len()))
+}
+
+/// A cached view painted: keep what it recorded from `start`, for the frames that reuse its paint.
+pub(crate) fn view_painted(entity: u64, start: usize) {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let Some(frame) = state.current.as_ref() else { return };
+        let window = frame.window;
+        let nodes = frame.nodes[start.min(frame.nodes.len())..]
+            .iter()
+            .map(|node| {
+                let mut node = node.clone();
+                let relative = |value: &Value| value.as_u64().map(|at| at as usize).filter(|&at| at >= start);
+                node["parent"] = json!(relative(&node["parent"]).map(|at| at - start));
+                node["i"] = json!(relative(&node["i"]).map_or(0, |at| at - start));
+                node
+            })
+            .collect();
+        state.views.insert((window, entity), nodes);
+    })
+}
+
+/// A cached view reused its last paint: record again what it recorded then, under the box being painted now.
+pub(crate) fn view_reused(entity: u64) {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let parent = state.stack.last().copied();
+        let state = &mut *state;
+        let Some(frame) = state.current.as_mut() else { return };
+        let Some(nodes) = state.views.get(&(frame.window, entity)) else { return };
+        let base = frame.nodes.len();
+        for node in nodes {
+            let mut node = node.clone();
+            let at = node["i"].as_u64().unwrap_or(0) as usize;
+            node["i"] = json!(base + at);
+            node["parent"] = match node["parent"].as_u64() {
+                Some(inside) => json!(base + inside as usize),
+                None => json!(parent),
+            };
+            frame.nodes.push(node);
+        }
+    })
 }
 
 fn window_id(id: WindowId) -> u64 {
