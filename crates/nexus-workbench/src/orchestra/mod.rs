@@ -1,5 +1,5 @@
 //! The app's loopback MCP server, `nexus_app` (desktop-linked-sessions.md, "The server", "Injection into each agent"
-//! and "Tools"): the tools an agent calls to start, message, wait for, list and stop
+//! and "Tools"), PR 4.3: the tools a Claude Code or Codex session calls to start, message, wait for, list and stop
 //! linked sessions, over the core in [`crate::linked`]. One server per [`Workbench`], bound on 127.0.0.1 the first time
 //! a session with orchestration on starts ([`http`]); one grant per run of an agent ([`grant`]); the tools themselves
 //! ([`tools`]). [`Workbench::start`] adds the server to the agent's arguments and environment ([`inject`]) between
@@ -347,18 +347,26 @@ impl Workbench {
         if tools == AppTools::AcpHttp {
             use crate::harness::opencode_launch;
             let config = spawn.clone();
-            let named = tokio::task::spawn_blocking(move || opencode_launch::config_names_app(&config))
+            let roots = self.inner.host.opencode_config_roots(&spawn.env);
+            let checked = tokio::task::spawn_blocking(move || opencode_launch::check_app_config(&config, &roots))
                 .await
-                .unwrap_or(true);
-            if named {
-                notice("OpenCode can use Nexus's subsession and terminal tools after you rename nexus_app in your OpenCode config.".into());
+                .unwrap_or_else(|_| {
+                    Err("Nexus skipped its app tools because it could not check the OpenCode config.".into())
+                });
+            if let Err(text) = checked {
+                notice(text);
                 return;
             }
-            let Some(supported) = opencode_launch::supports_http(spawn).await else {
-                notice(opencode_launch::HTTP_UNAVAILABLE.into());
+            let Some(probe) = opencode_launch::check_http(spawn).await else {
+                notice(opencode_launch::HTTP_UNCHECKED.into());
                 return;
             };
-            live.protocol().app_http_capability(supported);
+            let supported = probe.supported;
+            live.protocol().app_http_capability(probe);
+            if !supported {
+                notice(opencode_launch::HTTP_UNAVAILABLE.into());
+                return;
+            }
         }
         let port = match self.orchestra().await {
             Ok(port) => port,
@@ -369,8 +377,10 @@ impl Workbench {
         };
         let grant = {
             let mut state = live.state();
-            // A stopped run never reads the tools.
-            let Some(grant) = state.grant.as_mut() else { return };
+            let Some(grant) = state.grant.as_mut() else {
+                // Stopped meanwhile: the run ends before its agent reads anything.
+                return;
+            };
             grant.toolsets.crew = crew;
             grant.toolsets.report = report;
             grant.toolsets.terminal = terminal;
@@ -381,6 +391,7 @@ impl Workbench {
             mcp.servers.retain(|entry| entry["name"] != SERVER);
             mcp.servers.push(server);
             mcp.app_servers.session_tools = Some(grant.toolsets);
+            live.protocol().app_http_discovery(grant.tools_discovered);
         }
     }
 

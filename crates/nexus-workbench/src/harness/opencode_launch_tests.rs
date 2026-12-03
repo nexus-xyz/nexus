@@ -56,17 +56,23 @@ const DEADLINE: Duration = Duration::from_secs(5);
 async fn a_second_start_uses_the_resolved_binarys_cached_capability() {
     let install = Install::new();
     let cache = HttpCache::default();
-    let available = cache.supported(&install.spawn, DEADLINE).await.expect("HTTP support");
+    let available = cache.check(&install.spawn, DEADLINE).await.expect("HTTP support");
     let mut alias = install.spawn.clone();
     alias.program = install.root.join("opencode-link");
     symlink(&install.spawn.program, &alias.program).expect("link to the same install");
 
-    assert!(cache.supported(&alias, DEADLINE).await.is_some());
+    assert!(cache.check(&alias, DEADLINE).await.is_some());
     assert_eq!(install.calls(), 1);
-    // The live handshake can invalidate a positive result for the same build.
-    available.store(false, Ordering::Relaxed);
-    assert!(cache.supported(&alias, DEADLINE).await.is_none());
-    assert_eq!(install.calls(), 1);
+    assert!(available.supported);
+    available.stale.store(true, Ordering::Relaxed);
+    assert!(
+        cache
+            .check(&alias, DEADLINE)
+            .await
+            .expect("refreshed capability")
+            .supported
+    );
+    assert_eq!(install.calls(), 2);
 }
 
 #[tokio::test]
@@ -74,8 +80,15 @@ async fn an_updated_binary_probes_again_even_when_its_size_is_unchanged() {
     let install = Install::new();
     let cache = HttpCache::default();
     fs::write(install.root.join("unsupported"), "").expect("older agent setting");
-    assert!(cache.supported(&install.spawn, DEADLINE).await.is_none());
-    assert!(cache.supported(&install.spawn, DEADLINE).await.is_none());
+    for _ in 0..2 {
+        assert!(
+            !cache
+                .check(&install.spawn, DEADLINE)
+                .await
+                .expect("confirmed capability")
+                .supported
+        );
+    }
     assert_eq!(install.calls(), 1);
 
     {
@@ -85,7 +98,7 @@ async fn an_updated_binary_probes_again_even_when_its_size_is_unchanged() {
             .expect("changed mtime");
     }
     fs::remove_file(install.root.join("unsupported")).expect("upgraded agent setting");
-    assert!(cache.supported(&install.spawn, DEADLINE).await.is_some());
+    assert!(cache.check(&install.spawn, DEADLINE).await.is_some());
     assert_eq!(install.calls(), 2);
 }
 
@@ -94,19 +107,14 @@ async fn a_timeout_or_spawn_failure_does_not_cache_a_negative() {
     let install = Install::new();
     let cache = HttpCache::default();
     fs::set_permissions(&install.spawn.program, fs::Permissions::from_mode(0o644)).expect("disable exec");
-    assert!(cache.supported(&install.spawn, DEADLINE).await.is_none());
+    assert!(cache.check(&install.spawn, DEADLINE).await.is_none());
     fs::set_permissions(&install.spawn.program, fs::Permissions::from_mode(0o755)).expect("enable exec");
     fs::write(install.root.join("slow"), "").expect("slow agent setting");
-    assert!(
-        cache
-            .supported(&install.spawn, Duration::from_millis(250))
-            .await
-            .is_none()
-    );
+    assert!(cache.check(&install.spawn, Duration::from_millis(250)).await.is_none());
     fs::remove_file(install.root.join("slow")).expect("agent ready");
 
-    assert!(cache.supported(&install.spawn, DEADLINE).await.is_some());
-    assert!(cache.supported(&install.spawn, DEADLINE).await.is_some());
+    assert!(cache.check(&install.spawn, DEADLINE).await.is_some());
+    assert!(cache.check(&install.spawn, DEADLINE).await.is_some());
 }
 
 #[test]
@@ -137,4 +145,36 @@ fn the_probe_strips_the_launchs_credentials_and_fence() {
         env.get("OPENCODE_DISABLE_PROJECT_CONFIG").map(String::as_str),
         Some("1")
     );
+}
+
+#[test]
+fn app_config_checks_legacy_user_config_and_explains_unsafe_config_names() {
+    let mut install = Install::new();
+    let home = install.root.join("home");
+    let system = install.root.join("system");
+    let user = home.join(".config/opencode");
+    fs::create_dir_all(&user).expect("fixture user config");
+    fs::create_dir(&system).expect("fixture system config");
+    let roots = crate::opencode_config::Roots {
+        system: Some(system),
+        project_boundary: Some(install.root.clone()),
+    };
+    install.spawn.env.insert("HOME".into(), home.display().to_string());
+    let legacy = user.join("config.json");
+    let cases = [
+        (r#"{"mcp":{"nexus_app_terminal":{}}}"#, "Rename nexus_app_terminal"),
+        (r#"{"mcp":{"{env:SERVER}":{}}}"#, "uses a variable or file reference"),
+        ("{", "is not valid JSON"),
+    ];
+    for (contents, expected) in cases {
+        fs::write(&legacy, contents).expect("fixture config");
+        let notice = check_app_config(&install.spawn, &roots).expect_err("app tools withheld");
+        assert!(notice.contains(expected), "{notice}");
+        assert!(notice.contains(&legacy.display().to_string()), "{notice}");
+    }
+    fs::remove_file(&legacy).expect("replace config with unreadable fixture");
+    fs::create_dir(&legacy).expect("not a file");
+    let notice = check_app_config(&install.spawn, &roots).expect_err("app tools withheld");
+    assert!(notice.contains("could not read"), "{notice}");
+    assert!(notice.contains(&legacy.display().to_string()), "{notice}");
 }

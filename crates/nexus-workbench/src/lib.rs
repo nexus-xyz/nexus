@@ -18,6 +18,7 @@ pub mod agent_switch;
 pub mod agents;
 pub mod allowance;
 pub mod local_provider;
+pub mod opencode_config;
 pub use nexus_local_agents::antigravity_models;
 pub mod api;
 pub mod app_socket;
@@ -236,6 +237,10 @@ fn tail(text: &str, max: usize) -> &str {
 
 /// What the workbench asks of the app around it.
 pub trait Host: Send + Sync + 'static {
+    /// Configuration search roots on the machine that launches OpenCode.
+    fn opencode_config_roots(&self, env: &std::collections::HashMap<String, String>) -> opencode_config::Roots {
+        opencode_config::Roots::installed(env)
+    }
     /// Whether this host may poll live plan usage in open sessions.
     fn allows_live_plan_usage(&self) -> bool {
         false

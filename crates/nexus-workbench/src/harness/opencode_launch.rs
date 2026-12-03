@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -12,14 +12,24 @@ use tokio::sync::OnceCell;
 
 use super::opencode::CONFIG_VAR;
 use super::opencode_mcp::app_server_name;
+use crate::acp::AppHttpProbe;
 use crate::local_provider::{jsonc, read_native_config};
 use crate::process::Spawn;
 
 pub(crate) const HTTP_UNAVAILABLE: &str =
     "This OpenCode version cannot take Nexus's subsession and terminal tools. Update OpenCode to use them.";
 
-pub(crate) fn advertises_http(result: &Value) -> bool {
-    result.pointer("/agentCapabilities/mcpCapabilities/http") == Some(&Value::Bool(true))
+pub(crate) const HTTP_UNCHECKED: &str = "Nexus could not check OpenCode this time. This session uses OpenCode's shell. Nexus will try again at the next start.";
+
+pub(crate) fn http_probe(result: &Value) -> AppHttpProbe {
+    AppHttpProbe {
+        supported: result.pointer("/agentCapabilities/mcpCapabilities/http") == Some(&Value::Bool(true)),
+        version: result
+            .pointer("/agentInfo/version")
+            .and_then(Value::as_str)
+            .map(String::from),
+        stale: Arc::default(),
+    }
 }
 
 #[derive(Eq, Hash, PartialEq)]
@@ -41,45 +51,42 @@ impl Binary {
     }
 }
 
-type Capability = Arc<AtomicBool>;
-type Entry = Arc<OnceCell<Capability>>;
+type Entry = Arc<OnceCell<AppHttpProbe>>;
 
 #[derive(Default)]
 struct HttpCache(Mutex<HashMap<Binary, Entry>>);
 
 impl HttpCache {
-    async fn supported(&self, spawn: &Spawn, deadline: Duration) -> Option<Capability> {
+    async fn check(&self, spawn: &Spawn, deadline: Duration) -> Option<AppHttpProbe> {
         let path = spawn.cwd.join(&spawn.program);
         let binary = tokio::task::spawn_blocking(move || Binary::read(path))
             .await
             .ok()
             .flatten();
-        let check = || async {
-            probe_http(spawn, deadline)
-                .await
-                .map(|supported| Arc::new(AtomicBool::new(supported)))
-        };
-        let answer = if let Some(binary) = binary {
+        if let Some(binary) = binary {
             let entry = {
                 let mut cache = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                cache.entry(binary).or_default().clone()
+                let entry = cache.entry(binary).or_default();
+                if entry.get().is_some_and(|probe| probe.stale.load(Ordering::Relaxed)) {
+                    *entry = Arc::default();
+                }
+                entry.clone()
             };
             entry
-                .get_or_try_init(|| async { check().await.ok_or(()) })
+                .get_or_try_init(|| async { probe_http(spawn, deadline).await.ok_or(()) })
                 .await
                 .ok()
                 .cloned()
         } else {
-            check().await
-        };
-        answer.filter(|supported| supported.load(Ordering::Relaxed))
+            probe_http(spawn, deadline).await
+        }
     }
 }
 
 /// A confirmed reply is shared by runs of this build. Failures leave the entry open for the next start.
-pub(crate) async fn supports_http(spawn: &Spawn) -> Option<Capability> {
+pub(crate) async fn check_http(spawn: &Spawn) -> Option<AppHttpProbe> {
     static CACHE: LazyLock<HttpCache> = LazyLock::new(HttpCache::default);
-    CACHE.supported(spawn, Duration::from_secs(10)).await
+    CACHE.check(spawn, Duration::from_secs(10)).await
 }
 
 fn probe_spawn(spawn: &Spawn) -> Spawn {
@@ -97,7 +104,7 @@ fn probe_spawn(spawn: &Spawn) -> Spawn {
 }
 
 /// This process never opens an ACP session. Only successful initialize replies are conclusive.
-async fn probe_http(spawn: &Spawn, deadline: Duration) -> Option<bool> {
+async fn probe_http(spawn: &Spawn, deadline: Duration) -> Option<AppHttpProbe> {
     let mut child = crate::process::spawn(&probe_spawn(spawn)).ok()?;
     let pid = child.id();
     let probe = async {
@@ -118,10 +125,7 @@ async fn probe_http(spawn: &Spawn, deadline: Duration) -> Option<bool> {
                 if let Ok(reply) = serde_json::from_slice::<Value>(&line)
                     && reply["id"] == 1
                 {
-                    return reply
-                        .get("result")
-                        .filter(|result| result.is_object())
-                        .map(advertises_http);
+                    return reply.get("result").filter(|result| result.is_object()).map(http_probe);
                 }
                 line.clear();
             }
@@ -142,67 +146,45 @@ async fn probe_http(spawn: &Spawn, deadline: Duration) -> Option<bool> {
     supported
 }
 
-fn names_app(contents: &str) -> bool {
-    jsonc(contents).is_none_or(|config| {
-        let mcp = &config["mcp"];
-        [mcp, &mcp["servers"]]
-            .into_iter()
-            .filter_map(Value::as_object)
-            .any(|servers| {
-                servers
-                    .keys()
-                    .any(|name| app_server_name(name) || name.contains("{env:") || name.contains("{file:"))
-            })
-    })
+fn check_config(contents: &str, source: &str) -> Result<(), String> {
+    let config = jsonc(contents).ok_or_else(|| {
+        format!("Nexus could not read OpenCode's app tool settings because {source} is not valid JSON.")
+    })?;
+    let mcp = &config["mcp"];
+    for name in [mcp, &mcp["servers"]]
+        .into_iter()
+        .filter_map(Value::as_object)
+        .flat_map(|servers| servers.keys())
+    {
+        if name.contains("{env:") || name.contains("{file:") {
+            return Err(format!(
+                "Nexus skipped its app tools because {source} uses a variable or file reference as an MCP server name."
+            ));
+        }
+        if app_server_name(name) {
+            return Err(format!(
+                "Rename {name} in {source} to use Nexus's subsession and terminal tools in OpenCode."
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Check server keys in the config files the process can load. File contents stay on the host.
-pub(crate) fn config_names_app(spawn: &Spawn) -> bool {
+pub(crate) fn check_app_config(spawn: &Spawn, roots: &crate::opencode_config::Roots) -> Result<(), String> {
     let env = &spawn.env;
-    if env.get(CONFIG_VAR).is_some_and(|config| names_app(config)) {
-        return true;
+    if let Some(config) = env.get(CONFIG_VAR).filter(|config| !config.trim().is_empty()) {
+        check_config(config, CONFIG_VAR)?;
     }
-    let home = env.get("HOME").or_else(|| env.get("USERPROFILE")).map(PathBuf::from);
-    let user = env
-        .get("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| home.as_ref().map(|path| path.join(".config")));
-    let mut dirs = Vec::new();
-    if let Some(user) = user {
-        dirs.push(user.join("opencode"));
-    }
-    if let Some(home) = home {
-        dirs.push(home.join(".opencode"));
-    }
-    if let Some(dir) = env.get("OPENCODE_CONFIG_DIR") {
-        dirs.push(spawn.cwd.join(dir));
-    }
-    #[cfg(target_os = "linux")]
-    dirs.push(PathBuf::from("/etc/opencode"));
-    #[cfg(target_os = "macos")]
-    dirs.push(PathBuf::from("/Library/Application Support/opencode"));
-    #[cfg(windows)]
-    if let Some(dir) = env.get("ProgramData") {
-        dirs.push(PathBuf::from(dir).join("opencode"));
-    }
-    let project_disabled = env
-        .get("OPENCODE_CONFIG_PROJECT_DISABLE")
-        .or_else(|| env.get(crate::claude_trust::OPENCODE_PROJECT_CONFIG_OFF))
-        .is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "1" | "true"));
-    if !project_disabled {
-        for dir in spawn.cwd.ancestors() {
-            dirs.push(dir.to_path_buf());
-            dirs.push(dir.join(".opencode"));
+    for path in crate::opencode_config::files(env, &spawn.cwd, roots).paths {
+        let source = || path.display().to_string();
+        let contents = read_native_config(&path)
+            .map_err(|_| format!("Nexus skipped its app tools because it could not read {}.", source()))?;
+        if let Some(contents) = contents {
+            check_config(&contents, &source())?;
         }
     }
-    let files = dirs
-        .into_iter()
-        .flat_map(|dir| ["opencode.json", "opencode.jsonc"].map(move |file| dir.join(file)))
-        .chain(env.get("OPENCODE_CONFIG").map(|file| spawn.cwd.join(file)));
-    files.into_iter().any(|path| match read_native_config(&path) {
-        Ok(contents) => contents.is_some_and(|contents| names_app(&contents)),
-        Err(_) => true,
-    })
+    Ok(())
 }
 
 #[cfg(all(test, unix))]

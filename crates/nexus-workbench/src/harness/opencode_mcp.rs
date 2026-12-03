@@ -80,7 +80,11 @@ pub(super) fn app_allows(toolsets: Toolsets, mode: PermissionMode) -> impl Itera
 }
 
 pub(super) fn app_server_name(name: &str) -> bool {
-    sanitize(name).eq_ignore_ascii_case(crate::orchestra::SERVER)
+    let name = sanitize(name).to_ascii_lowercase();
+    name == crate::orchestra::SERVER
+        || name
+            .strip_prefix(crate::orchestra::SERVER)
+            .is_some_and(|suffix| suffix.starts_with('_'))
 }
 
 fn sanitize(name: &str) -> String {

@@ -3,32 +3,35 @@ use super::*;
 const UNSUPPORTED: &str = "OpenCode takes only the reasoning levels its model lists.";
 
 #[test]
-fn a_live_initialize_can_revoke_cached_http_support() {
-    let mut driver = Driver::new(&start(), crate::harness::opencode::ACP_PROFILE);
-    let supported = Arc::new(AtomicBool::new(true));
-    driver.app_http_capability(supported.clone());
-    driver.session_mcp(SessionMcp {
-        app_servers: crate::mcp_servers::AppServers {
-            session_tools: Some(crate::orchestra::Toolsets {
-                terminal: true,
+fn a_live_initialize_invalidates_the_probe_on_support_or_version_changes() {
+    for (version, supported) in [("1", false), ("2", true)] {
+        let mut driver = Driver::new(&start(), crate::harness::opencode::ACP_PROFILE);
+        let stale = Arc::new(AtomicBool::new(false));
+        driver.app_http_capability(AppHttpProbe {
+            supported: true,
+            version: Some("1".into()),
+            stale: stale.clone(),
+        });
+        driver.session_mcp(SessionMcp {
+            app_servers: crate::mcp_servers::AppServers {
+                session_tools: Some(crate::orchestra::Toolsets {
+                    terminal: true,
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
+            },
             ..Default::default()
-        },
-        ..Default::default()
-    });
-    let init = sent(&driver.open())[0]["id"].clone();
-    let out = driver.read(
-        &json!({
+        });
+        let init = sent(&driver.open())[0]["id"].clone();
+        let out = driver.read(&json!({
             "jsonrpc": "2.0",
             "id": init,
-            "result": {"agentCapabilities": {"mcpCapabilities": {"http": false}}}
-        })
-        .to_string(),
-    );
-    assert!(!supported.load(Ordering::Relaxed));
-    assert!(sent(&out).is_empty());
-    assert!(out.contains(&Out::Close));
+            "result": {"agentInfo": {"version": version}, "agentCapabilities": {"mcpCapabilities": {"http": supported}}}
+        }).to_string());
+        assert!(stale.load(Ordering::Relaxed));
+        assert_eq!(sent(&out).is_empty(), !supported);
+        assert_eq!(out.contains(&Out::Close), !supported);
+    }
 }
 
 /// A refused `effort` option, at open and live, says what OpenCode accepts. The RPC message and its `data` stay off
@@ -249,7 +252,7 @@ fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
         [
             "OpenCode sessions in Nexus take only local MCP servers. Skipped: docs😀. \
              To use one, add it in Settings as a Local command.",
-            "OpenCode skipped these MCP server names: a😀b. Rename these servers in Settings to use them.",
+            "Nexus skipped these MCP servers: a😀b (non-ASCII name). Rename them in Settings to use them.",
             "These MCP servers did not start in this session: nexus_browser. Start the session again to try them again.",
         ]
     );

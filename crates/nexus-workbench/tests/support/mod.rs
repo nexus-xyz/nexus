@@ -63,6 +63,13 @@ pub struct TestHost {
 }
 
 impl Host for TestHost {
+    fn opencode_config_roots(&self, _env: &HashMap<String, String>) -> nexus_workbench::opencode_config::Roots {
+        nexus_workbench::opencode_config::Roots {
+            system: Some(self.memory.join("system-opencode")),
+            project_boundary: self.memory.parent().map(PathBuf::from),
+        }
+    }
+
     #[cfg(feature = "grok")]
     fn allows_live_plan_usage(&self) -> bool {
         self.grok_billing.load(Ordering::SeqCst)
@@ -88,7 +95,13 @@ impl Host for TestHost {
             launches.len()
         };
         let memory = self.memory.to_string_lossy().into_owned();
-        let extra = self.extra.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let mut extra = self.extra.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        #[cfg(feature = "opencode")]
+        if request.agent == SessionAgent::Opencode {
+            extra.entry("HOME".into()).or_insert_with(|| memory.clone());
+            extra.entry("USERPROFILE".into()).or_insert_with(|| memory.clone());
+        }
+        let extra = std::mem::take(&mut extra);
         let (program, env) = match request.agent {
             SessionAgent::Claude => (
                 env!("CARGO_BIN_EXE_fake-claude"),

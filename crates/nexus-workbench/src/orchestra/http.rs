@@ -419,6 +419,7 @@ async fn answer(checked: Checked) -> Response<Body> {
         }
         "ping" => json_response(&rpc_result(&id, json!({}))),
         "tools/list" => {
+            grant.tools_discovered.store(true, Ordering::Release);
             let steers_mid_turn = grant.toolsets.terminal
                 && workbench.record(&caller).ok().is_some_and(|record| {
                     crate::harness::harness(record.summary.agent)

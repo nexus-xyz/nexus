@@ -268,9 +268,19 @@ impl Harness for Opencode {
         }
         #[cfg(feature = "opencode")]
         if let Some(tools) = run.app_tools {
-            let allowed: Vec<_> = opencode_mcp::app_allows(tools, mode).collect();
+            let allowed: Vec<_> = opencode_mcp::app_allows(tools, mode)
+                .filter(|name| !crate::terminal::stages_command_tool(name))
+                .collect();
             if !allowed.is_empty() {
                 settings.push(("nexus_app tools allowed unasked", allowed.join(", ")));
+            }
+            if tools.terminal {
+                let commands = match mode {
+                    PermissionMode::Plan => "blocked",
+                    mode if mode.allows_unasked() => "run directly",
+                    _ => "the Terminal tab asks",
+                };
+                settings.push(("Terminal commands", commands.into()));
             }
         }
         if let Some(agent) = agent_of(mode) {

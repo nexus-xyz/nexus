@@ -85,6 +85,11 @@ async fn opencode_gets_the_app_server_only_on_a_host_with_app_tools() {
             },
             ..SessionMcp::default()
         };
+        std::fs::write(
+            s.root.join("repo/opencode.json"),
+            r#"{"mcp":{"nexus_app":{"type":"local","command":["fixture"]}}}"#,
+        )
+        .expect("untrusted project config");
         let session = root(
             &s,
             NewThread {
@@ -113,6 +118,21 @@ async fn opencode_gets_the_app_server_only_on_a_host_with_app_tools() {
             assert_eq!(config["permission"]["bash"], "ask");
         } else {
             assert_eq!(servers, json!([{"name":SERVER, "type":"http"}]));
+            let notices: Vec<_> = events
+                .iter()
+                .filter_map(|event| match &event.event {
+                    WbEvent::Notice { text } => Some(text),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                notices.iter().any(|text| {
+                    text.contains("OpenCode has not connected to Nexus's app tools")
+                        && text.contains("Terminal tab still works for your commands")
+                        && text.contains("Bash tool is disabled for this run")
+                }),
+                "{notices:?}"
+            );
             assert_eq!(config["permission"]["nexus_app_*"], "ask");
             assert_eq!(config["permission"]["nexus_app_terminal_list"], "allow");
             assert_eq!(config["permission"]["bash"], "deny");
@@ -129,8 +149,8 @@ async fn opencode_keeps_bash_when_it_cannot_use_nexus_app() {
             "no-http",
             "This OpenCode version cannot take Nexus's subsession and terminal tools.",
         ),
-        ("user-conflict", "rename nexus_app in your OpenCode config"),
-        ("project-conflict", "rename nexus_app in your OpenCode config"),
+        ("user-conflict", "Rename nexus_app_terminal in"),
+        ("project-conflict", "Rename nexus_app in"),
     ] {
         let s = setup_with(&format!("opencode-{name}"), Default::default(), true, |mut config| {
             config.terminal = true;
@@ -154,8 +174,8 @@ async fn opencode_keeps_bash_when_it_cannot_use_nexus_app() {
                 "user-conflict" => {
                     std::fs::create_dir_all(user.join("opencode")).expect("user config folder");
                     std::fs::write(
-                        user.join("opencode/opencode.jsonc"),
-                        r#"{"mcp": {"servers": {"nexus_app": {"type": "local", "command": ["fixture"]}}}}"#,
+                        user.join("opencode/config.json"),
+                        r#"{"mcp": {"servers": {"nexus_app_terminal": {"type": "local", "command": ["fixture"]}}}}"#,
                     )
                     .expect("user config");
                 }
@@ -281,12 +301,8 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
     assert_eq!(modes_taken(&s), ["plan", "build"]);
     let shown = s.workbench.runs_as(&switched);
     assert_eq!(shown["bash"], "deny");
-    assert!(
-        shown["nexus_app tools allowed unasked"]
-            .as_str()
-            .expect("terminal permissions")
-            .contains("terminal_run")
-    );
+    assert_eq!(shown["nexus_app tools allowed unasked"], "terminal_read, terminal_list");
+    assert_eq!(shown["Terminal commands"], "the Terminal tab asks");
 
     s.workbench
         .update(&session.id, patch(PermissionMode::Plan))

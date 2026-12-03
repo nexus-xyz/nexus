@@ -386,7 +386,9 @@ pub trait Protocol: Send {
     /// read, so before the conversation opens; other agents ignore it.
     fn session_mcp(&mut self, _mcp: crate::mcp_servers::SessionMcp) {}
     /// The capability checked for the installed binary before configuring the app's HTTP server.
-    fn app_http_capability(&mut self, _supported: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
+    fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
+    /// Evidence that a run's authenticated MCP server was asked for its tools.
+    fn app_http_discovery(&mut self, _discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
     /// The model the host resolved for this run (for example, after Auto routing).
     fn launch_model(&mut self, _model: &str) {}
     /// A saved server's native model reference must be active before the first prompt.
