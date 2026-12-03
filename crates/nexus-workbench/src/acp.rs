@@ -41,15 +41,28 @@ pub struct Profile {
     /// The provider id a Gateway launch locks the agent to (OpenCode's `nexus`). A sign-in error on a model under it is
     /// Gateway's refusal, not the agent's missing login, so the agent's own sign-in help would mislead.
     pub gateway_provider: Option<&'static str>,
-    pub meta: fn(PermissionMode) -> Value,
+    pub meta: fn(PermissionMode, SessionOpen) -> Value,
     pub modes: Option<ModeMapping>,
     pub auto: Option<AutoMode>,
     /// Whether mode evidence updates the workbench's launch settings.
     pub reports_auto_offered: bool,
     pub levels: Option<ThinkingLevels>,
     pub tool_presentation: Option<ToolPresentation>,
+    /// Identifies the agent's MCP calls and unwraps their arguments.
+    pub mcp_tool_name: Option<McpToolName>,
+    /// Reads tool results the agent wraps in a vendor-specific envelope.
+    pub mcp_tool_output: Option<McpToolOutput>,
+    /// Delay title-only calls until the agent supplies their kind or arguments.
+    pub wait_for_tool_kind: bool,
     /// A quiet period ends a turn the agent started without a prompt request.
     pub own_turn_quiet: Duration,
+}
+
+/// The opening request whose metadata the harness supplies.
+#[derive(Clone, Copy)]
+pub enum SessionOpen {
+    New,
+    Load,
 }
 
 #[cfg(feature = "grok")]
@@ -120,18 +133,15 @@ pub struct ThinkingLevels {
     pub unsupported: Cow<'static, str>,
 }
 
-/// agy names a tool of a session's MCP server `mcp_<server>_<tool>` (agy 1.5.15: `mcp_nexus_createPage`); the app reads
-/// Claude Code's `mcp__<server>__<tool>` (page links, browser routing, the tool rows). The longest launched server
-/// name that fits decides where the server ends, so `nexus_browser` wins over `nexus`. None for any other tool,
-/// including those of servers the agent configured itself.
-fn mcp_tool_name(name: &str, servers: &[String]) -> Option<String> {
-    let rest = name.strip_prefix("mcp_")?;
-    servers
-        .iter()
-        .filter_map(|server| Some((server, rest.strip_prefix(server.as_str())?.strip_prefix('_')?)))
-        .filter(|(_, tool)| !tool.is_empty())
-        .max_by_key(|(server, _)| server.len())
-        .map(|(server, tool)| format!("mcp__{server}__{tool}"))
+/// Resolves an ACP update using the names of the MCP servers Nexus launched for the session.
+type McpToolName = for<'a> fn(&'a Value, &[String]) -> Option<McpTool<'a>>;
+/// Extracts the MCP result text from the agent's protocol payload.
+type McpToolOutput = fn(&Value) -> Option<&str>;
+
+/// A tool's workbench name and the arguments passed to the MCP server.
+pub struct McpTool<'a> {
+    pub name: String,
+    pub input: Option<Cow<'a, Value>>,
 }
 
 /// JSON-RPC's code for a method the client does not offer.
@@ -186,6 +196,12 @@ struct Call {
     title: String,
     /// The agent's own name for the tool (`write_file`).
     name: String,
+    /// The qualified MCP name in Tool and Approval events.
+    /// Readers use it for logs, rows and folds, approval notices, linked results, context attribution, page cards
+    /// and browser routing.
+    mcp_name: Option<String>,
+    /// The server's arguments without the agent's wrapper.
+    mcp_input: Option<Value>,
     path: Option<String>,
     raw_input: Value,
     content: Vec<Value>,
@@ -353,36 +369,37 @@ impl Driver {
 
     /// A load takes the servers again: an ACP agent starts a conversation's servers each time it opens it.
     fn open_session(&mut self) -> Out {
-        let meta = (self.profile.meta)(self.started_mode);
         let servers = &self.mcp.servers;
         if self.resume {
             self.loading = true;
+            let meta = (self.profile.meta)(self.started_mode, SessionOpen::Load);
             let params = json!({ "sessionId": self.native_id, "cwd": self.cwd, "mcpServers": servers, "_meta": meta });
             self.request(Asked::Open, "session/load", params)
         } else {
+            let meta = (self.profile.meta)(self.started_mode, SessionOpen::New);
             let params = json!({ "cwd": self.cwd, "mcpServers": servers, "_meta": meta });
             self.request(Asked::Open, "session/new", params)
         }
     }
 
-    /// Said once, as a new conversation opens: the remote servers in Settings that this agent cannot take.
-    fn skipped_notice(&self) -> Option<Out> {
-        let skipped = &self.mcp.skipped;
-        if self.resume || skipped.is_empty() {
-            return None;
+    /// Report skipped servers when the conversation first opens.
+    fn skipped_notices(&self) -> Vec<Out> {
+        if self.resume {
+            return Vec::new();
         }
-        let names = skipped.join(", ");
-        let them = if skipped.len() == 1 {
-            "this server"
-        } else {
-            "these servers"
-        };
-        Some(Out::Event(WbEvent::Notice {
-            text: format!(
-                "{} takes only local MCP servers, so it can't use {them} from Settings: {names}.",
-                self.profile.name
-            ),
-        }))
+        let remote = (!self.mcp.remote.is_empty()).then(|| {
+            format!(
+                "{} sessions in Nexus take only local MCP servers. Skipped: {}. \
+                 To use one, add it in Settings as a Local command.",
+                self.profile.name,
+                self.mcp.remote.join(", ")
+            )
+        });
+        remote
+            .into_iter()
+            .chain(crate::mcp_servers::left_out_notice(&self.mcp.left_out))
+            .map(|text| Out::Event(WbEvent::Notice { text }))
+            .collect()
     }
 
     /// The modes a session's answer offers: ACP's `modes.availableModes`, and the agent's `mode` config option. None when it
@@ -571,7 +588,7 @@ impl Driver {
             version: self.version.clone(),
         }];
         out.extend(offered);
-        out.extend(self.skipped_notice());
+        out.extend(self.skipped_notices());
         let mut settings = Vec::new();
         if let Some(model) = self
             .wanted_model
@@ -765,8 +782,16 @@ impl Driver {
         self.prompted = None;
         // The prompt's answer ends the turn the agent may have run before it too: it streamed into this one.
         self.own_turn = false;
-        self.open_calls.clear();
         out.extend(self.end_text());
+        for id in self.open_calls.drain() {
+            if self.profile.wait_for_tool_kind
+                && let Some(call) = self.calls.get_mut(&id)
+                && !call.shown
+                && call.kind.is_empty()
+            {
+                out.push(Self::show_tool(&self.profile, id, call));
+            }
+        }
         if let Some(usage) = result.and_then(|result| result.get("usage")) {
             let tokens = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
             out.push(Out::Call {
@@ -1119,8 +1144,19 @@ impl Driver {
         format!("{name} is not signed in ({error}). {sign_in_help}, then send again.")
     }
 
-    /// What the call shows as: a known tool name where the kind says enough, else the agent's own name and input.
+    /// Shell calls use the command, and MCP calls use their qualified name and arguments.
     fn shown_as(call: &Call, profile: &Profile) -> (String, Value) {
+        if call.kind == "execute" {
+            let command = ["command", "Command", "CommandLine"]
+                .iter()
+                .find_map(|key| call.raw_input.get(*key).and_then(Value::as_str))
+                .unwrap_or(&call.title);
+            return ("Bash".into(), json!({ "command": command }));
+        }
+        if let Some(name) = &call.mcp_name {
+            let input = call.mcp_input.as_ref().unwrap_or(&call.raw_input);
+            return (name.clone(), input.clone());
+        }
         let diff = call
             .content
             .iter()
@@ -1152,13 +1188,6 @@ impl Driver {
                     ),
                 }
             }
-            "execute" => {
-                let command = ["command", "Command", "CommandLine"]
-                    .iter()
-                    .find_map(|key| call.raw_input.get(*key).and_then(Value::as_str))
-                    .unwrap_or(&call.title);
-                ("Bash".into(), json!({ "command": command }))
-            }
             _ => {
                 let name = [&call.name, &call.title]
                     .into_iter()
@@ -1170,6 +1199,17 @@ impl Driver {
         }
     }
 
+    fn show_tool(profile: &Profile, id: String, call: &mut Call) -> Out {
+        call.shown = true;
+        let (name, input) = Self::shown_as(call, profile);
+        Out::Event(WbEvent::Tool {
+            id,
+            name,
+            input,
+            parent: None,
+        })
+    }
+
     /// Takes in one tool call update; shows the call once enough is known, and its result once it ends.
     fn tool(&mut self, update: &Value, asked: bool) -> Vec<Out> {
         let Some(id) = update.get("toolCallId").and_then(Value::as_str).map(String::from) else {
@@ -1177,7 +1217,10 @@ impl Driver {
         };
         let mut out = self.end_text();
         let text = |key: &str| update.get(key).and_then(Value::as_str).map(String::from);
-        let name = text("name").map(|name| mcp_tool_name(&name, &self.mcp.names()).unwrap_or(name));
+        let mcp_tool = self
+            .profile
+            .mcp_tool_name
+            .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
         if let Some(kind) = text("kind") {
             call.kind = kind;
@@ -1185,8 +1228,14 @@ impl Driver {
         if let Some(title) = text("title") {
             call.title = title;
         }
-        if let Some(name) = name {
+        if let Some(name) = text("name") {
             call.name = name;
+        }
+        if let Some(tool) = mcp_tool
+            && call.mcp_name.get_or_insert_with(|| tool.name.clone()) == &tool.name
+            && let Some(input) = tool.input
+        {
+            call.mcp_input = Some(input.into_owned());
         }
         if let Some(status) = text("status") {
             call.status = status;
@@ -1218,19 +1267,21 @@ impl Driver {
             self.open_calls.insert(id.clone());
         }
         let call = self.calls.entry(id.clone()).or_default();
-        let waits = matches!(call.kind.as_str(), "edit" | "delete" | "move") && call.content.is_empty();
+        let waits_for_kind = self.profile.wait_for_tool_kind
+            && call.kind.is_empty()
+            && call.name.is_empty()
+            && call.mcp_name.is_none()
+            && call.raw_input.is_null();
+        let waits_for_diff = call.mcp_name.is_none()
+            && matches!(call.kind.as_str(), "edit" | "delete" | "move")
+            && call.content.is_empty();
+        let waits = waits_for_kind || waits_for_diff;
         if !call.shown && (!waits || ended || asked) {
-            call.shown = true;
-            let (name, input) = Driver::shown_as(call, &self.profile);
-            out.push(Out::Event(WbEvent::Tool {
-                id: id.clone(),
-                name,
-                input,
-                parent: None,
-            }));
+            out.push(Self::show_tool(&self.profile, id.clone(), call));
         }
         if ended && !call.ended {
             call.ended = true;
+            let mcp_output = self.profile.mcp_tool_output.and_then(|format| format(&call.raw_output));
             let mut output: Vec<String> = call
                 .content
                 .iter()
@@ -1238,7 +1289,7 @@ impl Driver {
                 .filter_map(|entry| entry.pointer("/content/text").and_then(Value::as_str))
                 .map(String::from)
                 .collect();
-            if output.is_empty() {
+            if mcp_output.is_none() && output.is_empty() {
                 if let Some(formatted) = self
                     .profile
                     .tool_presentation
@@ -1255,7 +1306,7 @@ impl Driver {
                     }
                 }
             }
-            let (output, truncated) = cap(output.join("\n"));
+            let (output, truncated) = cap(mcp_output.map_or_else(|| output.join("\n"), String::from));
             out.push(Out::Event(WbEvent::ToolResult {
                 id,
                 output,

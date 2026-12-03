@@ -93,7 +93,7 @@ fn opened(acp: &mut Driver) -> Vec<Out> {
 }
 
 /// The servers the host launched with go in `session/new`, and again in `session/load`: agy starts a conversation's
-/// servers each time it opens it. A new conversation says once which remote servers agy cannot take.
+/// servers each time it opens it. A new conversation lists the servers that did not start.
 #[test]
 fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
     let mcp = || SessionMcp {
@@ -103,7 +103,8 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
                 {"name": "NEXUS_MCP_APP_TOKEN", "value": "launch_tok"},
             ]}),
         ],
-        skipped: vec!["docs".into(), "jira".into()],
+        remote: vec!["docs".into(), "jira".into()],
+        left_out: vec!["local-db".into()],
     };
     let notices = |out: &[Out]| -> Vec<String> {
         out.iter()
@@ -122,7 +123,11 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
     assert_eq!(new["params"]["mcpServers"], json!(mcp().servers));
     assert_eq!(
         notices(&out),
-        ["Antigravity takes only local MCP servers, so it can't use these servers from Settings: docs, jira."]
+        [
+            "Antigravity sessions in Nexus take only local MCP servers. Skipped: docs, jira. \
+             To use one, add it in Settings as a Local command.",
+            "These MCP servers did not start in this session: local-db. Start the session again to try them again."
+        ]
     );
 
     let mut resumed = antigravity(&Start {
@@ -144,31 +149,37 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
         .find(|message| message["method"] == "session/load")
         .expect("a load");
     assert_eq!(load["params"]["mcpServers"], json!(mcp().servers));
+    let loaded = resumed.read(&json!({"jsonrpc":"2.0","id":load["id"],"result":{"sessionId":SESSION}}).to_string());
+    assert!(notices(&loaded).is_empty());
 }
 
 /// agy names a session server's tool `mcp_<server>_<tool>`; the app reads `mcp__<server>__<tool>`, so page links and
 /// the tool rows see agy's calls as they see Claude Code's. A server name with an underscore keeps it.
 #[test]
 fn session_server_tools_take_the_apps_mcp_names() {
-    let servers = ["nexus".to_string(), "nexus_browser".to_string()];
+    let mcp_tool_name = |name: &str| {
+        let normalize = ACP_PROFILE.mcp_tool_name.expect("Antigravity's MCP tool names");
+        let servers = ["nexus".to_string(), "nexus_browser".to_string()];
+        normalize(&json!({"name":name}), &servers).map(|tool| tool.name)
+    };
     assert_eq!(
-        mcp_tool_name("mcp_nexus_createPage", &servers).as_deref(),
+        mcp_tool_name("mcp_nexus_createPage").as_deref(),
         Some("mcp__nexus__createPage")
     );
     assert_eq!(
-        mcp_tool_name("mcp_nexus_browser_browser_open", &servers).as_deref(),
+        mcp_tool_name("mcp_nexus_browser_browser_open").as_deref(),
         Some("mcp__nexus_browser__browser_open")
     );
     // Not a launched server's, or not an MCP tool: agy's own name stays.
-    assert_eq!(mcp_tool_name("mcp_linear_list_issues", &servers), None);
-    assert_eq!(mcp_tool_name("run_command", &servers), None);
-    assert_eq!(mcp_tool_name("mcp_nexus_", &servers), None);
+    assert_eq!(mcp_tool_name("mcp_linear_list_issues"), None);
+    assert_eq!(mcp_tool_name("run_command"), None);
+    assert_eq!(mcp_tool_name("mcp_nexus_"), None);
 
     // As agy 1.5.15 sends it (recorded 2026-11-23): `name`, kind `other`, and its own `toolSummary` in the input.
     let mut acp = antigravity(&start());
     acp.session_mcp(SessionMcp {
         servers: vec![json!({"name": "nexus"}), json!({"name": "nexus_browser"})],
-        skipped: Vec::new(),
+        ..SessionMcp::default()
     });
     opened(&mut acp);
     let call = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": SESSION, "update": {
@@ -184,6 +195,46 @@ fn session_server_tools_take_the_apps_mcp_names() {
         })
         .collect();
     assert_eq!(names, ["mcp__nexus__createPage"]);
+}
+
+#[test]
+fn antigravity_keeps_the_mcp_name_and_arguments_for_read_and_edit_kinds() {
+    let mut acp = antigravity(&start());
+    acp.session_mcp(SessionMcp {
+        servers: vec![json!({"name":"nexus"})],
+        ..SessionMcp::default()
+    });
+    opened(&mut acp);
+    for kind in ["read", "edit"] {
+        let input = json!({"id":"pag_draft"});
+        let call = json!({
+            "toolCallId":kind,"kind":kind,"name":"mcp_nexus_getPage","title":"Read a page","rawInput":input,
+        });
+        let mut first = call.clone();
+        first["sessionUpdate"] = json!("tool_call");
+        let out = acp.read(
+            &json!({
+                "jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":first},
+            })
+            .to_string(),
+        );
+        assert!(
+            out.iter()
+                .any(|out| matches!(out, Out::Event(WbEvent::Tool { name, input: args, .. })
+            if name == "mcp__nexus__getPage" && args == &input))
+        );
+        let out = acp.read(
+            &json!({
+                "jsonrpc":"2.0","id":kind,"method":"session/request_permission",
+                "params":{"sessionId":SESSION,"toolCall":call,"options":[]},
+            })
+            .to_string(),
+        );
+        assert!(out.iter().any(
+            |out| matches!(out, Out::Event(WbEvent::Approval { tool, input: args, .. })
+            if tool == "mcp__nexus__getPage" && args == &input)
+        ));
+    }
 }
 
 /// Antigravity starts on the person's Google AI plan only, and never while agy is set to bill an API key.

@@ -1,8 +1,26 @@
 use super::*;
 use PermissionMode::{Auto, Default, Plan};
 
+mod mcp;
+
 fn start_session(spec: Start) -> (Driver, Value) {
+    start_with_mcp(spec, SessionMcp::default())
+}
+
+fn open_with_mcp(mode: PermissionMode, resume: bool, mcp: SessionMcp) -> (Driver, Value) {
+    start_with_mcp(
+        Start {
+            mode,
+            resume,
+            ..start()
+        },
+        mcp,
+    )
+}
+
+fn start_with_mcp(spec: Start, mcp: SessionMcp) -> (Driver, Value) {
     let mut driver = Driver::new(&spec, crate::harness::grok::ACP_PROFILE);
+    driver.session_mcp(mcp);
     let id = sent(&driver.open())[0]["id"].clone();
     let out = driver.read(
         &json!({
@@ -10,7 +28,7 @@ fn start_session(spec: Start) -> (Driver, Value) {
             "result":{
                 "protocolVersion":1,
                 "authMethods":[{"id":"grok.com"}],
-                "agentCapabilities":{"loadSession":true}
+                "agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":true}}
             }
         })
         .to_string(),
@@ -40,15 +58,13 @@ fn answer_open(driver: &mut Driver, id: &Value, mode: PermissionMode) -> Value {
 }
 
 #[test]
-fn auto_is_the_only_mode_that_sends_the_opening_flag() {
+fn auto_sets_the_opening_flag_and_only_new_sessions_get_tool_rules() {
     for resume in [false, true] {
-        for (mode, meta) in [
-            (Default, json!({})),
-            (Plan, json!({})),
-            (Auto, json!({"autoMode":true})),
-        ] {
+        for mode in [Default, Plan, Auto] {
             let (_, request) = open(mode, resume);
-            assert_eq!(request["params"]["_meta"], meta, "{mode:?}, resume={resume}");
+            let meta = &request["params"]["_meta"];
+            assert_eq!(meta.get("autoMode"), (mode == Auto).then_some(&Value::Bool(true)));
+            assert_eq!(meta.get("rules").is_some(), !resume);
         }
     }
 }

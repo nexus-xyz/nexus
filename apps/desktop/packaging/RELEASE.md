@@ -9,9 +9,12 @@ rehearse one, and what the release needs. The workflow is `.github/workflows/rel
 | `v<x.y.z>` | stable | `desktop/stable/` | the stable key (`updater-keys-stable.txt`, `STABLE_UPDATER_PRIVATE_KEY`) |
 | `v0.0.0-test.<N>` | rehearsal | none: it publishes nothing | what the environment holds, or a throwaway key |
 
-The channels do not mix. A stable or internal install trusts another key than the beta and refuses a beta version, so
-it never moves to the beta by itself: to try the beta, install a beta by hand from this repository's releases. The
-beta's GitHub release says so too.
+A stable or internal install never moves to the beta by itself. It does not read the beta feed, and it refuses a beta
+version. To try the beta, install a beta by hand from this repository's releases. The beta's GitHub release says so too.
+
+Internal and beta installs also read the stable feed and take the newer release, so no one stays behind stable. Each
+feed's files are checked with that feed's keys: a build carries its own channel's keys in `NEXUS_UPDATER_PUBKEY` and
+the stable keys in `NEXUS_UPDATER_STABLE_PUBKEY`. No path installs an older version.
 
 ## Cut a beta
 

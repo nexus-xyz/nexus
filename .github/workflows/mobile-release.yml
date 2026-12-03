@@ -1,9 +1,9 @@
 # Nexus for Android and iPhone: the store builds.
 #
 #   release    a tag `mobile-v<MAJOR.MINOR.PATCH>` on main, equal to apps/mobile/VERSION. Android: a Play App Bundle
-#              signed with the release key, uploaded to Google Play's internal testing track as a draft. iOS: a build
-#              on EAS, which EAS Submit uploads to TestFlight. Every job that reads a secret runs in the
-#              `mobile-release` environment, which asks a second person to approve.
+#              signed with the release key, uploaded to Google Play's internal testing track as a completed release
+#              (a draft when Play refuses that). iOS: a build on EAS, which EAS Submit uploads to TestFlight. Every
+#              job that reads a secret runs in the `mobile-release` environment, which asks a second person to approve.
 #   rehearsal  a run by hand (Actions → mobile-release → Run workflow), or a tag `mobile-v<version>-rehearsal.<n>`.
 #              No environment and no secret: an Android release build with no release key (Expo's template signs it
 #              with its debug key) and a placeholder application id, and the iOS project generated without Xcode.
@@ -411,7 +411,7 @@ jobs:
     needs: [plan, android]
     if: needs.plan.outputs.mode == 'release'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     environment: mobile-release
     permissions:
       contents: read
@@ -438,7 +438,28 @@ jobs:
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
           create_credentials_file: true
           cleanup_credentials: true
+      # The internal track gets a completed release, so testers get the build with no click in Play Console.
+      # Play refuses a completed release while the app was never published ("Only releases with status draft may be
+      # created on draft app"). The action reports no error text to a later step, so any failure here falls back to
+      # a draft below. A failed upload commits no edit, so the retry starts clean.
       - name: Upload to Google Play internal testing
+        id: play-completed
+        if: needs.plan.outputs.track == 'internal'
+        continue-on-error: true
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
+        with:
+          serviceAccountJson: ${{ steps.auth.outputs.credentials_file_path }}
+          packageName: ${{ secrets.NEXUS_MOBILE_ANDROID_PACKAGE }}
+          releaseFiles: ${{ runner.temp }}/play/*.aab
+          releaseName: ${{ needs.plan.outputs.version }} (${{ github.run_number }})
+          tracks: ${{ needs.plan.outputs.track }}
+          status: completed
+      - name: Warn that the upload falls back to a draft
+        if: steps.play-completed.outcome == 'failure'
+        run: |
+          echo "::warning title=Play upload is a draft::The completed upload failed, so the release goes up as a draft. If the app was never published, Play refuses a completed release: a person rolls out this release once in Play Console. Read the failed step's log to rule out another cause."
+      - name: Upload to Google Play as a draft
+        if: needs.plan.outputs.track != 'internal' || steps.play-completed.outcome == 'failure'
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
         with:
           serviceAccountJson: ${{ steps.auth.outputs.credentials_file_path }}
@@ -620,7 +641,7 @@ jobs:
           {
             echo "Nexus for Android and iPhone $VERSION, built from ${GITHUB_SHA::10}."
             echo
-            echo "Android: uploaded to Google Play's internal testing track as a draft. iPhone: built on EAS and submitted to TestFlight."
+            echo "Android: uploaded to Google Play's internal testing track. iPhone: built on EAS and submitted to TestFlight."
             echo
             echo "Built by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
           } > "$notes"

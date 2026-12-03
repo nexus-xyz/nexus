@@ -102,6 +102,8 @@ jobs:
       folder: ${{ steps.plan.outputs.folder || steps.request.outputs.folder }}
       publish: ${{ steps.plan.outputs.publish || steps.request.outputs.publish }}
       pubkey: ${{ steps.plan.outputs.pubkey || steps.request.outputs.pubkey }}
+      # The stable feed's keys. Internal and beta builds also read the stable feed and check its files with them.
+      stable_pubkey: ${{ steps.plan.outputs.stable_pubkey || steps.request.outputs.stable_pubkey }}
       # A request's commit. Empty on a tag: the jobs then check out the tag itself. "Check the request" sets it only
       # after it found the commit on main with a green `desktop` run, so the jobs below build no other code.
       candidate: ${{ steps.request.outputs.candidate }}
@@ -169,6 +171,12 @@ jobs:
             { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
               stop "A line of $keyfile is not the base64 of a minisign public key file."
           done
+          # The stable feed's keys, in every build: a beta build checks the stable feed's files with them.
+          stable="$({ grep -Ev '^[[:space:]]*(#|$)' apps/desktop/packaging/updater-keys-stable.txt || true; } | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+          for key in $stable; do
+            { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
+              stop "A line of updater-keys-stable.txt is not the base64 of a minisign public key file."
+          done
 
           {
             echo "version=$version"
@@ -176,6 +184,7 @@ jobs:
             echo "folder=$folder"
             echo "publish=$publish"
             echo "pubkey=$keys"
+            echo "stable_pubkey=$stable"
           } >> "$GITHUB_OUTPUT"
           echo "Version $version, channel $channel, publish: $publish, $(wc -w <<< "$keys") update key(s)." >> "$GITHUB_STEP_SUMMARY"
 
@@ -286,6 +295,12 @@ jobs:
             { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
               stop "A line of $keyfile is not the base64 of a minisign public key file."
           done
+          # The stable feed's keys, in every build: a beta build checks the stable feed's files with them.
+          stable="$({ git show "$sha:apps/desktop/packaging/updater-keys-stable.txt" | grep -Ev '^[[:space:]]*(#|$)' || true; } | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+          for key in $stable; do
+            { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
+              stop "A line of updater-keys-stable.txt is not the base64 of a minisign public key file."
+          done
 
           {
             echo "version=$version"
@@ -293,6 +308,7 @@ jobs:
             echo "folder=$folder"
             echo "publish=$publish"
             echo "pubkey=$keys"
+            echo "stable_pubkey=$stable"
             echo "candidate=$sha"
             echo "environment=$environment"
             echo "build=$build"
@@ -330,6 +346,7 @@ jobs:
       # The version the build carries. It picks the update channel and names the packages.
       NEXUS_DESKTOP_BUILD_VERSION: ${{ needs.plan.outputs.version }}
       NEXUS_UPDATER_PUBKEY: ${{ needs.plan.outputs.pubkey }}
+      NEXUS_UPDATER_STABLE_PUBKEY: ${{ needs.plan.outputs.stable_pubkey }}
       # Nexus's own OAuth client. Without it the build signs in as the shared client of builds from source.
       NEXUS_DESKTOP_CLIENT_ID: ${{ vars.NEXUS_DESKTOP_CLIENT_ID }}
       # The packaging scripts read the binaries and CEF from the app's own folder, not from the workspace's.

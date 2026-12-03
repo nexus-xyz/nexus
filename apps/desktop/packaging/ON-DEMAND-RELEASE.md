@@ -122,6 +122,8 @@ What is missing:
    Turn it off before this one is turned on.
 3. A version rule. An internal build of `0.11.3` sorts below stable `0.11.3`. Raise `version` in
    `apps/desktop/Cargo.toml` on `main` after each stable release, or stable installs of employees get no internal build.
+   Builds from 0.11.4 on also read the stable feed, so a late bump no longer leaves staff behind stable. It still
+   delays their internal builds.
 4. The manual fallback. A build made here does not set `NEXUS_DESKTOP_INTERNAL_INSTALL`, so a stuck internal build
    offers the public download page. The command names the staff bucket, and this repository's logs are public.
 5. The installer bootstrap and the cleanup of old internal versions. The earlier pipeline did both. The publisher

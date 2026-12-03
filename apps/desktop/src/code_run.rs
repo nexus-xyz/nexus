@@ -2745,11 +2745,11 @@ impl Host for GpuiHost {
                             &session,
                         )
                     })
-                    .unwrap_or_default(),
+                    .unwrap_or_else(|| nexus_workbench::mcp_servers::SessionMcp::unstarted(&session)),
                 // The servers that did not start, for the session's notice.
                 _ => nexus_workbench::mcp_servers::SessionMcp {
-                    servers: Vec::new(),
-                    skipped: left_out.clone(),
+                    left_out: left_out.clone(),
+                    ..nexus_workbench::mcp_servers::SessionMcp::default()
                 },
             };
             if let Some(dir) = &request.account_dir {

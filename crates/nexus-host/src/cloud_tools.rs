@@ -30,8 +30,7 @@ pub struct CloudTools {
 
 /// The built-in server for `agent` on the cloud machine whose host is `program`, signed in to `gateway` with `token`.
 /// `taken` are the server names the machine's `mcp.json` already gives the agent; `fence` is the native session's fence
-/// (empty outside one). Empty for an agent that takes no MCP servers from Nexus (OpenCode, Cursor, Grok), as on the
-/// desktop.
+/// (empty outside one). Only agents that take servers at process launch get an entry here.
 pub fn launch(
     agent: SessionAgent,
     program: &Path,
