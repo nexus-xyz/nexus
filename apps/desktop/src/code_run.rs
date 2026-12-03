@@ -4201,6 +4201,7 @@ mod tests {
             model: Some("gpt-5".into()),
             mode: Some(PermissionMode::Plan),
             workspace: None,
+            runs_on: None,
         };
         assert_eq!(
             answered(projects.set_defaults(project.clone(), defaults.clone())),
