@@ -1,9 +1,9 @@
 # Nexus for Android and iPhone: the store builds.
 #
 #   release    a tag `mobile-v<MAJOR.MINOR.PATCH>` on main, equal to apps/mobile/VERSION. Android: a Play App Bundle
-#              signed with the release key, uploaded to Google Play's internal testing track (a draft if Play refuses a completed release). iOS: a build
-#              on EAS, which EAS Submit uploads to TestFlight. Every job that reads a secret runs in the
-#              `mobile-release` environment, which asks a second person to approve.
+#              signed with the release key, uploaded to Google Play's internal testing track as a completed release
+#              (a draft when Play refuses that). iOS: a build on EAS, which EAS Submit uploads to TestFlight. Every
+#              job that reads a secret runs in the `mobile-release` environment, which asks a second person to approve.
 #   rehearsal  a run by hand (Actions → mobile-release → Run workflow), or a tag `mobile-v<version>-rehearsal.<n>`.
 #              No environment and no secret: an Android release build with no release key (Expo's template signs it
 #              with its debug key) and a placeholder application id, and the iOS project generated without Xcode.
