@@ -1,6 +1,7 @@
 //! A project row's session count: drawn when the project has sessions, and no empty space for it when it has none.
 
 use crate::code::CodeSession;
+use crate::workspace::overlay::OverlaySlot as _;
 use crate::workspace::{CodeProject, Workspace};
 use gpui_kit::{Entity, Task, TestAppContext, VisualTestContext};
 
@@ -62,6 +63,53 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
     });
     cx.run_until_parked();
     (workspace, cx)
+}
+
+#[gpui_kit::test]
+fn a_plain_project_row_is_a_code_projects_with_a_menu_in_place_of_remove(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    let id = workspace.update_in(cx, |workspace, _, cx| {
+        let id = workspace.groups.groups.add("Nexus", 1).expect("a plain project");
+        cx.notify();
+        id
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds(format!("plain-{id}").leak()).is_some(),
+        "the plain project's head is drawn"
+    );
+    assert!(
+        cx.debug_bounds(format!("project-count-{id}").leak()).is_none(),
+        "with no sessions it keeps no count slot, as a Code project"
+    );
+    // "⋯" opens the same project menu a Code project's does, here with Remove.
+    workspace.update_in(cx, |workspace, _, cx| workspace.toggle_project_menu(&id, &[], cx));
+    cx.run_until_parked();
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.overlay.project_menu().map(String::as_str), Some(id.as_str()));
+    });
+    let menu = cx
+        .debug_bounds(format!("plain-project-menu-{id}").leak())
+        .expect("its menu is drawn");
+    // Remove's label fits whole: the row's padding, icon and gap (8 + 16 + 8 + 8), the box's padding (4 + 4) and its
+    // 1px outline (2), around the label's own width.
+    let label = crate::workspace::sidebar_groups::REMOVE_PLAIN;
+    let needed = cx.update(|window, _| {
+        let run = window.text_style().to_run(label.len());
+        let line = window.text_system().shape_line(
+            label.into(),
+            gpui_kit::px(crate::workspace::sidebar::ROW_TEXT),
+            &[run],
+            None,
+        );
+        f32::from(line.width) + 40. + 8. + 2.
+    });
+    assert!(
+        f32::from(menu.size.width) >= needed,
+        "the menu ({:?}) holds Remove's whole label ({needed}px)",
+        menu.size.width
+    );
 }
 
 #[gpui_kit::test]

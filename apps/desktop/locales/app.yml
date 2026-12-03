@@ -257,6 +257,9 @@ _version: 2
 "Docs":
   es: "Documentación"
   pt-BR: "Documentação"
+"Send feedback":
+  es: "Enviar comentarios"
+  pt-BR: "Enviar feedback"
 "System":
   es: "Sistema"
   pt-BR: "Sistema"
@@ -356,6 +359,12 @@ _version: 2
 "Remove project (its chats go to Recent)":
   es: "Quitar proyecto (sus chats pasan a Recientes)"
   pt-BR: "Remover projeto (os chats vão para Recentes)"
+"Remove project":
+  es: "Quitar proyecto"
+  pt-BR: "Remover projeto"
+"Its chats go to Recent.":
+  es: "Sus chats pasan a Recientes."
+  pt-BR: "Os chats vão para Recentes."
 "Move to":
   es: "Mover a"
   pt-BR: "Mover para"
@@ -443,9 +452,15 @@ _version: 2
 "Drop files to attach them":
   es: "Suelta archivos para adjuntarlos"
   pt-BR: "Solte arquivos para anexá-los"
-"Enter sends into this turn · {keys} queues for after it":
-  es: "Enter envía en este turno · {keys} lo pone en cola para después"
-  pt-BR: "Enter envia neste turno · {keys} coloca na fila para depois"
+"Enter queues for after this turn · {now} sends now":
+  es: "Enter lo pone en cola para después de este turno · {now} lo envía ahora"
+  pt-BR: "Enter coloca na fila para depois deste turno · {now} envia agora"
+"Send now":
+  es: "Enviar ahora"
+  pt-BR: "Enviar agora"
+"Send now: the agent reads it at its next step ({keys})":
+  es: "Enviar ahora: el agente lo lee en su siguiente paso ({keys})"
+  pt-BR: "Enviar agora: o agente lê na próxima etapa ({keys})"
 "Reply to the agent":
   es: "Responde al agente"
   pt-BR: "Responda ao agente"

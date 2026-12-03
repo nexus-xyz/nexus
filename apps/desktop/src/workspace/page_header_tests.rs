@@ -1,4 +1,4 @@
-//! Headless: the Artifacts tab's page header draws its title menu, Full view and Close, and the Workbench's own
+//! Headless: the Artifacts tab's page header draws its title menu, actions and Full view (no Close), and the Workbench's own
 //! maximize gives way to the header's Full view, so the one state has one control.
 use super::super::machine_source::MachineSource;
 use super::super::side_pane::Tool;
@@ -63,7 +63,14 @@ fn the_page_header_has_its_controls_and_its_full_view_is_the_only_one(cx: &mut T
         cx.debug_bounds("page-title").is_some(),
         "the title opens the page's menu"
     );
-    assert!(cx.debug_bounds("page-close").is_some(), "the header closes the page");
+    assert!(
+        cx.debug_bounds("page-close").is_none(),
+        "the header has no Close: the Workbench strip closes the tab"
+    );
+    assert!(
+        cx.debug_bounds("page-actions").is_some(),
+        "the header draws the actions menu"
+    );
     assert!(
         cx.debug_bounds("side-maximize").is_none(),
         "on Artifacts the Workbench's maximize gives way to the header's Full view"

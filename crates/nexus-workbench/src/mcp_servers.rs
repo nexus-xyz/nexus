@@ -129,7 +129,7 @@ pub enum InheritedEnv {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SessionServers {
     pub launchable: crate::app_socket::Launchables,
-    pub skipped: Vec<String>,
+    pub remote: Vec<String>,
 }
 
 impl SessionServers {
@@ -150,17 +150,17 @@ impl SessionServers {
 /// ([`ANTIGRAVITY_CLIENT`]).
 pub const CLIENT_VAR: &str = "NEXUS_MCP_CLIENT";
 /// Antigravity (agy 1.5.15): its Gemini models take one type per tool property (nexus-desktop-mcp's
-/// `gemini_schema`), and it forwards no tool's answer to the app over ACP, so a page answer carries the viewer link
-/// for the model to print (nexus-desktop-mcp's `with_view_link`).
+/// `gemini_schema`), and it forwards no tool's answer to the app over ACP, so its model prints the viewer link every
+/// page answer carries (nexus-desktop-mcp's `with_view_link`).
 pub const ANTIGRAVITY_CLIENT: &str = "antigravity";
 
 /// The enabled local servers as the launcher starts them, each with its own secrets' values. Remote servers are
-/// listed in `skipped`: an agent that takes only local servers in its session cannot reach them.
+/// listed separately because session delivery supports only local servers.
 pub(crate) fn session_servers(servers: &[McpServer], values: &Values) -> SessionServers {
     let mut session = SessionServers::default();
     for (_, server) in enabled(servers) {
         let Some(command) = &server.command else {
-            session.skipped.push(server.name.clone());
+            session.remote.push(server.name.clone());
             continue;
         };
         let own = values.get(&server.name);
@@ -201,11 +201,22 @@ pub fn launch_arg(name: &str) -> String {
 pub struct SessionMcp {
     /// ACP's stdio servers: `{name, command, args, env: [{name, value}]}`.
     pub servers: Vec<serde_json::Value>,
-    /// The remote servers it does not take, by name, for the session's notice.
-    pub skipped: Vec<String>,
+    /// Configured servers that use a remote transport.
+    pub remote: Vec<String>,
+    /// Servers that could not start for this run.
+    pub left_out: Vec<String>,
 }
 
 impl SessionMcp {
+    /// The app could not grant this session's launcher access to its local servers.
+    pub fn unstarted(servers: &SessionServers) -> Self {
+        Self {
+            remote: servers.remote.clone(),
+            left_out: servers.launchable.keys().cloned().collect(),
+            ..Self::default()
+        }
+    }
+
     /// The servers the agent gets, by name.
     pub fn names(&self) -> Vec<String> {
         self.servers
@@ -229,7 +240,8 @@ pub fn session_entries(program: &str, address: &str, token: &str, servers: &Sess
             .keys()
             .map(|name| serde_json::json!({"name": name, "command": program, "args": [launch_arg(name)], "env": env}))
             .collect(),
-        skipped: servers.skipped.clone(),
+        remote: servers.remote.clone(),
+        left_out: Vec::new(),
     }
 }
 
@@ -437,10 +449,7 @@ pub fn configure_local(
             Some(session_entries(program, &address, &token, &session))
         }) {
             Some(entries) => entries,
-            None => SessionMcp {
-                servers: Vec::new(),
-                skipped: enabled(servers).map(|(_, s)| s.name.clone()).collect(),
-            },
+            None => SessionMcp::unstarted(&session),
         };
         return;
     }
@@ -453,13 +462,13 @@ pub fn configure_local(
     };
     let Some(config) = config else {
         if launch.local_provider.is_some() {
-            launch.session_mcp.skipped = enabled(servers).map(|(_, server)| server.name.clone()).collect();
+            launch.session_mcp.left_out = enabled(servers).map(|(_, server)| server.name.clone()).collect();
             return;
         }
         let direct = direct_with_plugins(agent, exe, servers, values, |launchable| grant(run, launchable));
         let (args, env) = match direct {
             Some(launched) => {
-                launch.session_mcp.skipped = launched.left_out;
+                launch.session_mcp.left_out = launched.left_out;
                 (launched.args, launched.env)
             }
             None => self::launch(agent, servers, values),
@@ -479,7 +488,7 @@ pub fn configure_local(
             env.push((APP_ADDRESS_VAR.into(), address));
             env.push((APP_TOKEN_VAR.into(), token));
         } else {
-            launch.session_mcp.skipped = names;
+            launch.session_mcp.left_out = names;
             let remote: Vec<_> = servers
                 .iter()
                 .filter(|server| server.command.is_none())
@@ -710,7 +719,8 @@ impl std::fmt::Debug for SessionMcp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionMcp")
             .field("servers", &self.names())
-            .field("skipped", &self.skipped)
+            .field("remote", &self.remote)
+            .field("left_out", &self.left_out)
             .finish()
     }
 }
@@ -765,7 +775,7 @@ mod tests {
                 "command": "db-mcp",
                 "env": [{"name": "DB_KEY", "value": "session_secret"}],
             })],
-            skipped: Vec::new(),
+            ..SessionMcp::default()
         };
         let handed = Handed {
             servers: Vec::new(),
@@ -1024,12 +1034,16 @@ mod tests {
         assert_eq!(session(SessionAgent::Claude, &servers, &values), None);
 
         let session = session(SessionAgent::Antigravity, &servers, &values).expect("agy's servers");
-        assert_eq!(session.skipped, ["docs"]);
+        assert_eq!(session.remote, ["docs"]);
+        let unstarted = SessionMcp::unstarted(&session);
+        assert_eq!(unstarted.remote, ["docs"]);
+        assert_eq!(unstarted.left_out, ["db"]);
         assert_eq!(session.launchable.keys().collect::<Vec<_>>(), ["db"]);
         assert_eq!(session.launchable["db"].env["DB_TOKEN"], "s1");
 
         let entries = session_entries("/opt/nexus", "127.0.0.1:4123", "launch_tok", &session);
-        assert_eq!(entries.skipped, ["docs"]);
+        assert_eq!(entries.remote, ["docs"]);
+        assert!(entries.left_out.is_empty());
         assert_eq!(
             entries.servers,
             [

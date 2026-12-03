@@ -148,7 +148,8 @@ impl Workspace {
             if event.modifiers().secondary(cx)
                 && let Some((path, line)) = target.clone()
             {
-                this.open_tool_file(call_id.clone(), path, line, cx);
+                let call = call_id.clone();
+                this.emit_code_view(super::code_view::CodeViewEvent::OpenFile { call, path, line }, cx);
                 return;
             }
             if let View::Code(view) = &mut this.view {
@@ -259,7 +260,7 @@ impl Workspace {
 
     /// Open `path` in the saved editor at `line`, in the session's folder (the Nexus app's `useOpenFile`). A session on
     /// another machine has no folder here; the reason shows under call `id`'s row.
-    fn open_tool_file(&mut self, id: String, path: String, line: Option<u32>, cx: &mut Context<Self>) {
+    pub(super) fn open_tool_file(&mut self, id: String, path: String, line: Option<u32>, cx: &mut Context<Self>) {
         let View::Code(view) = &mut self.view else {
             return;
         };

@@ -11,7 +11,6 @@ use crate::client::{ClientOptions, attempts, is_read, retry_answer, retry_delay,
 use crate::error::{Error, Result, Transport, failed_answer, failed_answer_after, parse_answer, transport};
 use crate::etag::{Etags, needs_if_match, read_path};
 use crate::sse::{ChatOutcome, ChatStream, Decoder};
-use crate::url::enc;
 
 /// The header that names an export, whose audit event holds a CSV file's manifest (`EXPORT_ID_HEADER` in
 /// `nexus-types`).
@@ -283,7 +282,7 @@ impl Client {
             map.insert("stream".into(), Value::Bool(true));
         }
         let key = self.options.idempotency.then(|| uuid::Uuid::new_v4().to_string());
-        let path = format!("/v1/chat/sessions/{}/messages", enc(id));
+        let path = crate::chat::messages(id);
         let response = self
             .request(&Method::POST, &path, Some(&body), key.as_deref())
             .header("accept", "text/event-stream")
@@ -315,7 +314,7 @@ impl Client {
         }
         let key = self.options.idempotency.then(|| uuid::Uuid::new_v4().to_string());
         let mut response = self
-            .request(&Method::POST, "/v1/chat/completions", Some(&body), key.as_deref())
+            .request(&Method::POST, crate::chat::COMPLETIONS, Some(&body), key.as_deref())
             .header("accept", "text/event-stream")
             .timeout(self.options.stream_timeout)
             .send()

@@ -244,7 +244,7 @@ impl Workspace {
                     .is_some_and(|id| form.source.as_ref() != self.route_source(&Place::Code(id.clone())).as_ref())
                 {
                     self.code_form.project = None;
-                    self.composer_note =
+                    self.composer.note =
                         Some("The previous project's source changed. Select its project again before sending.".into());
                 } else {
                     self.code_form.project = form.project;
@@ -270,13 +270,13 @@ impl Workspace {
             && self.navigation_sources.get(&self.history_at) != self.route_source(&place).as_ref()
         {
             self.reset_chat();
-            self.composer_note =
+            self.composer.note =
                 Some("Reconnect to this session's original source, then open it from the sidebar.".into());
             return;
         }
         if matches!(place, Place::Code(_) | Place::Pull(_)) && !self.navigation_sources.contains_key(&self.history_at) {
             self.reset_chat();
-            self.composer_note = Some("Open this session from the sidebar after its source reconnects.".into());
+            self.composer.note = Some("Open this session from the sidebar after its source reconnects.".into());
             return;
         }
         self.open_place(place, window, cx);

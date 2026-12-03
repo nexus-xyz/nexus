@@ -22,6 +22,8 @@
 //!   coding agent, organization team, policy, model provider and notification routes, each path named once.
 //! - [`account`], [`spend`], [`audit`], [`models`], [`github`], [`design_systems`]: Gateway's account and organization,
 //!   spend and usage, audit log, model catalogue, GitHub and design system routes, each path named once.
+//! - [`chat`], [`library`], [`skills`], [`diagnostics`], [`guest`]: Gateway's chat, Library (artifacts and pages), skill,
+//!   diagnostics and guest chat routes, each path named once.
 //! - [`staff`]: whether the person signed in is one of Nexus's own people.
 //! - [`auto_route`]: Gateway's auto pick for a coding agent's session before it starts.
 //! - [`base`]: client-safe copies of Gateway's shared helpers (the CLI's version order, chat image limits).
@@ -49,18 +51,22 @@ pub mod audit;
 pub mod auto_route;
 pub mod base;
 pub mod billing;
+pub mod chat;
 pub mod commit_trailer;
 pub mod config;
 pub mod connectors;
 pub mod design_systems;
 pub mod device;
 pub mod devices;
+pub mod diagnostics;
 pub mod e2e;
 pub mod error;
 mod etag;
 pub mod fence;
 pub mod github;
+pub mod guest;
 mod lenient;
+pub mod library;
 pub use nexus_local_agents as local_agents;
 pub mod local_sessions;
 pub mod machine_key;
@@ -74,6 +80,7 @@ pub mod providers;
 pub mod qr;
 pub mod runner;
 pub mod session_share;
+pub mod skills;
 pub mod spend;
 pub mod sse;
 pub mod staff;
@@ -89,6 +96,7 @@ pub mod blocking;
 pub mod mcp;
 #[cfg(feature = "mcp")]
 pub mod mcp_ask;
+pub mod mcp_catalog;
 
 pub use error::{CoreError, Error, Result, Transport};
 pub use sse::ChatOutcome;
@@ -99,11 +107,15 @@ pub const CLI_VERSION_HEADER: &str = "x-nexus-cli-version";
 /// `x-nexus-client: <surface>/<version>` (`cli/0.5.0+abc1234`, `desktop/0.5.0+abc1234`): the audit log's surface.
 pub const CLIENT_HEADER: &str = "x-nexus-client";
 
-/// The crypto provider rustls uses (ring, as the gateway's sqlx), installed once per process. reqwest panics building
+/// The crypto provider rustls uses (aws-lc-rs, with the hybrid post-quantum key exchange offered first), installed once
+/// per process. reqwest panics building
 /// a client without one, so every client constructor calls this first.
 pub fn install_tls() {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
+
+#[cfg(test)]
+mod tls_tests;

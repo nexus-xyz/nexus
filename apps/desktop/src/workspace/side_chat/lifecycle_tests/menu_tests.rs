@@ -4,7 +4,7 @@ use super::super::{SideChat, SideEvent};
 use super::{Rpc, summary};
 use crate::workspace::slash::Action;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
-use nexus_workbench::event::{AgentCapabilities, SessionAgent};
+use nexus_workbench::event::{AgentCapabilities, Effort, Pending, SessionAgent};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -96,6 +96,103 @@ fn a_nexus_command_opens_the_side_chats_own_menu_and_sends_nothing(cx: &mut Test
         );
     });
     assert_eq!(text(&chat, cx), "/model gpt", "a refused command stays in the composer");
+}
+
+#[gpui_kit::test]
+fn a_side_model_pick_sends_default_when_the_new_model_omits_the_level(cx: &mut TestAppContext) {
+    let rpc = Rpc::default();
+    let (chat, cx) = chat(cx, &rpc);
+    chat.update_in(cx, |chat, window, cx| {
+        chat.summary.model = Some("wide".into());
+        chat.summary.effort = Some(Effort::High);
+        chat.summary.pending = Some(Pending {
+            model: Some(Some("narrow".into())),
+            effort: Some(Some(Effort::Xhigh)),
+            permission_mode: None,
+            fast: None,
+        });
+        chat.settings(Section::Model, window, cx);
+    });
+    rpc.take("wb_agent_models")
+        .answer
+        .send(Ok(json!([{"agent":"claude","models":[
+            {"id":"wide","name":"Wide","efforts":["high","xhigh"]},
+            {"id":"narrow","name":"Narrow","efforts":["high"]}
+        ]}])))
+        .unwrap();
+    cx.run_until_parked();
+    chat.update_in(cx, |chat, window, cx| {
+        assert_eq!(chat.efforts(), [(Effort::High, "High")]);
+        chat.pick_model(Some("narrow"), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        rpc.take("wb_thread_update").args,
+        json!({"threadId":"menu-side","model":"narrow","effort":""})
+    );
+}
+
+#[gpui_kit::test]
+fn a_side_model_pick_uses_usual_levels_before_the_catalog_loads(cx: &mut TestAppContext) {
+    let rpc = Rpc::default();
+    let (chat, cx) = chat(cx, &rpc);
+    chat.update_in(cx, |chat, window, cx| {
+        chat.summary.effort = Some(Effort::Xhigh);
+        chat.pick_model(Some("narrow"), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        rpc.take("wb_thread_update").args,
+        json!({"threadId":"menu-side","model":"narrow","effort":"xhigh"})
+    );
+}
+
+#[gpui_kit::test]
+fn a_side_pick_of_default_keeps_the_pending_level_that_model_lists(cx: &mut TestAppContext) {
+    let rpc = Rpc::default();
+    let (chat, cx) = chat(cx, &rpc);
+    chat.update_in(cx, |chat, window, cx| {
+        chat.summary.effort = Some(Effort::Xhigh);
+        chat.summary.pending = Some(Pending {
+            model: None,
+            effort: Some(Some(Effort::Low)),
+            permission_mode: None,
+            fast: None,
+        });
+        chat.settings(Section::Model, window, cx);
+    });
+    rpc.take("wb_agent_models")
+        .answer
+        .send(Ok(json!([{"agent":"claude","models":[
+            {"id":"default","name":"Default","efforts":["low"]}
+        ]}])))
+        .unwrap();
+    cx.run_until_parked();
+    chat.update_in(cx, |chat, window, cx| chat.pick_model(None, window, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        rpc.take("wb_thread_update").args,
+        json!({"threadId":"menu-side","model":"","effort":"low"})
+    );
+}
+
+#[gpui_kit::test]
+fn a_side_model_pick_repeats_pending_default_while_an_explicit_level_is_confirmed(cx: &mut TestAppContext) {
+    let rpc = Rpc::default();
+    let (chat, cx) = chat(cx, &rpc);
+    chat.update_in(cx, |chat, window, cx| {
+        chat.summary.effort = Some(Effort::Xhigh);
+        chat.summary.pending = Some(Pending {
+            effort: Some(None),
+            ..Pending::default()
+        });
+        chat.pick_model(Some("narrow"), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        rpc.take("wb_thread_update").args,
+        json!({"threadId":"menu-side","model":"narrow","effort":""})
+    );
 }
 
 #[gpui_kit::test]

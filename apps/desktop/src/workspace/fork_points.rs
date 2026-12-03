@@ -102,13 +102,13 @@ impl Workspace {
     pub(super) fn open_fork_points(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.set_menu_page(MenuPage::Fork, cx);
         let Some(runs) = self.runs(&id) else {
-            self.fork_points = Some(ForkPoints {
+            self.code_state.fork_points = Some(ForkPoints {
                 id,
                 points: Some(Err(self.read_only_note().to_string())),
             });
             return;
         };
-        self.fork_points = Some(ForkPoints {
+        self.code_state.fork_points = Some(ForkPoints {
             id: id.clone(),
             points: None,
         });
@@ -123,7 +123,7 @@ impl Workspace {
             // A label is a help, not a need: the points stand without the log.
             let events = events.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
-                if let Some(open) = this.fork_points.as_mut().filter(|open| open.id == id) {
+                if let Some(open) = this.code_state.fork_points.as_mut().filter(|open| open.id == id) {
                     open.points = Some(turns.map(|turns| points(&turns, &events)));
                     cx.notify();
                 }
@@ -134,7 +134,7 @@ impl Workspace {
 
     /// Whether session `id` is being forked: its Fork waits, so a second click makes no second fork.
     pub(super) fn fork_in_progress(&self, id: &str) -> bool {
-        self.forking.as_ref().is_some_and(|forking| forking.id == id)
+        self.code_state.forking.as_ref().is_some_and(|forking| forking.id == id)
     }
 
     /// Fork the session from turn `turn` (the latest when None) and open the fork. The notice says it is being made,
@@ -148,8 +148,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.overlay.close_session_menu();
-        self.fork_points = None;
-        if self.forking.is_some() {
+        self.code_state.fork_points = None;
+        if self.code_state.forking.is_some() {
             return;
         }
         let Some(runs) = self.runs(&id) else {
@@ -163,7 +163,7 @@ impl Workspace {
             return;
         };
         let notice = self.show_notice(FORKING, None, FORKING_STAY, cx);
-        self.forking = Some(Forking { id: id.clone(), notice });
+        self.code_state.forking = Some(Forking { id: id.clone(), notice });
         let forked = runs.fork(id, turn, subscription);
         cx.spawn_in(window, async move |this, cx| {
             let answer = forked.await;
@@ -171,7 +171,7 @@ impl Workspace {
                 if let View::Code(view) = &mut this.view {
                     view.forking = None;
                 }
-                if let Some(forking) = this.forking.take() {
+                if let Some(forking) = this.code_state.forking.take() {
                     this.notices
                         .update(cx, |notices, cx| notices.dismiss(Some(forking.notice), cx));
                 }

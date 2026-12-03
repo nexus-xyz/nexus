@@ -13,7 +13,7 @@ impl Workspace {
         if !matches!(self.view, View::Code(_) | View::NewCode) {
             return false;
         }
-        let composer = self.composer.read(cx);
+        let composer = self.composer.text.read(cx);
         let range = composer.selected_range();
         let at = if range.is_empty() {
             composer.cursor()..composer.cursor()
@@ -28,7 +28,7 @@ impl Workspace {
         if edit.range.is_empty() && edit.insert.is_empty() {
             return true;
         }
-        self.composer.update(cx, |state, cx| {
+        self.composer.text.update(cx, |state, cx| {
             state.set_selected_range(edit.range, cx);
             state.replace(edit.insert, window, cx);
             state.set_selected_range(edit.selection, cx);

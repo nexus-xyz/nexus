@@ -871,6 +871,12 @@ export function createCoreClient(options: CoreClientOptions) {
     cancelCodeCommand: (threadId: string, id: string, body: CodeCommandCancel, signal?: AbortSignal) =>
       call<CodeCommand>("POST", `/v1/threads/${encodeURIComponent(threadId)}/commands/${encodeURIComponent(id)}/cancel`, body, undefined, signal),
     computers: (signal?: AbortSignal) => call<ComputerList>("GET", "/v1/computers", undefined, undefined, signal),
+    /**
+     * Takes an offline computer off the person's list. Its device stays trusted and keeps syncing; its next presence
+     * lists it again. An online one: 409 `computer_online`. Not listed: 404 `computer_not_found`. An older Gateway
+     * has no such route: 404 with another code.
+     */
+    removeComputerFromList: (computerId: string) => call<Record<string, never>>("DELETE", `/v1/computers/${encodeURIComponent(computerId)}`),
     streamComputerEvents,
     publishComputerPresence: (computerId: string, body: ComputerPresence) =>
       call<ComputerPresence>("PUT", `/v1/computers/${encodeURIComponent(computerId)}/presence`, body),

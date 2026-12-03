@@ -23,6 +23,9 @@ pub(crate) mod grok;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
 
+#[cfg(test)]
+mod mcp_delivery_tests;
+
 pub use antigravity::args as legacy_acp_args;
 pub use nexus::Nexus;
 
@@ -110,7 +113,7 @@ pub struct LauncherDelivery {
 }
 
 /// How the app's session-scoped server reaches the agent.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppTools {
     ClaudeOptions {
         reads_project_mcp: bool,
@@ -154,12 +157,20 @@ impl McpStatus {
     }
 }
 
+/// The names an agent uses to call the MCP tools described in its prompt.
+#[derive(Clone, Copy, Debug)]
+pub enum ToolNames {
+    Bare,
+    /// Use the `<server>__<tool>` form.
+    ServerQualified,
+}
+
 pub enum Instructions {
     All {
         file: bool,
     },
     /// Only the guidance for the tools a session-protocol agent gets ([`crate::driver::session_tool_instructions`]).
-    SessionTools,
+    SessionTools(ToolNames),
     /// The agent builds its prompt itself.
     OwnPrompt,
 }
@@ -170,7 +181,7 @@ impl Instructions {
     pub(crate) fn text(self) -> String {
         match self {
             Self::All { .. } => crate::driver::instructions(),
-            Self::SessionTools => crate::driver::session_tool_instructions(),
+            Self::SessionTools(names) => crate::driver::session_tool_instructions_with(names),
             Self::OwnPrompt => String::new(),
         }
     }
@@ -484,7 +495,7 @@ mod tests {
                 SessionAgent::Antigravity => &[Low, Medium, High],
                 SessionAgent::Nexus => &[],
                 #[cfg(feature = "grok")]
-                SessionAgent::Grok => &[],
+                SessionAgent::Grok => &[Low, Medium, High],
                 #[cfg(feature = "cursor")]
                 SessionAgent::Cursor => &[],
                 #[cfg(feature = "opencode")]

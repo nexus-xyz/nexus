@@ -182,8 +182,8 @@ npm run typecheck:kit
 (cd apps/mobile && npm run typecheck)
 ```
 
-Nexus's store builds come from `mobile-v*` tags (`.github/workflows/mobile-release.yml`). An admin pushes the tag, or
-a person with write access asks for the release (`apps/mobile/README.md`, "Releases").
+Nexus's store builds come from a run by hand on `main` (`.github/workflows/mobile-release.yml`), which makes the
+`mobile-v*` tag. Anyone with write access starts one (`apps/mobile/README.md`, "Releases").
 
 ### The kit as a dependency
 
@@ -197,6 +197,7 @@ asset's integrity:
 ```
 
 To bump a pin, change the sha to a newer `kit-*` release and run `npm install`.
+GitHub marks each `kit-*` release as a prerelease, which sets it apart from the apps on the Releases tab. The download URL is the same.
 
 ## Contributing
 

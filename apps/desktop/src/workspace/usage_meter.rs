@@ -16,10 +16,11 @@ use nexus_workbench::harness::harness;
 use nexus_workbench::plans::{Limit, PlanUsage};
 
 use super::code_dock::menu_box;
-use super::code_title::code_meter::{compact, share, usd};
+use super::code_title::code_meter::share;
 use super::sidebar_budget;
 use super::{View, Workspace};
 use crate::palette::Palette;
+use crate::ui::format::{compact_caps, usd_rounded_cents};
 
 /// The popover's width: a limit's reset line fits on one row.
 const WIDTH: f32 = 300.;
@@ -196,14 +197,16 @@ impl Workspace {
     fn session_facts(&self, source: Source, palette: Palette) -> Option<AnyElement> {
         let session = self.code_session()?;
         let cost = if source == Source::Nexus {
-            usd(session.cost_usd)
+            usd_rounded_cents(session.cost_usd)
         } else {
-            format!("{} est.", usd(session.cost_usd))
+            format!("{} est.", usd_rounded_cents(session.cost_usd))
         };
         let context = match (session.context, share(session.context)) {
-            (Some((tokens, size)), Some((_, percent))) => {
-                Some(format!("{} of {} ({percent}%)", compact(tokens), compact(size)))
-            }
+            (Some((tokens, size)), Some((_, percent))) => Some(format!(
+                "{} of {} ({percent}%)",
+                compact_caps(tokens),
+                compact_caps(size)
+            )),
             _ => None,
         };
         Some(

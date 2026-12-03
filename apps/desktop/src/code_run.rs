@@ -736,6 +736,7 @@ impl CodeRunner {
         };
         std::fs::create_dir_all(&data).map_err(|error| format!("Could not open {}: {error}", data.display()))?;
         // On disk, or in memory when the organization keeps nothing here.
+        // The one writing open in this build: the runner owns the store.
         let store = nexus_workbench::app_store::open(&data, loops.local_cache)?;
         let kept = crate::local_store::keep(&data, &store)?;
         let runtime = runtime();
@@ -977,7 +978,10 @@ impl CodeRunner {
         // The service passes its agents' `request_secret` calls here (`ServiceSink`): their cards open in this build.
         let sessions: crate::secret_request::Threads = {
             let (data, scope) = (data.clone(), scope_now.clone());
-            Arc::new(move || nexus_workbench::reader::summaries_in(&data, &scope()))
+            Arc::new(move || {
+                let store = crate::local_store::open_in(&data)?.ok_or("No Code sessions on this computer yet.")?;
+                nexus_workbench::reader::summaries(&store, &scope())
+            })
         };
         let secrets = GpuiSecrets::reading(
             workbench,
@@ -1675,28 +1679,6 @@ impl CodeRunner {
     /// Send a queued message into the running turn now ("Send now"): the agent reads it at its next step.
     pub fn queue_steer(&self, thread_id: String, seq: i64) {
         self.run(move |api| async move { api.queue_steer(thread_id, seq).await.map(|()| None) });
-    }
-
-    /// Change the session's model, effort or permission mode (`wb_thread_update`). None leaves one as it is;
-    /// `Some(None)` sets the model or effort back to the default. A running agent takes the change at its next step.
-    pub fn update(
-        &self,
-        thread_id: String,
-        model: Option<Option<String>>,
-        effort: Option<Option<Effort>>,
-        mode: Option<PermissionMode>,
-    ) {
-        self.run(move |api| async move {
-            api.thread_update(UpdateArgs {
-                thread_id,
-                model: model.map(Option::unwrap_or_default),
-                effort: effort.map(|effort| effort.map(|effort| effort.as_str().to_string()).unwrap_or_default()),
-                permission_mode: mode.map(|mode| mode.as_str().to_string()),
-                ..UpdateArgs::default()
-            })
-            .await
-            .map(|_| None)
-        });
     }
 
     /// Change what the session's menu changes (`wb_thread_update`): its title, pin, archive, snooze or "Keep in
@@ -2745,11 +2727,11 @@ impl Host for GpuiHost {
                             &session,
                         )
                     })
-                    .unwrap_or_default(),
+                    .unwrap_or_else(|| nexus_workbench::mcp_servers::SessionMcp::unstarted(&session)),
                 // The servers that did not start, for the session's notice.
                 _ => nexus_workbench::mcp_servers::SessionMcp {
-                    servers: Vec::new(),
-                    skipped: left_out.clone(),
+                    left_out: left_out.clone(),
+                    ..nexus_workbench::mcp_servers::SessionMcp::default()
                 },
             };
             if let Some(dir) = &request.account_dir {

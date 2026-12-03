@@ -31,6 +31,10 @@ use crate::project_groups::{self, Groups, Home};
 use crate::workspace::MenuTrigger as _;
 use crate::workspace::menu_item_hover;
 
+/// A plain project's menu row that removes it. Its chats go to Recent, as its tooltip says. `locales/app.yml` holds
+/// its translations: the scan for untranslated `tr` texts reads literals, not this constant.
+pub(super) const REMOVE_PLAIN: &str = "Remove project";
+
 /// The groups of the organization on screen, and the sidebar's state around them.
 #[derive(Default)]
 pub(super) struct GroupsState {
@@ -161,7 +165,7 @@ impl Workspace {
             })),
         };
         let offline = self.projects_offline(cx);
-        let cloud = super::projects_mode::cloud_parts(self.project_cloud(cx), offline, palette);
+        let cloud = super::projects_mode::cloud_parts(self.project_link(&lead.id, cx), palette);
         super::gateway_rows::project_actions(lead, offline, cloud, actions, palette)
     }
 
@@ -711,16 +715,21 @@ impl Workspace {
         let home = Home::Plain(project.id.clone());
         let chats = self.chats_in(&home);
         let folded = self.groups.folded.contains(&project.id);
-        let hover = SharedString::from(format!("plain-hover-{}", project.id));
+        // The head is a Code project's (`render_projects`): the cloud slot and the count at rest, and on hover "+" and
+        // "⋯" slide in on the right while they make room. The "⋯" menu holds what a plain project can do: Remove.
+        let menu_open = self.overlay.project_menu().map(String::as_str) == Some(project.id.as_str());
+        let reveal = if menu_open {
+            super::folder_motion::Transition::settled(1.)
+        } else {
+            sb.project_hover_motion.get(&project.id).copied().unwrap_or_default()
+        };
+        let action_width = 46.;
         let actions = h_flex()
-            .absolute()
-            .right_0()
-            .top_0()
-            .h_full()
+            .w(px(action_width))
+            .h(px(ROW))
+            .flex_none()
             .items_center()
             .gap(px(2.))
-            .opacity(0.)
-            .group_hover(hover.clone(), |style| style.opacity(1.))
             .child({
                 let id = project.id.clone();
                 let tip: SharedString = tr("New session in {project}")
@@ -740,20 +749,35 @@ impl Workspace {
             .child({
                 let id = project.id.clone();
                 small_button(
-                    SharedString::from(format!("plain-remove-{}", project.id)),
-                    Lucide::X,
+                    SharedString::from(format!("plain-more-{}", project.id)),
+                    Lucide::Ellipsis,
                     palette,
                 )
-                .tooltip(|window, cx| Tooltip::new(tr("Remove project (its chats go to Recent)")).build(window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.remove_plain_project(id.clone(), cx);
-                }))
+                .menu_trigger(
+                    menu_open,
+                    cx,
+                    {
+                        let id = id.clone();
+                        move |this| this.overlay.project_menu().map(String::as_str) == Some(id.as_str())
+                    },
+                    // A plain project has no folder, so no Claude trust to read for the menu.
+                    move |this, _, cx| this.toggle_project_menu(&id, &[], cx),
+                )
             });
         let id = project.id.clone();
         let head = h_flex()
             .id(SharedString::from(format!("plain-{}", project.id)))
-            .group(hover.clone())
+            .debug_selector(|| format!("plain-{}", project.id))
+            .on_hover({
+                let id = project.id.clone();
+                sb.on(move |sb, hovered: &bool, _, cx| {
+                    sb.project_hover_motion
+                        .entry(id.clone())
+                        .or_default()
+                        .retarget(if *hovered { 1. } else { 0. }, crate::motion::UI);
+                    cx.notify();
+                })
+            })
             .relative()
             .h(px(ROW))
             .px(px(8.))
@@ -769,22 +793,59 @@ impl Workspace {
                 }
                 cx.notify();
             }))
+            .on_mouse_down(MouseButton::Right, {
+                let id = project.id.clone();
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_overlay(Overlay::ProjectMenu(id.clone()));
+                    cx.notify();
+                })
+            })
+            // As a Code project's: a press where "+" is sliding in lands on this zone, not on the fold.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(8.))
+                    .w(px(action_width))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+            )
             .child(glyph(
                 if folded { Lucide::Folder } else { Lucide::FolderOpen },
                 palette.icon,
             ))
             .child(div().flex_1().min_w(px(0.)).truncate().child(project.name.clone()))
-            .child(
-                div()
-                    .min_w(px(16.))
-                    .flex()
-                    .justify_end()
-                    .group_hover(hover.clone(), |style| style.opacity(0.))
-                    .when(!chats.is_empty(), |count| {
-                        count.child(hint(chats.len().to_string(), palette))
-                    }),
-            )
-            .child(actions);
+            // The cloud status chip (`projects_mode.rs`), nothing while projects are off, as on a Code project.
+            .children(super::projects_mode::status_slot(
+                self.project_link(&project.id, cx),
+                palette,
+            ))
+            .when(!chats.is_empty(), |row| {
+                let selector = format!("project-count-{}", project.id);
+                row.child(
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .min_w(px(16.))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .child(hint(chats.len().to_string(), palette)),
+                )
+            })
+            .child({
+                let frame = div().flex_none().overflow_hidden().child(actions);
+                reveal.draw(frame, format!("plain-actions-{}", project.id), move |frame, value| {
+                    // Closed, the actions take no width and cancel the row's gap, as on a Code project.
+                    frame
+                        .w(px(action_width * value))
+                        .ml(px(-8. * (1. - value)))
+                        .opacity(value)
+                })
+            })
+            .when(menu_open, |head| {
+                head.child(self.render_plain_project_menu(project, palette, cx))
+            });
         let rows: Vec<AnyElement> = if folded {
             Vec::new()
         } else {
@@ -808,6 +869,50 @@ impl Workspace {
             Some(slot) => self.project_drop_target(sb, block, slot, palette, cx),
             None => block,
         }
+    }
+
+    /// A plain project's "⋯" menu, as a Code project's (`REMOVE_PLAIN` its one row) (`render_project_actions`): Remove, whose chats go to Recent.
+    fn render_plain_project_menu(
+        &self,
+        project: &project_groups::PlainProject,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let id = project.id.clone();
+        // Named as a Code project's rows are ("Archive project"); what happens to the chats is its tooltip.
+        let remove = super::sidebar::menu_row("plain-project-remove", Lucide::Trash, tr(REMOVE_PLAIN), palette)
+            .tooltip(|window, cx| Tooltip::new(tr("Its chats go to Recent.")).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.overlay.close_project_menu();
+                this.remove_plain_project(id.clone(), cx);
+            }));
+        div().absolute().right_0().top(px(ROW)).child(
+            deferred(
+                anchored()
+                    .anchor(Anchor::TopRight)
+                    .offset(point(px(0.), px(2.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(
+                        menu_box(
+                            SharedString::from(format!("plain-project-menu-{}", project.id)),
+                            200.,
+                            palette,
+                        )
+                        .debug_selector({
+                            let selector = format!("plain-project-menu-{}", project.id);
+                            move || selector.clone()
+                        })
+                        .text_size(px(ROW_TEXT))
+                        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            this.overlay.close_project_menu();
+                            cx.notify();
+                        }))
+                        .child(remove),
+                    ),
+            )
+            .with_priority(1),
+        )
     }
 
     /// A chat inside a project: the chat's row, set in under the project's name as a Code session's row is.

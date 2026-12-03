@@ -1213,7 +1213,8 @@ fn the_apps_own_claude_gets_launcher_entries_and_the_launch_credential_answers_f
         config["mcpServers"].get("off").is_none(),
         "a server switched off stays out: {config}"
     );
-    assert!(launch.session_mcp.skipped.is_empty(), "every server started");
+    assert!(launch.session_mcp.left_out.is_empty(), "every supported server started");
+    assert!(launch.session_mcp.remote.is_empty(), "every server is local");
     let args = started["args"].to_string();
     assert!(
         !args.contains("db-mcp") && !args.contains("${DB_TOKEN}") && !args.contains("s3cret"),

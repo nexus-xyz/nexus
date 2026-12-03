@@ -2,6 +2,10 @@
 
 // A shipped Windows build opens no console window beside the app's own.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// A writing open of the Code sessions' store waits for a running session's write lock (clippy.toml).
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+// Tests write the store as a running session does.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod activity;
 mod agent;
@@ -260,6 +264,8 @@ fn main() {
     nexus_client::install_tls();
     // Checks wait for the workspace to say who is signed in (`updates::session`).
     updates::start();
+    // Nexus's notice for desktop users, read apart from the updater (`services/server_notice.rs`).
+    services::server_notice::start();
     // The new session's background, built while the saved sign-in is read, so the first screen draws it at once. Not
     // for a launch that starts in the tray: its window may never open.
     if !(nexus_desktop_core::prefs::menu_bar_only(&desktop_settings::load()) || prefs::autostarted()) {

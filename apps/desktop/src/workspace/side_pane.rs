@@ -250,7 +250,7 @@ impl RetainedPrivateTerminals {
         {
             return false;
         }
-        match crate::code::CodeStore::open_reading_in(&origin.data, origin.scope.clone()) {
+        match crate::code::CodeStore::open_in(&origin.data, origin.scope.clone()) {
             Ok(Some(code)) => code.summary(&key.session).map_or(true, |summary| summary.is_some()),
             _ => true,
         }
@@ -1248,17 +1248,17 @@ impl Workspace {
 
     /// Text from the browser for the message: after what is typed, on its own lines.
     fn add_to_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.composer.read(cx).value().to_string();
+        let typed = self.composer.text.read(cx).value().to_string();
         let value = if typed.trim().is_empty() {
             text.to_string()
         } else {
             format!("{}\n\n{text}", typed.trim_end())
         };
-        self.composer.update(cx, |state, cx| {
+        self.composer.text.update(cx, |state, cx| {
             state.set_value(value.clone(), window, cx);
             state.focus(window, cx);
         });
-        self.composer_empty = value.trim().is_empty();
+        self.composer.empty = value.trim().is_empty();
         cx.notify();
     }
 
@@ -1601,7 +1601,11 @@ impl Workspace {
             }
             ChangesEvent::Comment(comment) => {
                 let Some(thread) = thread else { return };
-                self.diff_comments.entry(thread).or_default().push(comment.clone());
+                self.code_state
+                    .diff_comments
+                    .entry(thread)
+                    .or_default()
+                    .push(comment.clone());
                 self.save_diff_comments();
                 cx.notify();
             }
@@ -1820,7 +1824,7 @@ impl Workspace {
         self.side.open = false;
         self.side.maximized = false;
         self.side.plus_menu = false;
-        self.composer.update(cx, |input, cx| input.focus(window, cx));
+        self.composer.text.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -1941,7 +1945,7 @@ impl Workspace {
                 };
                 let key = self.side.browser_key();
                 if self.side.parked_browsers.iter().any(|saved| saved.session == key) {
-                    self.composer_note = Some("This browser is waiting for its original local source.".into());
+                    self.composer.note = Some("This browser is waiting for its original local source.".into());
                 } else {
                     let _ = self.make_browser(key, url, window, cx);
                 }
@@ -2403,8 +2407,9 @@ impl Workspace {
         // Keep the close button at the Workbench's far right, including when its head sits in the title bar.
         // The session head shows the open button only while the Workbench is closed.
         let close = true;
-        let window_controls = if in_title && !cfg!(target_os = "macos") {
-            102.
+        // The window's buttons sit at the bar's right end, over the Workbench's column: its head leaves them their room.
+        let window_controls = if in_title {
+            crate::title_bar::window_controls_width(window)
         } else {
             0.
         };
@@ -2623,6 +2628,7 @@ impl Workspace {
             .on_drag(Resize, |_, _, _, cx| cx.new(|_| Resize));
         let pane = v_flex()
             .id("side-pane")
+            .debug_selector(|| "side-pane".into())
             .relative()
             .when(drawer_layout, |pane| {
                 pane.absolute()
@@ -2675,13 +2681,17 @@ impl Workspace {
         let title_head = title_head.map(|head| {
             let slot = h_flex()
                 .id("side-head")
+                .debug_selector(|| "side-head".into())
                 .relative()
                 .h_full()
                 // Maximized, the head takes the room the Workbench's toggle leaves, not the content area's width: a
                 // fixed `full` ran past the bar by the toggle's width and clipped the restore button off its end.
                 .when(settled_full || growing, |slot| slot.flex_1().min_w(px(0.)))
+                // Docked, the head ends where the window's buttons start, so its left edge, and the divider's hairline
+                // in it, stay over the pane's.
                 .when(!settled_full && !growing, |slot| {
-                    slot.w(px(frame.slide_width(width, full).unwrap_or(width))).flex_none()
+                    let slot_width = frame.slide_width(width, full).unwrap_or(width) - window_controls;
+                    slot.w(px(slot_width.max(0.))).flex_none()
                 })
                 .child(head)
                 .when(!settled_full, |slot| slot.child(super::hairline(palette).left_0()))
@@ -3090,6 +3100,8 @@ mod home_tests;
 #[cfg(test)]
 mod install_terminal_tests;
 
+#[cfg(test)]
+mod head_rule_tests;
 #[cfg(test)]
 mod maximized_head_tests;
 

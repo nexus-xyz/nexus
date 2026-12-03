@@ -109,9 +109,10 @@ export function AgentReply({
           </View>
         );
       }
+      // The agent writes a notice in Markdown (discover's list, a capability's name in bold), as it writes answers.
       return (
         <Note theme={theme}>
-          <Text style={[styles.body, { color: theme.foreground }]}>{message.text}</Text>
+          <Markdown source={message.text} linkHosts />
         </Note>
       );
     }
@@ -119,7 +120,7 @@ export function AgentReply({
       const url = safeUrl(message.url);
       return (
         <Note theme={theme}>
-          <Text style={[styles.body, { color: theme.foreground }]}>{message.text}</Text>
+          <Markdown source={message.text} linkHosts />
           {url ? <LinkText label="Open it" url={url} theme={theme} /> : null}
         </Note>
       );

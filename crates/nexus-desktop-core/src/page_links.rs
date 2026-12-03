@@ -154,9 +154,14 @@ pub fn page_in_result(tool: &str, output: &str) -> Option<PageRef> {
 }
 
 /// The tool's answer as a JSON object: the text itself, or the text of its first block when the agent kept the
-/// protocol's content blocks.
+/// protocol's content blocks. Only the leading JSON value counts: an agent that joins the blocks' texts (Claude Code)
+/// leaves the `View it:` line after it.
 fn answer(output: &str) -> Option<serde_json::Map<String, Value>> {
-    match serde_json::from_str::<Value>(output.trim()).ok()? {
+    let first = serde_json::Deserializer::from_str(output.trim())
+        .into_iter::<Value>()
+        .next()?
+        .ok()?;
+    match first {
         Value::Array(blocks) => {
             let text = blocks.iter().find_map(|block| block.get("text")?.as_str())?;
             match serde_json::from_str::<Value>(text.trim()).ok()? {
@@ -401,6 +406,20 @@ mod tests {
         );
     }
 
+    /// Claude Code joins an answer's blocks: the page's JSON, then the `View it:` line the built-in server adds. The
+    /// card keeps the title from the JSON, not only the id from the link.
+    #[test]
+    fn a_joined_answer_keeps_its_title_beside_the_view_it_line() {
+        let joined = format!(
+            "{}\nView it: https://app.nexus.test/app?next=/pages/pag_1",
+            written("pag_1", "Plan")
+        );
+        assert_eq!(
+            page_in_result("mcp__nexus__createPage", &joined),
+            Some(page("pag_1", Some("Plan")))
+        );
+    }
+
     #[test]
     fn a_run_keeps_one_card_per_page_with_its_latest_title() {
         let (draft, last, other) = (
@@ -438,6 +457,26 @@ mod tests {
         assert_eq!(
             page_in_result("mcp__nexus__createPage", &written("pag_1", "Plan")),
             Some(page("pag_1", Some("Plan")))
+        );
+    }
+
+    #[test]
+    fn a_json_line_in_tool_prose_does_not_publish_a_page_card() {
+        let page_json = r#"{"page":{"id":"pag_draft","title":"Draft"}}"#;
+        let output = format!("Example response:\n{page_json}");
+        assert_eq!(page_in_result("mcp__nexus__createPage", &output), None);
+    }
+
+    #[test]
+    fn groks_mcp_text_can_link_or_name_a_written_page() {
+        let output = "Published Draft.\nView it: https://example.invalid/a/pag_draft";
+        assert_eq!(
+            page_in_result("mcp__nexus__createPage", output),
+            Some(page("pag_draft", None))
+        );
+        assert_eq!(
+            page_in_result("mcp__nexus__createPage", &written("pag_draft", "Draft")),
+            Some(page("pag_draft", Some("Draft")))
         );
     }
 }

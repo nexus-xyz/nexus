@@ -1330,6 +1330,8 @@ impl Workspace {
                         .child(project.name.clone())
                         .into_any_element()
                 })
+                // The project's cloud status chip (`projects_mode.rs`); nothing while projects are off.
+                .children(projects_mode::status_slot(self.project_link(&project.id, cx), palette))
                 // Status and count keep their place in the row while the actions make room on their right.
                 .when_some(hidden_state, |row, state| {
                     row.child(status_mark(&format!("project-{}", project.id), state, palette))
@@ -1640,11 +1642,7 @@ impl Workspace {
                 })
                 .children(trust)
                 .children(memory)
-                .children(projects_mode::cloud_parts(
-                    self.project_cloud(cx),
-                    self.projects_offline(cx),
-                    palette,
-                ))
+                .children(projects_mode::cloud_parts(self.project_link(&project.id, cx), palette))
         };
         div().absolute().right_0().top(px(ROW)).child(
             deferred(
@@ -1850,6 +1848,13 @@ impl Workspace {
                 menu_row("menu-docs", Lucide::BookOpen, tr("Docs"), palette)
                     .on_click(cx.listener(|this, _, _, cx| this.open_docs(String::new(), cx))),
             )
+            .when(self.account_gateway().is_some(), |menu| {
+                menu.child(
+                    menu_row("menu-feedback", Lucide::MessageCircle, tr("Send feedback"), palette)
+                        .debug_selector(|| "menu-feedback".into())
+                        .on_click(cx.listener(|this, _, window, cx| this.open_feedback(window, cx))),
+                )
+            })
             .child(
                 h_flex()
                     .my(px(4.))

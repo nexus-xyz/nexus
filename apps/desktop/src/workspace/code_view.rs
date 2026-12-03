@@ -3,6 +3,7 @@
 //! to the agent, queues behind a running turn, stops it, and answers what the agent asks: a question, a plan or a
 //! request to use a tool. While the Nexus app runs them, the session is read-only here and follows the store, polled.
 
+use crate::ui::format;
 use crate::workspace::glass::FloatingGround;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -156,6 +157,8 @@ pub(super) struct CodeView {
     pub forking: Option<i64>,
     /// The message under the pointer, the person's or a linked session's: its actions show.
     pub(super) hovered_message: Option<i64>,
+    /// The row of a batch of subsession results under the pointer (the message's seq, the child): its Open fades in.
+    pub(super) hovered_result: Option<(i64, usize)>,
     /// The row under the pointer and the turn it belongs to: a turn's footer actions show while any row of its answer
     /// is hovered, not only the footer.
     hovered_turn: Option<(usize, i64)>,
@@ -267,6 +270,7 @@ impl CodeView {
             copied: None,
             forking: None,
             hovered_message: None,
+            hovered_result: None,
             hovered_turn: None,
             message_actions: Default::default(),
             copied_reset: None,
@@ -726,7 +730,7 @@ impl Workspace {
             let agent = self.code_form.agent;
             let project = self.code_form.project.clone();
             let model = self.code_form.model.clone();
-            let text = self.composer.read(cx).value();
+            let text = self.composer.text.read(cx).value();
             let prepared = self.compose_code_prompt(&prompt);
             let attachment_ids: Vec<_> = self.draft.all().map(|item| item.id).collect();
             let server_model = self.code_form.selected_server_model().map(str::to_owned);
@@ -749,7 +753,7 @@ impl Workspace {
                         && this.code_form.project == project
                         && this.code_form.model == model
                         && this.code_form.selected_server_model() == server_model.as_deref()
-                        && this.composer.read(cx).value() == text
+                        && this.composer.text.read(cx).value() == text
                         && this.compose_code_prompt(&prompt) == prepared
                         && this.draft.all().map(|item| item.id).eq(attachment_ids)
                     {
@@ -803,7 +807,7 @@ impl Workspace {
                             // The context row still reads No project.
                             this.code_form.project = None;
                         }
-                        Err(error) => this.composer_note = Some(error.into()),
+                        Err(error) => this.composer.note = Some(error.into()),
                     }
                     cx.notify();
                 })
@@ -822,7 +826,7 @@ impl Workspace {
         if prompt.is_empty() && self.draft.is_empty() {
             return;
         }
-        if self.attaching > 0 {
+        if self.composer.attaching > 0 {
             return;
         }
         // A used-up budget holds the message: its line says why, and it sends once the budget is raised.
@@ -832,7 +836,7 @@ impl Workspace {
         }
         // One send of files in pieces at a time, as the Nexus app's composer (`uploads.rs`).
         if self.uploading() {
-            self.composer_note = Some("Files are still sending. Wait, or cancel them.".into());
+            self.composer.note = Some("Files are still sending. Wait, or cancel them.".into());
             cx.notify();
             return;
         }
@@ -844,7 +848,7 @@ impl Workspace {
             }
             // A missing key holds the message: its setup line says what to do, and it sends once the key lands.
             if !self.hold_for_key(cx) {
-                self.composer_note = Some("Resolve the session setup item above before sending.".into());
+                self.composer.note = Some("Resolve the session setup item above before sending.".into());
             }
             cx.notify();
             return;
@@ -853,17 +857,21 @@ impl Workspace {
         // A new cloud session starts on a machine of its own (`cloud_view.rs`).
         if matches!(self.view, View::NewCode) && self.cloud_ui.on {
             if self.code_form.starting.is_some() {
-                self.composer_note = Some("The last session is still starting.".into());
+                self.composer.note = Some("The last session is still starting.".into());
                 cx.notify();
                 return;
             }
             self.cancel_dictation();
             if self.start_cloud(prompt, window, cx) {
-                self.diff_comments.remove(super::diff_comments::NEW_CODE_DRAFT);
+                self.code_state
+                    .diff_comments
+                    .remove(super::diff_comments::NEW_CODE_DRAFT);
                 self.save_diff_comments();
-                self.composer_note = None;
-                self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-                self.composer_empty = true;
+                self.composer.note = None;
+                self.composer
+                    .text
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.composer.empty = true;
                 self.draft_submitted(submitted, window, cx);
             }
             cx.notify();
@@ -872,7 +880,7 @@ impl Workspace {
         // A cloud session still starting: the message waits behind the first (`cloud_view.rs`).
         if self.starting_cloud().is_some() {
             if self.starting_cloud().is_some_and(|start| start.waiting.is_full()) {
-                self.composer_note = Some(super::cloud_view::waiting_full_note().into());
+                self.composer.note = Some(super::cloud_view::waiting_full_note().into());
                 cx.notify();
                 return;
             }
@@ -882,9 +890,11 @@ impl Workspace {
                 let id = view.id.clone();
                 self.replies_sent(&id);
             }
-            self.composer_note = None;
-            self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-            self.composer_empty = true;
+            self.composer.note = None;
+            self.composer
+                .text
+                .update(cx, |state, cx| state.set_value("", window, cx));
+            self.composer.empty = true;
             self.draft_submitted(submitted, window, cx);
             cx.notify();
             return;
@@ -907,13 +917,13 @@ impl Workspace {
         if matches!(self.auth, super::Auth::SignedIn)
             && self.code_session().is_some_and(|session| session.saved_provider)
         {
-            self.composer_note = Some("Sign out to continue on this provider".into());
+            self.composer.note = Some("Sign out to continue on this provider".into());
             cx.notify();
             return;
         }
         let new = match &self.view {
             View::Code(view) if view.pending.is_some() => {
-                self.composer_note = Some("The session is still starting.".into());
+                self.composer.note = Some("The session is still starting.".into());
                 cx.notify();
                 return;
             }
@@ -927,7 +937,7 @@ impl Workspace {
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     self.begin_upload(&mut draft, &prompt, window, cx);
                     runs.send(id.clone(), prompt, draft, queued);
-                    self.diff_comments.remove(&id);
+                    self.code_state.diff_comments.remove(&id);
                     self.save_diff_comments();
                     self.replies_sent(&id);
                 }
@@ -935,19 +945,19 @@ impl Workspace {
             }
             View::NewCode => {
                 if self.code_form.starting.is_some() {
-                    self.composer_note = Some("The last session is still starting.".into());
+                    self.composer.note = Some("The last session is still starting.".into());
                     cx.notify();
                     return;
                 }
                 let Some(project_id) = self.code_form.project.clone() else {
                     // The project menu opens as the way on, and the note links to it (`place_links.rs`).
                     self.open_project_menu(window, cx);
-                    self.composer_note = Some(super::place_links::NO_PROJECT.into());
+                    self.composer.note = Some(super::place_links::NO_PROJECT.into());
                     cx.notify();
                     return;
                 };
                 if self.code_form.review.on && self.code_form.review.number.is_none() {
-                    self.composer_note = Some("Choose the pull request to review, under Review a pull request.".into());
+                    self.composer.note = Some("Choose the pull request to review, under Review a pull request.".into());
                     cx.notify();
                     return;
                 }
@@ -964,9 +974,11 @@ impl Workspace {
             self.start_pending(new, submitted.as_ref(), window, cx);
         }
         self.upload_view();
-        self.composer_note = None;
-        self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-        self.composer_empty = true;
+        self.composer.note = None;
+        self.composer
+            .text
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.composer.empty = true;
         self.draft_submitted(submitted, window, cx);
         cx.notify();
     }
@@ -1091,8 +1103,9 @@ impl Workspace {
         self.draft = pending.new.attachments;
         let text = pending.new.text;
         self.composer
+            .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer_empty = text.trim().is_empty();
+        self.composer.empty = text.trim().is_empty();
         self.focus_composer(window, cx);
         cx.notify();
     }
@@ -1155,7 +1168,7 @@ impl Workspace {
 
     /// Keep the working line's start: set while the session starts or its agent works, cleared once it stops.
     pub(super) fn sync_working(&mut self) {
-        self.working_times.retain(|id| {
+        self.code_state.working_times.retain(|id| {
             self.projects
                 .iter()
                 .flat_map(|project| &project.sessions)
@@ -1177,7 +1190,7 @@ impl Workspace {
                     _ => None,
                 })
                 .or_else(|| (view.loaded && !view.more).then_some(0));
-            view.working_since = Some(self.working_times.since(
+            view.working_since = Some(self.code_state.working_times.since(
                 &view.id,
                 previous_turn,
                 view.working_since.unwrap_or_else(Instant::now),
@@ -1433,10 +1446,25 @@ impl Workspace {
             Some(seq) => ("fold-row", seq as u64),
             None => ("fold-row-syn", ix as u64),
         };
+        // Every row of a turn, a closed fold's header row among them, shows the turn's hover footer.
+        let turn = turn_of(&view.blocks, ix);
+        let track_turn = |row: Stateful<Div>, cx: &mut Context<Self>| {
+            row.when_some(turn, |row, seq| {
+                row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if let View::Code(view) = &mut this.view {
+                        if *hovered {
+                            view.hovered_turn = Some((ix, seq));
+                        } else if view.hovered_turn.is_some_and(|(row, _)| row == ix) {
+                            view.hovered_turn = None;
+                        }
+                        cx.notify();
+                    }
+                }))
+            })
+        };
         if place.hidden && moving.is_none() {
-            return div()
-                .id(row_id)
-                .w_full()
+            // A closed fold draws its header ("Used 7 tools") here, as the lead of its first hidden row.
+            return track_turn(div().id(row_id).w_full(), cx)
                 .children(lead)
                 .child(crate::motion::reveal(fold_id, false, None))
                 .into_any_element();
@@ -1635,28 +1663,13 @@ impl Workspace {
         let item = if rail { make_column().child(item) } else { item };
         // A block a message search hit opened at lights up for a moment (`code_jump.rs`).
         let lit = self.jump_lit(ix);
-        let turn = turn_of(&view.blocks, ix);
         let body = item.children(media);
         let body = if in_fold {
             crate::motion::reveal(fold_id, !place.hidden, Some(body.into_any_element())).into_any_element()
         } else {
             body.into_any_element()
         };
-        div()
-            .id(row_id)
-            .w_full()
-            .when_some(turn, |row, seq| {
-                row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    if let View::Code(view) = &mut this.view {
-                        if *hovered {
-                            view.hovered_turn = Some((ix, seq));
-                        } else if view.hovered_turn.is_some_and(|(row, _)| row == ix) {
-                            view.hovered_turn = None;
-                        }
-                        cx.notify();
-                    }
-                }))
-            })
+        track_turn(div().id(row_id).w_full(), cx)
             .when(lit, |row| row.bg(palette.selected))
             .children(lead)
             .child(body)
@@ -1960,11 +1973,12 @@ impl Workspace {
 
     /// Put a message back in the composer, under anything already typed (`edit-prompt.ts`'s `withRestored`).
     pub(super) fn put_back(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.composer.read(cx).value().to_string();
+        let draft = self.composer.text.read(cx).value().to_string();
         let text = restored_draft(&draft, prompt);
         self.composer
+            .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer_empty = text.trim().is_empty();
+        self.composer.empty = text.trim().is_empty();
         self.focus_composer(window, cx);
     }
 
@@ -2077,7 +2091,7 @@ impl Workspace {
                             &mut this.draft,
                             crate::attachments::restored_images(&thread, seq, &images),
                         );
-                        this.composer_note = Some(error.into());
+                        this.composer.note = Some(error.into());
                         this.refresh_code(cx);
                     }
                     Err(error) => {
@@ -2457,7 +2471,7 @@ impl Workspace {
         let id = view.id.clone();
         match self.runs(&id) {
             Some(runs) => runs.send(id, message, Default::default(), true),
-            None => self.composer_note = Some(self.read_only_note()),
+            None => self.composer.note = Some(self.read_only_note()),
         }
         cx.notify();
     }
@@ -2517,7 +2531,7 @@ impl Workspace {
                 palette,
             );
             // One fork at a time: a second click while the worktree is made would make a second session.
-            if view.forking.is_some() || self.forking.is_some() {
+            if view.forking.is_some() || self.code_state.forking.is_some() {
                 return button.opacity(0.4).cursor_default();
             }
             button.on_click(cx.listener(move |this, _, window, cx| {
@@ -2544,8 +2558,8 @@ impl Workspace {
         let name = model.as_deref().map(code::model_label);
         let about = [
             Some(super::answer_footer::words(name.as_deref(), cost_usd, None)).filter(|words| !words.is_empty()),
-            (duration_ms > 0).then(|| format!("Worked for {}", code::duration(duration_ms))),
-            (tokens > 0).then(|| format!("{} tokens", code::compact(tokens))),
+            (duration_ms > 0).then(|| format!("Worked for {}", format::duration_precise(duration_ms))),
+            (tokens > 0).then(|| format!("{} tokens", format::compact(tokens))),
         ]
         .into_iter()
         .flatten()
@@ -2619,7 +2633,7 @@ impl Workspace {
             return;
         }
         if self.code_form.starting.is_some() {
-            self.composer_note = Some("The last session is still starting.".into());
+            self.composer.note = Some("The last session is still starting.".into());
             cx.notify();
             return;
         }
@@ -3179,10 +3193,9 @@ struct TurnFooter {
     answer: Option<String>,
 }
 
-/// The answer of the turn that ends at block `end`: its top-level text since the message it answers.
 /// The turn a row belongs to: the seq of the turn's end at or after it, before the next message. None for a message,
 /// or for a turn still running, which has no footer yet.
-fn turn_of(blocks: &[Block], ix: usize) -> Option<i64> {
+pub(super) fn turn_of(blocks: &[Block], ix: usize) -> Option<i64> {
     blocks.get(ix..)?.iter().find_map(|block| match block {
         Block::User { .. } => Some(None),
         Block::Turn { seq, .. } => Some(Some(*seq)),
@@ -3190,6 +3203,7 @@ fn turn_of(blocks: &[Block], ix: usize) -> Option<i64> {
     })?
 }
 
+/// The answer of the turn that ends at block `end`: its top-level text since the message it answers.
 pub(super) fn turn_answer(blocks: &[Block], end: usize) -> Option<String> {
     let start = blocks[..end.min(blocks.len())]
         .iter()
@@ -3411,7 +3425,7 @@ pub(super) fn working_line(
                 .flex_none()
                 .text_size(px(13.))
                 .text_color(palette.faint)
-                .child(format!("· {}", elapsed(since.elapsed()))),
+                .child(format!("· {}", format::elapsed_clock(since.elapsed()))),
         )
         .child(div().flex_1())
         .when(stoppable, |line| {
@@ -3456,16 +3470,6 @@ pub(super) fn jump_circle(id: &'static str, palette: Palette) -> Stateful<Div> {
         .hover(|style| style.bg(palette.hover))
         .active(|style| style.opacity(0.8))
         .child(glyph(gpui_kit::component::IconName::ArrowDown, palette.foreground))
-}
-
-/// An elapsed time as the working line shows it: `8s`, `2m 05s`, `1h 03m`.
-pub(super) fn elapsed(time: Duration) -> String {
-    let seconds = time.as_secs();
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
-    }
 }
 
 /// What the agent asks to do, as the card's title says it (`askVerb`).
@@ -4630,7 +4634,48 @@ pub(super) fn moved_on(id: &str, moved: MovedFrom) -> Vec<MovedOnCall> {
     ]
 }
 
+impl Workspace {
+    /// The transcript's view, cached, where the transcript's area was.
+    pub(in crate::workspace) fn render_code_transcript(&self) -> AnyElement {
+        self.code_state
+            .transcript
+            .clone()
+            .cached(super::pane::transcript_style())
+            .into_any_element()
+    }
+
+    /// Draw the open Code session's transcript again, and not the views that observe the Workspace.
+    pub(in crate::workspace) fn notify_code_view(&self, cx: &mut Context<Self>) {
+        self.code_state.transcript.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Send `event` as the Code view does. The Workspace answers it in [`Workspace::on_code_view_event`].
+    pub(in crate::workspace) fn emit_code_view(&self, event: CodeViewEvent, cx: &mut Context<Self>) {
+        self.code_state.transcript.update(cx, |_, cx| cx.emit(event));
+    }
+
+    pub(in crate::workspace) fn on_code_view_event(&mut self, event: &CodeViewEvent, cx: &mut Context<Self>) {
+        match event.clone() {
+            CodeViewEvent::OpenFile { call, path, line } => self.open_tool_file(call, path, line, cx),
+            CodeViewEvent::Approve { request } => {
+                self.answer_tool_request(request, nexus_workbench::event::Decision::Allow, None, cx)
+            }
+            CodeViewEvent::Deny { request } => {
+                self.answer_tool_request(request, nexus_workbench::event::Decision::Deny, None, cx)
+            }
+            CodeViewEvent::Stop { thread } => {
+                if let Some(runs) = self.runs(&thread) {
+                    runs.stop(thread);
+                }
+                cx.notify();
+            }
+        }
+    }
+}
+
 mod sync;
+mod transcript_view;
+pub(super) use transcript_view::{CodeTranscript, CodeViewEvent};
 
 #[cfg(test)]
 mod tests;
@@ -4690,6 +4735,10 @@ mod watched_row_tests;
 #[cfg(test)]
 #[path = "code_view_scroll_tests.rs"]
 mod scroll_tests;
+
+#[cfg(test)]
+#[path = "code_view/transcript_view_tests.rs"]
+mod transcript_view_tests;
 
 #[cfg(test)]
 mod notice_tests {

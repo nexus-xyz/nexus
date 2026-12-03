@@ -1,5 +1,6 @@
 //! An open Code session's top bar, as the Nexus app has it (`workbench/topbar.tsx`): its title (double-click to
-//! rename) with "Archived", "Snoozed" or "Settled" beside it, then its cost and context meter ([`code_meter`]), its
+//! rename) with "Archived", "Snoozed" or "Settled" beside it, and the phone that controlled it lately
+//! ([`super::controlled_from`]), then its cost and context meter ([`code_meter`]), its
 //! project and branch (the git panel's button, [`git_panel`]), where it runs, its pull requests ([`pull_chip`], or the
 //! form that opens one, [`pr_form`]), a cloud session's Cloud button ([`cloud_panel`]), "…" and the project commands' ▶
 //! ([`commands_menu`]). "…" is the row's menu with the open session's own actions added: Remove worktree,
@@ -83,6 +84,29 @@ impl Workspace {
             .flat_map(|project| &project.sessions)
             .chain(&self.archived_code)
             .find(|session| session.id == id)
+    }
+
+    /// Asks this computer's workbench who controlled the open session, when it changed or the last answer is old
+    /// (`controlled_from.rs`). A server's or the cloud's session answers its own phones: none is asked.
+    pub(super) fn probe_controlled_from(&mut self, cx: &mut Context<Self>) {
+        let View::Code(view) = &self.view else {
+            return;
+        };
+        let Some(session) = self.session_by_id(&view.id).filter(|session| session.machine.is_none()) else {
+            return;
+        };
+        let (id, updated) = (session.id.clone(), session.updated_at);
+        if !self.code_state.controlled_from.due(&id, updated, cx) {
+            return;
+        }
+        if let Some(runs) = self.runs(&id) {
+            self.code_state.controlled_from.ask(id, updated, runs, cx);
+        }
+    }
+
+    /// "Controlled from iPhone · 2 min ago" for session `id`, while that is recent.
+    fn controlled_from_line(&self, id: &str) -> Option<String> {
+        self.code_state.controlled_from.line(id, code::now_ms())
     }
 
     pub(super) fn render_code_title(&self, id: &str, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -180,13 +204,14 @@ impl Workspace {
                 super::sidebar::session_name_tag(name, px(super::sidebar::TITLE_NAME_MAX).into(), palette)
                     .debug_selector(move || selector)
             });
-        let tags = (name.is_some() || tag.is_some()).then(|| {
+        let controlled = self.controlled_from_line(id);
+        let tags = (name.is_some() || tag.is_some() || controlled.is_some()).then(|| {
             // One measured group, so the bar knows what the tags take (`title_fit.rs`).
             h_flex()
                 .relative()
                 .flex_none()
                 .gap(px(8.))
-                .child(title_fit::measure(&self.title_fit.tags, cx))
+                .child(title_fit::measure(&self.code_state.title_fit.tags, cx))
                 .children(name)
                 .children(tag.map(|tag| {
                     div()
@@ -196,6 +221,7 @@ impl Workspace {
                         .text_color(palette.faint)
                         .child(tag)
                 }))
+                .children(controlled.map(|line| super::controlled_from::controlled_from_tag(line, palette)))
         });
         h_flex()
             .relative()
@@ -206,7 +232,7 @@ impl Workspace {
             .gap(px(8.))
             .text_size(px(13.))
             .text_color(palette.muted)
-            .child(title_fit::measure(&self.title_fit.row, cx))
+            .child(title_fit::measure(&self.code_state.title_fit.row, cx))
             .child(div().relative().min_w(px(0.)).flex_shrink_1().child(title).when_some(
                 session.and_then(|session| {
                     motion::presence_of(
@@ -229,9 +255,12 @@ impl Workspace {
             .children(session.map(|session| self.render_code_facts(session, palette, cx)))
     }
 
-    /// Whether the title has tags beside it: the session's name, or "Archived", "Snoozed" or "Settled".
+    /// Whether the title has tags beside it: the session's name, "Archived", "Snoozed" or "Settled", or the device
+    /// that controlled it lately.
     pub(super) fn title_has_tags(&self, session: &CodeSession) -> bool {
-        session.name.as_deref().is_some_and(|name| !name.is_empty()) || session_tag(session).is_some()
+        session.name.as_deref().is_some_and(|name| !name.is_empty())
+            || session_tag(session).is_some()
+            || self.controlled_from_line(&session.id).is_some()
     }
 
     /// Where the session works: its project, its branch, and where it runs when that isn't this computer.
@@ -267,7 +296,7 @@ impl Workspace {
     /// form that opens a pull request, a cloud session's Cloud button and the project commands. The session menu
     /// is the title's chevron. A tight bar sheds parts in the order `title_fit::Step` gives.
     fn render_code_facts(&self, session: &CodeSession, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let step = self.title_fit.step;
+        let step = self.code_state.title_fit.step;
         let CodePlace {
             project,
             branch,
@@ -343,7 +372,7 @@ impl Workspace {
             .relative()
             .flex_none()
             .gap(px(4.))
-            .child(title_fit::measure(&self.title_fit.facts, cx))
+            .child(title_fit::measure(&self.code_state.title_fit.facts, cx))
             // While the session has sub-agents or background commands (`tasks-indicator.tsx`).
             .children(self.render_crew_pill(step.crew_words(), palette, cx))
             .when(step.cost(), |facts| {
@@ -487,7 +516,7 @@ impl Workspace {
                         }
                     }
                     Err(error) => {
-                        this.composer_note = Some(
+                        this.composer.note = Some(
                             tr("Couldn't turn subsessions on or off: {error}")
                                 .replace("{error}", &error.to_string())
                                 .into(),

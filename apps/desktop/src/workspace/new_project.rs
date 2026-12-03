@@ -40,6 +40,13 @@ pub(super) fn failed<T>(error: nexus_client::Error, what: &str) -> Load<T> {
     })
 }
 
+/// Whether the dialog reads the person's GitHub repositories again when it opens: unless a list is already in hand. A
+/// cached "not connected" or failure is from before; GitHub may be connected since, and a stale answer would say
+/// "Connect GitHub" to someone who is connected.
+pub(super) fn read_github_again<T, E>(cached: &Option<Result<T, E>>) -> bool {
+    !matches!(cached, Some(Ok(_)))
+}
+
 /// Which picker is open under its field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Picker {
@@ -142,7 +149,7 @@ impl EventEmitter<DialogEvent> for NewProjectDialog {}
 
 impl NewProjectDialog {
     /// The dialog for `who`, saving through `mode` and `gateway`. `seen` is what the window already read of the
-    /// person's GitHub repositories; with none, the dialog reads it.
+    /// person's GitHub repositories; unless it is a list, the dialog reads it again (`read_github_again`).
     pub fn new(
         who: Who,
         seen: Option<Result<Vec<String>, SharedString>>,
@@ -185,8 +192,13 @@ impl NewProjectDialog {
             }
         }
         // What the person's GitHub sign-in can read marks the repositories it can't (`project_create::access`).
-        if seen.is_none() {
-            tasks.extend(read_seen(cx));
+        // A stale "not connected" or failure is dropped while the read runs, so it shows nothing it no longer knows.
+        let mut seen = seen;
+        if read_github_again(&seen)
+            && let Some(read) = read_seen(cx)
+        {
+            seen = None;
+            tasks.push(read);
         }
         // A finished or refused save from an earlier dialog is not this one's.
         mode.update(cx, |mode, _| mode.drop_create());

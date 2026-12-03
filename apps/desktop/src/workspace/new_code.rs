@@ -22,8 +22,10 @@ use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
 use nexus_workbench::harness::EVERY_MODE;
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::code_dock::{EFFORTS, MODES, menu_box, menu_label, menu_row, permission_copy};
+use super::code_dock::{EFFORTS, MODES, effort, menu_box, menu_label, menu_row, permission_copy};
 use super::menu_side::Side;
 use super::model_menu::{bottom_fade, maker_mark};
 use super::place_links::{LinkNote, MissingRepo};
@@ -117,8 +119,36 @@ pub(super) struct CodeForm {
     org: Option<String>,
     /// Those choices include `mode` for the shared pick and `agentModes` for agents with fewer modes.
     remembered: Value,
+    pick_revisions: PickRevisions,
+    /// Draft values that would overwrite a pick accepted while the form was open.
+    preserved_model_pick: Option<(SessionAgent, Option<String>, Option<Effort>)>,
+    preserved_mode_pick: Option<(Option<SessionAgent>, PermissionMode)>,
     /// The picked project's own defaults (Settings › Projects), which win over the remembered choices.
     defaults: ProjectDefaults,
+}
+
+#[derive(Default)]
+struct PickRevisions {
+    models: HashMap<SessionAgent, u64>,
+    modes: HashMap<Option<SessionAgent>, u64>,
+}
+
+pub(super) struct SessionPick {
+    agent: SessionAgent,
+    model: Option<VersionedPick<ModelPair>>,
+    mode: Option<VersionedPick<PermissionMode>>,
+}
+
+type ModelPair = (Option<String>, Option<Effort>);
+
+struct VersionedPick<T> {
+    revision: u64,
+    value: T,
+}
+
+fn next_pick_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 enum FirstProvider {
@@ -165,6 +195,9 @@ impl Default for CodeForm {
             setup_line: crate::paths::setup_line(),
             org: None,
             remembered: Value::Null,
+            pick_revisions: PickRevisions::default(),
+            preserved_model_pick: None,
+            preserved_mode_pick: None,
             defaults: ProjectDefaults::default(),
         }
     }
@@ -276,11 +309,28 @@ impl CodeForm {
         self.remember_model();
     }
 
-    fn pick_server_model(&mut self, model: &str) {
+    fn pick_local_provider(&mut self, id: nexus_workbench::provider::InstanceId) {
+        self.provider = Some(id);
+        if self.server_models().is_some() {
+            self.model = None;
+            self.effort = None;
+        }
+        if self.provider_selection_error().is_some() {
+            self.first_provider = Some(FirstProvider::Selected);
+        }
+    }
+
+    fn pick_server_model(&mut self, model: &str, catalog: &[nexus_workbench::agent_models::Model]) {
         if self
             .server_models()
             .is_some_and(|models| models.iter().any(|saved| saved == model))
         {
+            self.effort = effort::effort_after_model_change(
+                self.agent,
+                catalog,
+                Some(model),
+                effort::ModelEffort::Unlinked(self.effort),
+            );
             self.model = Some(model.to_string());
         }
     }
@@ -292,6 +342,8 @@ impl CodeForm {
         self.plain = remembered["plain"] == true;
         self.org = Some(org.to_string());
         self.remembered = remembered;
+        self.preserved_model_pick = None;
+        self.preserved_mode_pick = None;
         self.apply_defaults(ProjectDefaults::default());
         self.auto_any = self.remembered["autoAny"] == true;
         if self.auto_any {
@@ -300,14 +352,39 @@ impl CodeForm {
     }
 
     /// The choices a new session in the picked project starts with: the remembered picks, then the project's own
-    /// defaults over them (the Nexus app's `startingChoice`). Read again each time the project changes.
+    /// defaults over them (the Nexus app's `startingChoice`). Read when New session opens; a project picked on the
+    /// open form goes through [`CodeForm::switch_project`].
     pub(super) fn use_project(&mut self) {
-        let defaults = self
-            .project
+        self.apply_defaults(self.project_defaults());
+    }
+
+    /// A project picked on the open New session: only the project changes. Its workspace applies, but the agent, model,
+    /// effort, mode and payer on screen stay, as what is typed does. The project's own agent and model wait for the
+    /// next New session.
+    pub(super) fn switch_project(&mut self) {
+        let defaults = self.project_defaults();
+        self.apply_workspace(&defaults);
+        self.defaults = defaults;
+    }
+
+    fn project_defaults(&self) -> ProjectDefaults {
+        self.project
             .as_deref()
             .map(crate::code_run::project_defaults)
-            .unwrap_or_default();
-        self.apply_defaults(defaults);
+            .unwrap_or_default()
+    }
+
+    /// Another project starts on its own workspace: a pull request picked is the old repository's.
+    fn apply_workspace(&mut self, defaults: &ProjectDefaults) {
+        self.review.clear();
+        self.worktree = match defaults.workspace {
+            Some(workspace) => workspace == WorksIn::Worktree,
+            None => match self.remembered["workspace"].as_str() {
+                Some("folder") => false,
+                Some("worktree") => true,
+                _ => CodeForm::default().worktree,
+            },
+        };
     }
 
     fn apply_defaults(&mut self, defaults: ProjectDefaults) {
@@ -324,16 +401,7 @@ impl CodeForm {
             } else {
                 first.agent
             });
-        // Another project starts on its own workspace: a pull request picked is the old repository's.
-        self.review.clear();
-        self.worktree = match defaults.workspace {
-            Some(workspace) => workspace == WorksIn::Worktree,
-            None => match remembered["workspace"].as_str() {
-                Some("folder") => false,
-                Some("worktree") => true,
-                _ => first.worktree,
-            },
-        };
+        self.apply_workspace(&defaults);
         // A project's own agent or model wins over "Auto · any agent"; with none, the remembered Auto stays.
         let explicit = defaults.agent.is_some() || defaults.model.is_some();
         self.defaults = defaults;
@@ -380,7 +448,11 @@ impl CodeForm {
     fn saved_pair(&self, agent: SessionAgent) -> (Option<String>, Option<Effort>) {
         let pair = &self.remembered["models"][agent.as_str()];
         let (model, keep_effort) = self.defaults.model_for(agent, pair["model"].as_str().map(String::from));
-        let effort = pair["effort"].as_str().and_then(Effort::parse).filter(|_| keep_effort);
+        let mut effort = pair["effort"].as_str().and_then(Effort::parse).filter(|_| keep_effort);
+        if model.as_deref().is_some_and(effort::is_auto) {
+            effort =
+                effort::effort_after_model_change(agent, &[], model.as_deref(), effort::ModelEffort::Unlinked(effort));
+        }
         (model, effort)
     }
 
@@ -438,8 +510,11 @@ impl CodeForm {
         }
         let agent = self.agent.as_str();
         // What the project's defaults set is not a pick: the remembered choice under it stays (`session-defaults.ts`).
-        if self.defaults.mode != Some(self.mode) {
-            self.store_mode(self.agent, self.mode);
+        if self.preserved_mode_pick != Some((mode_preference_agent(self.agent), self.mode)) {
+            self.preserved_mode_pick = None;
+            if self.defaults.mode != Some(self.mode) {
+                self.store_mode(self.agent, self.mode);
+            }
         }
         let defaults = &self.defaults;
         // A saved provider's agent is scoped to this form, even after a project change.
@@ -457,8 +532,12 @@ impl CodeForm {
         self.remembered["project"] = json!(self.project);
         self.remembered["plain"] = json!(self.plain);
         self.remembered["autoAny"] = json!(self.auto_any);
-        if defaults.agent != Some(self.agent) || defaults.model != self.model {
-            self.remember_pair(self.agent, self.model.clone(), self.effort);
+        let model_pick = (self.agent, self.model.clone(), self.effort);
+        if self.preserved_model_pick.as_ref() != Some(&model_pick) {
+            self.preserved_model_pick = None;
+            if defaults.agent != Some(self.agent) || defaults.model != self.model {
+                self.remember_pair(model_pick.0, model_pick.1, model_pick.2);
+            }
         }
         if !self.remembered["via"].is_object() {
             self.remembered["via"] = json!({});
@@ -468,13 +547,17 @@ impl CodeForm {
     }
 
     /// An explicit model or effort pick also counts when the project supplied that model.
-    fn remember_model(&mut self) {
+    pub(super) fn remember_model(&mut self) {
+        self.pick_revisions.models.insert(self.agent, next_pick_revision());
         self.remember_pair(self.agent, self.model.clone(), self.effort);
         self.remember();
     }
 
     /// An explicit permission pick also counts when it matches the project's default.
     pub(super) fn remember_mode(&mut self) {
+        self.pick_revisions
+            .modes
+            .insert(mode_preference_agent(self.agent), next_pick_revision());
         self.store_mode(self.agent, self.mode);
         self.remember();
     }
@@ -507,23 +590,50 @@ impl CodeForm {
     pub(super) fn remember_session_pick(
         &mut self,
         agent: SessionAgent,
-        pair: Option<(Option<String>, Option<Effort>)>,
+        pair: Option<ModelPair>,
         mode: Option<PermissionMode>,
     ) {
+        if let Some((model, effort)) = &pair
+            && agent == self.agent
+        {
+            self.model = model.clone();
+            self.effort = *effort;
+        }
+        if let Some(mode) = mode
+            && mode_preference_agent(agent) == mode_preference_agent(self.agent)
+        {
+            self.mode = mode_for_agent(self.agent, Some(mode));
+        }
+        self.store_session_pick(agent, pair, mode);
+    }
+
+    fn store_session_pick(&mut self, agent: SessionAgent, pair: Option<ModelPair>, mode: Option<PermissionMode>) {
         if let Some((model, effort)) = pair {
-            if agent == self.agent {
-                self.model = model.clone();
-                self.effort = effort;
-            }
             self.remember_pair(agent, model, effort);
         }
         if let Some(mode) = mode {
             self.store_mode(agent, mode);
-            if mode_preference_agent(agent) == mode_preference_agent(self.agent) {
-                self.mode = mode_for_agent(self.agent, Some(mode));
-            }
         }
         self.save_picks();
+    }
+
+    pub(super) fn start_session_pick(
+        &mut self,
+        agent: SessionAgent,
+        pair: Option<ModelPair>,
+        mode: Option<PermissionMode>,
+    ) -> SessionPick {
+        let model = pair.map(|pair| {
+            let revision = next_pick_revision();
+            self.pick_revisions.models.insert(agent, revision);
+            VersionedPick { revision, value: pair }
+        });
+        let mode = mode.map(|mode| {
+            let revision = next_pick_revision();
+            self.pick_revisions.modes.insert(mode_preference_agent(agent), revision);
+            VersionedPick { revision, value: mode }
+        });
+        SessionPick { agent, model, mode }
     }
 
     fn save_picks(&self) {
@@ -581,7 +691,7 @@ impl CodeForm {
         self.model = Some(super::code_picker::AUTO.into());
         self.effort = None;
         self.api_once = false;
-        self.remember();
+        self.remember_model();
     }
 
     /// The agent Gateway named for "Auto · any agent": the form runs it on Auto, paid as [`CodeForm::across_via`]. Not a
@@ -713,22 +823,48 @@ fn project_pick(pick: Option<&str>, projects: &[crate::code::CodeProject]) -> Op
 }
 
 impl Workspace {
-    /// Keep open-session picks in this organization's defaults, even when New session has not opened yet.
-    pub(super) fn remember_session_pick(
-        &mut self,
-        agent: SessionAgent,
-        pair: Option<(Option<String>, Option<Effort>)>,
-        mode: Option<PermissionMode>,
-    ) {
-        let org = self
-            .org_scope
+    pub(super) fn session_pick_org(&self) -> Option<String> {
+        self.org_scope
             .account
             .as_ref()
             .map(|account| account.org.clone())
-            .or_else(|| crate::desktop_settings::load().org);
+            .or_else(|| crate::desktop_settings::load().org)
+    }
+
+    /// Keep open-session picks in this organization's defaults, even when New session has not opened yet.
+    pub(super) fn accept_session_pick(&mut self, org: Option<String>, pick: SessionPick) {
+        let SessionPick { agent, model, mode } = pick;
+        let group = mode_preference_agent(agent);
+        let revisions = &self.code_form.pick_revisions;
+        let pair = model
+            .filter(|pick| revisions.models.get(&agent) == Some(&pick.revision))
+            .map(|pick| pick.value);
+        let mode = mode
+            .filter(|pick| revisions.modes.get(&group) == Some(&pick.revision))
+            .map(|pick| pick.value);
+        if pair.is_none() && mode.is_none() {
+            return;
+        }
         if let Some(org) = org {
-            self.code_form.restore(&org);
-            self.code_form.remember_session_pick(agent, pair, mode);
+            if matches!(self.view, View::NewCode) {
+                let form = &mut self.code_form;
+                if form.org.as_deref() == Some(org.as_str()) {
+                    if pair.is_some() && form.agent == agent {
+                        form.preserved_model_pick = Some((form.agent, form.model.clone(), form.effort));
+                    }
+                    if mode.is_some() && group == mode_preference_agent(form.agent) {
+                        form.preserved_mode_pick = Some((group, form.mode));
+                    }
+                    form.store_session_pick(agent, pair, mode);
+                } else {
+                    let mut defaults = CodeForm::default();
+                    defaults.restore(&org);
+                    defaults.remember_session_pick(agent, pair, mode);
+                }
+            } else {
+                self.code_form.restore(&org);
+                self.code_form.remember_session_pick(agent, pair, mode);
+            }
         }
     }
 
@@ -788,9 +924,9 @@ impl Workspace {
         if !matches!(self.view, View::NewCode) || self.groups.pending.is_some() {
             return;
         }
-        let untouched = self.composer.read(cx).value().trim().is_empty()
+        let untouched = self.composer.text.read(cx).value().trim().is_empty()
             && self.draft.is_empty()
-            && self.attaching == 0
+            && self.composer.attaching == 0
             && self.overlay.launch_menu().is_none();
         let plain = self.new_session_plain();
         if untouched && self.code_form.plain != plain {
@@ -953,11 +1089,16 @@ impl Workspace {
             self.code_form.take_agent(agent);
         }
         if let Some(model) = link.model {
+            self.code_form.effort = effort::effort_after_model_change(
+                self.code_form.agent,
+                &self.agent_catalog(self.code_form.agent),
+                Some(&model),
+                effort::ModelEffort::Unlinked(self.code_form.effort),
+            );
             self.code_form.model = Some(model);
-            self.code_form.effort = None;
         }
         let prompt = link.prompt;
-        // The link's project has its own draft: that is the one the link's prompt meets.
+        // New session's one draft: the link's prompt meets it.
         self.sync_draft(window, cx);
         // A different draft already here goes to the stash first, so nothing typed is lost.
         if self.stash_for_link(&prompt, cx) {
@@ -967,6 +1108,7 @@ impl Workspace {
             ));
         }
         self.composer
+            .text
             .update(cx, |state, cx| state.set_value(prompt, window, cx));
         self.link_note = LinkNote::new(notes, missing);
         self.focus_composer(window, cx);
@@ -1367,10 +1509,17 @@ impl Workspace {
 
     /// A new session in `project_id`, from its "+" in the sidebar or the project menu.
     pub(super) fn open_new_code_in(&mut self, project_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let open = matches!(self.view, View::NewCode);
         self.open_new_code(window, cx);
         self.code_form.project = Some(project_id);
         self.code_form.plain = false;
-        self.code_form.use_project();
+        if open {
+            self.code_form.switch_project();
+            // Leaving Cloud: an agent that runs only there gives way, as "Run on this computer" does.
+            self.leave_cloud(cx);
+        } else {
+            self.code_form.use_project();
+        }
         self.cloud_ui.on = false;
         self.check_claude_trust(cx);
         self.cloud_ui.missing = None;
@@ -1544,7 +1693,7 @@ impl Workspace {
     }
 
     pub(super) fn close_launch_menu(&mut self, cx: &mut Context<Self>) {
-        self.who_pays_open = None;
+        self.composer.picker.who_pays_open = None;
         if self.overlay.close_launch_menu().is_some() {
             cx.notify();
         }
@@ -1766,7 +1915,7 @@ impl Workspace {
             .w_full()
             .px(px(4.))
             .gap(px(2.))
-            .when(self.composer_layout.control_icons, |line| line.flex_wrap())
+            .when(self.composer.layout.control_icons, |line| line.flex_wrap())
             // What and where sit together; the workspace follows.
             .child(project_chip)
             .children(branch_chip)
@@ -2129,7 +2278,7 @@ impl Workspace {
     /// An agent that can't run here is a row under the models, in the panel's "not set up" fold.
     pub(super) fn render_launch_right(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.code_form;
-        let compact = self.composer_layout.chat_icons;
+        let compact = self.composer.layout.chat_icons;
         let models = self.agent_catalog(form.agent);
         // The picked model, else the one Default runs ("Opus 5.5 · Default"), else the agent while its models are read.
         let model: SharedString = if let Some(model) = form.selected_server_model() {
@@ -2535,8 +2684,8 @@ impl Workspace {
             self.launch_picker_ready(),
             self.nexus_session_agent(),
             &self.code_form.favorites(),
-            &self.model_query,
-            self.model_browse,
+            &self.composer.picker.query,
+            self.composer.picker.browse,
         )
     }
 
@@ -2547,12 +2696,12 @@ impl Workspace {
     /// The calm panel's "All models" row, after the favorites: the cursor is on it.
     pub(super) fn cursor_on_all_models(&self) -> bool {
         let panel = self.launch_panel();
-        panel.calm && self.model_cursor == panel.rows.len()
+        panel.calm && self.composer.picker.cursor == panel.rows.len()
     }
 
     /// "All models": the panel lists every model, by source.
     pub(super) fn browse_all_models(&mut self, cx: &mut Context<Self>) {
-        self.model_browse = true;
+        self.composer.picker.browse = true;
         self.sync_model_rows();
         cx.notify();
     }
@@ -2594,10 +2743,7 @@ impl Workspace {
         if self.code_form.agent != row.agent {
             self.code_form.take_agent(row.agent);
         }
-        // An effort stays only with the effective model it was picked for.
-        let current = self.listed_pick(row.agent, self.code_form.model.as_deref());
-        self.code_form.effort =
-            super::code_picker::effort_after_pick(current.as_deref(), row.model.as_deref(), self.code_form.effort);
+        self.code_form.effort = self.launch_row_effort(&row);
         self.code_form.pick_catalog_model(row.model);
         true
     }
@@ -2645,15 +2791,12 @@ impl Workspace {
             self.pick_chat_row(row, window, cx);
             return;
         }
-        if let Some((agent, current)) = self.session_pick() {
+        if let Some((agent, _)) = self.session_pick() {
             if agent != row.agent {
                 self.request_agent_switch(row, None, cx);
                 return;
             }
-            let current = self.listed_pick(agent, current.as_deref());
-            let effort = self.code_session().and_then(|session| session.picker_values().effort);
-            let next_effort = super::code_picker::effort_after_pick(current.as_deref(), row.model.as_deref(), effort);
-            self.update_session(Some(row.model), Some(next_effort), None, cx);
+            self.update_session(Some(row.model), None, None, cx);
             self.close_dock_menu(cx);
             self.focus_composer(window, cx);
         } else {
@@ -2667,7 +2810,7 @@ impl Workspace {
             self.refresh_picker_harness(cx);
         }
         self.reset_model_search(window, cx);
-        self.model_browse = false;
+        self.composer.picker.browse = false;
         let (agent, model) = self.picked_pair();
         let server_models = self.session_pick().is_none() && self.code_form.server_models().is_some();
         let picked = LaunchRow {
@@ -2678,8 +2821,8 @@ impl Workspace {
                 self.listed_pick(agent, model.as_deref())
             },
         };
-        self.model_cursor = self.launch_rows().iter().position(|row| *row == picked).unwrap_or(0);
-        self.model_cursor_on_open = true;
+        self.composer.picker.cursor = self.launch_rows().iter().position(|row| *row == picked).unwrap_or(0);
+        self.composer.picker.cursor_on_open = true;
         self.reveal_model_cursor();
     }
 
@@ -2738,7 +2881,7 @@ impl Workspace {
         let plain = self.chat_picker();
         let panel = self.launch_panel();
         let (rows, starred, calm) = (panel.rows, panel.starred, panel.calm);
-        let searching = !self.model_query.trim().is_empty();
+        let searching = !self.composer.picker.query.trim().is_empty();
         let heading = |text: SharedString| {
             div()
                 .flex_none()
@@ -2818,7 +2961,7 @@ impl Workspace {
                 last = Some(source);
             }
             let runs_by = (source == super::code_picker::Source::Plans).then(|| label(row.agent));
-            let cursor = ix == self.model_cursor;
+            let cursor = ix == self.composer.picker.cursor;
             let picked = self.launch_row_picked(row, session.as_ref());
             let shortcut = favorite.then_some(ix).filter(|ix| *ix < 9).map(|ix| {
                 let key = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
@@ -2837,8 +2980,8 @@ impl Workspace {
                     .text_size(px(13.))
                     .when(cursor, |item| item.bg(palette.menu_hover))
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if this.model_cursor != ix {
-                            this.model_cursor = ix;
+                        if this.composer.picker.cursor != ix {
+                            this.composer.picker.cursor = ix;
                             cx.notify();
                         }
                     }))
@@ -2873,7 +3016,7 @@ impl Workspace {
         }
         // Calm: "All models" opens the browse groups.
         if calm {
-            let cursor = self.model_cursor == rows.len();
+            let cursor = self.composer.picker.cursor == rows.len();
             list = list.child(
                 h_flex()
                     .id("launch-all-models")
@@ -2888,7 +3031,7 @@ impl Workspace {
                     .when(cursor, |item| item.bg(palette.menu_hover))
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
                         if !this.cursor_on_all_models() {
-                            this.model_cursor = this.launch_rows().len();
+                            this.composer.picker.cursor = this.launch_rows().len();
                             cx.notify();
                         }
                     }))
@@ -2923,7 +3066,7 @@ impl Workspace {
             .child("↑↓ move")
             .child(enter)
             .child("esc close");
-        let detail = match rows.get(self.model_cursor) {
+        let detail = match rows.get(self.composer.picker.cursor) {
             Some(row) if plain && row.agent == SessionAgent::Nexus => {
                 Some(self.render_gateway_detail(row.clone(), palette, cx))
             }
@@ -2978,7 +3121,7 @@ impl Workspace {
                                         div()
                                             .flex_1()
                                             .text_size(px(13.))
-                                            .child(Input::new(&self.model_search).appearance(false)),
+                                            .child(Input::new(&self.composer.picker.search).appearance(false)),
                                     ),
                             )
                             .child(
@@ -2990,7 +3133,7 @@ impl Workspace {
                                         list.id("launch-model-list")
                                             .size_full()
                                             .overflow_y_scroll()
-                                            .track_scroll(&self.model_scroll),
+                                            .track_scroll(&self.composer.picker.scroll),
                                     )
                                     .child(bottom_fade(palette.menu)),
                             )
@@ -3129,7 +3272,6 @@ impl Workspace {
                 for choice in choices {
                     let id = choice.id.clone();
                     let row = row.clone();
-                    let is_server = choice.server_models.is_some();
                     providers = providers.child(
                         segment(
                             SharedString::from(id.as_str().to_string()).into(),
@@ -3143,13 +3285,7 @@ impl Workspace {
                                 && this.select_launch_row(row.clone())
                             {
                                 this.clear_failed_provider_draft();
-                                if is_server {
-                                    this.code_form.model = None;
-                                }
-                                this.code_form.provider = Some(id.clone());
-                                if this.code_form.provider_selection_error().is_some() {
-                                    this.code_form.first_provider = Some(FirstProvider::Selected);
-                                }
+                                this.code_form.pick_local_provider(id.clone());
                             }
                             cx.notify();
                         })),
@@ -3170,7 +3306,8 @@ impl Workspace {
                                     super::first_connection::focusable_connection_control(control, palette.strong)
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.code_form.pick_server_model(&model);
+                                    let catalog = this.agent_catalog(this.code_form.agent);
+                                    this.code_form.pick_server_model(&model, &catalog);
                                     cx.notify();
                                 })),
                             );
@@ -3210,7 +3347,7 @@ impl Workspace {
         if !efforts.is_empty() {
             let current = match (&values, picked) {
                 (Some(values), true) => values.effort,
-                (Some(_), false) => self.panel_session_model(&row).1.flatten(),
+                (Some(values), false) => self.panel_session_effort(&row, values.effort),
                 (None, _) => self.launch_row_effort(&row),
             };
             let buttons = std::iter::once((None, "Default"))
@@ -3353,9 +3490,9 @@ impl Workspace {
     /// A Speed pick in an open session's model panel. Fast mode belongs to a model that has it, so on a row that is not
     /// the session's model it moves the session there too, as Reasoning does. The panel stays open.
     fn pick_panel_fast(&mut self, row: &LaunchRow, on: bool, cx: &mut Context<Self>) {
-        let (model, effort) = self.panel_session_model(row);
+        let model = self.panel_session_model(row);
         if model.is_some() {
-            self.update_session(model, effort, None, cx);
+            self.update_session(model, None, None, cx);
         }
         self.set_session_fast(on, cx);
         if let View::Code(view) = &mut self.view {
@@ -3369,40 +3506,41 @@ impl Workspace {
     /// the pane follows the pointer, which can cross other rows on its way there.
     pub(super) fn panel_session_update(&self, row: &LaunchRow, pick: PanelPick) -> SessionUpdate {
         match pick {
-            PanelPick::Effort(effort) => (self.panel_session_model(row).0, Some(effort), None),
+            PanelPick::Effort(effort) => (self.panel_session_model(row), Some(effort), None),
             PanelPick::Mode(mode) => (None, None, Some(mode)),
         }
     }
 
-    /// The effort a new session would keep if this row were picked (`select_launch_row`): its agent's saved one when
-    /// the row is another agent's, and only while the effective model stays the same.
+    /// The effort a New session would use with this row's agent and model.
     pub(super) fn launch_row_effort(&self, row: &LaunchRow) -> Option<Effort> {
         let form = &self.code_form;
-        let (model, effort) = if form.agent == row.agent {
-            (form.model.clone(), form.effort)
+        let effort = if form.agent == row.agent {
+            form.effort
         } else {
-            form.saved_pair(row.agent)
+            form.saved_pair(row.agent).1
         };
-        let current = self.listed_pick(row.agent, model.as_deref());
-        super::code_picker::effort_after_pick(current.as_deref(), row.model.as_deref(), effort)
+        effort::effort_after_model_change(
+            row.agent,
+            &self.agent_catalog(row.agent),
+            row.model.as_deref(),
+            effort::ModelEffort::Unlinked(effort),
+        )
     }
 
-    /// The model and effort an open session's panel control sends with its own value: nothing when the highlighted
-    /// row is the session's model, else that row's model and the effort `effort_after_pick` keeps for it.
-    pub(super) fn panel_session_model(&self, row: &LaunchRow) -> (Option<Option<String>>, Option<Option<Effort>>) {
-        let Some((agent, current)) = self.session_pick() else {
-            return (None, None);
-        };
-        if agent != row.agent {
-            return (None, None);
-        }
-        if self.launch_row_picked(row, Some(&(agent, current.clone()))) {
-            return (None, None);
-        }
-        let current = self.listed_pick(agent, current.as_deref());
-        let effort = self.code_session().and_then(|session| session.picker_values().effort);
-        let effort = super::code_picker::effort_after_pick(current.as_deref(), row.model.as_deref(), effort);
-        (Some(row.model.clone()), Some(effort))
+    /// The model change needed to apply a panel control to its row.
+    fn panel_session_model(&self, row: &LaunchRow) -> Option<Option<String>> {
+        let pick = self.session_pick()?;
+        (row.agent == pick.0 && !self.launch_row_picked(row, Some(&pick))).then(|| row.model.clone())
+    }
+
+    fn panel_session_effort(&self, row: &LaunchRow, current: Option<Effort>) -> Option<Effort> {
+        let session = self.code_session().filter(|session| session.agent == row.agent)?;
+        effort::effort_after_model_change(
+            row.agent,
+            &self.agent_catalog(row.agent),
+            row.model.as_deref(),
+            effort::ModelEffort::for_session(session.parent.as_deref(), current),
+        )
     }
 
     /// A reasoning or permissions pick in an open session's panel: the session takes it and the panel stays open.
@@ -3420,7 +3558,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The picked model's efforts; none for the default model, whose effort is the agent's own.
+    /// The levels available on the picked model.
     pub(super) fn form_efforts(&self) -> Vec<(Effort, &'static str)> {
         self.row_efforts(self.code_form.agent, self.code_form.model.as_deref())
     }
@@ -3428,24 +3566,7 @@ impl Workspace {
     /// A model's efforts: what its agent reports for it (for Default, what Default runs), else the agent's known
     /// levels.
     pub(super) fn row_efforts(&self, agent: SessionAgent, model: Option<&str>) -> Vec<(Effort, &'static str)> {
-        let catalog = self.agent_catalog(agent);
-        let reported = match model {
-            Some(id) => catalog.iter().find(|entry| entry.id == id),
-            // Default takes what its model does (the Nexus app's chip reads "· Default", not the permission mode).
-            None => catalog.iter().find(|entry| crate::code::is_default_entry(entry)),
-        }
-        .map(|entry| entry.efforts.clone())
-        .unwrap_or_else(|| {
-            super::code_dock::effort::options(agent, &catalog, model)
-                .into_iter()
-                .map(|(effort, _)| effort)
-                .collect()
-        });
-        EFFORTS
-            .iter()
-            .copied()
-            .filter(|(effort, _)| reported.contains(effort))
-            .collect()
+        effort::options(agent, &self.agent_catalog(agent), model)
     }
 
     /// The latest sessions, the picked project's first, under the where line: "Pick up where you left off". Plain rows,
@@ -4085,15 +4206,15 @@ mod tests {
     fn a_new_server_session_needs_a_saved_model_or_a_single_default() {
         let mut empty = server_form(&[]);
         assert!(empty.server_model_blocker().is_some());
-        empty.pick_server_model("team/model");
+        empty.pick_server_model("team/model", &[]);
         assert!(empty.model.is_none());
 
         let mut many = server_form(&["team/model", "team/other"]);
         assert!(many.server_model_blocker().is_some());
-        many.pick_server_model("zai/glm-5.3");
+        many.pick_server_model("zai/glm-5.3", &[]);
         assert!(many.model.is_none());
         assert!(many.server_model_blocker().is_some());
-        many.pick_server_model("team/model");
+        many.pick_server_model("team/model", &[]);
         assert_eq!(many.model.as_deref(), Some("team/model"));
         assert!(many.server_model_blocker().is_none());
         many.providers[0].server_models = Some(vec!["team/other".into()]);
@@ -4102,6 +4223,42 @@ mod tests {
         let single = server_form(&["team/model"]);
         assert!(single.model.is_none());
         assert!(single.server_model_blocker().is_none());
+    }
+
+    #[test]
+    fn a_server_provider_starts_at_default_and_a_server_model_checks_the_level() {
+        use super::*;
+        use nexus_workbench::agent_models::Model;
+        let mut form = server_form(&["team/model"]);
+        let provider = form.provider.take().unwrap();
+        form.model = Some("previous-model".into());
+        form.effort = Some(Effort::High);
+        form.pick_local_provider(provider);
+        assert_eq!((form.model.as_deref(), form.effort), (None, None));
+
+        let catalog = [Model {
+            id: "team/model".into(),
+            name: "Team model".into(),
+            efforts: vec![Effort::Low],
+            resolved_id: None,
+            fast: false,
+        }];
+        form.effort = Some(Effort::High);
+        form.pick_server_model("team/model", &catalog);
+        assert_eq!((form.model.as_deref(), form.effort), (Some("team/model"), None));
+        form.effort = Some(Effort::Low);
+        form.pick_server_model("team/model", &catalog);
+        assert_eq!(form.effort, Some(Effort::Low));
+    }
+
+    #[test]
+    fn saved_auto_does_not_restore_a_hidden_effort() {
+        use super::*;
+        for auto in [super::super::code_picker::AUTO, crate::model::AUTO] {
+            let mut form = form(json!({"models":{"codex":{"model":auto,"effort":"high"}}}));
+            form.take_agent(SessionAgent::Codex);
+            assert_eq!((form.model.as_deref(), form.effort), (Some(auto), None));
+        }
     }
 
     #[test]

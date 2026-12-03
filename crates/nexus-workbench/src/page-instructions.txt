@@ -4,7 +4,7 @@ In this desktop app, publish and update pages through the built-in `nexus` MCP s
 
 Do not use shell commands to publish or update pages. The standalone CLI has a separate sign-in and can silently publish to another Gateway or organization. Do not change the person's CLI configuration or switch accounts to make publication work. If the built-in publishing tools are unavailable, report the problem and do not claim the page was published.
 
-The app shows published pages as cards, so there is no viewer link to print. Pages are private until shared. Share a page only when the user explicitly asks.
+The app shows a published page as a card, so you need not print its link when you publish it. When the person asks for a page's link, give the link from the tool answer's `View it:` line. Pages are private until shared. Share a page only when the user explicitly asks.
 
 Pass the `art_` ID from an organization share link to `getPage` or `getPageSource` to read the shared page. A public /a/ link carries a token these tools do not accept. To use that ID with `writePageVersion`, you need edit access.
 

@@ -271,8 +271,8 @@ a build shows Expo's default.
 Color is brand v4's, with Nexus UI's light and dark values.
 `src/theme.ts` names the source of each value. Text is in the metals and clears 4.5:1 in both themes. The primary button
 is Black on light and White on dark. The phone shows no route hue, because it shows no routed work yet.
-The one accent is Nexus UI's ice blue, on a new chat's composer (`src/composer-halo.ts`).
-While an answer comes in, a soft glow breathes around the composer, as in Nexus UI's chat.
+The composer is the desktop's frame: a neutral hairline ring that strengthens with the focus and a soft shadow, with
+no hue and no glow (`src/conversation-composer.tsx`).
 Import `Switch` and `TextInput` from `@/controls`, not from React Native, which draws them iOS green and blue.
 
 Not yet: one token file shared with Nexus UI (`src/theme.ts`
@@ -321,34 +321,51 @@ patch or delete it.
 
 ## Releases
 
-`.github/workflows/mobile-release.yml` builds Nexus's release builds from a `mobile-v*` tag, in the `mobile-release`
-environment, with Nexus's signing keys and store accounts. A run by hand with `rehearsal` builds an unsigned Android
+`.github/workflows/mobile-release.yml` builds Nexus's release builds, in the `mobile-release` environment, with
+Nexus's signing keys and store accounts. Every run starts by hand. A run with `dry_run` on builds an unsigned Android
 release and publishes nothing. Pull requests build an unsigned debug APK (`.github/workflows/mobile.yml`).
 
-### Release on request
+### Release
 
-A person with write access can ask for a release. No admin pushes the tag.
+Anyone with write access releases. Nothing waits for an approval.
 
 1. Raise `VERSION` and `app.json`'s version in a pull request, and merge it.
 2. Open Actions → mobile-release → Run workflow, on `main`. Keep `track` at `internal`. Turn `dry_run` off.
-3. The run makes the tag `mobile-v<VERSION>` on that commit of `main`, and starts the release on the tag.
-4. A reviewer of the `mobile-release` environment approves that second run. It builds and uploads.
+3. The run makes the tag `mobile-v<VERSION>` on its commit of `main`, then builds and uploads in the same run.
 
-With `dry_run` on, which is the default, the run is the rehearsal: no tag, no secret, nothing published.
+With `dry_run` on, which is the default, the run is the rehearsal: no tag, no secret, nothing published. A
+rehearsal runs on any branch. A release runs only on `main`.
 
-The run refuses a version whose tag exists. A version is released once, so raise `VERSION` for the next one.
-When a release fails after its tag exists, run the workflow by hand on the tag, with `dry_run` off.
-The run refuses that too when the tag has a GitHub release, which the last job of a release makes.
+A version is released once, so raise `VERSION` for the next one. The run refuses a version whose tag is at another
+commit, or whose tag has a GitHub release, which the last job of a release makes.
 
-A request needs one setting. The ruleset "release tags" lets only an admin create a `mobile-v*` tag, and the
-run's token is not an admin. Until the ruleset lets that token create the tag, a request fails at the tag and
-builds nothing. An admin of the repository changes the ruleset: move `refs/tags/mobile-v*` to a ruleset that
-keeps "restrict updates", "restrict deletions" and "block force pushes", and has no "restrict creations".
-After that, a person with write access can also push the tag by hand. The environment's approval is the gate
-in both cases.
+When a release fails:
 
-The second run is started by the workflow, not by the person who asked. So the environment's "prevent
-self-review" does not stop a reviewer who asked from approving that run. The first run's summary names who asked.
+1. Use "Re-run failed jobs" on the failed run. It repeats only the failed jobs, at the same commit, with no new tag.
+2. If the run stopped on a missing secret or variable, it made no tag. Set it, then start a new release.
+3. A new run at the same commit also releases, while `main` is still at that commit. It uploads to Play and builds on
+   EAS again, even when only the GitHub release failed. So re-run first.
+4. Once `main` has moved on, a new run refuses the version, and the ruleset keeps its tag. Re-run the failed jobs, or
+   raise `VERSION` and release the next version.
+
+Releases and rehearsals queue apart. A rehearsal never replaces a pending release.
+
+No run starts on a tag push. The `mobile-release` environment takes only the branch `main` and has no reviewer. So
+a release always runs `main`'s copy of the workflow, and a changed copy at a tag never reads the signing keys.
+
+The ruleset "mobile release tags" covers `refs/tags/mobile-v*`. It restricts updates and deletions and blocks force
+pushes. It has no creation rule, so the run's token can create the tag. Repository admins can bypass the ruleset.
+
+### Release notice
+
+Each release posts one notice in Slack, from the last step of the Play upload job.
+It names who started the run, who approved if anyone did, the version and the track, where each build went, and
+the run.
+
+The notice needs two settings of the `mobile-release` environment. The secret `RELEASE_SLACK_TOKEN` is the token
+of a Slack app that can only post (`chat:write`). The variable `RELEASE_SLACK_CHANNEL_ID` is the release channel.
+Without either, the run posts nothing and says so in a notice. A Slack failure is a warning, never a failed release.
+A run whose Android build fails also posts, and says nothing was uploaded.
 
 ## Checks
 

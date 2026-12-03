@@ -98,7 +98,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The open page's title menu in the Artifacts header: the Library's menu for its item, without Open (it is open)
+    /// The open page's ⋯ menu in the Artifacts header: the Library's menu for its item, without Open (it is open)
     /// and Share (the header's own button). While the Library has no row for it, only Open in browser.
     pub(in crate::workspace) fn page_menu(&self, menu: PopupMenu, cx: &Context<Self>) -> PopupMenu {
         if let Some(row) = self.page_item() {
@@ -236,7 +236,7 @@ impl Workspace {
             return;
         };
         let Some(id) = row.artifact_id() else { return };
-        let request = account_gateway.text(format!("/v1/artifacts/{}.md", nexus_client::url::enc(id)));
+        let request = account_gateway.text(nexus_client::library::artifact_markdown(id));
         let name = super::super::chat_menu::markdown_filename(&row.title);
         cx.spawn(async move |this, cx| {
             let markdown = match request.await {

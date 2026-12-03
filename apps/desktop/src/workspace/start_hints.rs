@@ -145,8 +145,9 @@ impl Workspace {
                         .child(label)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.composer
+                                .text
                                 .update(cx, |state, cx| state.set_value(prompt, window, cx));
-                            this.composer_empty = false;
+                            this.composer.empty = false;
                             this.focus_composer(window, cx);
                             cx.notify();
                         }))

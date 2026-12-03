@@ -37,10 +37,10 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["preserve_order"] }
 tokio = { version = "=1.53.3", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 futures = "=0.3.34"
-# boat's HTTPS API. The app's own pin: `rustls-no-provider`, never `rustls` (which would pull aws-lc-rs), with ring
-# installed as rustls' provider before the first client is built, as nexus-client's `install_tls` does.
+# boat's HTTPS API. The app's own pin: `rustls-no-provider`, never `rustls` (which picks its own defaults), with
+# aws-lc-rs installed as rustls' provider before the first client is built, as nexus-client's `install_tls` does.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 # The provisioning step's secrets (agent.env, mcp.json, the stop key) on standard input, one base64 line each, so
 # their content can never end a line early. The app's pin.
 base64 = "=0.22.1"

@@ -13,6 +13,7 @@
 //! - A Code session sends images whole and files through `nexus_workbench`, a file over one piece uploaded in pieces
 //!   first ([`sendable_files`], as `attachment-upload.ts`).
 
+use crate::ui::format::attachment_size;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::io::Cursor;
@@ -264,15 +265,6 @@ pub fn image_attachment(name: String, media_type: &'static str, bytes: Arc<Vec<u
         bytes,
         media_type: Some(media_type),
         thumbnail: None,
-    }
-}
-
-/// `1.5 MB`, or `12 KB` under a megabyte (`sizeLabel` in `images.tsx`).
-pub fn size_label(bytes: usize) -> String {
-    if bytes >= MB {
-        format!("{:.1} MB", bytes as f64 / MB as f64)
-    } else {
-        format!("{} KB", ((bytes as f64 / 1024.).round() as u64).max(1))
     }
 }
 
@@ -846,8 +838,8 @@ pub fn full_size(attachment: &Attachment) -> Option<FullSize> {
 /// (`detailOf` in `images.tsx`).
 pub fn image_detail(pixels: Option<(u32, u32)>, bytes: usize) -> String {
     match pixels {
-        Some((width, height)) => format!("{width} × {height} · {}", size_label(bytes)),
-        None => size_label(bytes),
+        Some((width, height)) => format!("{width} × {height} · {}", attachment_size(bytes)),
+        None => attachment_size(bytes),
     }
 }
 
@@ -867,11 +859,6 @@ pub fn save_name(attachment: &Attachment) -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or("Unknown")
         .to_string()
-}
-
-/// A chip's percent sent, from a share of 0 to 1: rounded down, so 100 means every piece went (`images.tsx`).
-pub fn percent(share: f32) -> u32 {
-    ((share.clamp(0., 1.) * 100.).floor() as u32).min(100)
 }
 
 /// A Code session's files as a message takes them (`sendableFiles` in `attachment-upload.ts`), through
@@ -1097,13 +1084,6 @@ mod tests {
         assert_eq!(data_file_type("data.CSV"), Some("text/csv"));
         assert_eq!(data_file_type("notes.markdown"), Some("text/markdown"));
         assert_eq!(data_file_type("report.pdf"), None);
-    }
-
-    #[test]
-    fn sizes_read_as_the_nexus_app_shows_them() {
-        assert_eq!(size_label(10), "1 KB");
-        assert_eq!(size_label(1536), "2 KB");
-        assert_eq!(size_label(3 * MB / 2), "1.5 MB");
     }
 
     #[test]
@@ -1388,14 +1368,6 @@ mod tests {
             run.outcome(),
             Some(nexus_workbench::attachment_upload::Outcome::Uploaded)
         );
-    }
-
-    #[test]
-    fn a_chips_percent_rounds_down() {
-        assert_eq!(percent(0.), 0);
-        assert_eq!(percent(0.999), 99);
-        assert_eq!(percent(1.), 100);
-        assert_eq!(percent(1.5), 100);
     }
 
     #[test]

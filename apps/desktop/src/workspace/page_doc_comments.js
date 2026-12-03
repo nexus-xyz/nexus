@@ -135,7 +135,7 @@
     for (var i = 0; i < marks.length; i++) {
       try {
         if (marks[i].range.isPointInRange(caret.startContainer, caret.startOffset)) {
-          return send({ type: "quote-open", id: marks[i].id });
+          return send({ type: "quote-open", id: marks[i].id, point: [Math.round(event.clientX), Math.round(event.clientY)] });
         }
       } catch (error) {}
     }
