@@ -552,6 +552,7 @@ jobs:
           case "$ios" in
             success) iphone="queued on EAS, which submits it to TestFlight" ;;
             "") iphone="unknown, see the run" ;;
+            queued | waiting | pending | in_progress) iphone="still running, see the run" ;;
             *) iphone="$ios, see the run" ;;
           esac
           text="Nexus mobile $VERSION, track $TRACK. Asked by $who${approvers:+, approved by $approvers}."
