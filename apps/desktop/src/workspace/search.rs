@@ -319,6 +319,8 @@ pub(super) enum Target {
     NewIn(String),
     /// Add a folder as a project.
     AddProject,
+    /// The New project dialog (`new_project.rs`).
+    NewProject,
     /// Pin (true) or unpin a project, by its id.
     PinProject(String, bool),
     /// A Nexus slash command's control (`slash.rs`).
@@ -463,6 +465,7 @@ impl Workspace {
             sessions,
             session_rows: self.session_action_rows(),
             code_rows: self.code_action_rows(cx),
+            new_project_rows: self.new_project_rows(cx),
             command_rows: self.project_command_rows(cx),
             new_in: self.new_in_rows(),
             pages: PAGES
@@ -704,6 +707,27 @@ impl Workspace {
         }
     }
 
+    /// New project, from any view, in both modes: the same dialog. Offline in Gateway mode it says why, and the dialog
+    /// it opens keeps Create off. Local mode lists it once signed in, as the "+" menu does.
+    pub(super) fn new_project_rows(&self, cx: &App) -> Vec<Row> {
+        if !self.org_scope.projects_mode.read(cx).mode().gateway() && self.account_gateway().is_none() {
+            return Vec::new();
+        }
+        let sub = if self.projects_offline(cx) {
+            "You're offline. New projects wait until Nexus reconnects.".to_string()
+        } else {
+            format!("Repos and people, in {}", self.org_shown())
+        };
+        vec![Row {
+            group: "Commands".into(),
+            icon: Lucide::FolderPlus,
+            title: "New project".into(),
+            sub: Some(sub.into()),
+            keys: None,
+            target: Target::NewProject,
+        }]
+    }
+
     /// The Code actions that are not the open session's: Pin project (the open session's, or the one New session
     /// picked), Add a project, and the slash commands' controls, as the Nexus app's palette has them.
     fn code_action_rows(&self, cx: &App) -> Vec<Row> {
@@ -932,9 +956,9 @@ impl Workspace {
         if !matches!(self.view, View::NewCode) {
             return;
         }
-        let text = self.composer.read(cx).value();
+        let text = self.composer.text.read(cx).value();
         if text.trim().is_empty() {
-            self.composer_note = Some("Write the prompt first: the link carries it.".into());
+            self.composer.note = Some("Write the prompt first: the link carries it.".into());
             cx.notify();
             return;
         }
@@ -952,7 +976,7 @@ impl Workspace {
             self.code_form.model.as_deref(),
         );
         cx.write_to_clipboard(ClipboardItem::new_string(written.link));
-        self.composer_note = Some(if written.cut {
+        self.composer.note = Some(if written.cut {
             format!(
                 "Prompt link copied. It keeps the prompt's first {} characters.",
                 crate::links::MAX_PROMPT
@@ -970,6 +994,7 @@ impl Workspace {
             Target::Session(action) => self.run_session_action(action, window, cx),
             Target::NewIn(project) => self.open_new_code_in(project, window, cx),
             Target::AddProject => self.open_project_dialog(None, window, cx),
+            Target::NewProject => self.open_new_project(window, cx),
             Target::PinProject(project, pinned) => self.update_project(project, Some(pinned), None, cx),
             Target::Slash(action) => self.run_slash_action(action, window, cx),
             Target::RunCommand(id, script) => self.run_project_command(&id, &script, window, cx),

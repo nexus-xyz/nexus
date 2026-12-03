@@ -657,7 +657,8 @@ fn project_field(
         )
 }
 
-fn project_button(
+/// A dialog's footer button: filled when primary, greyed when off. New project's dialog uses it too.
+pub(in crate::workspace) fn project_button(
     id: &'static str,
     label: &'static str,
     primary: bool,

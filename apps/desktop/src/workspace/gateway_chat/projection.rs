@@ -169,6 +169,7 @@ impl Workspace {
             draft,
         };
         self.chat_run.at = Some(key);
+        crate::measure::renders::reply_started();
         binding.owner.update(cx, |owner, cx| {
             let mut state = owner.state.borrow_mut();
             if !state.permits(binding.incarnation) {
@@ -445,6 +446,8 @@ impl Workspace {
                         self.open_page_block(&page, true, cx);
                     }
                 }
+                // The count covers the frame that draws the answer.
+                window.on_next_frame(|window, _| window.on_next_frame(|_, _| crate::measure::renders::reply_ended()));
                 self.measure_answered(turn, success, window, cx);
             }
             if let Some(edit) = run.restore_edit {

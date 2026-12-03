@@ -37,6 +37,12 @@ export function readerState(key: DeviceKey | undefined | null, devices: E2eDevic
   return { kind: status, self, devices };
 }
 
+/** Trusted on Gateway, but this phone's approver is not confirmed here: why everything stays locked, and the fix. */
+export const UNCONFIRMED_TEXT = "This phone opens no session and trusts no computer until you confirm the device that approved it.";
+export const confirmLabel = (approver?: string) => (approver?.trim() ? `Confirm ${approver.trim()}` : "Confirm the approving device");
+/** The confirm step: Connect, at Pair with a code (`connect-screen.tsx`). */
+export const CONFIRM_HREF = { pathname: "/computers/connect", params: { confirm: "1" } } as const;
+
 /**
  * What this phone can read of a thread. `empty`: no event yet. `local`: its organization keeps content on the machine.
  * `no-key`: this phone holds no copy of its key. `sealed`: there is a copy to try.

@@ -197,6 +197,7 @@ asset's integrity:
 ```
 
 To bump a pin, change the sha to a newer `kit-*` release and run `npm install`.
+GitHub marks each `kit-*` release as a prerelease, which sets it apart from the apps on the Releases tab. The download URL is the same.
 
 ## Contributing
 

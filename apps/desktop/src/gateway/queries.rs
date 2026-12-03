@@ -54,6 +54,8 @@ struct Call {
     version: ReadVersion,
     block_reads: bool,
     finished: Arc<AtomicBool>,
+    /// A write's own `Idempotency-Key`, kept by its caller across tries; None takes the client's fresh one.
+    key: Option<String>,
 }
 impl Call {
     fn invalidate(&self) {
@@ -111,12 +113,23 @@ impl Call {
             return self.failed("The signed-in account changed.");
         }
         let body = self.body.clone().unwrap_or_else(|| json!({}));
-        let answer = match self.verb {
-            Verb::Get => self.client.get(&self.path).await,
-            Verb::Post => self.client.post(&self.path, body).await,
-            Verb::Put => self.client.put(&self.path, body).await,
-            Verb::Patch => self.client.patch(&self.path, body).await,
-            Verb::Delete => self.client.delete(&self.path).await,
+        let answer = match (&self.key, self.verb) {
+            (_, Verb::Get) => self.client.get(&self.path).await,
+            (Some(key), verb) => {
+                let method = match verb {
+                    Verb::Post => nexus_client::Method::POST,
+                    Verb::Put => nexus_client::Method::PUT,
+                    Verb::Patch => nexus_client::Method::PATCH,
+                    _ => nexus_client::Method::DELETE,
+                };
+                let body = (verb != Verb::Delete).then_some(body);
+                let header = [("idempotency-key".to_string(), key.clone())];
+                self.client.call_with(method, &self.path, &header, body).await
+            }
+            (None, Verb::Post) => self.client.post(&self.path, body).await,
+            (None, Verb::Put) => self.client.put(&self.path, body).await,
+            (None, Verb::Patch) => self.client.patch(&self.path, body).await,
+            (None, Verb::Delete) => self.client.delete(&self.path).await,
         };
         if self.verb != Verb::Get {
             self.finish();
@@ -241,6 +254,7 @@ impl Gateway {
             version,
             block_reads,
             finished: Arc::new(AtomicBool::new(false)),
+            key: None,
         };
         if verb != Verb::Get {
             call.begin();
@@ -272,7 +286,19 @@ impl Gateway {
         path: String,
         body: Option<Value>,
     ) -> impl std::future::Future<Output = Reply> + 'static + use<> {
-        let call = self.prepare(verb, path, body);
+        self.request_result_keyed(verb, path, body, None)
+    }
+
+    /// `request_result` for a write with its caller's own `Idempotency-Key` (`Gateway::write_keyed`).
+    pub(super) fn request_result_keyed(
+        &self,
+        verb: Verb,
+        path: String,
+        body: Option<Value>,
+        key: Option<String>,
+    ) -> impl std::future::Future<Output = Reply> + 'static + use<> {
+        let mut call = self.prepare(verb, path, body);
+        call.key = key.filter(|_| verb != Verb::Get);
         let mut task = self.inner.runtime.spawn(call.clone().execute());
         let runtime = self.inner.runtime.clone();
         async move {

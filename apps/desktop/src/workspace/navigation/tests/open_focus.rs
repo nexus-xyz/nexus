@@ -3,7 +3,7 @@ use super::{BackendProbe, Workspace, chat, fixture};
 use gpui_kit::{Focusable as _, TestAppContext};
 
 fn composer_focused(workspace: &Workspace, window: &gpui_kit::Window, cx: &gpui_kit::App) -> bool {
-    workspace.composer.read(cx).focus_handle(cx).is_focused(window)
+    workspace.composer.text.read(cx).focus_handle(cx).is_focused(window)
 }
 
 #[gpui_kit::test]

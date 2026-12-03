@@ -8,10 +8,13 @@ use crate::gateway::{ChatText, PageFrame};
 use crate::web::{WebEvent, WebView};
 use gpui_kit::{Entity, EntityId, Modifiers, Task, TestAppContext, VisualTestContext};
 
-const FRESH: &str = "https://pag-1.pages.test/p/pag_1/1?exp=4102444800&sig=s";
+pub(super) const FRESH: &str = "https://pag-1.pages.test/p/pag_1/1?exp=4102444800&sig=s";
 
 /// A Workspace on `backend`, a fixture: no live Gateway thread to wake the test's tasks from outside.
-fn workspace<'a>(cx: &'a mut TestAppContext, backend: &BackendProbe) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+pub(super) fn workspace<'a>(
+    cx: &'a mut TestAppContext,
+    backend: &BackendProbe,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     cx.update(gpui_kit::init);
     let gateway = backend.clone();
@@ -49,12 +52,12 @@ fn workspace<'a>(cx: &'a mut TestAppContext, backend: &BackendProbe) -> (Entity<
     (workspace, cx)
 }
 
-fn draw(cx: &mut VisualTestContext) {
+pub(super) fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-fn open(workspace: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext) {
+pub(super) fn open(workspace: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext) {
     let frame = PageFrame {
         url: url.into(),
         title: Some("Growth".into()),

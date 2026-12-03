@@ -17,7 +17,7 @@ fn a_caret_blink_draws_the_composer_and_not_the_transcript(cx: &mut TestAppConte
     cx.run_until_parked();
     let composer = workspace.read_with(cx, |workspace, _| {
         assert!(matches!(workspace.view, View::Chat));
-        workspace.composer.clone()
+        workspace.composer.text.clone()
     });
     let transcript = drawn::count(Region::ChatTranscript);
     let center = drawn::count(Region::Center);

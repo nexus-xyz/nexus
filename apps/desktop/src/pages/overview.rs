@@ -580,22 +580,22 @@ impl OverviewPage {
 
     /// What does not change from one refresh to the next: who you are, the products and the setup checks.
     fn load_once(&mut self, cx: &mut Context<Self>) {
-        self.get("/v1/tenants/me".into(), cx, |this, a| {
+        self.get(nexus_client::account::TENANT.into(), cx, |this, a| {
             this.me = load_of(a, Me::parse);
         });
-        self.get("/v1/modules".into(), cx, |this, a| {
+        self.get(nexus_client::account::MODULES.into(), cx, |this, a| {
             this.products = load_of(a, products_of)
         });
         self.get(nexus_client::providers::KEYS.into(), cx, |this, a| {
             this.setup.keys = Some(a.map(|v| setup_keys(&v)).unwrap_or(false))
         });
-        self.get("/v1/auth/tokens".into(), cx, |this, a| {
+        self.get(nexus_client::account::TOKENS.into(), cx, |this, a| {
             this.setup.cli = Some(a.map(|v| setup_cli(&v)).unwrap_or(false))
         });
-        self.get("/v1/github/repositories".into(), cx, |this, a| {
+        self.get(nexus_client::github::REPOSITORIES.into(), cx, |this, a| {
             this.setup.github = Some(a.map(|v| listed(&v, "repositories") > 0).unwrap_or(false))
         });
-        self.get("/v1/orgs/members".into(), cx, |this, a| {
+        self.get(nexus_client::account::MEMBERS.into(), cx, |this, a| {
             this.setup.team = Some(a.map(|v| listed(&v, "members") > 1).unwrap_or(false))
         });
     }
@@ -606,11 +606,12 @@ impl OverviewPage {
         let yesterday_iso = iso_day(today() - 1);
         let usage = |by: &str, from: &str| {
             format!(
-                "/v1/analytics/usage{}",
+                "{}{}",
+                nexus_client::spend::USAGE,
                 query(&[("groupBy", by), ("from", from), ("to", &today_iso)])
             )
         };
-        self.get("/v1/spend".into(), cx, |this, a| {
+        self.get(nexus_client::spend::SPEND.into(), cx, |this, a| {
             settle(&mut this.spend, load_of(a, Spend::parse))
         });
         self.get(usage("product", &yesterday_iso), cx, |this, a| {
@@ -652,7 +653,7 @@ impl OverviewPage {
             self.calls = Some(Load::Loading);
         }
         self.get(
-            format!("/v1/spend/calls{}", query(&[("limit", "50")])),
+            format!("{}{}", nexus_client::spend::CALLS, query(&[("limit", "50")])),
             cx,
             |this, a| {
                 this.calls_at = chrono_lite::now();

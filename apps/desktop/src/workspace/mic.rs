@@ -169,7 +169,10 @@ impl Workspace {
 
     /// The text field dictation writes into: `target`, or the composer.
     fn dictation_field(&self) -> Entity<TextareaState> {
-        self.dictation.target.clone().unwrap_or_else(|| self.composer.clone())
+        self.dictation
+            .target
+            .clone()
+            .unwrap_or_else(|| self.composer.text.clone())
     }
 
     /// Start dictating into `target`, or into the composer when it is None.
@@ -310,7 +313,7 @@ impl Workspace {
                     state.set_cursor_position(Position { line, character }, window, cx);
                 });
                 if self.dictation.target.is_none() {
-                    self.composer_empty = text.trim().is_empty();
+                    self.composer.empty = text.trim().is_empty();
                 }
                 self.suggestion = None;
                 self.dictation.last = text;
@@ -372,7 +375,7 @@ impl Workspace {
         self.close_mic_menu();
         self.close_side_mic_menu(cx);
         if let Err(problem) = crate::paths::save_dictation_microphone(choice.as_ref()) {
-            self.composer_note = Some(problem.into());
+            self.composer.note = Some(problem.into());
         }
         self.dictation.choice = choice;
         // A note that asked for a microphone has its answer.
@@ -391,7 +394,7 @@ impl Workspace {
         self.close_mic_menu();
         self.close_side_mic_menu(cx);
         if !crate::microphones::open_sound_settings() {
-            self.composer_note = Some("Nexus couldn't open the sound settings.".into());
+            self.composer.note = Some("Nexus couldn't open the sound settings.".into());
         }
         cx.notify();
     }
@@ -405,7 +408,7 @@ impl Workspace {
             },
             NoteLink::Privacy => {
                 if !crate::microphones::open_privacy_settings() {
-                    self.composer_note = Some("Nexus couldn't open the system settings.".into());
+                    self.composer.note = Some("Nexus couldn't open the system settings.".into());
                 }
                 cx.notify();
             }

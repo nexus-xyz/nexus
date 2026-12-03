@@ -139,7 +139,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let request = account_gateway.request(Verb::Get, "/v1/orgs".into(), None);
+        let request = account_gateway.request(Verb::Get, nexus_client::account::ORGS.into(), None);
         fetch(cx, request, |this, answer, cx| {
             let read = match answer {
                 Ok(list) => {
@@ -166,7 +166,7 @@ impl Workspace {
         if crate::managed::policy().organization.is_none() {
             return;
         }
-        let request = account_gateway.request(Verb::Get, "/v1/orgs".into(), None);
+        let request = account_gateway.request(Verb::Get, nexus_client::account::ORGS.into(), None);
         fetch(cx, request, |this, answer, _| {
             let moved = answer.and_then(|orgs| crate::managed::pinned_target(crate::managed::policy(), &orgs));
             match moved {

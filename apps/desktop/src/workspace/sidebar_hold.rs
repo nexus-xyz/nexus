@@ -315,7 +315,9 @@ impl Workspace {
         sb.hold.inside.get()
             || cx.has_active_drag()
             || match &self.overlay {
-                Some(Overlay::ProjectMenu(_) | Overlay::RowMenu(_) | Overlay::AddGroupMenu) => true,
+                Some(
+                    Overlay::ProjectMenu(_) | Overlay::RowMenu(_) | Overlay::AddGroupMenu | Overlay::LocalHeadMenu,
+                ) => true,
                 Some(Overlay::SessionMenu(menu)) => !menu.in_title,
                 _ => false,
             }

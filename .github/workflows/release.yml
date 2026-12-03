@@ -19,7 +19,7 @@
 #   1. `<folder>/<version>/` on the downloads bucket: the packages, the hosts, each file's `.sig`, that version's own
 #      `latest.json`, and `SHA256SUMS` last, which marks the folder complete. Each object is written only if it does
 #      not exist yet, so a version is never written twice.
-#   2. A GitHub release with the same files (a prerelease for a beta).
+#   2. A GitHub release with the same files. Stable also includes install.sh. A beta is a prerelease.
 #   3. `<folder>/latest.json`, the feed. It moves last, only forward, and only over the generation it read, so an
 #      installed build never sees a version whose files are not there yet, nor an older one.
 #
@@ -102,6 +102,8 @@ jobs:
       folder: ${{ steps.plan.outputs.folder || steps.request.outputs.folder }}
       publish: ${{ steps.plan.outputs.publish || steps.request.outputs.publish }}
       pubkey: ${{ steps.plan.outputs.pubkey || steps.request.outputs.pubkey }}
+      # The stable feed's keys. Internal and beta builds also read the stable feed and check its files with them.
+      stable_pubkey: ${{ steps.plan.outputs.stable_pubkey || steps.request.outputs.stable_pubkey }}
       # A request's commit. Empty on a tag: the jobs then check out the tag itself. "Check the request" sets it only
       # after it found the commit on main with a green `desktop` run, so the jobs below build no other code.
       candidate: ${{ steps.request.outputs.candidate }}
@@ -169,6 +171,12 @@ jobs:
             { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
               stop "A line of $keyfile is not the base64 of a minisign public key file."
           done
+          # The stable feed's keys, in every build: a beta build checks the stable feed's files with them.
+          stable="$({ grep -Ev '^[[:space:]]*(#|$)' apps/desktop/packaging/updater-keys-stable.txt || true; } | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+          for key in $stable; do
+            { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
+              stop "A line of updater-keys-stable.txt is not the base64 of a minisign public key file."
+          done
 
           {
             echo "version=$version"
@@ -176,6 +184,7 @@ jobs:
             echo "folder=$folder"
             echo "publish=$publish"
             echo "pubkey=$keys"
+            echo "stable_pubkey=$stable"
           } >> "$GITHUB_OUTPUT"
           echo "Version $version, channel $channel, publish: $publish, $(wc -w <<< "$keys") update key(s)." >> "$GITHUB_STEP_SUMMARY"
 
@@ -286,6 +295,12 @@ jobs:
             { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
               stop "A line of $keyfile is not the base64 of a minisign public key file."
           done
+          # The stable feed's keys, in every build: a beta build checks the stable feed's files with them.
+          stable="$({ git show "$sha:apps/desktop/packaging/updater-keys-stable.txt" | grep -Ev '^[[:space:]]*(#|$)' || true; } | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+          for key in $stable; do
+            { printf '%s' "$key" | base64 --decode 2> /dev/null || true; } | grep -q '^untrusted comment: ' ||
+              stop "A line of updater-keys-stable.txt is not the base64 of a minisign public key file."
+          done
 
           {
             echo "version=$version"
@@ -293,6 +308,7 @@ jobs:
             echo "folder=$folder"
             echo "publish=$publish"
             echo "pubkey=$keys"
+            echo "stable_pubkey=$stable"
             echo "candidate=$sha"
             echo "environment=$environment"
             echo "build=$build"
@@ -330,6 +346,7 @@ jobs:
       # The version the build carries. It picks the update channel and names the packages.
       NEXUS_DESKTOP_BUILD_VERSION: ${{ needs.plan.outputs.version }}
       NEXUS_UPDATER_PUBKEY: ${{ needs.plan.outputs.pubkey }}
+      NEXUS_UPDATER_STABLE_PUBKEY: ${{ needs.plan.outputs.stable_pubkey }}
       # Nexus's own OAuth client. Without it the build signs in as the shared client of builds from source.
       NEXUS_DESKTOP_CLIENT_ID: ${{ vars.NEXUS_DESKTOP_CLIENT_ID }}
       # The packaging scripts read the binaries and CEF from the app's own folder, not from the workspace's.
@@ -925,6 +942,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           notes="$RUNNER_TEMP/notes.md"
+          assets=("$OUT"/*)
           if [[ "$CHANNEL" == beta ]]; then
             flags=(--prerelease)
             {
@@ -935,13 +953,14 @@ jobs:
               echo "updates from the beta feed."
             } > "$notes"
           else
-            flags=()
+            flags=(--latest)
+            assets+=(apps/desktop/packaging/install/install.sh)
             echo "Nexus $VERSION. Installed stable builds update to it." > "$notes"
           fi
           {
             echo
             echo "The Windows installer is not signed yet: SmartScreen's \"More info\", then \"Run anyway\"."
-            echo "\`SHA256SUMS\` lists each file's checksum; each \`.sig\` is the file's updater signature."
+            echo "\`SHA256SUMS\` lists the build files' checksums; each \`.sig\` is the file's updater signature."
           } >> "$notes"
           # The notes start from the app's previous release, never from a kit-<sha>, mobile or rehearsal tag, which
           # GitHub would pick as the newest release. With no previous one, GitHub picks. The pick never stops a
@@ -960,7 +979,7 @@ jobs:
           fi
           echo "- Release notes start from ${previous:-the tag GitHub picks}." >> "$GITHUB_STEP_SUMMARY"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag "${flags[@]}" \
-            --title "Nexus $VERSION" --notes-file "$notes" --generate-notes "$OUT"/*
+            --title "Nexus $VERSION" --notes-file "$notes" --generate-notes "${assets[@]}"
 
       # Over the generation it reads here, so a pointer another run moved meanwhile is never overwritten.
       - name: Move the feed to this version

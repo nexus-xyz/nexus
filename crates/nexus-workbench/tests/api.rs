@@ -1223,6 +1223,11 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_project_update",
             json!({ "projectId": p, "pinned": true, "archived": false }),
         ),
+        (
+            "wb_project_links_set",
+            json!({ "gateway": "g", "links": [{ "gatewayProjectId": "gp", "repoKey": "github.com/acme/web",
+                    "localProjectId": p, "manual": false, "linkedAt": 1 }] }),
+        ),
         ("wb_session_start_preference", json!({ "projectId": p })),
         ("wb_session_start_overrides", json!({ "clear": false })),
         ("wb_project_orchestration_set", json!({ "projectId": p, "on": true })),

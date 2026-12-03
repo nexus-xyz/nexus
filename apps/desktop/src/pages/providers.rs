@@ -309,7 +309,7 @@ impl ProvidersPage {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.permissions = Load::Loading;
-        let request = self.ctx.gateway.query("/v1/tenants/me".into());
+        let request = self.ctx.gateway.query(nexus_client::account::TENANT.into());
         super::read(cx, request, |this, answer, cx| {
             this.permissions = match answer {
                 Ok(value) => Load::Ready(permissions(&value)),

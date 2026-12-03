@@ -487,7 +487,7 @@ impl Workspace {
                         }
                     }
                     Err(error) => {
-                        this.composer_note = Some(
+                        this.composer.note = Some(
                             tr("Couldn't turn subsessions on or off: {error}")
                                 .replace("{error}", &error.to_string())
                                 .into(),

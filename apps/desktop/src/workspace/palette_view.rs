@@ -43,6 +43,8 @@ pub(super) struct PaletteSource {
     pub(super) session_rows: Vec<Row>,
     /// The Code actions: Stop, Snooze, Pin project and the slash commands' controls.
     pub(super) code_rows: Vec<Row>,
+    /// Gateway mode's New project row; none in Local mode.
+    pub(super) new_project_rows: Vec<Row>,
     /// "Run <name>" for the open session's project commands.
     pub(super) command_rows: Vec<Row>,
     /// A New session row for each project.
@@ -376,6 +378,7 @@ impl SearchPalette {
         };
         let session_rows = self.source.session_rows.clone();
         let code_rows = self.source.code_rows.clone();
+        let new_project_rows = self.source.new_project_rows.clone();
         let command_rows = self.source.command_rows.clone();
         let new_in = self.source.new_in.clone();
         let pages = self.source.pages.as_slice();
@@ -476,6 +479,7 @@ impl SearchPalette {
             groups.push(ranked(WORKBENCH, "Workbench"));
             groups.push(scored(command_rows, &query));
             groups.push(scored(code_rows, &query));
+            groups.push(scored(new_project_rows, &query));
         }
         if scope.is_none() {
             groups.push(scored(new_in, &query));

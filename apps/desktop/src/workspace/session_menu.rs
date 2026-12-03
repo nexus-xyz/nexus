@@ -312,14 +312,20 @@ impl Workspace {
         // carries no age and no state word: the hover card says both.
         let cloud = self.cloud_machine_running(&session.id);
         let machine_state = cloud.and_then(|machine| super::sidebar_machines::machine_state_mark(machine, palette));
+        // In a Gateway project's group, cloud is the default: a cloud session shows no cloud, and a session on this
+        // computer is tagged "local" (P-154).
+        let gateway_here = self
+            .gateway_view(cx)
+            .and_then(|gateway| gateway.session_here(&session.id));
         let picked = sb.filter.picked.has(&session.id);
         let mark_slot = if picked {
             super::sidebar::picked_mark(palette)
         } else {
             super::sidebar::state_slot(match cloud {
-                Some(_) if mark == crate::code::Status::Idle => Some(super::sidebar_machines::cloud_glyph(palette)),
-                _ => super::sidebar::row_mark(mark, pull_merged(&session.id))
-                    .map(|mark| super::sidebar::status_mark(&session.id, mark, palette)),
+                Some(_) if mark == crate::code::Status::Idle && gateway_here.is_none() => {
+                    Some(super::sidebar_machines::cloud_glyph(palette))
+                }
+                _ => super::sidebar::row_mark(mark).map(|mark| super::sidebar::status_mark(&session.id, mark, palette)),
             })
         };
         let state = if actions_open {
@@ -353,6 +359,9 @@ impl Workspace {
                 )
             })
             .children(pull_icon_of(&session.id, palette))
+            .when(gateway_here == Some(true), |tail| {
+                tail.child(super::gateway_rows::local_tag(palette))
+            })
             .children(machine_state)
             .child(state);
         let row = thread_row_marked(
@@ -834,7 +843,7 @@ impl Workspace {
                         )
                     })
                     .child(
-                        item("keep-awake", Some(Lucide::Clock), "Keep awake".into())
+                        item("keep-awake", None, "Keep awake".into())
                             .child(hint(super::sidebar_awake::choice_label(&id), palette))
                             .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1485,13 +1494,6 @@ fn pull_icon_of(thread_id: &str, palette: Palette) -> Option<AnyElement> {
         badge => pull_icon(badge),
     };
     Some(glyph(icon, palette.icon).size(px(14.)).flex_none().into_any_element())
-}
-
-/// Whether the session's pull request merged: the session is done, and its row drops its mark (`sidebar::row_mark`).
-fn pull_merged(thread_id: &str) -> bool {
-    crate::pr_watch::known(thread_id)
-        .and_then(|watch| watch.status.clone())
-        .is_some_and(|pull| nexus_pull_requests::badge::Badge::of(&pull) == nexus_pull_requests::badge::Badge::Merged)
 }
 
 /// Each state's icon, as the Nexus app's `pull-badge.tsx` has them; the top bar's chip uses them too.

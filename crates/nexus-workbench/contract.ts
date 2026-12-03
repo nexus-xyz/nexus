@@ -87,6 +87,18 @@ export interface LimitStop {
   scheduled: boolean;
 }
 
+/** A Gateway project's repository in a local project (project_links.rs): where its sessions show in the sidebar. */
+export interface ProjectLink {
+  gatewayProjectId: string;
+  /** The repository both name, as `host/owner/name` in lower case. */
+  repoKey: string;
+  localProjectId: string;
+  /** Made by the person: an automatic refresh keeps it. Absent: automatic. */
+  manual?: boolean;
+  /** When it was made (ms since 1970). */
+  linkedAt: number;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -1239,6 +1251,8 @@ export interface Commands {
    * project as saved. Offered when the core's features have "project-pin-archive".
    */
   wb_project_update: { args: { projectId: string; pinned?: boolean; archived?: boolean }; result: Project };
+  /** Replaces `gateway`'s automatic links; the person's own links stay, and a `manual` one given is saved. */
+  wb_project_links_set: { args: { gateway: string; links: ProjectLink[] }; result: null };
   /** The command run in each new worktree of the project before its first turn. Null: none. */
   wb_project_setup: { args: { projectId: string }; result: string | null };
   /** Sets it (trimmed; blank or null takes it away) and answers with what was saved. Applies to worktrees made from now on. */

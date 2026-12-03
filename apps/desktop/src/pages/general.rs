@@ -490,17 +490,21 @@ impl GeneralPage {
         self.settings = Load::Loading;
         self.review = Load::Loading;
         let gateway = self.ctx.gateway.clone();
-        super::read(cx, gateway.query("/v1/tenants/me".into()), move |this, answer, _| {
-            if !this.current() || this.load_epoch != epoch {
-                return;
-            }
-            this.org = match answer {
-                Ok(answer) => parse_org(&answer)
-                    .map(Load::Ready)
-                    .unwrap_or_else(|| Load::Failed("Gateway sent no organization.".into())),
-                Err(error) => Load::Failed(error.into()),
-            };
-        });
+        super::read(
+            cx,
+            gateway.query(nexus_client::account::TENANT.into()),
+            move |this, answer, _| {
+                if !this.current() || this.load_epoch != epoch {
+                    return;
+                }
+                this.org = match answer {
+                    Ok(answer) => parse_org(&answer)
+                        .map(Load::Ready)
+                        .unwrap_or_else(|| Load::Failed("Gateway sent no organization.".into())),
+                    Err(error) => Load::Failed(error.into()),
+                };
+            },
+        );
         self.read_settings(cx);
         super::read(
             cx,
@@ -518,7 +522,7 @@ impl GeneralPage {
         );
         super::read(
             cx,
-            gateway.query("/v1/models?status=all".into()),
+            gateway.query(nexus_client::models::ALL.into()),
             move |this, answer, _| {
                 if !this.current() || this.load_epoch != epoch {
                     return;

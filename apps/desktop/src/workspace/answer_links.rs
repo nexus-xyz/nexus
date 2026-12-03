@@ -112,6 +112,11 @@ pub(super) fn media_in(text: &str) -> Vec<String> {
     found
 }
 
+/// Whether a media path is a video, not an image.
+pub(super) fn is_video(path: &str) -> bool {
+    media_kind(path) == Some(true)
+}
+
 /// Whether a path is an image or a video, by its extension (`inline-media-model.ts`'s `mediaKind`).
 fn media_kind(path: &str) -> Option<bool> {
     let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
@@ -236,8 +241,7 @@ impl Workspace {
             return None;
         }
         let mut answer = answer_of(&view.blocks, ix);
-        // A server's media are not on this computer.
-        if crate::machines::get().machine_of(&view.id).is_some() {
+        if !self.code_media_openable() {
             answer.media.clear();
         }
         let files = answer
@@ -363,8 +367,16 @@ impl Workspace {
         }
     }
 
+    /// Whether the open Code session's media can open here: a server's are not on this computer.
+    pub(super) fn code_media_openable(&self) -> bool {
+        let View::Code(view) = &self.view else {
+            return false;
+        };
+        crate::machines::get().machine_of(&view.id).is_none()
+    }
+
     /// An image full size, as an image sent in the chat opens; a video in the system's player.
-    fn open_answer_media(&mut self, path: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_answer_media(&mut self, path: &str, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else {
             return;
         };

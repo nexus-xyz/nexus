@@ -187,7 +187,7 @@ impl UsagePage {
     pub(super) fn usage_path(by: By, team_query: &[(&str, &str)], from: &str, to: &str) -> String {
         let mut pairs = vec![("groupBy", by.slug()), ("from", from), ("to", to)];
         pairs.extend_from_slice(team_query);
-        format!("/v1/analytics/usage{}", query(&pairs))
+        format!("{}{}", nexus_client::spend::USAGE, query(&pairs))
     }
 
     /// Who is signed in, the spend and the budgets: every tab reads them.
@@ -197,7 +197,7 @@ impl UsagePage {
         self.me = Load::Loading;
         super::read(
             cx,
-            self.ctx.gateway.query("/v1/tenants/me".into()),
+            self.ctx.gateway.query(nexus_client::account::TENANT.into()),
             move |this, answer, cx| {
                 if !this.current() || this.account_epoch != epoch {
                     return;
@@ -214,12 +214,12 @@ impl UsagePage {
     pub(super) fn load_money(&mut self, cx: &mut Context<Self>) {
         self.money_epoch += 1;
         let epoch = self.money_epoch;
-        self.get("/v1/spend".into(), cx, move |this, answer, _| {
+        self.get(nexus_client::spend::SPEND.into(), cx, move |this, answer, _| {
             if this.money_epoch == epoch {
                 this.spend = load_of(answer, Spend::parse);
             }
         });
-        self.get("/v1/budgets".into(), cx, move |this, answer, _| {
+        self.get(nexus_client::spend::BUDGETS.into(), cx, move |this, answer, _| {
             if this.money_epoch == epoch {
                 this.budgets = load_of(answer, Budgets::parse);
             }
@@ -370,7 +370,8 @@ impl UsagePage {
     pub(super) fn load_adoption(&mut self, cx: &mut Context<Self>) {
         let span = self.span();
         let path = format!(
-            "/v1/analytics/agents{}",
+            "{}{}",
+            nexus_client::spend::AGENTS,
             query(&[("from", &span.from), ("to", &span.to)])
         );
         self.get(path, cx, |this, a, _| this.adoption = load_of(a, Adoption::parse));
@@ -392,7 +393,8 @@ impl UsagePage {
         let f = &self.filters;
         let cursor = self.cursors.last().cloned().unwrap_or_default();
         let path = format!(
-            "/v1/spend/calls{}",
+            "{}{}",
+            nexus_client::spend::CALLS,
             query(&[
                 ("from", &from),
                 ("to", &to),
@@ -415,7 +417,7 @@ impl UsagePage {
         });
         // Names and choices for the filters: read once.
         if self.names.is_empty() {
-            self.get("/v1/orgs/members".into(), cx, |this, a, _| {
+            self.get(nexus_client::account::MEMBERS.into(), cx, |this, a, _| {
                 if let Ok(value) = a {
                     this.names = members_of(&value);
                 }
@@ -490,7 +492,7 @@ impl UsagePage {
             None => {
                 self.detail = Some(Load::Loading);
                 let wanted = id.clone();
-                self.get(format!("/v1/spend/calls/{}", encode(&id)), cx, move |this, a, _| {
+                self.get(nexus_client::spend::call(&id), cx, move |this, a, _| {
                     if this.selected.as_deref() == Some(wanted.as_str()) {
                         this.detail = Some(match a {
                             Err(error)
@@ -506,7 +508,7 @@ impl UsagePage {
             }
         }
         if self.pricing.is_empty() {
-            self.get("/v1/models?status=all".into(), cx, |this, a, _| {
+            self.get(nexus_client::models::ALL.into(), cx, |this, a, _| {
                 if let Ok(value) = a {
                     this.pricing = pricing_of(&value);
                 }
@@ -562,17 +564,17 @@ impl UsagePage {
         let (verb, path, body) = match &edit {
             Edit::Budget => (
                 Verb::Post,
-                "/v1/orgs/budget".to_string(),
+                nexus_client::account::ORG_BUDGET.to_string(),
                 json!({ "budgetUsdDecimal": decimal }),
             ),
             Edit::Default => (
                 Verb::Put,
-                "/v1/budgets/person-default".to_string(),
+                nexus_client::spend::PERSON_DEFAULT_BUDGET.to_string(),
                 json!({ "monthlyUsdDecimal": decimal }),
             ),
             Edit::Person(id) => (
                 Verb::Put,
-                format!("/v1/people/{}/budget", encode(id)),
+                nexus_client::spend::person_budget(id),
                 json!({ "monthlyUsdDecimal": decimal }),
             ),
         };
@@ -582,8 +584,8 @@ impl UsagePage {
     /// Clear a limit: the default per person (`null`), or a person's own one so the default applies.
     pub(super) fn clear_limit(&mut self, cx: &mut Context<Self>) {
         let path = match &self.editing {
-            Some(Edit::Default) => "/v1/budgets/person-default".to_string(),
-            Some(Edit::Person(id)) => format!("/v1/people/{}/budget", encode(id)),
+            Some(Edit::Default) => nexus_client::spend::PERSON_DEFAULT_BUDGET.to_string(),
+            Some(Edit::Person(id)) => nexus_client::spend::person_budget(id),
             _ => return,
         };
         self.send_limit(Verb::Put, path, Some(json!({ "monthlyUsd": null })), cx);
@@ -633,7 +635,7 @@ impl UsagePage {
         self.manager_busy = Some(user_id.clone());
         self.manager_error = None;
         let verb = if on { Verb::Put } else { Verb::Delete };
-        let path = format!("/v1/budgets/limit-managers/{}", encode(&user_id));
+        let path = nexus_client::spend::limit_manager(&user_id);
         fetch(cx, self.ctx.gateway.request(verb, path, None), |this, answer, cx| {
             if !this.current() {
                 return;

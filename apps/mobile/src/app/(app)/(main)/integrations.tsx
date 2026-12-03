@@ -67,7 +67,7 @@ export default function Integrations() {
   return (
     <Page onRefresh={load}>
       <Stack.Screen options={{ headerTitle: "", headerBackButtonDisplayMode: "default" }} />
-      {customize ? <CustomizeTabs active="/integrations" /> : <LargeTitle>Integrations</LargeTitle>}
+      {customize ? <CustomizeTabs /> : <LargeTitle>Integrations</LargeTitle>}
       {!connectors && !error ? <Loading /> : null}
       {error ? <Footnote tone="danger">{error}</Footnote> : null}
       {A6 && connections.length ? (

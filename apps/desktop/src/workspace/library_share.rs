@@ -108,9 +108,9 @@ impl LibraryDialog {
         let detail = get(format!("/v1/pages/{}", nexus_client::url::enc(&page)));
         let shares = get(shares_path(&page));
         let policy = get(nexus_client::team::ORG_SETTINGS.into());
-        let me = get("/v1/tenants/me".into());
+        let me = get(nexus_client::account::TENANT.into());
         let teams = get(nexus_client::org_teams::TEAMS.into());
-        let people = get("/v1/orgs/members".into());
+        let people = get(nexus_client::account::MEMBERS.into());
         cx.spawn_in(window, async move |this, cx| {
             let (detail, shares, policy, me, teams, people) = futures::join!(detail, shares, policy, me, teams, people);
             let _ = this.update_in(cx, |this, window, cx| {

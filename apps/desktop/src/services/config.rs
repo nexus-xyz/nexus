@@ -387,6 +387,10 @@ pub(crate) fn gateway_url() -> Option<String> {
     std::env::var(URL).ok().filter(|url| !url.is_empty())
 }
 
+/// `NEXUS_UPDATER_STABLE_PUBKEY`, compiled in by the release workflow, not read at run time: the stable feed's update
+/// keys, for a build of another channel that also reads the stable feed (`updates.rs`).
+pub(crate) const UPDATER_STABLE_PUBKEY: Option<&str> = option_env!("NEXUS_UPDATER_STABLE_PUBKEY");
+
 /// `NEXUS_PHONE_APP_URL`: the phone app's connect address, if set to valid text.
 pub(crate) fn phone_app_url() -> Option<String> {
     std::env::var(PHONE_APP_URL).ok()

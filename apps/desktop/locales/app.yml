@@ -170,6 +170,33 @@ _version: 2
 "Archive project":
   es: "Archivar proyecto"
   pt-BR: "Arquivar projeto"
+"Hide on this computer":
+  es: "Ocultar en esta computadora"
+  pt-BR: "Ocultar neste computador"
+"More":
+  es: "Más"
+  pt-BR: "Mais"
+"Show in the sidebar":
+  es: "Mostrar en la barra lateral"
+  pt-BR: "Mostrar na barra lateral"
+"Rename":
+  es: "Cambiar nombre"
+  pt-BR: "Renomear"
+"On this computer":
+  es: "En esta computadora"
+  pt-BR: "Neste computador"
+"local":
+  es: "local"
+  pt-BR: "local"
+"Couldn't load cloud sessions.":
+  es: "No se pudieron cargar las sesiones en la nube."
+  pt-BR: "Não foi possível carregar as sessões na nuvem."
+"New session in {project}, on this computer":
+  es: "Nueva sesión en {project}, en esta computadora"
+  pt-BR: "Nova sessão em {project}, neste computador"
+"New session in {project}, in the cloud":
+  es: "Nueva sesión en {project}, en la nube"
+  pt-BR: "Nova sessão em {project}, na nuvem"
 "Trust project":
   es: "Confiar en el proyecto"
   pt-BR: "Confiar no projeto"
@@ -188,15 +215,30 @@ _version: 2
 "Untrusted {saved} of {total} copies.":
   es: "Se revocó la confianza en {saved} de {total} copias."
   pt-BR: "A confiança foi revogada em {saved} de {total} cópias."
-"Memory: Shared":
-  es: "Memoria: compartida"
-  pt-BR: "Memória: compartilhada"
-"Memory: This repository only":
-  es: "Memoria: solo este repositorio"
-  pt-BR: "Memória: só este repositório"
-"Memory: Off":
-  es: "Memoria: desactivada"
-  pt-BR: "Memória: desativada"
+"Memory":
+  es: "Memoria"
+  pt-BR: "Memória"
+"Shared":
+  es: "Compartida"
+  pt-BR: "Compartilhada"
+"This repository only":
+  es: "Solo este repositorio"
+  pt-BR: "Só este repositório"
+"This repo":
+  es: "Este repo"
+  pt-BR: "Este repo"
+"Mixed":
+  es: "Mixta"
+  pt-BR: "Mista"
+"Agents don't use shared memory.":
+  es: "Los agentes no usan la memoria compartida."
+  pt-BR: "Os agentes não usam a memória compartilhada."
+"Agents save and read only this repository's notes.":
+  es: "Los agentes guardan y leen solo las notas de este repositorio."
+  pt-BR: "Os agentes salvam e leem só as notas deste repositório."
+"Agents save and read notes across all your projects.":
+  es: "Los agentes guardan y leen notas de todos tus proyectos."
+  pt-BR: "Os agentes salvam e leem notas de todos os seus projetos."
 "Move existing notes in Settings › This computer › Shared memory.":
   es: "Mueve las notas existentes en Configuración › Esta computadora › Memoria compartida."
   pt-BR: "Mova as notas existentes em Configurações › Este computador › Memória compartilhada."
@@ -215,6 +257,9 @@ _version: 2
 "Docs":
   es: "Documentación"
   pt-BR: "Documentação"
+"Send feedback":
+  es: "Enviar comentarios"
+  pt-BR: "Enviar feedback"
 "System":
   es: "Sistema"
   pt-BR: "Sistema"
@@ -314,6 +359,12 @@ _version: 2
 "Remove project (its chats go to Recent)":
   es: "Quitar proyecto (sus chats pasan a Recientes)"
   pt-BR: "Remover projeto (os chats vão para Recentes)"
+"Remove project":
+  es: "Quitar proyecto"
+  pt-BR: "Remover projeto"
+"Its chats go to Recent.":
+  es: "Sus chats pasan a Recientes."
+  pt-BR: "Os chats vão para Recentes."
 "Move to":
   es: "Mover a"
   pt-BR: "Mover para"
@@ -401,9 +452,15 @@ _version: 2
 "Drop files to attach them":
   es: "Suelta archivos para adjuntarlos"
   pt-BR: "Solte arquivos para anexá-los"
-"Enter sends into this turn · {keys} queues for after it":
-  es: "Enter envía en este turno · {keys} lo pone en cola para después"
-  pt-BR: "Enter envia neste turno · {keys} coloca na fila para depois"
+"Enter queues for after this turn · {now} sends now":
+  es: "Enter lo pone en cola para después de este turno · {now} lo envía ahora"
+  pt-BR: "Enter coloca na fila para depois deste turno · {now} envia agora"
+"Send now":
+  es: "Enviar ahora"
+  pt-BR: "Enviar agora"
+"Send now: the agent reads it at its next step ({keys})":
+  es: "Enviar ahora: el agente lo lee en su siguiente paso ({keys})"
+  pt-BR: "Enviar agora: o agente lê na próxima etapa ({keys})"
 "Reply to the agent":
   es: "Responde al agente"
   pt-BR: "Responda ao agente"

@@ -400,6 +400,7 @@ AgentId:
     - antigravity
     - cursor
     - opencode
+    - grok
 AgentLaunchRoute:
   type: object
   required:
@@ -569,6 +570,15 @@ AgentPolicy:
             defaultModel:
               type: string
         opencode:
+          type: object
+          properties:
+            allowedModels:
+              type: array
+              items:
+                type: string
+            defaultModel:
+              type: string
+        grok:
           type: object
           properties:
             allowedModels:
@@ -2012,6 +2022,7 @@ Billing:
     - defaultPaymentMethod
     - pastDue
     - pricing
+    - additionalPaymentMethod
   properties:
     sharedPaymentTokens:
       type: boolean
@@ -2232,6 +2243,16 @@ Billing:
     promotionalCreditUsd:
       type: string
       description: Available referral and promotional credit, excluding the welcome free start.
+    additionalPaymentMethod:
+      oneOf:
+        - $ref: "#/PaymentMethodSummary"
+        - type: "null"
+      description: >-
+        The additional payment method, of any type. When the payment method on file is declined in an auto top-up or in
+        a charge for usage after the fact, Gateway tries this one once with the same amount. It does not when the bank
+        asks the person to confirm the payment (`authentication_required`), and a credit purchase never uses it. When
+        Gateway could not read its details from Stripe, it is `{"type": "unknown"}`, with no other field. Null when
+        there is none.
 BillingInvoice:
   type: object
   required:
@@ -5355,6 +5376,11 @@ Connection:
       description: >-
         Its connector is in preview and this Gateway does not offer it: no call uses the connection until the connector
         is offered. It can still be disconnected
+    personal:
+      type: boolean
+      description: >-
+        The person's personal connection, kept in their personal organization and listed in every organization they
+        belong to. Only they and their own agents use it. Absent when false
     kind:
       type: string
       enum:
@@ -5655,7 +5681,9 @@ CreateSession:
   properties:
     repo:
       type: string
-      description: The GitHub repository, `owner/name` (a github.com URL also works). Required for now.
+      description: >-
+        The GitHub repository, `owner/name` (a github.com URL also works). Absent with `projectId` absent too: a plain
+        session, whose machine makes an empty workspace and clones nothing.
     projectId:
       type: string
       description: "Reserved for projects: refused for now (`project_id_unsupported`)."
@@ -5681,6 +5709,16 @@ CreateSession:
       description: "Names the session: a resend with the same body answers the same session. Else the `Idempotency-Key` header's."
     startedBy:
       $ref: "#/SessionStartedBy"
+    payer:
+      type: string
+      enum:
+        - nexus
+        - plan
+        - key
+      description: >-
+        Who pays for the agent's model calls, as the person picked it with the model: `nexus` (the organization's
+        credits through Gateway), `plan` (your own Claude or Codex plan) or `key` (your own API key). Absent: `nexus`. A
+        payer this Gateway cannot run yet is refused with `payer_unsupported`.
 CreateSkillRequest:
   type: object
   required:
@@ -6726,6 +6764,22 @@ Error:
               status: 400
               retryable: false
               meaning: The budget mode is not available yet.
+            - code: no_additional_payment_method
+              status: 409
+              retryable: false
+              meaning: The organization has no additional payment method. Save one first.
+            - code: payment_method_changing
+              status: 409
+              retryable: false
+              meaning: >-
+                A card setup that finished at the same moment changed the payment method on file first. Read the billing
+                state, then try again.
+            - code: default_card_contended
+              status: 409
+              retryable: false
+              meaning: >-
+                Card setups kept finishing while the payment method on file changed. Read the billing state, then try
+                again.
             - code: billing_setup_in_progress
               status: 503
               retryable: true
@@ -9891,6 +9945,17 @@ PaymentMethodSetupRequest:
       description: >-
         Ask for the card form inside Nexus UI's billing page instead of Stripe's own page. Gateway answers the hosted
         link when it has no publishable key.
+    role:
+      type: string
+      enum:
+        - primary
+        - additional
+      default: primary
+      description: >-
+        What the saved card becomes. `primary` replaces the payment method on file. `additional` keeps the payment
+        method on file and saves the card as the additional payment method, replacing the one before; it needs a payment
+        method on file (409 `no_payment_method`). When there is none any more by the time Stripe saves the card, the
+        card becomes the payment method on file instead. Works with and without `embedded`.
 PaymentMethodSummary:
   type: object
   required:
@@ -9929,6 +9994,25 @@ PaymentMethodSummary:
       description: A card's expiry year.
       examples:
         - 2030
+PaymentMethods:
+  type: object
+  required:
+    - defaultPaymentMethod
+    - additionalPaymentMethod
+  description: The organization's payment methods after a change.
+  properties:
+    defaultPaymentMethod:
+      oneOf:
+        - $ref: "#/PaymentMethodSummary"
+        - type: "null"
+      description: The payment method on file. Null when there is none.
+    additionalPaymentMethod:
+      oneOf:
+        - $ref: "#/PaymentMethodSummary"
+        - type: "null"
+      description: >-
+        The additional payment method. When Gateway could not read its details from Stripe, it is `{"type": "unknown"}`,
+        with no other field. Null when there is none.
 PendingMember:
   type: object
   description: Someone added to a team by an email not in the organization yet; they join the team when they join the organization.
@@ -12127,6 +12211,7 @@ Session:
   required:
     - id
     - repo
+    - payer
     - agent
     - model
     - title
@@ -12145,8 +12230,17 @@ Session:
       type: string
       description: "`cs_` and 40 hex characters"
     repo:
+      type:
+        - string
+        - "null"
+      description: "GitHub `owner/name`, lowercased. Null for a plain session: no project and no repository."
+    payer:
       type: string
-      description: GitHub `owner/name`, lowercased
+      enum:
+        - nexus
+        - plan
+        - key
+      description: "Who pays for the agent's model calls: `nexus`, `plan` or `key`."
     agent:
       type: string
       description: "`claude` or `codex`: a cloud session launches only these two agents today."

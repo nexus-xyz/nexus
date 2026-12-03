@@ -2,6 +2,9 @@
 //! its action (Undo after an archive) when it has one, and Dismiss. One at a time, and a newer one replaces the older
 //! (`nexus_desktop_core::notice`). It stays over the foot of whichever page is open, so it outlives the menu or the
 //! session that raised it.
+//!
+//! Under those, the notice Nexus posts for desktop users (`services/server_notice.rs`): it shows while the window has
+//! no notice of its own, with Download and Dismiss. Dismiss hides it until it changes or the app restarts.
 
 use crate::workspace::glass::FloatingGround;
 use std::time::Duration;
@@ -58,6 +61,11 @@ pub(super) struct NoticeHost {
     motion: crate::command_tray::Motion,
     /// The notice on screen, kept through its exit after it is dismissed.
     closing: Option<Notice<NoticeDo>>,
+    /// Nexus's notice for this build, if it has one (`services/server_notice.rs`).
+    server: Option<nexus_desktop_updates::notice::Shown>,
+    /// The server notice that Dismiss hid. A changed notice shows again.
+    server_dismissed: Option<nexus_desktop_updates::notice::Shown>,
+    _server_watch: Option<Task<()>>,
 }
 
 impl EventEmitter<NoticeEvent> for NoticeHost {}
@@ -66,10 +74,18 @@ impl NoticeHost {
     /// A window's notice view, whose action presses reach `run_notice_action`.
     pub(super) fn mount(
         subscriptions: &mut Vec<Subscription>,
+        panel: bool,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Entity<Self> {
-        let notices = cx.new(|_| Self::default());
+        let notices = cx.new(|cx| {
+            let mut host = Self::default();
+            // The panel's window is the chat alone: Settings there has the update.
+            if !panel {
+                host.follow_server_notice(cx);
+            }
+            host
+        });
         subscriptions.push(cx.subscribe_in(
             &notices,
             window,
@@ -78,6 +94,102 @@ impl NoticeHost {
             },
         ));
         notices
+    }
+
+    /// Show Nexus's notice for this build as it changes.
+    fn follow_server_notice(&mut self, cx: &mut Context<Self>) {
+        let mut changes = crate::services::server_notice::subscribe();
+        let now = changes.borrow_and_update().clone();
+        self.set_server(now.as_ref().and_then(crate::services::server_notice::shown), cx);
+        self._server_watch = Some(cx.spawn(async move |this, cx| {
+            while changes.changed().await.is_ok() {
+                let notice = changes.borrow_and_update().clone();
+                let shown = notice.as_ref().and_then(crate::services::server_notice::shown);
+                if this.update(cx, |this, cx| this.set_server(shown, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Nexus's notice for this build, or none.
+    pub(super) fn set_server(&mut self, shown: Option<nexus_desktop_updates::notice::Shown>, cx: &mut Context<Self>) {
+        if self.server != shown {
+            self.server = shown;
+            cx.notify();
+        }
+    }
+
+    /// Hide the server notice on screen until it changes.
+    fn dismiss_server(&mut self, cx: &mut Context<Self>) {
+        self.server_dismissed = self.server.clone();
+        cx.notify();
+    }
+
+    /// The server notice to draw: while no notice of this window's is on screen or leaving, and until Dismiss.
+    fn server_on_screen(&self) -> Option<&nexus_desktop_updates::notice::Shown> {
+        let shown = self.server.as_ref()?;
+        let free = self.list.current().is_none() && !self.motion.visible();
+        (free && self.server_dismissed.as_ref() != Some(shown)).then_some(shown)
+    }
+
+    /// The server notice, at the foot of the window: its text, Download and Dismiss.
+    fn server_card(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let shown = self.server_on_screen()?.clone();
+        let url = shown.url.clone();
+        let download = if shown.required {
+            ui::primary_button("wb-server-notice-download", "Download", palette)
+        } else {
+            ui::button("wb-server-notice-download", "Download", palette)
+        };
+        let card = h_flex()
+            .id("wb-server-notice")
+            .occlude()
+            .max_w(px(560.))
+            .gap(px(12.))
+            .py(px(8.))
+            .px(px(12.))
+            .rounded(px(12.))
+            .floating_ground(12.0, palette.pop, true, &palette)
+            .border_1()
+            .border_color(palette.border)
+            .shadow(palette.pop_shadow(palette.border))
+            .text_size(px(13.))
+            .text_color(if shown.required {
+                palette.foreground
+            } else {
+                palette.muted
+            })
+            .child(
+                h_flex()
+                    .min_w(px(0.))
+                    .gap(px(8.))
+                    .child(div().flex_none().size(px(5.)).rounded_full().bg(if shown.required {
+                        palette.warning
+                    } else {
+                        palette.faint
+                    }))
+                    .child(div().min_w(px(0.)).child(SharedString::from(shown.text.clone()))),
+            )
+            .child(download.on_click(move |_, _, cx| crate::external_link::open(&url, cx)))
+            .child(
+                ui::button("wb-server-notice-dismiss", "Dismiss", palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.dismiss_server(cx))),
+            );
+        Some(
+            deferred(
+                h_flex()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(16.))
+                    .px(px(16.))
+                    .justify_center()
+                    .child(card),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
     }
 
     /// The notice on screen, if any.
@@ -235,7 +347,9 @@ impl Render for NoticeHost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The workspace sets the window's colours before its children draw (`pages::Theme`).
         let palette = crate::pages::palette(cx);
-        self.card(palette, cx).unwrap_or_else(|| div().into_any_element())
+        self.card(palette, cx)
+            .or_else(|| self.server_card(palette, cx))
+            .unwrap_or_else(|| div().into_any_element())
     }
 }
 
@@ -467,6 +581,44 @@ mod tests {
         assert!(notices.read_with(cx, |notices, _| notices.current().is_none()));
         assert!(notice_notifies.get() > 0, "a dismissal notifies the notice view");
         assert_eq!(workspace_notifies.get(), 0, "a dismissal leaves the Workspace be");
+    }
+
+    #[gpui_kit::test]
+    fn the_server_notice_shows_under_the_windows_own_and_dismiss_hides_it_until_it_changes(cx: &mut TestAppContext) {
+        use nexus_desktop_updates::notice::Shown;
+        let (workspace, cx) = workspace(cx);
+        let notices = workspace.read_with(cx, |workspace, _| workspace.notices.clone());
+        notices.update(cx, |notices, cx| {
+            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
+            assert!(notices.server_card(palette, cx).is_none(), "no notice is posted");
+            let posted = Shown {
+                text: "This version of Nexus (0.11.3) must be updated to 0.11.4 or later.".into(),
+                url: "https://nexus.inc/download".into(),
+                required: true,
+            };
+            notices.set_server(Some(posted.clone()), cx);
+            assert_eq!(notices.server_on_screen(), Some(&posted));
+            assert!(notices.server_card(palette, cx).is_some());
+            // Dismiss hides it until it changes.
+            notices.dismiss_server(cx);
+            assert_eq!(notices.server_on_screen(), None);
+            notices.set_server(Some(posted.clone()), cx);
+            assert_eq!(notices.server_on_screen(), None);
+            let changed = Shown {
+                text: "Nexus 0.11.5 is out.".into(),
+                required: false,
+                ..posted
+            };
+            notices.set_server(Some(changed.clone()), cx);
+            assert_eq!(notices.server_on_screen(), Some(&changed));
+            // The window's own notice goes first.
+            notices.show("Archived “Fix the build”", None, cx);
+            assert_eq!(notices.server_on_screen(), None);
+            assert!(notices.card(palette, cx).is_some());
+            // A withdrawn or broken file clears it.
+            notices.set_server(None, cx);
+            assert!(notices.server.is_none());
+        });
     }
 
     #[gpui_kit::test]

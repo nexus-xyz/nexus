@@ -83,6 +83,8 @@ export default function MainLayout() {
         <Stack.Screen name="memory-file" options={{ title: "", ...grouped }} />
         {/* Discover (A15): from the empty chat and Account › Assistant. */}
         <Stack.Screen name="discover" options={{ title: "Discover", ...grouped }} />
+        {/* Customize, from the drawer: Connectors, Skills, Models and Agents as tabs of one page (`customize.tsx`). */}
+        <Stack.Screen name="customize" options={{ title: "Customize", ...listTitle }} />
         <Stack.Screen name="skills" options={{ title: "Skills" }} />
         <Stack.Screen name="skill/[id]" options={{ title: "" }} />
         <Stack.Screen name="policy" options={{ title: "Policy" }} />

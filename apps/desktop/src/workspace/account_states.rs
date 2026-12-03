@@ -304,7 +304,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let request = account_gateway.request(crate::gateway::Verb::Get, "/v1/orgs".into(), None);
+        let request = account_gateway.request(crate::gateway::Verb::Get, nexus_client::account::ORGS.into(), None);
         crate::pages::fetch(cx, request, |this, answer, _| {
             if let Ok(list) = answer {
                 this.accounts.orgs = super::org_menu::ordered_orgs(&list);

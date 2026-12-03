@@ -9,9 +9,12 @@ rehearse one, and what the release needs. The workflow is `.github/workflows/rel
 | `v<x.y.z>` | stable | `desktop/stable/` | the stable key (`updater-keys-stable.txt`, `STABLE_UPDATER_PRIVATE_KEY`) |
 | `v0.0.0-test.<N>` | rehearsal | none: it publishes nothing | what the environment holds, or a throwaway key |
 
-The channels do not mix. A stable or internal install trusts another key than the beta and refuses a beta version, so
-it never moves to the beta by itself: to try the beta, install a beta by hand from this repository's releases. The
-beta's GitHub release says so too.
+A stable or internal install never moves to the beta by itself. It does not read the beta feed, and it refuses a beta
+version. To try the beta, install a beta by hand from this repository's releases. The beta's GitHub release says so too.
+
+Internal and beta installs also read the stable feed and take the newer release, so no one stays behind stable. Each
+feed's files are checked with that feed's keys: a build carries its own channel's keys in `NEXUS_UPDATER_PUBKEY` and
+the stable keys in `NEXUS_UPDATER_STABLE_PUBKEY`. No path installs an older version.
 
 ## Cut a beta
 
@@ -41,6 +44,10 @@ signed or published.
 3. As for a beta: a second person approves `release`. It publishes `desktop/stable/<version>/`, the GitHub release, and
    then moves `desktop/stable/latest.json`, which installed stable builds, the one-line installers and the AUR package
    read.
+4. Raise `version` in `apps/desktop/Cargo.toml` on `main` to the next patch, in a pull request. Until it merges, an
+   internal build sorts below the stable that just shipped.
+
+If users do not update after a release, `STUCK-UPDATES.md` says how to find out why and how to reach them.
 
 The stable folder keeps the layout and headers that Nexus's earlier release used: the same file names, `latest.json`
 laid out the same way (`testdata/stable-0.11.2.json` is its last one, and `test_feed.py` checks it), and

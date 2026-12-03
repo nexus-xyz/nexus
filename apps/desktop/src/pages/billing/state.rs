@@ -76,7 +76,7 @@ impl BillingPage {
         };
         super::super::read(
             cx,
-            page.ctx.gateway.query("/v1/tenants/me".into()),
+            page.ctx.gateway.query(nexus_client::account::TENANT.into()),
             |this, answer, cx| {
                 this.me = match answer {
                     Ok(answer) => Load::Ready(parse_me(&answer)),

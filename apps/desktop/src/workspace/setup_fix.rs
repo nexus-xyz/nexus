@@ -236,7 +236,7 @@ impl Workspace {
         let Some(gateway) = self.account_gateway() else {
             return;
         };
-        let request = gateway.query("/v1/orgs/members".into());
+        let request = gateway.query(nexus_client::account::MEMBERS.into());
         self.setup.members = Some(cx.spawn(async move |this, cx| {
             let answer = request.await;
             let updated = this.update(cx, |this, cx| {

@@ -54,6 +54,8 @@ pub(super) enum Overlay {
     TeamMenu,
     /// The sidebar's "+" menu over the groups (`sidebar_groups.rs`).
     AddGroupMenu,
+    /// The ⋯ menu of Gateway mode's "On this computer" head: Import (`project_import_view.rs`).
+    LocalHeadMenu,
     /// The prompt stash's menu (`stash.rs`).
     StashMenu,
     /// The usage popover over the composer's usage gauge (`usage_meter.rs`).
@@ -217,6 +219,7 @@ slots! {
         MicMenu: mic_menu, close_mic_menu;
         TeamMenu: team_menu, close_team_menu;
         AddGroupMenu: add_group_menu, close_add_group_menu;
+        LocalHeadMenu: local_head_menu, close_local_head_menu;
         StashMenu: stash_menu, close_stash_menu;
         UsageMeter: usage_meter, close_usage_meter;
         TeamSharing: team_sharing, close_team_sharing;

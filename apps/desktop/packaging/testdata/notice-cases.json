@@ -1,0 +1,21 @@
+{
+  "comment": "Notice files and whether the app shows them. notice.py (test_notice.py) and the app (nexus-desktop-updates, notice_tests.rs) both read this list, so the publisher and the app agree.",
+  "cases": [
+    { "show": true, "file": { "message": "Nexus 0.11.4 fixes updates." } },
+    { "show": true, "file": { "message": "Download it.", "url": "https://nexus.inc/download", "min_version": "0.11.4", "channels": ["internal"] } },
+    { "show": true, "file": { "message": "Hi", "url": "https://github.com/nexus-xyz/nexus/releases", "channels": [] } },
+    { "show": true, "file": { "message": "Hi", "min_version": "v0.11.4", "later": true } },
+    { "show": false, "file": [] },
+    { "show": false, "file": { "message": "" } },
+    { "show": false, "file": { "message": "   " } },
+    { "show": false, "file": { "url": "https://nexus.inc" } },
+    { "show": false, "file": { "message": "two\nlines" } },
+    { "show": false, "file": { "message": "Hi", "min_version": "soon" } },
+    { "show": false, "file": { "message": "Hi", "channels": ["nightly"] } },
+    { "show": false, "file": { "message": "Hi", "channels": "internal" } },
+    { "show": false, "file": { "message": "Hi", "url": "http://nexus.inc/download" } },
+    { "show": false, "file": { "message": "Hi", "url": "https://nexus.inc@evil.example/" } },
+    { "show": false, "file": { "message": "Hi", "url": "https://nexus.inc.evil.example/" } },
+    { "show": false, "file": { "message": "Hi", "url": "https://github.com/nexus-xyz/nexus-other" } }
+  ]
+}

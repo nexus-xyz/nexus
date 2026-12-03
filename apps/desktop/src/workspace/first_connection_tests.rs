@@ -137,6 +137,7 @@ pub(crate) fn start_first_turn_from_added_projects(
         assert_eq!(workspace.projects.len(), 2);
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("Reply with OK.", window, cx));
         workspace.submit(window, cx);
         assert!(matches!(workspace.view, View::Code(_)));
@@ -179,7 +180,7 @@ pub(crate) fn check_dismissal(runner: Rc<CodeRunner>, gateway: &str) {
 
         workspace.on_keystroke(&escape, window, cx);
         assert!(!workspace.connection_open());
-        assert!(workspace.composer.focus_handle(cx).is_focused(window));
+        assert!(workspace.composer.text.focus_handle(cx).is_focused(window));
         assert_local_relaunch_skips_chooser(workspace, window, cx);
     });
     cx.run_until_parked();
@@ -220,12 +221,12 @@ pub(crate) fn start_first_turn(
         assert!(matches!(workspace.local_mode.connection, Some(Page::Choices)));
         assert!(workspace.workspace_open());
         assert!(workspace.focus.is_focused(window));
-        assert!(!workspace.composer.focus_handle(cx).is_focused(window));
+        assert!(!workspace.composer.text.focus_handle(cx).is_focused(window));
         assert!(workspace.local_mode.remembered);
         assert!(matches!(workspace.view, View::NewCode));
         workspace.open_new_code(window, cx);
         assert!(workspace.local_mode.connection.is_none());
-        assert!(workspace.composer.focus_handle(cx).is_focused(window));
+        assert!(workspace.composer.text.focus_handle(cx).is_focused(window));
         workspace.leave_local(Auth::SignedOut { error: None }, window, cx);
         workspace.enter_local(Entry::Launch, window, cx);
         assert!(workspace.connection_open());
@@ -326,6 +327,7 @@ pub(crate) fn start_first_turn(
                 .unwrap();
             workspace
                 .composer
+                .text
                 .update(cx, |input, cx| input.set_value("Keep this draft.", window, cx));
             workspace.submit_code("Keep this draft.".into(), false, window, cx);
         } else {
@@ -361,7 +363,7 @@ pub(crate) fn start_first_turn(
             assert!(workspace.start_blocked());
             assert!(workspace.code_form.provider_selection_error().is_some());
             assert!(matches!(workspace.view, View::NewCode));
-            assert_eq!(workspace.composer.read(cx).value().as_str(), "Keep this draft.");
+            assert_eq!(workspace.composer.text.read(cx).value().as_str(), "Keep this draft.");
             workspace.open_settings(crate::workspace::SettingsSection::LocalProviders, window, cx);
             assert!(matches!(
                 workspace.view,
@@ -369,7 +371,7 @@ pub(crate) fn start_first_turn(
             ));
             workspace.back_to_app(window, cx);
             assert!(matches!(workspace.view, View::NewCode));
-            assert_eq!(workspace.composer.read(cx).value().as_str(), "Keep this draft.");
+            assert_eq!(workspace.composer.text.read(cx).value().as_str(), "Keep this draft.");
         });
         return None;
     }
@@ -582,6 +584,7 @@ fn first_connection_keeps_a_rejected_start_in_its_original_project(cx: &mut Test
         workspace.open_new_code_in("original".into(), window, cx);
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("Keep this first prompt.", window, cx));
         workspace.sync_draft(window, cx);
         let submission = workspace.draft_submission(cx).expect("local draft");
@@ -594,11 +597,13 @@ fn first_connection_keeps_a_rejected_start_in_its_original_project(cx: &mut Test
         );
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("", window, cx));
         workspace.draft_submitted(Some(submission), window, cx);
         workspace.open_new_code_in("other".into(), window, cx);
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("New project draft.", window, cx));
 
         let failed = CodeEvent::StartFailed {
@@ -610,10 +615,10 @@ fn first_connection_keeps_a_rejected_start_in_its_original_project(cx: &mut Test
         // New session has one draft: the failed prompt comes back under what is typed, and its note stays with its
         // project.
         let both = "New project draft.\n\nKeep this first prompt.";
-        assert_eq!(workspace.composer.read(cx).value().as_str(), both);
+        assert_eq!(workspace.composer.text.read(cx).value().as_str(), both);
         assert!(workspace.failed_provider_draft().is_none());
         workspace.open_new_code_in("original".into(), window, cx);
-        assert_eq!(workspace.composer.read(cx).value().as_str(), both);
+        assert_eq!(workspace.composer.text.read(cx).value().as_str(), both);
         assert_eq!(workspace.failed_provider_draft(), Some("The server no longer exists."));
         assert!(workspace.start_blocked());
     });
@@ -633,11 +638,12 @@ fn picking_another_project_keeps_the_typed_prompt(cx: &mut TestAppContext) {
         assert!(workspace.draft_owner(cx).is_some(), "the draft store is in play");
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("Typed before the project.", window, cx));
         workspace.sync_draft(window, cx);
         workspace.open_new_code_in("other".into(), window, cx);
         assert_eq!(
-            workspace.composer.read(cx).value().as_str(),
+            workspace.composer.text.read(cx).value().as_str(),
             "Typed before the project."
         );
     });

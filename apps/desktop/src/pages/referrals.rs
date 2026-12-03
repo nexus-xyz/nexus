@@ -464,7 +464,7 @@ struct ReferralsPage {
 impl ReferralsPage {
     /// Who the person is, for the step that shows what their link's sign-up page says. A failure leaves the plain step.
     fn load_inviter(&mut self, cx: &mut Context<Self>) {
-        let request = self.ctx.gateway.query("/v1/tenants/me".into());
+        let request = self.ctx.gateway.query(nexus_client::account::TENANT.into());
         super::read(cx, request, |this, answer, _| {
             if let Ok(me) = answer {
                 this.inviter = Some(inviter_name(&me));
@@ -476,7 +476,7 @@ impl ReferralsPage {
         self.first = Load::Loading;
         self.more.clear();
         self.more_error = None;
-        let request = self.ctx.gateway.query("/v1/referrals".into());
+        let request = self.ctx.gateway.query(nexus_client::account::REFERRALS.into());
         super::read(cx, request, |this, answer, _| {
             if this.loading_more || !this.more.is_empty() {
                 return;
@@ -504,7 +504,7 @@ impl ReferralsPage {
         }
         self.loading_more = true;
         self.more_error = None;
-        let path = format!("/v1/referrals?cursor={}", encode(&cursor));
+        let path = nexus_client::account::referrals_after(&cursor);
         let request = self.ctx.gateway.request(Verb::Get, path, None);
         fetch(cx, request, |this, answer, _| {
             this.loading_more = false;

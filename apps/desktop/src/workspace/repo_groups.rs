@@ -38,6 +38,9 @@ pub(super) struct RepoGroup<'a, T> {
     pub lead: &'a CodeProject,
     pub members: Vec<&'a CodeProject>,
     pub sessions: Vec<T>,
+    /// A Gateway project's group (`project_store.rs`): `lead` stands for the Gateway project, `gw:<id>`, and is none of
+    /// the members.
+    pub gateway: bool,
 }
 
 impl<'a, T> RepoGroup<'a, T> {
@@ -78,6 +81,7 @@ pub(super) fn group<'a>(listed: Vec<(&'a CodeProject, Vec<&'a CodeSession>)>) ->
                     lead: project,
                     members: vec![project],
                     sessions,
+                    gateway: false,
                 });
             }
         }
@@ -105,6 +109,7 @@ pub(super) fn group_projects(projects: &[CodeProject]) -> Vec<RepoGroup<'_, ()>>
         lead: group.lead,
         members: group.members,
         sessions: Vec::new(),
+        gateway: false,
     })
     .collect()
 }

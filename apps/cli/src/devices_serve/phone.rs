@@ -2,7 +2,8 @@
 //! The workbench makes the same signed invitation (`Api::phone_invitation_begin`), shown here as a QR code. The phone
 //! scans it with its Connect a computer screen and sends a sealed request. The person compares the phone's code and
 //! approves it here (`Api::phone_invitation_approve`), and the phone hears a signed decision. The approval grants the
-//! phone this computer (`code_control_device_grants` in the service's store). Under approvals, `nexus devices serve`
+//! phone this computer (`code_control_device_grants` in the service's store) and turns Phone control on (`nexus devices
+//! control`), as the desktop's approval turns Remote control on. Under approvals, `nexus devices serve`
 //! takes requests and commands only from a granted phone. Under Gateway's trust every device the person signs in on
 //! is trusted, so nothing needs connecting.
 
@@ -11,7 +12,7 @@ use std::time::Duration;
 use nexus_client::e2e;
 use nexus_workbench::computer::Invitation;
 use nexus_workbench::session_sync::DeviceTrust;
-use nexus_workbench::session_sync::control_loop::{device_grants, revoke_device_grant};
+use nexus_workbench::session_sync::control_loop::{device_grants, revoke_device_grant, set_cli_control};
 use nexus_workbench::store::Store;
 use serde_json::{Value, json};
 
@@ -134,13 +135,14 @@ fn connect_phone(cmd: &Cmd) -> Result<i32> {
         if done.state != "connected" {
             return Err(CliError::new("The phone was not connected. Run `nexus devices phone` again.").into());
         }
+        // Approving the phone is consent to its control: Phone control turns on, as the desktop's approval turns
+        // Remote control on. `nexus devices control off` turns it off again.
+        let log = Store::open(&places.log).map_err(CliError::new)?;
+        set_cli_control(&log, &identity, true).map_err(CliError::new)?;
         cmd.out(format!(
-            "{} Connected {name}. It can start sessions here while `nexus devices serve` runs.",
+            "{} Connected {name}. Phone control is on: it can start sessions here while `nexus devices serve` runs.",
             style.ok
         ));
-        if !crate::phone_control::on(&cmd.core, ctx, &cmd.config.url) {
-            cmd.out(style.dim("Phone control is off on this computer: run `nexus devices control on`."));
-        }
         Ok(0)
     })
 }
