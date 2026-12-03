@@ -292,18 +292,7 @@ impl Workspace {
                 } else {
                     self.org_scope.account.as_ref()?.org.as_str()
                 };
-                let project = self.code_form.project.as_deref();
-                let machine = if self.cloud_ui.on {
-                    Some(composer_drafts::CLOUD.to_string())
-                } else {
-                    project.and_then(|id| crate::machines::get().machine_of(id))
-                };
-                Some(composer_drafts::new_session_key(
-                    org,
-                    machine.as_deref(),
-                    project,
-                    composer_drafts::MAIN_WINDOW,
-                ))
+                Some(composer_drafts::new_session_key(org, composer_drafts::MAIN_WINDOW))
             }
             View::Chat => Some(format!(
                 "chat:{}",

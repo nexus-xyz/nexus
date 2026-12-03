@@ -607,11 +607,38 @@ fn first_connection_keeps_a_rejected_start_in_its_original_project(cx: &mut Test
         };
         assert!(workspace.waits_for(&failed));
         workspace.on_code_events(vec![failed], window, cx);
-        assert_eq!(workspace.composer.read(cx).value().as_str(), "New project draft.");
+        // New session has one draft: the failed prompt comes back under what is typed, and its note stays with its
+        // project.
+        let both = "New project draft.\n\nKeep this first prompt.";
+        assert_eq!(workspace.composer.read(cx).value().as_str(), both);
         assert!(workspace.failed_provider_draft().is_none());
         workspace.open_new_code_in("original".into(), window, cx);
-        assert_eq!(workspace.composer.read(cx).value().as_str(), "Keep this first prompt.");
+        assert_eq!(workspace.composer.read(cx).value().as_str(), both);
         assert_eq!(workspace.failed_provider_draft(), Some("The server no longer exists."));
         assert!(workspace.start_blocked());
+    });
+}
+
+#[gpui_kit::test]
+fn picking_another_project_keeps_the_typed_prompt(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().unwrap();
+    let (runner, _events) = crate::code_run::test_runner(data.path().to_path_buf(), LOCAL_SCOPE);
+    let (workspace, cx) = fixture(cx, "http://127.0.0.1:9", Rc::new(runner));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
+        workspace.local_mode.isolated = true;
+        workspace.continue_without_account(window, cx);
+        workspace.runner = None;
+        workspace.open_new_code_in("original".into(), window, cx);
+        assert!(workspace.draft_owner(cx).is_some(), "the draft store is in play");
+        workspace
+            .composer
+            .update(cx, |input, cx| input.set_value("Typed before the project.", window, cx));
+        workspace.sync_draft(window, cx);
+        workspace.open_new_code_in("other".into(), window, cx);
+        assert_eq!(
+            workspace.composer.read(cx).value().as_str(),
+            "Typed before the project."
+        );
     });
 }
