@@ -20,6 +20,9 @@ use crate::{Workbench, now_ms, title_of};
 
 pub mod history;
 mod ops;
+pub mod placement;
+
+pub use placement::{Location, Placement};
 
 /// Where a child runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

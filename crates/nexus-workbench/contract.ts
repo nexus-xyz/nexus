@@ -31,6 +31,8 @@ export interface StoredProjectDefaults {
   model?: string | null;
   mode?: PermissionMode;
   workspace?: "folder" | "worktree";
+  /** Where `start_session` with `location: "auto"` runs a subsession. Absent: this computer. */
+  runsOn?: "local" | "cloud";
 }
 /** What a project's own Claude settings would turn on (`.claude/settings*.json`, `.mcp.json`, and the skills, subagents and commands under `.claude`), or its OpenCode config (`opencode.json(c)`, `.opencode/`). */
 export interface ClaudeSettingsFound {
