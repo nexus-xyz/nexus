@@ -497,7 +497,7 @@ impl Workspace {
         )
     }
 
-    /// Assistant sounds: the soft sounds when you send and when Nexus replies (`sounds.rs`). Kept on this computer.
+    /// Assistant sounds: the soft sounds when you send and when Nexus replies (`services/sounds.rs`). Kept on this computer.
     fn render_assistant_sounds(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let on = crate::paths::assistant_sounds();
         let row = h_flex()

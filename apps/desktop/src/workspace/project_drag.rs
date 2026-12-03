@@ -1,7 +1,7 @@
 //! Dragging a project in the sidebar to give the list the person's own order. A project's head lifts into a raised
 //! copy under the pointer, and its place dims. Over another project, a line shows where it lands: above it with the
 //! pointer on its head's upper half, below it anywhere else. Pinned projects stay above the others, so a project
-//! lands only among the ones pinned as it is. The order keeps (`project_groups.rs`) and `project_list::arrange` reads
+//! lands only among the ones pinned as it is. The order keeps (`workspace/project_groups.rs`) and `project_list::arrange` reads
 //! it.
 //!
 //! What the drag is over is [`ProjectDragState`], a plain state with no UI. This file draws it and tells it what the

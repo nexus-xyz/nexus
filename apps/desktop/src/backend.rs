@@ -119,7 +119,7 @@ pub trait Backend: Send + Sync {
     }
     /// Nexus UI's site (the UI's address without `/app`).
     fn site_url(&self) -> String;
-    /// The first refusal of this app's version (`revoked.rs`). Backends that never refuse it have none.
+    /// The first refusal of this app's version (`services/revoked.rs`). Backends that never refuse it have none.
     fn revoked(&self) -> Option<std::sync::Arc<crate::revoked::Latch>> {
         None
     }

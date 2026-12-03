@@ -1,5 +1,5 @@
 //! Whether Gateway can be reached at all (for the Shell's one offline strip). The app has no network monitor and
-//! asks nothing extra: every Gateway client already carries the revoked-build observer (`revoked.rs`), which also
+//! asks nothing extra: every Gateway client already carries the revoked-build observer (`services/revoked.rs`), which also
 //! reports here. A call that ends before Gateway answers (connection refused, no route, reset) is a failure; any answer
 //! at all, whatever its status, is proof Gateway is reachable and clears it. A timeout is not a failure: a slow Gateway
 //! causes those too.

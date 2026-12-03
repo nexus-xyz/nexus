@@ -408,7 +408,7 @@ struct Inner {
     ui_url: String,
     /// Every call goes through this client; its observer reports a refusal of this version to `revoked`.
     client: Mutex<Client>,
-    /// The first refusal of this version (`revoked.rs`), for every window.
+    /// The first refusal of this version (`services/revoked.rs`), for every window.
     revoked: Arc<crate::revoked::Latch>,
     /// Every window shares one restoration. Opening another window must not reread a failing keychain.
     restored: AtomicBool,
@@ -588,7 +588,7 @@ impl Gateway {
     }
 
     /// A Gateway at `url` on `runtime`, signed out, with its own channel of events. Its clients report a refusal of
-    /// this version to the app's latch (`revoked.rs`); a unit test's Gateway has a latch of its own.
+    /// this version to the app's latch (`services/revoked.rs`); a unit test's Gateway has a latch of its own.
     fn at(runtime: tokio::runtime::Handle, url: &str) -> (Gateway, UnboundedReceiver<Event>) {
         #[cfg(not(test))]
         let revoked = crate::revoked::app().clone();

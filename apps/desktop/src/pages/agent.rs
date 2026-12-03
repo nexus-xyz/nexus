@@ -25,7 +25,7 @@
 //! centered time line comes before the first message and after 15 quiet minutes or on a new day (`thread_layout.rs`).
 //! Before its first word Nexus types: three pulsing dots in its bubble. A sent bubble rises from the composer, a reply
 //! pops in; under less motion they show in place. A soft sound plays on
-//! send and on a reply (`sounds.rs`). Hovering a bubble offers the six tapbacks; the one picked sits in a 22 px pill on
+//! send and on a reply (`services/sounds.rs`). Hovering a bubble offers the six tapbacks; the one picked sits in a 22 px pill on
 //! its corner (`reactions.rs`).
 //!
 //! Voice mode (A18, A25) is `crate::voice`: a voice button before the send circle opens its pane beside the thread.
