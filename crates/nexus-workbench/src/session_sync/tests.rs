@@ -62,6 +62,8 @@ struct FakeBackend {
     lacking: Mutex<Vec<String>>,
     /// Why the last directory read refused this device.
     hindrance: Mutex<Option<super::control::Hindrance>>,
+    /// The other trusted devices whose commands this computer opens.
+    controllers: Mutex<Vec<String>>,
 }
 impl FakeBackend {
     fn new(user: &str) -> Arc<Self> {
@@ -94,6 +96,7 @@ impl FakeBackend {
             gained: AtomicU64::new(0),
             lacking: Mutex::new(Vec::new()),
             hindrance: Mutex::new(None),
+            controllers: Mutex::new(Vec::new()),
         })
     }
     async fn delay(&self) {
@@ -146,6 +149,9 @@ impl Backend for FakeBackend {
     }
     fn control_hindrance(&self) -> Option<super::control::Hindrance> {
         *self.hindrance.lock().expect("hindrance")
+    }
+    fn controllers(&self) -> Vec<String> {
+        self.controllers.lock().expect("controllers").clone()
     }
     fn holders_gained(&self) -> u64 {
         self.gained.load(Ordering::SeqCst)

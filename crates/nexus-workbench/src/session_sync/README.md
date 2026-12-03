@@ -129,6 +129,10 @@ The reasons are sync off, a device that isn't registered or trusted yet, an appr
 `code_control()` also says what the last presence means for the phone (`Settings::presence`): why it failed, from the
 directory's refusal, an unreachable Gateway or Gateway's status and code, or that the phone sees the computer with
 Remote control off. A change in the outcome is logged with the backend's fixed text. A presence that goes out clears it.
+It lists the person's other trusted devices whose signed commands this computer opens, as the last verified directory
+read named them (`Settings::controllers`, `Backend::controllers`): whether each was connected here with a connection
+code, and whether it can control this computer now. No command's sender or time is kept, so nothing says when one was
+last used.
 When this device's trust does not verify, its lease still goes out, disabled, signed by its own key for its own id.
 The phone then reads "Remote control off" and not "offline". An enabled lease always needs a verified directory.
 

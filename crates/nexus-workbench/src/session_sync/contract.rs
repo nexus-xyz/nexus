@@ -96,6 +96,11 @@ pub trait Backend: Send + Sync {
     fn lacking_copies(&self, _threads: &[String]) -> Vec<String> {
         Vec::new()
     }
+    /// The person's devices other than this one whose signed commands this computer opens, as the last verified
+    /// directory read named them. Empty before a read, and after one refused this device.
+    fn controllers(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Advertise the computer's local opt-in. Legacy backends never receive remote commands.
     fn supports_control(&self) -> bool {
         false

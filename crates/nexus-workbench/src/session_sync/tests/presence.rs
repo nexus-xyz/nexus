@@ -1,4 +1,5 @@
-//! Why the person's phone can't see this computer, from the last presence it published.
+//! What the Devices page says about phone control: why the phone can't see this computer, from the last presence it
+//! published, and the devices that can control it.
 use super::*;
 use crate::session_sync::control::Hindrance;
 
@@ -60,4 +61,41 @@ fn the_devices_page_says_why_the_phone_cant_see_this_computer() {
     };
     f.wb.note_presence(&other, Err(super::super::gateway::UNREACHABLE.into()));
     assert_eq!(presence(), None);
+}
+
+#[test]
+fn the_devices_page_lists_the_devices_that_can_control_this_computer() {
+    use crate::session_sync::control::Controller;
+    let f = Fixture::new();
+    f.backend.controls.store(true, Ordering::SeqCst);
+    let me = f.backend.identity.clone();
+    *f.backend.controllers.lock().expect("controllers") = vec!["dev_phone".into(), "dev_laptop".into()];
+    f.wb.store().control_grant(&me, "dev_phone").expect("connected here");
+    f.wb.set_code_control(false).expect("off");
+    let controllers = || f.wb.code_control().expect("settings").controllers;
+    let row = |id: &str, connected_here: bool, allowed: bool| Controller {
+        device_id: id.into(),
+        connected_here,
+        allowed,
+    };
+    // Remote control off: listed, and neither can control this computer.
+    assert_eq!(
+        controllers(),
+        [row("dev_phone", true, false), row("dev_laptop", false, false)]
+    );
+    // On, for every trusted device.
+    f.wb.set_code_control(true).expect("on");
+    assert_eq!(
+        controllers(),
+        [row("dev_phone", true, true), row("dev_laptop", false, true)]
+    );
+    // Scoped to the phones connected here (`nexus devices serve`).
+    f.wb.store().set_granted_control(&me, true).expect("scoped");
+    assert_eq!(
+        controllers(),
+        [row("dev_phone", true, true), row("dev_laptop", false, false)]
+    );
+    // This computer isn't trusted now: no command opens.
+    *f.backend.hindrance.lock().expect("hindrance") = Some(Hindrance::NotTrusted);
+    assert!(controllers().iter().all(|controller| !controller.allowed));
 }

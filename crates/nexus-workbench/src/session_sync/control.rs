@@ -169,6 +169,22 @@ pub struct Settings {
     /// published. None while the phone sees it on, and before it publishes one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presence: Option<String>,
+    /// The person's other trusted devices whose commands this computer opens, as its last directory read named them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controllers: Vec<Controller>,
+}
+
+/// One of the person's other trusted devices that can send this computer commands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Controller {
+    pub device_id: String,
+    /// Approved through this computer's own connection code.
+    #[serde(default)]
+    pub connected_here: bool,
+    /// Whether it can control this computer now: Remote control is on and lets it, and nothing stands in the way.
+    #[serde(default)]
+    pub allowed: bool,
 }
 
 /// The last presence this computer published, for whom: whether it said Remote control is on, or why it failed.
@@ -243,12 +259,52 @@ impl Workbench {
         let presence = current
             .as_ref()
             .and_then(|backend| self.presence_note(backend.as_ref(), enabled));
+        let controllers = current
+            .as_ref()
+            .map(|backend| self.controllers(backend.as_ref(), enabled))
+            .unwrap_or_default();
         Ok(Settings {
             available,
             enabled,
             reason,
             presence,
+            controllers,
         })
+    }
+
+    /// The other trusted devices that can send this computer commands, and whether each can now.
+    fn controllers(&self, backend: &dyn super::Backend, enabled: bool) -> Vec<Controller> {
+        let identity = backend.identity();
+        let trust = backend.device_trust();
+        let granted = self.store().control_grants(identity).unwrap_or_default();
+        // Commands wait while this device's trust does not verify, or content stays on the computer.
+        let open = enabled
+            && backend.control_hindrance().is_none()
+            && self.read_policy(backend) != Some(super::ContentPolicy::NeverLeaves);
+        backend
+            .controllers()
+            .into_iter()
+            .map(|device_id| Controller {
+                connected_here: granted.contains(&device_id),
+                allowed: open
+                    && self
+                        .store()
+                        .control_allows_in(identity, trust, &device_id)
+                        .unwrap_or(false),
+                device_id,
+            })
+            .collect()
+    }
+
+    /// The content policy Phone control last read for `backend`'s account.
+    fn read_policy(&self, backend: &dyn super::Backend) -> Option<super::ContentPolicy> {
+        self.inner
+            .control_policy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|(identity, _, _)| identity == backend.identity())
+            .map(|(_, _, policy)| *policy)
     }
 
     /// Keeps the outcome of the presence this computer just published for `identity`: whether it said Remote control is
@@ -292,15 +348,7 @@ impl Workbench {
         if let Some(hindrance) = backend.control_hindrance() {
             return Some(hindrance_text(hindrance).to_string());
         }
-        let policy = self
-            .inner
-            .control_policy
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .filter(|(identity, _, _)| identity == backend.identity())
-            .map(|(_, _, policy)| *policy);
-        if policy == Some(super::ContentPolicy::NeverLeaves) {
+        if self.read_policy(backend) == Some(super::ContentPolicy::NeverLeaves) {
             return Some(CONTENT_STAYS.to_string());
         }
         backend

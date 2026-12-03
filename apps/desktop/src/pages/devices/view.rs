@@ -846,6 +846,129 @@ impl DevicesPage {
             .child(card)
     }
 
+    /// A device's row after the first press of Revoke: it asks to confirm, with Revoke where Cancel was not. `ids`: the
+    /// prefix of its buttons' ids, one for each list it shows in.
+    fn revoke_confirm_row(&self, device: &Device, mine: bool, ids: &str, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
+        let id = device.id.clone();
+        let (title, detail) = if mine {
+            (
+                "Revoke this device?".to_string(),
+                "It stops getting keys, and you cannot approve or revoke from it again.",
+            )
+        } else {
+            (
+                format!("Revoke {}?", device.name),
+                "It gets no new keys. What it already read stays on it.",
+            )
+        };
+        ui::card_row()
+            .relative()
+            .child(motion::fade_in(
+                div().absolute().inset_0().bg(danger_tint(p)),
+                SharedString::from(format!("{ids}-tint-{}", device.id)),
+            ))
+            .child(device_tile(&device.name, p))
+            .child(ui::setting_lines(title, detail, p).flex_1())
+            .child(
+                ui::primary_button(SharedString::from(format!("{ids}-{}", device.id)), "Revoke", p)
+                    .bg(p.destructive)
+                    .text_color(white())
+                    .on_click(cx.listener(move |this, _, _, cx| this.revoke(id.clone(), cx))),
+            )
+            .child(
+                ui::ghost_button(SharedString::from(format!("{ids}-cancel")), "Cancel", p)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_revoke(cx))),
+            )
+    }
+
+    /// The person's other trusted devices that can send this computer commands, whether each can now, and Revoke.
+    /// Shown once this computer can take commands at all.
+    fn render_controllers(&self, devices: &[Device], can_revoke: bool, cx: &mut Context<Self>) -> Option<Div> {
+        let Load::Ready(settings) = &self.phone_control else {
+            return None;
+        };
+        if !settings.available || self.phone_connection() != PhoneConnection::Ready {
+            return None;
+        }
+        let p = palette(cx);
+        let rows = controller_rows(&settings.controllers, devices);
+        let mut card = ui::card_frame(p);
+        if rows.is_empty() {
+            card = card.child(
+                ui::card_row().child(ui::icon_tile(Lucide::Smartphone, p)).child(
+                    ui::setting_lines(
+                        "No other device can control this computer yet",
+                        if self.trust == DeviceTrust::Gateway {
+                            "Sign in to Nexus on your phone with this account."
+                        } else {
+                            "Link a phone above. Once you approve it, it can start and continue sessions here."
+                        },
+                        p,
+                    )
+                    .flex_1(),
+                ),
+            );
+        }
+        // A device that can't control this computer while the switch is on waits for what Remote control says above.
+        let held = settings.reason.is_some() || settings.presence.is_some();
+        for (ix, (device, controller)) in rows.into_iter().enumerate() {
+            if ix > 0 {
+                card = card.child(deep_rule(p));
+            }
+            if self.confirm_revoke.as_deref() == Some(device.id.as_str()) {
+                card = card.child(self.revoke_confirm_row(device, false, "devices-control-revoke", cx));
+                continue;
+            }
+            let (mark, dot) = if controller.allowed {
+                ("Can control", Palette::success())
+            } else {
+                ("Can't control now", p.steel())
+            };
+            let mut detail = vec![format!("Added {}", ui::day(&device.created_at))];
+            if controller.connected_here {
+                detail.push("Connected here".into());
+            }
+            if !controller.allowed {
+                detail.push(
+                    match (settings.enabled, held) {
+                        (false, _) => "Remote control is off",
+                        (true, true) => "See Remote control above",
+                        (true, false) => "Not connected to this computer",
+                    }
+                    .into(),
+                );
+            }
+            let id = device.id.clone();
+            card = card.child(
+                ui::card_row()
+                    .child(device_tile(&device.name, p))
+                    .child(device_lines(
+                        &device.name,
+                        None,
+                        div().min_w(px(0.)).truncate().child(detail.join(" · ")),
+                        p,
+                    ))
+                    .child(ui::status(mark, dot, p))
+                    .when(can_revoke, |row| {
+                        row.child(
+                            ui::ghost_button(
+                                SharedString::from(format!("devices-control-revoke-{}", device.id)),
+                                "Revoke",
+                                p,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.revoke(id.clone(), cx))),
+                        )
+                    }),
+            );
+        }
+        Some(
+            v_flex()
+                .child(ui::group_head("Devices that can control this computer", p))
+                .child(card),
+        )
+    }
+
     /// One device in All devices: its name, a line of detail, its state and Revoke. After the first press of Revoke,
     /// the row asks to confirm, with Revoke where Cancel was not, so a double press lands on Cancel.
     fn device_row(
@@ -861,35 +984,7 @@ impl DevicesPage {
         let mine = self.me().is_some_and(|me| me.id == device.id);
         let id = device.id.clone();
         if self.confirm_revoke.as_deref() == Some(device.id.as_str()) {
-            let (title, detail) = if mine {
-                (
-                    "Revoke this device?".to_string(),
-                    "It stops getting keys, and you cannot approve or revoke from it again.",
-                )
-            } else {
-                (
-                    format!("Revoke {}?", device.name),
-                    "It gets no new keys. What it already read stays on it.",
-                )
-            };
-            return ui::card_row()
-                .relative()
-                .child(motion::fade_in(
-                    div().absolute().inset_0().bg(danger_tint(p)),
-                    SharedString::from(format!("devices-revoke-tint-{}", device.id)),
-                ))
-                .child(device_tile(&device.name, p))
-                .child(ui::setting_lines(title, detail, p).flex_1())
-                .child(
-                    ui::primary_button(SharedString::from(format!("devices-revoke-{}", device.id)), "Revoke", p)
-                        .bg(p.destructive)
-                        .text_color(white())
-                        .on_click(cx.listener(move |this, _, _, cx| this.revoke(id.clone(), cx))),
-                )
-                .child(
-                    ui::ghost_button("devices-revoke-cancel", "Cancel", p)
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_revoke(cx))),
-                );
+            return self.revoke_confirm_row(device, mine, "devices-revoke", cx);
         }
         let state = status(device, now);
         let trust = trust(device, devices);
@@ -1192,6 +1287,7 @@ impl Render for DevicesPage {
         let trusted_here = self.me().is_some_and(|me| status(me, now_ms()) == Status::Trusted);
         let mut column = column
             .child(self.render_phone(cx))
+            .children(self.render_controllers(&devices, trusted_here, cx))
             .children(self.remote_computers().cloned());
         column = column.children(self.render_trust_gateway(cx));
         if self.link_invitation.is_none() {
@@ -1220,6 +1316,23 @@ impl Render for DevicesPage {
     }
 }
 
+/// The devices that can control this computer, in the runner's order, each with the row Gateway lists for it. One
+/// Gateway no longer lists as trusted is left out.
+fn controller_rows<'a>(
+    controllers: &'a [nexus_workbench::session_sync::control::Controller],
+    devices: &'a [Device],
+) -> Vec<(&'a Device, &'a nexus_workbench::session_sync::control::Controller)> {
+    controllers
+        .iter()
+        .filter_map(|controller| {
+            devices
+                .iter()
+                .find(|device| device.id == controller.device_id && device.state == "trusted")
+                .map(|device| (device, controller))
+        })
+        .collect()
+}
+
 /// All devices in three groups, each newest first: active (trusted, or waiting within the pairing window), expired
 /// pairings, and revoked. Only the first group counts as active: an expired pairing can never be approved.
 fn table_groups(devices: &[Device], now: i64) -> [Vec<&Device>; 3] {
@@ -1239,7 +1352,36 @@ fn table_groups(devices: &[Device], now: i64) -> [Vec<&Device>; 3] {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lucide, device_icon, short_code, table_groups, time_left};
+    use super::{Lucide, controller_rows, device_icon, short_code, table_groups, time_left};
+
+    #[test]
+    fn lists_each_controller_gateway_lists_as_trusted_in_the_runners_order() {
+        use nexus_workbench::session_sync::control::Controller;
+        let row = |id: &str, state: &str| {
+            serde_json::json!({ "id": id, "name": id, "encryptionKey": "e", "signingKey": "s", "state": state,
+                "createdAt": "2026-11-09T10:00:00Z" })
+        };
+        let devices = super::read_devices(&serde_json::json!({ "devices": [
+            row("laptop", "trusted"),
+            row("phone", "trusted"),
+            row("lost", "revoked"),
+        ] }));
+        let controller = |id: &str| Controller {
+            device_id: id.into(),
+            connected_here: id == "phone",
+            allowed: true,
+        };
+        let controllers = [
+            controller("phone"),
+            controller("lost"),
+            controller("gone"),
+            controller("laptop"),
+        ];
+        let rows = controller_rows(&controllers, &devices);
+        let ids: Vec<&str> = rows.iter().map(|(device, _)| device.id.as_str()).collect();
+        assert_eq!(ids, ["phone", "laptop"], "a revoked or unlisted device is left out");
+        assert!(rows[0].1.connected_here && !rows[1].1.connected_here);
+    }
 
     #[test]
     fn counts_down_in_whole_minutes() {
