@@ -18,6 +18,9 @@ use crate::project_lookup::github_repo;
 use crate::store::ThreadRecord;
 use crate::{Workbench, now_ms, title_of};
 
+pub mod history;
+mod ops;
+
 /// Where a child runs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,7 +28,8 @@ pub enum ChildTransport {
     /// A worktree of its project on this computer.
     #[default]
     Local,
-    /// A cloud machine, through Gateway's `/v1/sessions`.
+    /// A cloud machine, through Gateway's `/v1/sessions`. `cloud` on the wire, as the tools name it.
+    #[serde(rename = "cloud")]
     Gateway,
 }
 
@@ -45,6 +49,10 @@ pub struct CloudChild {
     /// The parent's depth plus one, as this computer counts it. Gateway counts its own.
     pub depth: u32,
     pub created_at: i64,
+    /// The last turn end (its event number on the machine) the parent read.
+    pub delivered_seq: i64,
+    /// The parent read that the session ended.
+    pub delivered_end: bool,
 }
 
 /// What `POST /v1/sessions` takes for a cloud child.
@@ -108,6 +116,15 @@ pub struct CloudSession {
     /// The session's thread on its machine, once the agent started.
     #[serde(default)]
     pub thread_id: Option<String>,
+    /// Its cloud machine; None once the machine is deleted.
+    #[serde(default)]
+    pub machine: Option<MachineRef>,
+}
+
+/// A cloud machine, by its id (`cm_…`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct MachineRef {
+    pub id: String,
 }
 
 /// A Gateway refusal: its HTTP status, its machine-readable code and its words.
@@ -142,6 +159,12 @@ pub trait CloudSessions: Send + Sync + 'static {
     fn start(&self, start: CloudStart) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>>;
     /// `GET /v1/sessions/{id}`.
     fn read(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>>;
+    /// `POST /v1/sessions/{id}/messages`.
+    fn message(&self, id: String, text: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>>;
+    /// `POST /v1/sessions/{id}/stop`. A stop of an ended session changes nothing.
+    fn stop(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>>;
+    /// The latest page of the events the session's machine stored for `thread`, as Gateway answers it.
+    fn history(&self, machine: String, thread: String) -> BoxFuture<'static, Result<Value, CloudRefusal>>;
 }
 
 /// [`CloudSessions`] over Gateway's HTTP client.
@@ -186,6 +209,43 @@ impl CloudSessions for GatewaySessions {
     fn read(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
         let client = self.client.clone();
         Box::pin(async move { session_of(client.get(&agent_routes::session(&id)).await) })
+    }
+
+    fn message(&self, id: String, text: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            session_of(
+                client
+                    .post(
+                        &agent_routes::session_messages(&id),
+                        serde_json::json!({ "text": text }),
+                    )
+                    .await,
+            )
+        })
+    }
+
+    fn stop(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            session_of(
+                client
+                    .call(nexus_client::Method::POST, &agent_routes::session_stop(&id), None)
+                    .await,
+            )
+        })
+    }
+
+    fn history(&self, machine: String, thread: String) -> BoxFuture<'static, Result<Value, CloudRefusal>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            let path = format!(
+                "{}?limit={}",
+                agent_routes::cloud_history_events(&machine, &thread),
+                history::PAGE
+            );
+            Ok(client.get(&path).await?)
+        })
     }
 }
 
@@ -307,6 +367,8 @@ impl Workbench {
             repo: start.repo,
             depth: parent.summary.depth + 1,
             created_at: now_ms(),
+            delivered_seq: 0,
+            delivered_end: false,
         };
         self.store().insert_cloud_child(&row)?;
         Ok(row)

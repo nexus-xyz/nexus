@@ -506,7 +506,7 @@ fn wait_stream(
     flight: Option<Flight>,
 ) -> Response<Body> {
     let every = workbench.config().orchestra_timing.keep_alive;
-    let answer = Box::pin(async move { tools::wait_result(workbench.wait_children(&caller, wait).await) });
+    let answer = Box::pin(async move { tools::wait_result(workbench.wait_with_cloud(&caller, wait).await) });
     tool_stream(answer, grant, every, id, progress, flight)
 }
 

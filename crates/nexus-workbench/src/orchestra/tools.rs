@@ -337,6 +337,10 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
             });
         }
         MESSAGE => match (string(args, "session_id"), string(args, "text")) {
+            (Ok(child), Ok(text)) if is_cloud(workbench, caller, &child) => workbench
+                .message_cloud_child(caller, &child, &text)
+                .await
+                .map(|()| json!({"session_id": child, "status": "queued", "location": "cloud"})),
             (Ok(child), Ok(text)) => workbench
                 .message_session(caller, &child, &text)
                 .await
@@ -364,10 +368,15 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
             .list_sessions_all(caller)
             .map(|sessions| json!({"sessions":sessions})),
         LIST => workbench
-            .list_children(caller)
+            .list_children_everywhere(caller)
+            .await
             .and_then(|children| serde_json::to_value(children).map_err(|e| OrchError::from(e.to_string()))),
         LIST_PROJECTS => list_projects::call(workbench, caller, args).await,
         STOP => match string(args, "session_id") {
+            Ok(child) if is_cloud(workbench, caller, &child) => workbench
+                .stop_cloud_child(caller, &child)
+                .await
+                .map(|running| json!({"session_id": child, "status": "stopped", "was_running": running})),
             Ok(child) => workbench
                 .stop_child(caller, &child)
                 .map(|running| json!({"session_id": child, "status": "stopped", "was_running": running})),
@@ -404,10 +413,22 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
     Some(Call::Now(result(answer)))
 }
 
-/// A `tools/call` result: the answer as JSON text, or the refusal as `{"code", "message"}` with `isError`.
+/// Whether `child` is one of `caller`'s cloud children. A store that can't be read answers no: the local path then
+/// says why.
+fn is_cloud(workbench: &Workbench, caller: &str, child: &str) -> bool {
+    workbench.cloud_child(caller, child).ok().flatten().is_some()
+}
+
+/// A `tools/call` result: the answer as JSON text, or the refusal as `{"code", "message"}` with `isError`. A Gateway
+/// refusal's `code` is Gateway's own (`depth_limit`, `fan_out_limit`, `session_ended`).
 pub(crate) fn result(answer: Result<Value, OrchError>) -> Value {
     match answer {
         Ok(value) => text_result(value.to_string(), false),
+        Err(OrchError {
+            gateway_code: Some(code),
+            message,
+            ..
+        }) => text_result(json!({"code": code, "message": message}).to_string(), true),
         Err(error) => text_result(json!({"code": error.code, "message": error.message}).to_string(), true),
     }
 }

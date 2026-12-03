@@ -24,6 +24,11 @@ pub fn session(session: &str) -> String {
     format!("/v1/sessions/{}", enc(session))
 }
 
+/// `GET`: a page of a cloud machine's stored events for one thread (`after`, `before`, `limit`).
+pub fn cloud_history_events(machine: &str, thread: &str) -> String {
+    format!("/v1/cloud/machines/{}/history/{}/events", enc(machine), enc(thread))
+}
+
 /// `POST`: stops a session.
 pub fn session_stop(session: &str) -> String {
     format!("/v1/sessions/{}/stop", enc(session))

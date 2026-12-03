@@ -1,48 +1,110 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde_json::json;
 
 use super::*;
 use crate::event::{ThreadSummary, Usage};
+use crate::linked::results::{ResultStatus, Wait, WaitMode};
 use crate::store::Store;
 use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd};
 
-/// A Gateway that keeps each start and answers with `answer`.
+/// A Gateway that keeps each start, each message and each stop, and answers each session as `sessions` holds it.
 #[derive(Default)]
 struct FakeGateway {
     starts: Mutex<Vec<CloudStart>>,
     refuse: Mutex<Option<CloudRefusal>>,
+    sessions: Mutex<std::collections::HashMap<String, CloudSession>>,
+    /// Each session's machine history page, by thread.
+    history: Mutex<std::collections::HashMap<String, Value>>,
+    messages: Mutex<Vec<(String, String)>>,
+    stops: Mutex<Vec<String>>,
+}
+
+impl FakeGateway {
+    fn refused(&self) -> Option<CloudRefusal> {
+        self.refuse.lock().expect("refuse").clone()
+    }
+
+    fn set(&self, id: &str, change: impl FnOnce(&mut CloudSession)) {
+        let mut sessions = self.sessions.lock().expect("sessions");
+        change(sessions.get_mut(id).expect("a session"));
+    }
 }
 
 impl CloudSessions for Arc<FakeGateway> {
     fn start(&self, start: CloudStart) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
         let this = self.clone();
         Box::pin(async move {
-            if let Some(refusal) = this.refuse.lock().expect("refuse").clone() {
+            if let Some(refusal) = this.refused() {
                 return Err(refusal);
             }
-            let id = format!("cs_{}", start.idempotency_key.len());
+            let id = format!("cs_{}", this.starts.lock().expect("starts").len() + 1);
             this.starts.lock().expect("starts").push(start);
-            Ok(CloudSession {
-                id,
+            let session = CloudSession {
+                id: id.clone(),
                 state: CloudState::Starting,
                 title: None,
                 error: None,
                 thread_id: None,
-            })
+                machine: None,
+            };
+            this.sessions.lock().expect("sessions").insert(id, session.clone());
+            Ok(session)
         })
     }
 
     fn read(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
+        let this = self.clone();
         Box::pin(async move {
-            Ok(CloudSession {
-                id,
-                state: CloudState::Running,
-                title: None,
-                error: None,
-                thread_id: None,
-            })
+            this.sessions
+                .lock()
+                .expect("sessions")
+                .get(&id)
+                .cloned()
+                .ok_or(CloudRefusal {
+                    status: 404,
+                    code: Some("not_found".into()),
+                    message: "No such session".into(),
+                })
+        })
+    }
+
+    fn message(&self, id: String, text: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
+        let this = self.clone();
+        Box::pin(async move {
+            if let Some(refusal) = this.refused() {
+                return Err(refusal);
+            }
+            this.messages.lock().expect("messages").push((id.clone(), text));
+            this.read(id).await
+        })
+    }
+
+    fn stop(&self, id: String) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
+        let this = self.clone();
+        Box::pin(async move {
+            this.stops.lock().expect("stops").push(id.clone());
+            this.set(&id, |session| {
+                if !session.state.ended() {
+                    session.state = CloudState::Stopped;
+                }
+            });
+            this.read(id).await
+        })
+    }
+
+    fn history(&self, _machine: String, thread: String) -> BoxFuture<'static, Result<Value, CloudRefusal>> {
+        let this = self.clone();
+        Box::pin(async move {
+            Ok(this
+                .history
+                .lock()
+                .expect("history")
+                .get(&thread)
+                .cloned()
+                .unwrap_or_else(|| json!({"enabled": true, "events": []})))
         })
     }
 }
@@ -180,7 +242,7 @@ async fn a_gateway_child_starts_as_a_cloud_session_under_its_parent() {
                "title": "Fix the login page.", "idempotencyKey": start.idempotency_key,
                "startedBy": {"kind": "session", "id": "ns_now"}})
     );
-    assert!(started.id.starts_with("cs_"));
+    assert_eq!(started.id, "cs_1");
     assert_eq!((started.depth, started.agent), (1, SessionAgent::Codex));
     assert_eq!(
         s.workbench.cloud_children("t_parent").expect("children"),
@@ -320,4 +382,193 @@ async fn gateway_sessions_post_the_start_and_read_a_refusal() {
     assert_eq!(refused.code.as_deref(), Some("depth_limit"));
     assert_eq!(refusal_error(refused).gateway_code.as_deref(), Some("depth_limit"));
     server.abort();
+}
+
+fn turn_end(seq: i64, text: &str) -> Vec<Value> {
+    vec![
+        json!({"seq": seq - 2, "at": 0, "body": json!({"kind": "turnStart", "turnId": format!("t{seq}")}).to_string()}),
+        json!({"seq": seq - 1, "at": 0, "body": json!({"kind": "text", "id": "x", "text": text, "parent": null}).to_string()}),
+        json!({"seq": seq, "at": 0, "body": json!({"kind": "turnEnd", "turnId": format!("t{seq}"), "status": "completed",
+            "costUsd": null, "durationMs": 1, "error": null}).to_string()}),
+    ]
+}
+
+/// A cloud child whose agent started on `t_cloud`, on machine `cm_1`.
+async fn running_child(s: &Setup) -> CloudChild {
+    let child = gateway_start(s, child("Build it.", Some("build")))
+        .await
+        .expect("started");
+    s.gateway.set(&child.id, |session| {
+        session.state = CloudState::Running;
+        session.thread_id = Some("t_cloud".into());
+        session.machine = Some(MachineRef { id: "cm_1".into() });
+    });
+    child
+}
+
+fn tool_text(answer: &Value) -> Value {
+    serde_json::from_str(answer["content"][0]["text"].as_str().unwrap_or_default()).unwrap_or(Value::Null)
+}
+
+async fn tool(s: &Setup, name: &str, args: Value) -> Value {
+    match crate::orchestra::tools::call(&s.workbench, "t_parent", name, Some(&args)).await {
+        Some(crate::orchestra::tools::Call::Now(answer)) => answer,
+        _ => panic!("{name} did not answer now"),
+    }
+}
+
+#[tokio::test]
+async fn message_list_wait_and_stop_reach_a_cloud_child() {
+    let s = setup("ops", true, &["ns_1"], "acceptEdits");
+    let child = running_child(&s).await;
+
+    // list_sessions: the cloud child is listed, at work, with no result yet.
+    let listed = tool_text(&tool(&s, "list_sessions", json!({})).await);
+    let row = &listed["sessions"][0];
+    assert_eq!(
+        (
+            row["session_id"].as_str(),
+            row["status"].as_str(),
+            row["location"].as_str()
+        ),
+        (Some("cs_1"), Some("running"), Some("cloud"))
+    );
+    assert_eq!(row["has_result"], false);
+
+    // wait_sessions with no turn yet: it times out with the child still running.
+    let wait = Wait {
+        session_ids: Some(vec![child.id.clone()]),
+        timeout: Duration::from_secs(1),
+        mode: WaitMode::All,
+    };
+    let answer = s
+        .workbench
+        .wait_with_cloud("t_parent", wait.clone())
+        .await
+        .expect("wait");
+    assert!(answer.timed_out && answer.results.is_empty(), "{answer:?}");
+    assert_eq!(answer.running[0].session_id, "cs_1");
+
+    // Its turn ends: the wait answers with its last text, once.
+    s.gateway.history.lock().expect("history").insert(
+        "t_cloud".into(),
+        json!({"enabled": true, "events": turn_end(3, "Built. Tests: 2 passed")}),
+    );
+    let listed = tool_text(&tool(&s, "list_sessions", json!({})).await);
+    assert_eq!(
+        (
+            listed["sessions"][0]["status"].as_str(),
+            listed["sessions"][0]["has_result"].as_bool()
+        ),
+        (Some("idle"), Some(true))
+    );
+    let answer = s
+        .workbench
+        .wait_with_cloud("t_parent", wait.clone())
+        .await
+        .expect("wait");
+    assert!(!answer.timed_out, "{answer:?}");
+    assert_eq!(answer.results.len(), 1);
+    let result = &answer.results[0];
+    assert_eq!(
+        (
+            result.session_id.as_str(),
+            result.status,
+            result.last_message.as_str(),
+            result.seq
+        ),
+        ("cs_1", ResultStatus::Completed, "Built. Tests: 2 passed", 3)
+    );
+    assert!(answer.text().contains("<nexus-session-result session=\"cs_1\""));
+    let again = s
+        .workbench
+        .wait_with_cloud("t_parent", wait.clone())
+        .await
+        .expect("wait");
+    assert!(
+        again.results.is_empty() && again.running.is_empty() && !again.timed_out,
+        "{again:?}"
+    );
+
+    // message_session: Gateway queues it, with the parent named.
+    let sent = tool(
+        &s,
+        "message_session",
+        json!({"session_id": "cs_1", "text": "Now add a test."}),
+    )
+    .await;
+    assert_eq!(sent["isError"], false, "{sent}");
+    assert_eq!(tool_text(&sent)["status"], "queued");
+    let messages = s.gateway.messages.lock().expect("messages").clone();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].0, "cs_1");
+    assert!(
+        messages[0]
+            .1
+            .starts_with("Message from the session that started you, \"Lead\".")
+    );
+    assert!(messages[0].1.ends_with("Now add a test."));
+
+    // stop_session: Gateway stops it; the wait then reports its end once.
+    let stopped = tool(&s, "stop_session", json!({"session_id": "cs_1"})).await;
+    assert_eq!(
+        tool_text(&stopped),
+        json!({"session_id": "cs_1", "status": "stopped", "was_running": true})
+    );
+    assert_eq!(s.gateway.stops.lock().expect("stops").clone(), ["cs_1"]);
+    let ended = s
+        .workbench
+        .wait_with_cloud("t_parent", wait.clone())
+        .await
+        .expect("wait");
+    assert_eq!(ended.results.len(), 1, "{ended:?}");
+    assert_eq!(ended.results[0].status, ResultStatus::Stopped);
+    let quiet = s.workbench.wait_with_cloud("t_parent", wait).await.expect("wait");
+    assert!(quiet.results.is_empty() && quiet.running.is_empty(), "{quiet:?}");
+    let listed = tool_text(&tool(&s, "list_sessions", json!({})).await);
+    assert_eq!(listed["sessions"][0]["status"], "interrupted");
+}
+
+#[tokio::test]
+async fn a_gateway_refusal_is_a_tool_result_with_its_code() {
+    let s = setup("tool-refusal", true, &["ns_1"], "acceptEdits");
+    running_child(&s).await;
+    *s.gateway.refuse.lock().expect("refuse") = Some(CloudRefusal {
+        status: 409,
+        code: Some("session_ended".into()),
+        message: "The session stopped".into(),
+    });
+    let refused = tool(&s, "message_session", json!({"session_id": "cs_1", "text": "More."})).await;
+    assert_eq!(refused["isError"], true);
+    assert_eq!(
+        tool_text(&refused),
+        json!({"code": "session_ended", "message": "The session stopped"})
+    );
+    // A local refusal keeps the workbench's code.
+    let local = crate::orchestra::tools::result(Err(OrchError::new(OrchCode::Busy, "busy")));
+    assert_eq!(tool_text(&local)["code"], "busy");
+}
+
+#[tokio::test]
+async fn a_cloud_wait_names_only_its_own_children() {
+    let s = setup("not-yours", true, &["ns_1"], "acceptEdits");
+    running_child(&s).await;
+    let wait = Wait {
+        session_ids: Some(vec!["cs_1".into(), "cs_other".into()]),
+        timeout: Duration::from_secs(1),
+        mode: WaitMode::Any,
+    };
+    // cs_other is no cloud child: the local wait refuses it.
+    let refused = s
+        .workbench
+        .wait_with_cloud("t_parent", wait)
+        .await
+        .expect_err("not yours");
+    assert_eq!(refused.code, OrchCode::NotYourSession);
+    let refused = s
+        .workbench
+        .message_cloud_child("t_parent", "cs_other", "Hi")
+        .await
+        .expect_err("not yours");
+    assert_eq!(refused.code, OrchCode::NotYourSession);
 }
