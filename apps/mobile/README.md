@@ -347,6 +347,17 @@ Repository admins can bypass the ruleset. The environment's approval is the gate
 The second run is started by the workflow, not by the person who asked. So the environment's "prevent
 self-review" does not stop a reviewer who asked from approving that run. The first run's summary names who asked.
 
+### Release notice
+
+Each release posts one notice in Slack, from the last step of the Play upload job.
+It names who asked, who approved, the version and the track, where each build went, and the run.
+A request passes who asked to the release run, in the `requested_by` input.
+
+The notice needs two settings of the `mobile-release` environment. The secret `RELEASE_SLACK_TOKEN` is the token
+of a Slack app that can only post (`chat:write`). The variable `RELEASE_SLACK_CHANNEL_ID` is the release channel.
+Without either, the run posts nothing and says so in a notice. A Slack failure is a warning, never a failed release.
+A run whose Android build fails posts nothing; the run's page shows the failure.
+
 ## Checks
 
 Custom haptics confirm navigation, model and segmented selections, chat controls, long presses and visible
