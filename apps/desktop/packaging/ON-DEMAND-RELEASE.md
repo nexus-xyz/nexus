@@ -9,19 +9,19 @@ who release Nexus for desktop and for the people who set up the repository. The 
 - Anyone in the team `eng` starts a release with "Run workflow" on `release.yml`, from `main`. Nobody needs an admin
   right or a tag.
 - Nothing waits for an approval: no environment of a desktop release has a reviewer.
-- An internal build has its own environment, `release-internal`, its own publisher account, no tag and no GitHub
-  release.
+- An internal build signs in `release`, as stable does. It uploads from its own environment, `release-internal`,
+  which holds no secret, with its own publisher account. It has no tag and no GitHub release.
 - The internal build also runs each day at 08:00 in São Paulo, with no person. It builds only when `main` has a green
   commit that is newer than the last internal build.
 - The app already reads an internal feed. Nothing in this repository published one until now.
-- A request also publishes beta and stable. The `release` job creates the tag.
+- A request also publishes beta and stable. The `publish` job creates the tag.
 
-| Channel | By request | By tag | Environment |
-| --- | --- | --- | --- |
-| internal | yes, once it is turned on | no tag exists | `release-internal` |
-| rehearsal | yes | `v0.0.0-test.<N>` | none for a request, `release` for a tag |
-| beta | yes: `<version>-beta.<next N>` | `v<x.y.z>-beta.<N>` | `release` |
-| stable | yes: the app's version | `v<x.y.z>` | `release` |
+| Channel | By request | By tag | Signs in | Publishes from |
+| --- | --- | --- | --- | --- |
+| internal | yes, once it is turned on | no tag exists | `release` | `release-internal` |
+| rehearsal | yes | `v0.0.0-test.<N>` | none for a request, `release` for a tag | nothing; a tag reads its feed from `release` |
+| beta | yes: `<version>-beta.<next N>` | `v<x.y.z>-beta.<N>` | `release` | `release` |
+| stable | yes: the app's version | `v<x.y.z>` | `release` | `release` |
 
 A tag pushed by hand works as before.
 
@@ -55,9 +55,10 @@ request builds nothing.
    version, or its tag on another commit, refuses the request: set the next version in `Cargo.toml`.
 5. `dry_run` stops here. The run's summary says who asked, which commit, which version and which channel. It costs
    about one minute.
-6. The builds run, then the `release` job runs in the channel's environment. For beta and stable it first creates
-   the tag `v<version>` on the commit, with the workflow's own token, so the tag starts no second run. Then it
-   uploads, creates the GitHub release and moves the feed, as for a tag.
+6. The builds run, then the `release` job signs in `release`. It hands the files to the `publish` job as a workflow
+   artifact kept one day. The `publish` job runs in the channel's publisher environment. For beta and stable it
+   first creates the tag `v<version>` on the commit, with the workflow's own token, so the tag starts no second
+   run. Then it uploads, creates the GitHub release and moves the feed, as for a tag.
 7. One internal run builds and publishes at a time. A second one waits, and a third one replaces the one that
    waits. The feed moves only forward.
 8. After the feed moves, the job records the build as a deployment on its commit. The daily build reads that record.
@@ -67,20 +68,22 @@ the macOS app ad hoc and uses a throwaway updater key.
 
 ## What keeps internal and stable apart
 
-- **Environments.** `release-internal` takes only the branch `main`. `release` takes the branch `main` and the tags
-  `v*`. Neither has a reviewer.
-- **The publisher.** The internal job signs in as `GCP_INTERNAL_SERVICE_ACCOUNT`, which may write `desktop/internal/`
-  only. The stable publisher's account is a variable of `release`, and an internal run cannot read it. The identity
-  provider must let each account sign in only from its own environment.
+- **Environments.** `release-internal` takes only the branch `main` and holds no secret. `release` takes only the
+  branch `main` too, and holds every secret. Neither has a reviewer.
+- **The publisher.** An internal build's `publish` job signs in as `GCP_INTERNAL_SERVICE_ACCOUNT`, which may write
+  `desktop/internal/` only. The stable publisher's account is a variable of `release`, and an internal `publish` job
+  cannot read it. The `release` job, which signs, has no cloud identity at all. The identity provider must let each
+  account sign in only from its own environment, so an internal run never gets the beta or stable account.
 - **The workflow.** `plan` sets the folder from the channel, and `feed.py` refuses a version or a folder of another
   channel. An internal build makes no tag and no GitHub release, because this repository's releases are public.
 - **The lock.** Internal builds queue on their own group. A daily build never replaces a release that waits.
 
 One limit is real. An internal build is signed with the stable updater key, as Nexus's internal builds always were. A
-stable install of a Nexus employee reads the internal feed, and it trusts only that key. So `release-internal` holds
-a key that every stable install trusts, and the Apple signing secrets too. An internal run still cannot write the
-stable folder: the bucket refuses its account. To remove the limit, the app must check each channel's files against
-that channel's own key. That is later work, and it needs an app change and a key rotation.
+stable install of a Nexus employee reads the internal feed, and it trusts only that key. So an internal run reads a
+key that every stable install trusts, from `release`, and the Apple signing secrets too. No copy of them exists in
+another environment. An internal run still cannot write the stable folder: the bucket refuses its account. To remove
+the limit, the app must check each channel's files against that channel's own key. That is later work, and it needs
+an app change and a key rotation.
 
 ## The daily build
 
@@ -101,8 +104,9 @@ Measured on the first rehearsal run of this workflow (2026-11-30):
 | `build`, Windows | Windows | 34 |
 | `build`, macOS | macOS | more than 34.5 (the run was cancelled before it ended) |
 | `release` | macOS | not measured yet (its limit is 60) |
+| `publish` | Linux | not measured yet (its limit is 20) |
 
-A day with a build costs at least 95 runner minutes, plus the `release` job. A day with nothing new costs under one
+A day with a build costs at least 95 runner minutes, plus the `release` and `publish` jobs. A day with nothing new costs under one
 minute. The cost is five runner slots for about 40 minutes, one of them a macOS runner.
 
 ## The app and the internal feed
@@ -187,12 +191,12 @@ Each row is what a part needs. The rows on `release` and the ruleset are set.
 
 | Setting | Value | Without it |
 | --- | --- | --- |
-| Environment `release-internal` | Branch `main` only, no reviewer. Secrets and variables: see [RELEASE.md](RELEASE.md), "Release on request" | An internal build stops at "Check the environment", before it signs anything |
+| Environment `release-internal` | Branch `main` only, no reviewer, no secret. Variables: see [RELEASE.md](RELEASE.md), "Release on request" | An internal build is signed, then its `publish` job stops at "Check the environment", before it uploads anything |
 | The internal publisher | A service account that may write `desktop/internal/` only, and that the identity provider lets sign in only from `release-internal` | The upload fails, and nothing is published |
 | The earlier internal pipeline | Off | Two pipelines write `desktop/internal/` |
 | Repository variable `DESKTOP_INTERNAL_RELEASES` | `true`, set last | Requests for internal are refused, and the daily build does nothing |
-| Ruleset "release tags" | Remove "restrict creations" | Only an admin pushes a tag, and a request stops at "Create the tag" in its `release` job |
-| `release` deployment branches | Add the branch `main` | A requested beta or stable run stops when its `release` job enters `release`, after the builds |
+| Ruleset "release tags" | Remove "restrict creations" | Only an admin pushes a tag, and a request stops at "Create the tag" in its `publish` job |
+| `release` deployment branches | Add the branch `main` | A requested run, internal included, stops when its first job enters `release` |
 | The beta and stable publishers | The identity provider lets them sign in from `release` on a run of `main`, not only on a `v*` tag. Check its condition first | A requested beta or stable run, or a move back, stops at "Sign in to the downloads bucket", before it writes |
-| Secret `RELEASE_SLACK_TOKEN` and variable `RELEASE_SLACK_CHANNEL_ID`, in `release` and `release-internal` | A Slack app with `chat:write` only, invited to the release channel only, and that channel's id | The run posts no notice, and says so |
+| Secret `RELEASE_SLACK_TOKEN` and variable `RELEASE_SLACK_CHANNEL_ID`, in `release` | A Slack app with `chat:write` only, invited to the release channel only, and that channel's id | A beta or stable run posts no notice, and says so. An internal build posts none |
 | Reviewers of `release` | None | A release waits for a reviewer before its `release` job |

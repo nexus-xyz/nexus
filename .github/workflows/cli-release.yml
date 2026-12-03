@@ -149,9 +149,13 @@ jobs:
             stop "VERSION at $sha is '$version': not a stable (X.Y.Z) or beta (X.Y.Z-<pre>) version."
           fi
 
+          # The tag must be a valid ref name. Else "Create the tag" would fail only after the builds (0.45.0-a..b).
+          tag="cli-v$version"
+          git check-ref-format "refs/tags/$tag" ||
+            stop "VERSION at $sha is '$version': $tag is not a valid tag name (git check-ref-format)."
+
           # A version is released once. A GitHub release of its tag, or its tag on another commit, refuses a release.
           # Its tag on this same commit is a run that stopped after it made the tag, and may go on.
-          tag="cli-v$version"
           refuse=''
           if found="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" 2>&1)"; then
             refuse="A GitHub release of $tag exists. Raise VERSION: a published version never changes."
@@ -191,7 +195,9 @@ jobs:
 
   # darwin-arm64 and darwin-x64 on one macOS runner, linux-x64 and linux-arm64 static (musl) on one Linux runner with
   # cargo-zigbuild, and win32-x64 on Windows. Windows may fail alone: no install path requires it yet.
-  # Every job below checks out the plan's commit, not the commit the run is on.
+  # The build checks out the plan's commit. `rehearse` and `release` run the release scripts and read the keys at the
+  # commit the run is on: on main, the job that holds the signing key runs only main's scripts and main's keys, even
+  # for an older `sha` whose keys may predate a key rotation.
   build:
     needs: plan
     strategy:
@@ -305,10 +311,10 @@ jobs:
     permissions:
       contents: read
     steps:
+      # The scripts at the run's own commit, as `release` runs them.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.commit }}
           sparse-checkout: apps/cli/release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -378,10 +384,11 @@ jobs:
             echo "STAGE=$RUNNER_TEMP/stage"
           } >> "$GITHUB_ENV"
 
+      # The scripts and the keys at the run's own commit on main, never at an older `sha`: SIGNING_PUB must match the
+      # KMS key the environment names today.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.commit }}
           sparse-checkout: |
             apps/cli/release
             apps/cli/keys
