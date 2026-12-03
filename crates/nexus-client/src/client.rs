@@ -21,7 +21,6 @@ pub use reqwest::{Method, StatusCode};
 use crate::error::{Error, Result, failed_answer, failed_answer_after, parse_answer, retryable, transport};
 use crate::etag::{Etags, etag_of, has_if_match, needs_if_match, read_path};
 use crate::sse::{ChatOutcome, ChatStream, Decoder};
-use crate::url::enc;
 
 /// Waits before the first and second retry of a write or a read.
 pub(crate) const RETRY_DELAYS_MS: [u64; 2] = [250, 1_000];
@@ -509,7 +508,7 @@ impl Client {
         if let Value::Object(map) = &mut body {
             map.insert("stream".into(), Value::Bool(true));
         }
-        let path = format!("/v1/chat/sessions/{}/messages", enc(id));
+        let path = crate::chat::messages(id);
         let bytes = Bytes::from(serde_json::to_vec(&body).unwrap_or_default());
         let accept = [("accept".to_string(), "text/event-stream".to_string())];
         let (status, headers, mut stream) = self.stream(Method::POST, &path, &accept, Some(bytes)).await?;

@@ -63,7 +63,8 @@ impl Render for DetachedFiles {
             .child(
                 TitleBar::new()
                     .h(px(crate::tokens::HEAD))
-                    .border_b_0()
+                    .border_b(px(crate::tokens::HAIRLINE))
+                    .border_color(palette.border)
                     .bg(palette.background)
                     .child(
                         h_flex()

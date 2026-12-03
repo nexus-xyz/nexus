@@ -68,7 +68,7 @@ impl Workspace {
         crate::measure::mark(metrics::INTERACTIVE);
         self.measure = MeasureStep::Creating;
         let body = json!({ "title": crate::model::title_from(PROMPT) });
-        let request = account_gateway.request(Verb::Post, "/v1/chat/sessions".into(), Some(body));
+        let request = account_gateway.request(Verb::Post, nexus_client::chat::SESSIONS.into(), Some(body));
         fetch(cx, request, |this, made, cx| {
             let id = made.map(|made| crate::model::text(&made, "id").unwrap_or_default());
             match id {
@@ -137,7 +137,7 @@ impl Workspace {
                     self.measure_switch(Stage::Prime, first, second, window, cx);
                     return;
                 }
-                let path = format!("/v1/chat/sessions/{}", nexus_client::url::enc(&id));
+                let path = nexus_client::chat::session(&id);
                 let request = account_gateway.request(Verb::Delete, path, None);
                 fetch(cx, request, |this, _, cx| this.measure_pages(cx));
             }
@@ -200,7 +200,7 @@ impl Workspace {
         let Some(id) = self.current.clone() else {
             return crate::measure::finish();
         };
-        let path = format!("/v1/chat/sessions/{}", nexus_client::url::enc(&id));
+        let path = nexus_client::chat::session(&id);
         let request = account_gateway.request(Verb::Delete, path, None);
         fetch(cx, request, |_, _, _| crate::measure::finish());
     }

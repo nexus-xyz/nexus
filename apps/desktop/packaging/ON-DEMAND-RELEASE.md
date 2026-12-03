@@ -151,8 +151,9 @@ Option A is safe because a tag only starts a run. The `plan` job refuses a tag t
 that does not match the app's version. The `release` environment then waits for a second person. A wrong tag stays,
 because only an admin deletes one: tag the next number.
 
-The ruleset also covers `cli-v*` and `mobile-v*`. Their environments have reviewers too. To change only the desktop,
-move `v*` to a ruleset of its own.
+The ruleset also covers `cli-v*`, and "mobile release tags" covers `mobile-v*`. The `cli-release` and
+`mobile-release` environments have no reviewer: anyone with write access releases the CLI and the mobile app.
+To change only the desktop, move `v*` to a ruleset of its own.
 
 Option C needs the most settings. If the App pushes the tag, the run belongs to the App, and GitHub then lets the
 requester approve their own release.
@@ -197,4 +198,5 @@ The first four turn the internal channel on. The next three let a request publis
 | Ruleset "release tags" | Remove "restrict creations" | Only an admin pushes a tag, and a request stops at "Create the tag" after its approval |
 | `release` deployment branches | Add the branch `main` | A requested beta or stable run stops when its first job enters `release`, before it builds |
 | The beta and stable publishers | The identity provider lets them sign in from `release` on a run of `main`, not only on a `v*` tag. Check its condition first | A requested beta or stable run, or a move back, stops at "Sign in to the downloads bucket", before it writes |
+| Secret `RELEASE_SLACK_TOKEN` and variable `RELEASE_SLACK_CHANNEL_ID`, in `release` and `release-internal` | A Slack app with `chat:write` only, invited to the release channel only, and that channel's id | The run posts no notice, and says so |
 | Optional: reviewers of `release` | Add the app's owner | The owner starts stable releases, and cannot approve one that another person starts |

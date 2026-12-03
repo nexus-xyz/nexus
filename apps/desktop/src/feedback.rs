@@ -67,19 +67,13 @@ pub fn sent_note(email: Option<&str>) -> String {
 
 /// The counter under the text, `3,500 of 4,000`, once the message has [`COUNT_FROM`] characters; else none.
 pub fn count(chars: usize) -> Option<String> {
-    (chars >= COUNT_FROM).then(|| format!("{} of {}", thousands(chars), thousands(MAX_CHARS)))
-}
-
-fn thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
+    (chars >= COUNT_FROM).then(|| {
+        format!(
+            "{} of {}",
+            crate::ui::format::count(chars as u64),
+            crate::ui::format::count(MAX_CHARS as u64)
+        )
+    })
 }
 
 /// `text` cut to [`MAX_CHARS`] characters, as the text box's `maxLength`. `None` when it already fits.
@@ -200,7 +194,6 @@ mod tests {
         assert_eq!(count(3_500).as_deref(), Some("3,500 of 4,000"));
         assert_eq!(bounded("short"), None);
         assert_eq!(bounded(&"é".repeat(MAX_CHARS + 1)).unwrap().chars().count(), MAX_CHARS);
-        assert_eq!(thousands(12), "12");
     }
 
     #[test]

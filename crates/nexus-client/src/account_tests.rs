@@ -9,6 +9,7 @@ fn paths_name_each_route_once_and_encode_segments() {
     assert_eq!(TOKENS, "/v1/auth/tokens");
     assert_eq!(MODULES, "/v1/modules");
     assert_eq!(REFERRALS, "/v1/referrals");
+    assert_eq!(CLOUD_ACCOUNT, "/v1/cloud/account");
     assert_eq!(MEMBERS, "/v1/orgs/members");
     assert_eq!(DOMAINS, "/v1/orgs/domains");
     assert_eq!(INVITATIONS, "/v1/orgs/invitations");

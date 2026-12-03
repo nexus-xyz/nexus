@@ -3,10 +3,11 @@
 
 use std::collections::HashMap;
 
-use super::{code_title, fork_points, session_share, working_times};
+use super::{code_title, controlled_from, fork_points, session_share, working_times};
 
-#[derive(Default)]
 pub(super) struct CodeSessionState {
+    /// The open session's transcript, a view of its own (`code_view/transcript_view.rs`).
+    pub(super) transcript: gpui_kit::Entity<super::code_view::CodeTranscript>,
     /// Running clocks, by session: they outlive the views that navigation replaces (`working_times.rs`).
     pub(super) working_times: working_times::WorkingTimes,
     /// The open session's share sheet (`session_share.rs`).
@@ -25,7 +26,28 @@ pub(super) struct CodeSessionState {
     pub(super) code_page_seen: Option<(String, i64)>,
     /// How much the open Code session's top bar sheds to fit (`title_fit.rs`).
     pub(super) title_fit: code_title::title_fit::TitleFit,
+    /// Which device controlled the open session lately, beside its title (`controlled_from.rs`).
+    pub(super) controlled_from: controlled_from::ControlledFromState,
     /// Each session's or project's commands in tests, in place of the runner (`runs.rs`).
     #[cfg(test)]
     pub(super) run_fixtures: HashMap<String, super::runs::Runs>,
+}
+
+impl CodeSessionState {
+    pub(super) fn new(transcript: gpui_kit::Entity<super::code_view::CodeTranscript>) -> Self {
+        CodeSessionState {
+            transcript,
+            working_times: Default::default(),
+            session_share: None,
+            followed_shares: HashMap::new(),
+            fork_points: None,
+            forking: None,
+            diff_comments: HashMap::new(),
+            code_page_seen: None,
+            title_fit: Default::default(),
+            controlled_from: Default::default(),
+            #[cfg(test)]
+            run_fixtures: HashMap::new(),
+        }
+    }
 }

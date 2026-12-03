@@ -2695,6 +2695,13 @@ impl Window {
         self.handle
     }
 
+    /// Nexus: whether this frame draws every view again (`refresh`: focus, bounds, activation, a drag's end,
+    /// `App::refresh_windows`). Read it while drawing; a root view uses it to tell such a frame from one where only a
+    /// view inside it changed.
+    pub fn is_refreshing(&self) -> bool {
+        self.refreshing
+    }
+
     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
     pub fn refresh(&mut self) {
         if self.invalidator.not_drawing() {

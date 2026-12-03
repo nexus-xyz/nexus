@@ -87,6 +87,7 @@ only. Its secrets are the Apple ones and `BRAND_ASSETS_KEY` from the table below
 | `DOWNLOADS_BUCKET` | variable | The bucket that `downloads.nexus.inc` serves `desktop/internal/` from. |
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | variable | The identity provider that trusts this repository's `release` job in `release-internal`. |
 | `GCP_INTERNAL_SERVICE_ACCOUNT` | variable | The account that writes `desktop/internal/` only. |
+| `RELEASE_SLACK_TOKEN`, `RELEASE_SLACK_CHANNEL_ID` | secret, variable | Optional. The release notice, as in `release` below. |
 
 ## Move a feed back
 
@@ -143,8 +144,15 @@ publishing run's Linux and Windows builds read too.
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | variable | The identity provider that trusts this repository's `release` job. |
 | `GCP_SERVICE_ACCOUNT` | variable | The account that writes `desktop-oss/` in the bucket. |
 | `GCP_STABLE_SERVICE_ACCOUNT` | variable | Stable only. The account that writes `desktop/stable/` in the bucket. |
+| `RELEASE_SLACK_TOKEN` | secret | Optional. The token of a Slack app that can only post (`chat:write`), for the release notice. |
+| `RELEASE_SLACK_CHANNEL_ID` | variable | Optional. The Slack channel of the release notice. |
 
 A publishing run stops before it signs anything when one of its channel's values is missing.
+
+Each publishing run and each move back posts one Slack notice, from the last step of its job: the version, the
+channel, who asked, who approved if anyone did, whether the feed moved, and the run. Without `RELEASE_SLACK_TOKEN` or
+`RELEASE_SLACK_CHANNEL_ID` it posts nothing and says so in a notice. A Slack failure is a warning, never a failed
+release. A run that fails before the `release` job posts nothing; its page shows the failure.
 
 The repository variable `NEXUS_DESKTOP_CLIENT_ID` is Nexus's OAuth client for the app. The `build` job reads it, so
 it is a repository variable, not an environment one. Without it, a build signs in as the shared client of builds
