@@ -372,7 +372,9 @@ impl AppTools {
         if let Some((mut server, mut own)) = mcp_servers::builtin(&servers, &program, gateway, token) {
             let credential = relay.grant(thread, scope, run, &sign_in);
             mcp_servers::with_app_tools(&mut server, &mut own, &address, &credential);
-            mcp_servers::with_fence(&mut server, &mut own, fence);
+            if in_session {
+                mcp_servers::with_fence(&mut server, &mut own, fence);
+            }
             if self.local_memory {
                 mcp_servers::with_shared_memory(&mut server, &mut own, agent, thread, memory);
             }
@@ -585,8 +587,6 @@ mod tests {
                    {"name": "docs", "url": "https://mcp.example.test"}]),
             json!({"db": {"DB_TOKEN": "fixture-secret"}}),
         ));
-        let [session_var, token_var] = [nexus_client::fence::SESSION_VAR, nexus_client::fence::TOKEN_VAR];
-        let fence = [(session_var.into(), "cs_test".into()), (token_var.into(), "7".into())];
         let launch = tools.launch(
             SessionAgent::Antigravity,
             "thread",
@@ -595,7 +595,7 @@ mod tests {
             "https://gw",
             "test-token",
             Default::default(),
-            &fence,
+            &[],
         );
         assert!(launch.args.is_empty() && launch.env.is_empty());
         assert_eq!(launch.session.remote, ["docs"]);
@@ -621,10 +621,6 @@ mod tests {
         let nexus = ask("nexus");
         assert_eq!(nexus["result"]["args"], json!(["--mcp"]));
         assert_eq!(nexus["result"]["env"]["NEXUS_MCP_TOKEN"], "test-token");
-        assert_eq!(nexus["result"]["env"][session_var], "cs_test");
-        assert_eq!(nexus["result"]["env"][token_var], "7");
-        assert!(!entries.contains(session_var) && !entries.contains(token_var));
-        assert!(ask(BROWSER)["result"]["env"].get(session_var).is_none());
         tools_relay.end_run("run");
         assert_eq!(ask("db")["error"]["message"], INVALID);
     }

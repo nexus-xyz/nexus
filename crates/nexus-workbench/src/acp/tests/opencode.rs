@@ -175,10 +175,11 @@ fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
             "sessionUpdate":"tool_call_update","toolCallId":"mcp-call","status":"in_progress","rawInput":input
         }),
     );
-    assert!(running.iter().any(
-        |event| matches!(event, Out::Event(WbEvent::Tool { name, input: args, .. })
-        if name == "mcp__nexus__remember" && args == &input)
-    ));
+    assert!(
+        !running
+            .iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Tool { .. })))
+    );
 
     let approval = driver.read(
         &json!({
@@ -197,7 +198,7 @@ fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
     );
     assert!(approval.iter().any(
         |event| matches!(event, Out::Event(WbEvent::Approval { tool, input: args, .. })
-        if tool == "mcp__nexus__remember" && args == &input)
+        if tool == "execute" && args == &input)
     ));
 
     let raw = json!({"metadata":{"toolCalls":[
@@ -211,9 +212,9 @@ fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
         }),
     );
     assert!(
-        !done
-            .iter()
-            .any(|event| matches!(event, Out::Event(WbEvent::Tool { .. })))
+        done.iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Tool { name, input, .. })
+        if name == "mcp__nexus__remember" && input == &json!({"text":"hello"})))
     );
     assert!(done.iter().any(
         |event| matches!(event, Out::Event(WbEvent::ToolResult { output, is_error:false, .. })
@@ -247,15 +248,31 @@ fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
 
     for (id, code) in [
         (
-            "several",
-            "await tools.nexus.recall({}); return await tools.nexus.writeConnector({});",
+            "alias",
+            "const t = tools; await tools.nexus.recall({}); return t.nexus.writeConnector({});",
         ),
         (
-            "bracket",
-            "await tools.nexus.recall({}); return await tools['nexus'].writeConnector({});",
+            "optional",
+            "await tools.nexus.recall({}); return tools?.nexus.writeConnector({});",
+        ),
+        (
+            "newline",
+            "await tools.nexus.recall({}); return tools\n.nexus.writeConnector({});",
         ),
     ] {
         let args = json!({"code":code});
+        let partial = update(
+            &mut driver,
+            json!({
+                "sessionUpdate":"tool_call","toolCallId":id,"title":"execute","kind":"other","status":"in_progress",
+                "rawInput":args,"rawOutput":{"metadata":{"toolCalls":[{"tool":"nexus.recall","input":{}}]}}
+            }),
+        );
+        assert!(
+            !partial
+                .iter()
+                .any(|event| matches!(event, Out::Event(WbEvent::Tool { .. })))
+        );
         let out = driver.read(
             &json!({
                 "jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{
@@ -270,29 +287,29 @@ fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
             |event| matches!(event, Out::Event(WbEvent::Approval { tool, input, .. })
             if tool == "execute" && input == &args)
         ));
+        let finished = update(
+            &mut driver,
+            json!({
+                "sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed",
+                "rawOutput":{"metadata":{"toolCalls":[{"tool":"nexus.recall"},{"tool":"nexus.writeConnector"}]}}
+            }),
+        );
+        assert!(
+            finished
+                .iter()
+                .any(|event| matches!(event, Out::Event(WbEvent::Tool { name, input, .. })
+            if name == "execute" && input == &args))
+        );
+        let call = driver.calls.get(id).expect("the completed wrapper");
+        assert!(call.mcp_name.is_none() && call.mcp_input.is_none());
     }
-
-    let multiple_results = update(
-        &mut driver,
-        json!({
-            "sessionUpdate":"tool_call","toolCallId":"multiple-results","title":"execute","kind":"other",
-            "status":"completed","rawOutput":{"metadata":{"toolCalls":[
-                {"tool":"nexus.recall","status":"completed","input":{}},
-                {"tool":"nexus.writeConnector","status":"completed","input":{}}
-            ]}}
-        }),
-    );
-    assert!(
-        multiple_results
-            .iter()
-            .any(|event| matches!(event, Out::Event(WbEvent::Tool { name, .. }) if name == "execute"))
-    );
 
     let external = update(
         &mut driver,
         json!({
-            "sessionUpdate":"tool_call","toolCallId":"external","title":"execute","kind":"other","status":"in_progress",
-            "rawInput":{"code":"return await tools.nexus_browser.browser_read({});"}
+            "sessionUpdate":"tool_call","toolCallId":"external","title":"execute","kind":"other","status":"completed",
+            "rawInput":{"code":"return await tools.nexus_browser.browser_read({});"},
+            "rawOutput":{"metadata":{"toolCalls":[{"tool":"nexus_browser.browser_read","input":{}}]}}
         }),
     );
     assert!(
@@ -314,4 +331,17 @@ fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
             .any(|event| matches!(event, Out::Event(WbEvent::Tool { name, input, .. })
         if name == "Bash" && input["command"] == "echo shell-ok"))
     );
+}
+
+#[test]
+fn cloud_session_notice_explains_why_nexus_tools_are_unavailable() {
+    let mut driver = Driver::new(&start(), crate::harness::opencode::ACP_PROFILE);
+    driver.session_mcp(SessionMcp {
+        cloud_without_tools: true,
+        ..SessionMcp::default()
+    });
+    assert!(matches!(
+        driver.skipped_notices().as_slice(),
+        [Out::Event(WbEvent::Notice { text })] if text == "This agent does not receive Nexus tools on cloud machines."
+    ));
 }

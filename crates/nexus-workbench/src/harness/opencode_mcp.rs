@@ -70,57 +70,15 @@ fn tool_calls(output: &Value) -> Option<&[Value]> {
     Some(output.pointer("/metadata/toolCalls")?.as_array()?.as_slice())
 }
 
-fn ambiguous(code: &str) -> bool {
-    code.match_indices("tools.").nth(1).is_some()
-        || code
-            .match_indices("tools")
-            .any(|(offset, word)| code[offset + word.len()..].trim_start().starts_with('['))
-}
-
-/// Wait for a direct call in the code or a tool name in the completed update.
-pub(super) fn wait_for_code(name: &str, title: &str, input: &Value) -> bool {
-    (name == "execute" || title == "execute")
-        && input["code"]
-            .as_str()
-            .is_none_or(|code| !ambiguous(code) && direct_call(code).is_none())
-}
-
-fn direct_call(code: &str) -> Option<(&str, &str)> {
-    code.match_indices("tools.").find_map(|(offset, prefix)| {
-        if code[..offset].ends_with(|c| name_char(c) || c == '.') {
-            return None;
-        }
-        let call = &code[offset + prefix.len()..];
-        let (server, rest) = call.split_once('.')?;
-        let (tool, _) = rest.split_once('(')?;
-        let tool = tool.trim_end();
-        (name_segment(server) && name_segment(tool)).then_some((server, tool))
-    })
-}
-
 pub(super) fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<McpTool<'a>> {
     if update["kind"] == "execute" {
         return None;
     }
-    let code = update["rawInput"]["code"].as_str();
-    if code.is_some_and(ambiguous) {
+    let [call] = tool_calls(&update["rawOutput"])? else {
         return None;
-    }
-    let (server, tool, input) = if let Some(calls) = tool_calls(&update["rawOutput"]) {
-        let [call] = calls else { return None };
-        let (server, tool) = call["tool"].as_str()?.split_once('.')?;
-        (server, tool, call.get("input").map(Cow::Borrowed))
-    } else {
-        if update["name"] != "execute"
-            && update["title"] != "execute"
-            && (update.get("name").is_some() || update.get("title").is_some())
-        {
-            return None;
-        }
-        let (server, tool) = direct_call(code?)?;
-        // Keep the code on the approval card.
-        (server, tool, None)
     };
+    let (server, tool) = call["tool"].as_str()?.split_once('.')?;
+    let input = call.get("input").map(Cow::Borrowed);
     if !name_segment(server)
         || !name_segment(tool)
         || server.ends_with('_')

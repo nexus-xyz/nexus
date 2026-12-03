@@ -46,7 +46,7 @@ pub fn answer(reply: &str) -> Result<Launchable, String> {
 }
 
 /// The command for `server`, which would inherit the launcher's environment, `inherited`. The launcher's own credential
-/// and the runner fence are removed. The server keeps other inherited variables according to its [`InheritedEnv`].
+/// is removed. The server keeps other inherited variables according to its [`InheritedEnv`].
 /// Its own environment is added last.
 pub fn command(server: &Launchable, inherited: impl IntoIterator<Item = (OsString, OsString)>) -> Command {
     let mut command = crate::process::command(&server.command);
@@ -56,7 +56,7 @@ pub fn command(server: &Launchable, inherited: impl IntoIterator<Item = (OsStrin
     }
     match server.inherited {
         InheritedEnv::AppCredentialOnly => {}
-        InheritedEnv::NoCredentials => {
+        InheritedEnv::NoCredentials | InheritedEnv::NoCredentialsOrFence => {
             for (name, _) in inherited {
                 if name.to_str().is_some_and(crate::credential_env::stripped) {
                     command.env_remove(&name);
@@ -68,10 +68,13 @@ pub fn command(server: &Launchable, inherited: impl IntoIterator<Item = (OsStrin
         .env_remove(APP_ADDRESS_VAR)
         .env_remove(APP_TOKEN_VAR)
         .env_remove(LAUNCH_ADDRESS_VAR)
-        .env_remove(LAUNCH_TOKEN_VAR)
-        .env_remove(nexus_client::fence::SESSION_VAR)
-        .env_remove(nexus_client::fence::TOKEN_VAR)
-        .envs(&server.env);
+        .env_remove(LAUNCH_TOKEN_VAR);
+    if server.inherited == InheritedEnv::NoCredentialsOrFence {
+        command
+            .env_remove(nexus_client::fence::SESSION_VAR)
+            .env_remove(nexus_client::fence::TOKEN_VAR);
+    }
+    command.envs(&server.env);
     command
 }
 
@@ -202,6 +205,8 @@ mod tests {
             "NEXUS_MCP_TOKEN",
             "NEXUS_MCP_0_0",
             "NEXUS_BROWSER_TOKEN",
+            nexus_client::fence::SESSION_VAR,
+            nexus_client::fence::TOKEN_VAR,
             "GOOGLE_CLOUD_PROJECT",
             "PATH",
         ]
@@ -242,18 +247,16 @@ mod tests {
         let mut expected: Vec<String> = inherited
             .iter()
             .map(|(name, _)| name.to_string_lossy().into_owned())
-            .filter(|name| !["GOOGLE_CLOUD_PROJECT", "PATH"].contains(&name.as_str()))
-            .chain(
-                [
-                    APP_ADDRESS_VAR,
-                    APP_TOKEN_VAR,
-                    LAUNCH_ADDRESS_VAR,
-                    LAUNCH_TOKEN_VAR,
+            .filter(|name| {
+                ![
+                    "GOOGLE_CLOUD_PROJECT",
+                    "PATH",
                     nexus_client::fence::SESSION_VAR,
                     nexus_client::fence::TOKEN_VAR,
                 ]
-                .map(String::from),
-            )
+                .contains(&name.as_str())
+            })
+            .chain([APP_ADDRESS_VAR, APP_TOKEN_VAR, LAUNCH_ADDRESS_VAR, LAUNCH_TOKEN_VAR].map(String::from))
             .collect();
         expected.sort();
         expected.dedup();
@@ -277,14 +280,7 @@ mod tests {
         let agy = command(&server("db-mcp", &[], InheritedEnv::AppCredentialOnly), inherited);
         assert_eq!(
             removed(&agy),
-            [
-                nexus_client::fence::SESSION_VAR,
-                nexus_client::fence::TOKEN_VAR,
-                APP_ADDRESS_VAR,
-                APP_TOKEN_VAR,
-                LAUNCH_ADDRESS_VAR,
-                LAUNCH_TOKEN_VAR,
-            ]
+            [APP_ADDRESS_VAR, APP_TOKEN_VAR, LAUNCH_ADDRESS_VAR, LAUNCH_TOKEN_VAR]
         );
     }
 
@@ -301,6 +297,14 @@ mod tests {
         };
         let sent = serde_json::to_value(server(InheritedEnv::NoCredentials)).unwrap_or_default();
         assert_eq!(sent["strip_credentials"], "no_credentials");
+        let sent = serde_json::to_value(server(InheritedEnv::NoCredentialsOrFence)).unwrap_or_default();
+        assert_eq!(sent["strip_credentials"], "no_credentials_or_fence");
+        assert_eq!(
+            serde_json::from_value::<Launchable>(sent)
+                .expect("the launchable")
+                .inherited,
+            InheritedEnv::NoCredentialsOrFence
+        );
         let sent = serde_json::to_value(server(InheritedEnv::AppCredentialOnly)).unwrap_or_default();
         assert_eq!(sent["strip_credentials"], "app_credential_only");
         let reply = json!({"jsonrpc": "2.0", "id": 1, "result": {"command": "db-mcp"}});

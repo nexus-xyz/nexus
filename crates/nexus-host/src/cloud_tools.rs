@@ -44,7 +44,7 @@ pub fn launch(
     if mcp_servers::in_session(agent) {
         return CloudTools {
             session: SessionMcp {
-                left_out: vec!["nexus".into(), mcp_servers::BROWSER.into()],
+                cloud_without_tools: true,
                 ..SessionMcp::default()
             },
             ..CloudTools::default()
@@ -151,6 +151,7 @@ mod tests {
         let tools = tools(SessionAgent::Opencode, &[], &[]);
         assert!(tools.args.is_empty() && tools.env.is_empty() && tools.names.is_empty());
         assert!(tools.session.servers.is_empty());
-        assert_eq!(tools.session.left_out, ["nexus", "nexus_browser"]);
+        assert!(tools.session.cloud_without_tools);
+        assert!(tools.session.left_out.is_empty());
     }
 }

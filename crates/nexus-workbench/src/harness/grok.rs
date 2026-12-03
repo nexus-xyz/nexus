@@ -80,7 +80,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     mcp_tool_name: Some(mcp::tool_name),
     mcp_tool_output: Some(|raw, _| mcp::tool_output(raw)),
     wait_for_tool_kind: true,
-    wait_for_tool_input: None,
+    mcp_result_wrapper: None,
     own_turn_quiet: Duration::from_secs(30),
 };
 

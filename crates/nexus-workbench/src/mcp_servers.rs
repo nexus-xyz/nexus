@@ -118,10 +118,12 @@ pub enum InheritedEnv {
     #[default]
     #[serde(rename = "app_credential_only")]
     AppCredentialOnly,
-    /// All of it but every credential variable ([`crate::credential_env`]). Claude Code and OpenCode can hold
-    /// the Nexus token in their environments.
+    /// All of it but every credential variable ([`crate::credential_env`]).
     #[serde(rename = "no_credentials")]
     NoCredentials,
+    /// OpenCode's session servers receive neither inherited credentials nor the runner fence.
+    #[serde(rename = "no_credentials_or_fence")]
+    NoCredentialsOrFence,
 }
 
 /// The servers for an agent that takes them in its session: the local ones the launcher starts, and the remote ones
@@ -130,6 +132,7 @@ pub enum InheritedEnv {
 pub struct SessionServers {
     pub launchable: crate::app_socket::Launchables,
     pub remote: Vec<String>,
+    pub left_out: Vec<String>,
 }
 
 impl SessionServers {
@@ -213,6 +216,7 @@ pub struct SessionMcp {
     /// Servers that could not start for this run.
     pub left_out: Vec<String>,
     pub app_servers: AppServers,
+    pub cloud_without_tools: bool,
 }
 
 impl SessionMcp {
@@ -220,8 +224,16 @@ impl SessionMcp {
     pub fn unstarted(servers: &SessionServers) -> Self {
         Self {
             remote: servers.remote.clone(),
-            left_out: servers.launchable.keys().cloned().collect(),
+            left_out: servers.launchable.keys().chain(&servers.left_out).cloned().collect(),
             ..Self::default()
+        }
+    }
+
+    pub(crate) fn unavailable_notice(&self) -> Option<String> {
+        if self.cloud_without_tools {
+            Some("This agent does not receive Nexus tools on cloud machines.".into())
+        } else {
+            left_out_notice(&self.left_out)
         }
     }
 
@@ -254,6 +266,7 @@ pub fn session_entries(program: &str, address: &str, token: &str, servers: &Sess
             .map(|name| serde_json::json!({"name": name, "command": program, "args": [launch_arg(name)], "env": env}))
             .collect(),
         remote: servers.remote.clone(),
+        left_out: servers.left_out.clone(),
         ..SessionMcp::default()
     }
 }

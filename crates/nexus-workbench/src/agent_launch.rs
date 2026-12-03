@@ -526,7 +526,6 @@ pub(crate) fn prepare_saved_key(request: &crate::LaunchRequest) -> Result<Prepar
         .map(|model| provider_model(request.agent, model));
     let mut args = request.args.clone();
     if let Some(agent) = request.agent.coding()
-        && !crate::mcp_servers::in_session(request.agent)
         && let Some(model) = &model
     {
         args = agents::replace_model(agent, &args, model);
@@ -805,6 +804,21 @@ pub(crate) mod tests {
             Ok(Prepared::Local {
                 model: None,
                 args: vec![]
+            })
+        );
+    }
+
+    #[cfg(feature = "opencode")]
+    #[test]
+    fn saved_key_opencode_still_replaces_an_existing_model_flag() {
+        let mut request = local_request(SessionAgent::Opencode);
+        request.model = Some("nexus/provider/new-model".into());
+        request.args = vec!["acp".into(), "--model".into(), "provider/old-model".into()];
+        assert_eq!(
+            prepare_saved_key(&request),
+            Ok(Prepared::Local {
+                model: Some("provider/new-model".into()),
+                args: vec!["acp".into(), "--model".into(), "provider/new-model".into()],
             })
         );
     }

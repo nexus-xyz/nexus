@@ -54,8 +54,8 @@ pub struct Profile {
     pub mcp_tool_output: Option<McpToolOutput>,
     /// Delay title-only calls until the agent supplies their kind or arguments.
     pub wait_for_tool_kind: bool,
-    /// Delay a wrapper tool until the agent supplies its arguments.
-    pub wait_for_tool_input: Option<fn(&str, &str, &Value) -> bool>,
+    /// A wrapper whose MCP name comes from its result. Its approval displays the wrapper and raw input.
+    pub mcp_result_wrapper: Option<&'static str>,
     /// A quiet period ends a turn the agent started without a prompt request.
     pub own_turn_quiet: Duration,
 }
@@ -210,6 +210,7 @@ struct Call {
     /// Readers use it for logs, rows and folds, approval notices, linked results, context attribution, page cards
     /// and browser routing.
     mcp_name: Option<String>,
+    result_wrapper: Option<&'static str>,
     /// The server's arguments without the agent's wrapper.
     mcp_input: Option<Value>,
     path: Option<String>,
@@ -407,7 +408,7 @@ impl Driver {
         });
         remote
             .into_iter()
-            .chain(crate::mcp_servers::left_out_notice(&self.mcp.left_out))
+            .chain(self.mcp.unavailable_notice())
             .map(|text| Out::Event(WbEvent::Notice { text }))
             .collect()
     }
@@ -796,12 +797,12 @@ impl Driver {
         for id in self.open_calls.drain() {
             if let Some(call) = self.calls.get_mut(&id)
                 && !call.shown
-                && ((self.profile.wait_for_tool_kind && call.kind.is_empty())
-                    || self
-                        .profile
-                        .wait_for_tool_input
-                        .is_some_and(|wait| wait(&call.name, &call.title, &call.raw_input)))
+                && ((self.profile.wait_for_tool_kind && call.kind.is_empty()) || call.result_wrapper.is_some())
             {
+                if call.result_wrapper.is_some() {
+                    call.mcp_name = None;
+                    call.mcp_input = None;
+                }
                 out.push(Self::show_tool(&self.profile, id, call));
             }
         }
@@ -1244,7 +1245,19 @@ impl Driver {
         if let Some(name) = text("name") {
             call.name = name;
         }
-        if let Some(tool) = mcp_tool
+        if call.kind == "execute" {
+            call.result_wrapper = None;
+        } else if let Some(wrapper) = self.profile.mcp_result_wrapper
+            && (call.name == wrapper || call.title == wrapper)
+        {
+            call.result_wrapper = Some(wrapper);
+        }
+        if self.profile.mcp_result_wrapper.is_some() {
+            if update.get("rawOutput").is_some() && !asked {
+                call.mcp_name = mcp_tool.as_ref().map(|tool| tool.name.clone());
+                call.mcp_input = mcp_tool.and_then(|tool| tool.input.map(Cow::into_owned));
+            }
+        } else if let Some(tool) = mcp_tool
             && call.mcp_name.get_or_insert_with(|| tool.name.clone()) == &tool.name
             && let Some(input) = tool.input
         {
@@ -1288,13 +1301,8 @@ impl Driver {
         let waits_for_diff = call.mcp_name.is_none()
             && matches!(call.kind.as_str(), "edit" | "delete" | "move")
             && call.content.is_empty();
-        let waits_for_input = call.mcp_name.is_none()
-            && self
-                .profile
-                .wait_for_tool_input
-                .is_some_and(|wait| wait(&call.name, &call.title, &call.raw_input));
-        let waits = waits_for_kind || waits_for_diff || waits_for_input;
-        if !call.shown && (!waits || ended || asked) {
+        let waits_for_result = call.result_wrapper.is_some();
+        if !call.shown && (ended || (!waits_for_result && (asked || !(waits_for_kind || waits_for_diff)))) {
             out.push(Self::show_tool(&self.profile, id.clone(), call));
         }
         if ended && !call.ended {
@@ -1354,7 +1362,10 @@ impl Driver {
         let (tool, input) = tool_use_id
             .as_ref()
             .and_then(|id| self.calls.get(id))
-            .map(|call| Driver::shown_as(call, &self.profile))
+            .map(|call| match call.result_wrapper {
+                Some(wrapper) => (wrapper.into(), call.raw_input.clone()),
+                None => Self::shown_as(call, &self.profile),
+            })
             .unwrap_or_else(|| (self.profile.name.to_string(), Value::Null));
         let suggestions = options
             .iter()

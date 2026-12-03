@@ -74,7 +74,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     mcp_tool_name: Some(opencode_mcp::tool_name),
     mcp_tool_output: Some(opencode_mcp::tool_output),
     wait_for_tool_kind: false,
-    wait_for_tool_input: Some(opencode_mcp::wait_for_code),
+    mcp_result_wrapper: Some("execute"),
     own_turn_quiet: Duration::from_secs(30),
 };
 
@@ -136,7 +136,8 @@ fn mode_config(mode: PermissionMode, mcp: &SessionMcp) -> Map<String, Value> {
 }
 
 /// Puts `mode`'s config into the launch's `OPENCODE_CONFIG_CONTENT`, keeping what the launch already put there (Gateway's
-/// provider). OpenCode merges it over the person's own config, so its rules win over theirs for these tools.
+/// provider). A narrower rule from the person's or project's config can still match after a wildcard here.
+/// For example, `db_query` can override `db_*`.
 #[cfg(feature = "opencode")]
 pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &SessionMcp) {
     let mut config = env
@@ -306,9 +307,22 @@ impl Harness for Opencode {
 
     fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
         let mut session = session_servers(servers, values);
-        for server in session.launchable.values_mut() {
-            server.inherited = InheritedEnv::NoCredentials;
-        }
+        // Code Mode and permission rules must use the same server name. Limit launch names to ASCII.
+        session.launchable.retain(|name, server| {
+            if !name.is_ascii() {
+                session.left_out.push(name.clone());
+                return false;
+            }
+            server.inherited = InheritedEnv::NoCredentialsOrFence;
+            true
+        });
+        session.remote.retain(|name| {
+            if !name.is_ascii() {
+                session.left_out.push(name.clone());
+                return false;
+            }
+            true
+        });
         McpDelivery::Session(session)
     }
 

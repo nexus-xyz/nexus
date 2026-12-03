@@ -12,6 +12,7 @@ fn delivered(names: &[&str], app_servers: crate::mcp_servers::AppServers) -> Ses
         app_servers,
         remote: vec!["remote".into()],
         left_out: vec!["unstarted".into()],
+        ..SessionMcp::default()
     }
 }
 
@@ -149,65 +150,37 @@ fn reasoning_levels_are_opencodes_variant_ids() {
 }
 
 #[test]
-fn opencode_delivers_session_servers_and_keeps_the_fence_in_the_builtin_launcher() {
-    use crate::mcp_servers::{BROWSER, BUILTIN, browser, builtin, session_entries, with_fence};
+fn opencode_skips_non_ascii_server_names() {
+    use crate::mcp_servers::{BROWSER, BUILTIN, browser, builtin, session_entries};
 
-    let (mut nexus, mut values) =
+    let (nexus, mut values) =
         builtin(&[], "/app", "https://gateway.invalid", "gateway-token").expect("the built-in server");
     let (browser, browser_values) =
         browser(&[], "/app", "127.0.0.1:1234", "browser-token").expect("the browser server");
     values.extend(browser_values);
-    let [session_var, token_var] = [nexus_client::fence::SESSION_VAR, nexus_client::fence::TOKEN_VAR];
-    let fence = [(session_var.into(), "cs_test".into()), (token_var.into(), "7".into())];
-    with_fence(&mut nexus, &mut values, &fence);
+    let unicode = serde_json::from_value(json!({"name":"a😀b","command":"custom-server"})).expect("Settings server");
 
-    let McpDelivery::Session(servers) = Opencode.mcp_servers(&[nexus, browser], &values) else {
+    let McpDelivery::Session(servers) = Opencode.mcp_servers(&[nexus, browser, unicode], &values) else {
         panic!("OpenCode should deliver its servers through ACP");
     };
     assert!(
         servers
             .launchable
             .values()
-            .all(|server| server.inherited == InheritedEnv::NoCredentials)
+            .all(|server| server.inherited == InheritedEnv::NoCredentialsOrFence)
     );
-    let inherited = [
-        session_var,
-        token_var,
-        nexus_local_agents::agents::OPENCODE_KEY_ENV,
-        "NEXUS_API_KEY",
-    ]
-    .map(|key| (key.into(), "inherited".into()));
-    let builtin = crate::mcp_launch::command(&servers.launchable[BUILTIN], inherited.clone());
-    let browser = crate::mcp_launch::command(&servers.launchable[BROWSER], inherited);
-    assert!(
-        builtin
-            .get_envs()
-            .any(|(key, value)| key == session_var && value == Some("cs_test".as_ref()))
-    );
-    assert!(
-        builtin
-            .get_envs()
-            .any(|(key, value)| key == token_var && value == Some("7".as_ref()))
-    );
-    assert!(
-        browser
-            .get_envs()
-            .any(|(key, value)| key == session_var && value.is_none())
-    );
-    assert!(
-        browser
-            .get_envs()
-            .any(|(key, value)| key == token_var && value.is_none())
-    );
-    assert_eq!(servers.launchable[BUILTIN].env[session_var], "cs_test");
-    assert_eq!(servers.launchable[BUILTIN].env[token_var], "7");
-    assert!(!servers.launchable[BROWSER].env.contains_key(session_var));
-    assert!(!servers.launchable[BROWSER].env.contains_key(token_var));
+    assert!(!servers.launchable.contains_key("a😀b"));
 
     let entries = session_entries("/app", "127.0.0.1:1234", "launch-token", &servers);
     assert_eq!(entries.names(), [BUILTIN, BROWSER]);
-    let content = serde_json::to_string(&entries.servers).expect("ACP server entries");
-    for value in [session_var, token_var, "gateway-token", "browser-token"] {
-        assert!(!content.contains(value));
-    }
+    assert_eq!(entries.left_out, ["a😀b"]);
+    assert!(
+        entries
+            .unavailable_notice()
+            .is_some_and(|notice| notice.contains("a😀b"))
+    );
+    assert_eq!(
+        crate::mcp_servers::SessionMcp::unstarted(&servers).left_out,
+        [BUILTIN, BROWSER, "a😀b"]
+    );
 }
