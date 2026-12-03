@@ -177,4 +177,8 @@ fn app_config_checks_legacy_user_config_and_explains_unsafe_config_names() {
     let notice = check_app_config(&install.spawn, &roots).expect_err("app tools withheld");
     assert!(notice.contains("could not read"), "{notice}");
     assert!(notice.contains(&legacy.display().to_string()), "{notice}");
+
+    fs::remove_dir(&legacy).expect("remove the user config fixture");
+    fs::write(install.root.join("config.json"), "{").expect("unrelated project config");
+    assert!(check_app_config(&install.spawn, &roots).is_ok());
 }

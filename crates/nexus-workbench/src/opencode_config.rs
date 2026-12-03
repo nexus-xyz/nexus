@@ -46,15 +46,12 @@ pub(crate) fn files(env: &HashMap<String, String>, cwd: &Path, roots: &Roots) ->
         .map(PathBuf::from)
         .or_else(|| home.map(|path| path.join(".config")));
     let user_dir_known = user.is_some();
-    let mut dirs: Vec<_> = roots.system.iter().cloned().collect();
-    if let Some(user) = user {
-        dirs.push(user.join("opencode"));
-    }
+    let user = user.map(|path| path.join("opencode"));
+    let override_dir = env.get("OPENCODE_CONFIG_DIR").map(|dir| cwd.join(dir));
+    let legacy = user.iter().chain(&override_dir).map(|dir| dir.join("config.json"));
+    let mut dirs: Vec<_> = roots.system.iter().chain(&user).chain(&override_dir).cloned().collect();
     if let Some(home) = home {
         dirs.push(home.join(".opencode"));
-    }
-    if let Some(dir) = env.get("OPENCODE_CONFIG_DIR") {
-        dirs.push(cwd.join(dir));
     }
     let project_disabled = env
         .get("OPENCODE_CONFIG_PROJECT_DISABLE")
@@ -69,9 +66,11 @@ pub(crate) fn files(env: &HashMap<String, String>, cwd: &Path, roots: &Roots) ->
             }
         }
     }
-    let paths = dirs
-        .into_iter()
-        .flat_map(|dir| ["config.json", "opencode.json", "opencode.jsonc"].map(move |file| dir.join(file)))
+    let paths = legacy
+        .chain(
+            dirs.into_iter()
+                .flat_map(|dir| ["opencode.json", "opencode.jsonc"].map(move |file| dir.join(file))),
+        )
         .chain(env.get("OPENCODE_CONFIG").map(|file| cwd.join(file)))
         .collect();
     Files { paths, user_dir_known }
