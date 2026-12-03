@@ -830,7 +830,8 @@ impl Workspace {
                 cx,
             );
         }
-        self.composer.note = Some(format!("{line} It runs here now.").into());
+        self.composer
+            .set_note(Some(format!("{line} It runs here now.").into()), cx);
         cx.notify();
     }
 
