@@ -2,6 +2,7 @@
 //! heads and rails, thoughts, tool rows, answers, messages and turn footers. Folds survive polling and tab switches.
 use super::*;
 use crate::palette::Palette;
+use crate::ui::format;
 use crate::workspace::code_folds::{self, Head, INDENT, Key, Place};
 use crate::workspace::{answer_footer, code_view, glyph, message_actions, tool_body};
 use gpui_kit::assets::IconName as Lucide;
@@ -17,8 +18,9 @@ pub(super) struct History {
     pub all_folds: HashSet<i64>,
     pub(super) open: HashSet<String>,
     pub(super) all_output: HashSet<String>,
-    /// The turn (its end's seq) and the message under the pointer: their actions show.
-    pub(super) hovered_turn: Option<i64>,
+    /// The turn under the pointer (the row it is over, and its end's seq) and the message: their actions show. The
+    /// row tells a row's leave apart from the next row's enter in the same turn.
+    pub(super) hovered_turn: Option<(usize, i64)>,
     pub(super) hovered_message: Option<i64>,
     /// What Copy last copied: a message's seq, or a turn's as `-seq - 1`.
     pub(super) copied: Option<i64>,
@@ -270,10 +272,23 @@ impl SideChat {
         let moving = self.scroll.moving.depth(ix as i64);
         let in_fold = place.hidden || place.depth > 0 || moving.is_some();
         let fold_id = ("side-fold-row", ix);
+        // Every row of a turn, a closed fold's header row among them, shows the turn's hover footer, as the
+        // session's rows do (`code_view.rs`).
+        let turn = code_view::turn_of(&self.blocks, ix);
+        let track_turn = |row: Stateful<Div>, cx: &mut Context<Self>| {
+            row.when_some(turn, |row, seq| {
+                row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.history.hovered_turn = Some((ix, seq));
+                    } else if this.history.hovered_turn.is_some_and(|(row, _)| row == ix) {
+                        this.history.hovered_turn = None;
+                    }
+                    cx.notify();
+                }))
+            })
+        };
         if place.hidden && moving.is_none() {
-            return div()
-                .id(("side-row", ix))
-                .w_full()
+            return track_turn(div().id(("side-row", ix)).w_full(), cx)
                 .children(lead)
                 .child(crate::motion::reveal(fold_id, false, None))
                 .into_any_element();
@@ -310,9 +325,7 @@ impl SideChat {
         } else {
             body.into_any_element()
         };
-        div()
-            .id(("side-row", ix))
-            .w_full()
+        track_turn(div().id(("side-row", ix)).w_full(), cx)
             .children(lead)
             .child(body)
             .into_any_element()
@@ -693,7 +706,7 @@ impl SideChat {
         let copied = self.history.copied == Some(copy_key);
         // The latest answer's actions stay, as the session's do; they carry Bring back.
         let bring_back = (self.bring_back_turn() == Some(ix)).then(|| self.bring_back_action(p, cx));
-        let shown = copied || bring_back.is_some() || self.history.hovered_turn == Some(seq);
+        let shown = copied || bring_back.is_some() || self.history.hovered_turn.is_some_and(|(_, turn)| turn == seq);
         let frame = self.footer_frame(copy_key, shown, cx);
         let copy = code_view::turn_answer(&self.blocks, ix)
             .filter(|text| !text.trim().is_empty())
@@ -714,8 +727,8 @@ impl SideChat {
         let name = model.map(code::model_label);
         let about = [
             Some(answer_footer::words(name.as_deref(), cost_usd, None)).filter(|words| !words.is_empty()),
-            (duration_ms > 0).then(|| format!("Worked for {}", code::duration(duration_ms))),
-            (tokens > 0).then(|| format!("{} tokens", code::compact(tokens))),
+            (duration_ms > 0).then(|| format!("Worked for {}", format::duration_precise(duration_ms))),
+            (tokens > 0).then(|| format!("{} tokens", format::compact(tokens))),
         ]
         .into_iter()
         .flatten()
@@ -724,14 +737,6 @@ impl SideChat {
         h_flex()
             .id(("side-turn-row", ix))
             .debug_selector(move || format!("side-turn-{ix}"))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered {
-                    this.history.hovered_turn = Some(seq);
-                } else if this.history.hovered_turn == Some(seq) {
-                    this.history.hovered_turn = None;
-                }
-                cx.notify();
-            }))
             .w_full()
             .h(px(28.))
             .gap(px(8.))

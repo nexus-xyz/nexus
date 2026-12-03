@@ -175,6 +175,12 @@ impl Backend for Mailbox {
         self.results.lock().expect("results").insert(id.into(), completed);
         Box::pin(async { Ok(()) })
     }
+    fn controllers(&self) -> Vec<String> {
+        vec!["dev_phone".into()]
+    }
+    fn device_name(&self, device_id: &str) -> Option<String> {
+        (device_id == "dev_phone").then(|| "Test iPhone".into())
+    }
 }
 
 #[tokio::test]
@@ -528,6 +534,52 @@ async fn every_claimed_command_gets_a_result_and_stop_on_an_idle_session_succeed
     let idle = backend.push(&sync, Action::Stop);
     s.workbench.control_sessions_once().await;
     assert_eq!(result(&backend, &idle), Some(true));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A command that ran here names its verified sender: the session says which device controlled it, and Settings when
+/// that device was last used here. A rejected command changes neither.
+#[tokio::test]
+async fn a_command_that_ran_names_the_device_that_sent_it() {
+    let s = setup("phone-control-who", bounded());
+    let backend = Mailbox::new();
+    let (thread, sync) = controlled(&s, &backend).await;
+    assert_eq!(s.workbench.controlled_from(&thread), None, "nothing sent yet");
+    let rejected = backend.push(
+        &sync,
+        Action::Approve {
+            request_id: "perm-1".into(),
+            decision: Decision::Expired,
+            message: None,
+            answers: None,
+        },
+    );
+    s.workbench.control_sessions_once().await;
+    assert_eq!(result(&backend, &rejected), Some(false));
+    assert_eq!(
+        s.workbench.controlled_from(&thread),
+        None,
+        "a rejected command controlled nothing"
+    );
+    let unused = s.workbench.code_control().expect("settings");
+    assert_eq!(unused.controllers.len(), 1);
+    assert_eq!(unused.controllers[0].last_used, None);
+    backend.commands.lock().expect("commands").clear();
+    let before = nexus_workbench::now_ms();
+    let stop = backend.push(&sync, Action::Stop);
+    s.workbench.control_sessions_once().await;
+    assert_eq!(result(&backend, &stop), Some(true));
+    let from = s.workbench.controlled_from(&thread).expect("controlled from the phone");
+    assert_eq!(from.device_id, "dev_phone");
+    assert_eq!(from.name.as_deref(), Some("Test iPhone"));
+    assert!(from.at >= before);
+    assert_eq!(
+        from.line(from.at + 2 * 60_000).as_deref(),
+        Some("Controlled from Test iPhone · 2 min ago")
+    );
+    let settings = s.workbench.code_control().expect("settings");
+    assert_eq!(settings.controllers[0].last_used, Some(from.at));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }

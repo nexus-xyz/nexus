@@ -10,7 +10,7 @@ use nexus_workbench::event::{Decision, PermissionSuggestion};
 use serde_json::{Value, json};
 
 use super::code_dock::{Menu, PLAN_TOOL, QUESTION_TOOL, answer_button, describe_all, reason_field, text_button};
-use super::code_view::CodeView;
+use super::code_view::{CodeView, CodeViewEvent};
 use super::message_text::MessageText;
 use super::{View, Workspace, glyph};
 use crate::code::Block;
@@ -500,7 +500,7 @@ fn quick_actions(request_id: &str, busy: bool, palette: Palette, cx: &mut Contex
             .when(!busy, |button| {
                 button.on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.answer_tool_request(allow.clone(), Decision::Allow, None, cx)
+                    this.emit_code_view(CodeViewEvent::Approve { request: allow.clone() }, cx)
                 }))
             }),
         )
@@ -517,7 +517,7 @@ fn quick_actions(request_id: &str, busy: bool, palette: Palette, cx: &mut Contex
             .when(!busy, |button| {
                 button.on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.answer_tool_request(deny.clone(), Decision::Deny, None, cx)
+                    this.emit_code_view(CodeViewEvent::Deny { request: deny.clone() }, cx)
                 }))
             }),
         )

@@ -3,33 +3,13 @@
 use std::borrow::Cow;
 
 use crate::acp::McpTool;
+use crate::mcp_servers::{BROWSER, BUILTIN};
 use serde_json::{Value, json};
 
-/// Grok's use_tool takes the qualified catalog name, including for Nexus's own tools.
-pub(super) fn instructions(mut text: String) -> String {
-    for tool in [
-        "createPage",
-        "writePageVersion",
-        "getPageSource",
-        "getDesignSystem",
-        "checkPage",
-        "getPage",
-    ] {
-        text = text.replace(&format!("`{tool}`"), &format!("`nexus__{tool}`"));
-    }
-    for tool in [
-        "browser_open",
-        "browser_read",
-        "browser_click",
-        "browser_type",
-        "browser_screenshot",
-        "browser_bypass",
-    ] {
-        text = text.replace(tool, &format!("nexus_browser__{tool}"));
-    }
+pub(super) fn instructions(text: String) -> String {
     format!(
         "Use search_tool to discover MCP tools. Pass the full `server__tool` name to use_tool. \
-         Nexus tools use `nexus__<tool>` and browser tools use `nexus_browser__<tool>`.\n\n{text}"
+         Nexus tools use `{BUILTIN}__<tool>` and browser tools use `{BROWSER}__<tool>`.\n\n{text}"
     )
 }
 

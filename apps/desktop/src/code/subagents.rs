@@ -109,7 +109,7 @@ impl AgentRow {
     /// Its cost when its agent reports one, else how many steps it took (`AgentRow`'s `meta`).
     pub fn meta(&self) -> Option<String> {
         match (self.cost_usd, self.steps) {
-            (Some(cost), _) => Some(super::usd(cost)),
+            (Some(cost), _) => Some(crate::ui::format::usd_ungrouped(cost)),
             (None, 0) => None,
             (None, 1) => Some("1 step".into()),
             (None, steps) => Some(format!("{steps} steps")),

@@ -180,6 +180,29 @@ mod tests {
     }
 
     #[test]
+    fn folds_the_recorded_gemini_four_thinking_levels() {
+        let listed = crate::read_antigravity_models(crate::tests::GEMINI_FOUR_MODELS).expect("model list");
+        let models = fold(&listed, false);
+        let gemini_four: Vec<_> = models
+            .iter()
+            .filter(|model| model.id.starts_with("gemini-4-"))
+            .map(|model| (model.id.as_str(), model.name.as_str(), model.efforts.as_slice()))
+            .collect();
+        let levels = [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh];
+        assert_eq!(
+            gemini_four,
+            [
+                ("gemini-4-neon", "Gemini 4 Neon", &levels[..]),
+                ("gemini-4-carbon", "Gemini 4 Carbon", &levels[..3]),
+                ("gemini-4-hydrogen", "Gemini 4 Hydrogen", &levels[..]),
+            ]
+        );
+        assert_eq!(models[0].id, "default");
+        assert_eq!(models[0].resolved_id.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(models[0].efforts, levels);
+    }
+
+    #[test]
     fn older_agy_offers_gemini_only() {
         let models = fold(&listed(), true);
         assert_eq!(

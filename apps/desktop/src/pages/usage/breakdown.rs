@@ -5,7 +5,9 @@ impl UsagePage {
 
     pub(super) fn render_breakdown(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let by = self.by;
+        // Wraps, so a deep breadcrumb takes its own line instead of running off the page.
         let mut toolbar = h_flex()
+            .flex_wrap()
             .gap(px(8.))
             .mb(px(10.))
             .child(ui::label("Group by", palette))
@@ -27,16 +29,21 @@ impl UsagePage {
                 }
                 _ => vec![(under.clone(), under.clone())],
             };
-            let mut crumbs = h_flex().gap(px(4.)).ml(px(8.)).child(
-                div()
-                    .id("usage-crumb-all")
-                    .text_size(px(13.))
-                    .text_color(palette.muted)
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(palette.strong))
-                    .child("All teams")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_by(By::Team, None, cx))),
-            );
+            let mut crumbs = h_flex()
+                .debug_selector(|| "usage-crumbs".into())
+                .flex_wrap()
+                .gap(px(4.))
+                .ml(px(8.))
+                .child(
+                    div()
+                        .id("usage-crumb-all")
+                        .text_size(px(13.))
+                        .text_color(palette.muted)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(palette.strong))
+                        .child("All teams")
+                        .on_click(cx.listener(|this, _, _, cx| this.set_by(By::Team, None, cx))),
+                );
             let last = path.len().saturating_sub(1);
             for (n, (name, slug)) in path.into_iter().enumerate() {
                 crumbs = crumbs.child(ui::icon(gpui_kit::assets::IconName::ChevronRight, palette.faint));
@@ -67,7 +74,7 @@ impl UsagePage {
                     format!(
                         "{} · {} of {org}",
                         cents(report.totals.spent),
-                        percent(share(report.totals.spent, whole.totals.spent))
+                        share_percent(share(report.totals.spent, whole.totals.spent))
                     ),
                     palette,
                 ));
@@ -245,8 +252,8 @@ impl UsagePage {
                     110.,
                     format!(
                         "{} / {}",
-                        compact(report.totals.input_tokens),
-                        compact(report.totals.output_tokens)
+                        compact_with_billions(report.totals.input_tokens),
+                        compact_with_billions(report.totals.output_tokens)
                     ),
                     palette.strong,
                 ))
@@ -346,7 +353,7 @@ impl UsagePage {
                         div()
                             .text_size(px(12.))
                             .text_color(palette.faint)
-                            .child(percent(group.share)),
+                            .child(share_percent(group.share)),
                     ),
             )
             .child(sparkline(&spark, 84., palette))
@@ -355,8 +362,8 @@ impl UsagePage {
                 110.,
                 format!(
                     "{} / {}",
-                    compact(group.figures.input_tokens),
-                    compact(group.figures.output_tokens)
+                    compact_with_billions(group.figures.input_tokens),
+                    compact_with_billions(group.figures.output_tokens)
                 ),
                 palette.faint,
             ))

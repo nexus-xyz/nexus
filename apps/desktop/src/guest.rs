@@ -12,8 +12,8 @@ use nexus_client::{Client, ClientOptions, Error, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const STATUS_PATH: &str = "/v1/guest/chat";
-const MESSAGES_PATH: &str = "/v1/guest/chat/messages";
+const STATUS_PATH: &str = nexus_client::guest::STATUS;
+const MESSAGES_PATH: &str = nexus_client::guest::MESSAGES;
 const GUEST_HEADER: &str = "x-nexus-guest";
 const ROUNDS_USED_HEADER: &str = "x-nexus-guest-rounds-used";
 const ROUNDS_LIMIT_HEADER: &str = "x-nexus-guest-rounds-limit";

@@ -354,7 +354,7 @@ impl FilePicker {
             Some(Ok((_, truncated))) => truncated.then(|| {
                 format!(
                     "The folder has more files than the picker lists: only the {} nearest its top.",
-                    crate::side::files::group_thousands(nexus_workbench::files::MAX_FILES)
+                    crate::ui::format::count(nexus_workbench::files::MAX_FILES as u64)
                 )
             }),
         };

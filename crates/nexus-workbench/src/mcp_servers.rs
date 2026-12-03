@@ -150,8 +150,8 @@ impl SessionServers {
 /// ([`ANTIGRAVITY_CLIENT`]).
 pub const CLIENT_VAR: &str = "NEXUS_MCP_CLIENT";
 /// Antigravity (agy 1.5.15): its Gemini models take one type per tool property (nexus-desktop-mcp's
-/// `gemini_schema`), and it forwards no tool's answer to the app over ACP, so a page answer carries the viewer link
-/// for the model to print (nexus-desktop-mcp's `with_view_link`).
+/// `gemini_schema`), and it forwards no tool's answer to the app over ACP, so its model prints the viewer link every
+/// page answer carries (nexus-desktop-mcp's `with_view_link`).
 pub const ANTIGRAVITY_CLIENT: &str = "antigravity";
 
 /// The enabled local servers as the launcher starts them, each with its own secrets' values. Remote servers are
