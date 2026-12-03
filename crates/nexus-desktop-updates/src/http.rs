@@ -49,10 +49,15 @@ fn network(message: &'static str) -> Failure {
     Failure::new("network", message, true)
 }
 
-fn not_found() -> Failure {
+/// The feed answered `status`. The status is in the message, so Settings tells a refused credential (401, 403) from a
+/// missing release (404) or an outage (5xx).
+fn not_found(status: reqwest::StatusCode) -> Failure {
     Failure::new(
         "release_not_found",
-        "The update feed has no release for this channel, or it returned an error. Nexus will check again later.",
+        format!(
+            "The update feed has no release for this channel, or it returned an error (HTTP {}). Nexus will check again later.",
+            status.as_u16()
+        ),
         false,
     )
 }
@@ -78,7 +83,7 @@ pub async fn manifest(
             .await
             .map_err(|_| network("The update service could not be reached. Check your connection or try again. Nexus will retry automatically."))?;
         if !response.status().is_success() {
-            return Err(not_found());
+            return Err(not_found(response.status()));
         }
         let body = response
             .text()
@@ -106,7 +111,7 @@ pub async fn download(
             .await
             .map_err(|_| network("The update service could not be reached. Check your connection or try again. Nexus will retry automatically."))?;
         if !response.status().is_success() {
-            return Err(not_found());
+            return Err(not_found(response.status()));
         }
         let total = response.content_length();
         if total.is_some_and(|total| total > MAX_BYTES) {

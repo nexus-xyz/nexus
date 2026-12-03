@@ -773,13 +773,23 @@ async fn a_failing_feed_does_not_hide_a_newer_release_on_the_other() {
         newest("0.12.0-beta.1", Channel::Beta, &feeds, None).await,
         Ok(Some("0.12.0".into()))
     );
-    // With nothing newer anywhere, the first failure is the answer, so it counts toward a manual download.
+    // With nothing newer anywhere, the stable feed's answer says the build is up to date.
     let old = FakeFeed::new(Some("0.11.4"));
     let feeds = [(Channel::Beta, &missing), (Channel::Stable, &old)];
+    assert_eq!(newest("0.12.0-beta.1", Channel::Beta, &feeds, None).await, Ok(None));
+    // Without the stable feed's answer, the first failure is the answer, so it counts toward a manual download.
+    let offline = failing("network");
+    let feeds = [(Channel::Beta, &missing), (Channel::Stable, &offline)];
     let failure = newest("0.12.0-beta.1", Channel::Beta, &feeds, None)
         .await
-        .expect_err("the beta feed failed");
+        .expect_err("both feeds failed");
     assert_eq!(failure.code, "release_not_found");
+    let old_beta = FakeFeed::new(Some("0.12.0-beta.1"));
+    let feeds = [(Channel::Beta, &old_beta), (Channel::Stable, &offline)];
+    let failure = newest("0.12.0-beta.1", Channel::Beta, &feeds, None)
+        .await
+        .expect_err("stable did not answer");
+    assert_eq!(failure.code, "network");
     let internal = FakeFeed::new(Some("0.11.4-internal.1"));
     let offline = failing("network");
     let feeds = [(Channel::Internal, &internal), (Channel::Stable, &offline)];
@@ -893,4 +903,28 @@ async fn no_path_ever_downgrades() {
         .await,
         Ok(Some("0.11.4".into()))
     );
+}
+
+/// A report from 2026-12-02: staff reinstalled stable 0.11.3 from the download page. Settings said "0.11.3 · internal
+/// channel" and "The update could not be prepared": the internal feed refused the request. With the stable feed read,
+/// the same install now updates to the next stable, and once on it, it is up to date, not failed.
+#[tokio::test]
+async fn staff_whose_internal_feed_refuses_them_still_follow_stable_and_are_up_to_date() {
+    for refused in [failing("release_not_found"), FakeFeed::new(Some("0.11.2-internal.514"))] {
+        let next = FakeFeed::new(Some("0.11.4"));
+        let feeds = [(Channel::Internal, &refused), (Channel::Stable, &next)];
+        assert_eq!(
+            newest("0.11.3", Channel::Internal, &feeds, None).await,
+            Ok(Some("0.11.4".into()))
+        );
+        let mut c = Coordinator::new("0.11.4".into(), None, 0);
+        c.select_channel(Channel::Internal);
+        assert!(c.begin(Trigger::Manual, 1));
+        let result = newest("0.11.4", Channel::Internal, &feeds, None).await;
+        assert_eq!(result, Ok(None));
+        c.finish(result, 2, 0);
+        assert_eq!(c.snapshot.phase, Phase::Idle, "up to date, not failed");
+        assert_eq!(c.snapshot.error, None);
+        assert_eq!(c.snapshot.manual, None);
+    }
 }

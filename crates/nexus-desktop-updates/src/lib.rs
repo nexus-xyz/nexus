@@ -605,8 +605,10 @@ fn invalid_release() -> Failure {
 /// ([`Channel::feeds`]) is refused.
 ///
 /// One feed's failure does not hide another feed's newer release: a frozen or missing internal feed must not keep
-/// staff behind stable. With no newer release anywhere, the first failure is the answer, so a broken feed still
-/// counts toward the manual download. Nothing older than the installed version is ever prepared.
+/// staff behind stable. With no newer release anywhere, a stable feed that answered means the build is up to date,
+/// whatever another feed did: it is at least as new as stable. The other feed's failure is still reported
+/// ([`report_failures_to`]). Without that answer, the first failure is the answer, so a broken feed still counts toward
+/// the manual download. Nothing older than the installed version is ever prepared.
 pub async fn fetch_newest<F: Feed>(
     feeds: &[(Channel, &F)],
     installed: &str,
@@ -619,6 +621,7 @@ pub async fn fetch_newest<F: Feed>(
     };
     let ready = ready.and_then(|version| Version::parse(version).ok());
     let mut failure = None;
+    let mut stable_answered = false;
     let mut newest: Option<(Version, &F, Release<F::Candidate>)> = None;
     for &(served, feed) in feeds {
         if !channel.feeds().contains(&served) {
@@ -627,7 +630,10 @@ pub async fn fetch_newest<F: Feed>(
         }
         let release = match feed.check().await {
             Ok(Some(release)) => release,
-            Ok(None) => continue,
+            Ok(None) => {
+                stable_answered |= served == Channel::Stable;
+                continue;
+            }
             Err(error) => {
                 failure.get_or_insert(error);
                 continue;
@@ -640,6 +646,7 @@ pub async fn fetch_newest<F: Feed>(
             failure.get_or_insert_with(invalid_release);
             continue;
         };
+        stable_answered |= served == Channel::Stable;
         let newer = remote > current
             && ready.as_ref().is_none_or(|ready| remote > *ready)
             && newest.as_ref().is_none_or(|(best, _, _)| remote > *best);
@@ -648,7 +655,14 @@ pub async fn fetch_newest<F: Feed>(
         }
     }
     let Some((_, feed, release)) = newest else {
-        return failure.map_or(Ok(None), Err);
+        return match failure {
+            Some(failure) if stable_answered => {
+                report_failure(failure.code);
+                Ok(None)
+            }
+            Some(failure) => Err(failure),
+            None => Ok(None),
+        };
     };
     let version = release.version.clone();
     let artifact = feed.prepare(release).await?;

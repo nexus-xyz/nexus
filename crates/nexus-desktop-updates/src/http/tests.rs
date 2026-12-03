@@ -369,3 +369,33 @@ async fn each_feed_checks_its_files_with_its_own_key_and_folder() {
         .expect_err("outside the folder");
     assert_eq!(failure.code, "invalid_download_origin");
 }
+
+/// An internal feed that refuses the credential, beside a stable feed at the installed version: up to date, and the
+/// refusal's status is in the message when it is the answer.
+#[tokio::test]
+async fn a_refused_internal_feed_beside_an_answering_stable_feed_is_up_to_date() {
+    const INTERNAL: &str = "/desktop/internal/latest.json";
+    let server = serve(|address| {
+        vec![
+            (INTERNAL.into(), 401, b"{}".to_vec()),
+            (LATEST.into(), 200, manifest("1.0.0", &format!("{address}{FILE}"))),
+        ]
+    });
+    let at = |path: &str| Feed {
+        endpoint: format!("{}{path}", server.address),
+        ..feed(&server, "1.0.0", Mode::Install, None)
+    };
+    let (internal, stable) = (at(INTERNAL), at(LATEST));
+    let feeds = [(Channel::Internal, &internal), (Channel::Stable, &stable)];
+    assert!(
+        fetch_newest(&feeds, "1.0.0", None, Some(Channel::Internal))
+            .await
+            .expect("up to date")
+            .is_none()
+    );
+    let failure = fetch_newest(&feeds[..1], "1.0.0", None, Some(Channel::Internal))
+        .await
+        .expect_err("the internal feed alone");
+    assert_eq!(failure.code, "release_not_found");
+    assert!(failure.message.contains("(HTTP 401)"), "{}", failure.message);
+}
