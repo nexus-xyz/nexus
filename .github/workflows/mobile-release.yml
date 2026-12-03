@@ -414,21 +414,45 @@ jobs:
 
   # The Play uploader gets the checked bundle on its own runner, with no signing credential. Workload Identity
   # Federation trusts this workflow in the `mobile-release` environment only.
+  #
+  # Every job that enters the environment waits for its own approval when it starts. So this job needs only `plan`:
+  # it waits for approval together with `android` and `ios`, and one approval starts all three. It then waits for
+  # the `android` job's result before it downloads the bundle. A failed Android build fails this job too, so "Re-run
+  # failed jobs" runs both again, under one approval.
   play-upload:
-    needs: [plan, android]
+    needs: plan
     if: needs.plan.outputs.mode == 'release'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The Android build's 90 minutes, then the upload.
+    timeout-minutes: 110
     environment: mobile-release
     permissions:
       contents: read
       id-token: write
-      # The Slack notice reads who approved the run and how the ios job ended.
+      # The wait reads how the android job ends. The Slack notice reads who approved the run and how ios ended.
       actions: read
     concurrency:
       group: mobile-release-play-internal
       cancel-in-progress: false
     steps:
+      # The latest attempt of the android job: a re-run of failed jobs runs it again.
+      - name: Wait for the Android build
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while :; do
+            state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest" \
+              --jq '.jobs[] | select(.name == "android") | "\(.status) \(.conclusion)"' 2> /dev/null)" || state=""
+            case "$state" in
+              "completed success") break ;;
+              completed*)
+                echo "::error title=No Android build::The android job ended: ${state#completed }. Nothing was uploaded."
+                exit 1
+                ;;
+            esac
+            sleep 30
+          done
       # auth writes its temporary credentials in the workspace, so it needs a checkout first.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -485,9 +509,9 @@ jobs:
         run: |
           if [ -n "$CREDENTIALS_FILE" ]; then rm -f "$CREDENTIALS_FILE"; fi
       # One notice per release, from a Slack app that can only post. It is this job's last step because this job is
-      # already in the `mobile-release` environment: a job of its own there would wait for one more approval. A run
-      # whose Android build fails never gets here, and its page shows the failure. Without the token or the channel
-      # it posts nothing. A Slack failure is a warning: the notice never fails the release.
+      # already in the `mobile-release` environment: a job of its own there would wait for one more approval. It also
+      # posts when the Android build fails. Without the token or the channel it posts nothing. A Slack failure is a
+      # warning: the notice never fails the release.
       - name: Post the release notice to Slack
         if: ${{ !cancelled() }}
         continue-on-error: true
@@ -501,6 +525,7 @@ jobs:
           TRACK: ${{ needs.plan.outputs.track }}
           PLAY_COMPLETED: ${{ steps.play-completed.outcome }}
           PLAY_DRAFT: ${{ steps.play-draft.outcome }}
+          ANDROID_BUILD: ${{ steps.wait.outcome }}
         run: |
           if [ -z "$SLACK_TOKEN" ] || [ -z "$SLACK_CHANNEL" ]; then
             echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the mobile-release environment."
@@ -517,6 +542,8 @@ jobs:
             android="completed on the $TRACK track, so testers get it now"
           elif [ "$PLAY_DRAFT" = success ]; then
             android="a draft on the $TRACK track: a person rolls it out once in Play Console"
+          elif [ "$ANDROID_BUILD" != success ]; then
+            android="the build failed, so nothing was uploaded"
           else
             android="not uploaded, see the run"
           fi
