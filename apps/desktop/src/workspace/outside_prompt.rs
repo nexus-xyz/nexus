@@ -11,7 +11,6 @@ use nexus_desktop_mcp::outside::ConsentRequest;
 use nexus_desktop_mcp::outside::grants::Scope;
 
 use super::Workspace;
-use crate::palette::Palette;
 
 /// The prompt's title and what it says under it.
 fn words(request: &ConsentRequest) -> (String, &'static str) {
@@ -27,21 +26,45 @@ fn words(request: &ConsentRequest) -> (String, &'static str) {
     )
 }
 
-impl Workspace {
-    /// The first prompt waiting, while this build serves outside access.
-    fn outside_request(&self) -> Option<ConsentRequest> {
-        self.runner.as_ref()?.outside().pending().into_iter().next()
+/// The prompt as its own view. What it shows is the runner's list of waiting requests, which the window reads when it
+/// draws, so it holds the window (weakly) and no copy; an answer goes straight to the runner.
+pub(super) struct OutsidePrompt {
+    window: WeakEntity<Workspace>,
+}
+
+impl OutsidePrompt {
+    pub(super) fn mount(cx: &mut Context<Workspace>) -> Entity<Self> {
+        let window = cx.entity().downgrade();
+        cx.new(|_| Self { window })
     }
 
-    fn answer_outside(&mut self, id: String, scope: Option<Scope>, cx: &mut Context<Self>) {
-        if let Some(runner) = &self.runner {
-            runner.outside().answer(&id, scope);
-        }
+    /// The first prompt waiting, while this build serves outside access.
+    fn request(&self, cx: &App) -> Option<ConsentRequest> {
+        self.window
+            .read_with(cx, |workspace, _| {
+                workspace.runner.as_ref()?.outside().pending().into_iter().next()
+            })
+            .ok()
+            .flatten()
+    }
+
+    fn answer(&mut self, id: String, scope: Option<Scope>, cx: &mut Context<Self>) {
+        let _ = self.window.read_with(cx, |workspace, _| {
+            if let Some(runner) = &workspace.runner {
+                runner.outside().answer(&id, scope);
+            }
+        });
         cx.notify();
     }
+}
 
-    pub(super) fn render_outside_prompt(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let request = self.outside_request()?;
+impl Render for OutsidePrompt {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(request) = self.request(cx) else {
+            return div().into_any_element();
+        };
+        // The workspace sets the window's colours before its children draw (`pages::Theme`).
+        let palette = crate::pages::palette(cx);
         let (title, detail) = words(&request);
         let button = |id: &'static str, label: &'static str, primary: bool| {
             div()
@@ -66,15 +89,15 @@ impl Workspace {
         let id = request.id.clone();
         let deny = {
             let id = id.clone();
-            cx.listener(move |this, _, _, cx| this.answer_outside(id.clone(), None, cx))
+            cx.listener(move |this, _, _, cx| this.answer(id.clone(), None, cx))
         };
         let read = {
             let id = id.clone();
-            cx.listener(move |this, _, _, cx| this.answer_outside(id.clone(), Some(Scope::Read), cx))
+            cx.listener(move |this, _, _, cx| this.answer(id.clone(), Some(Scope::Read), cx))
         };
         let act = {
             let id = id.clone();
-            cx.listener(move |this, _, _, cx| this.answer_outside(id.clone(), Some(Scope::Act), cx))
+            cx.listener(move |this, _, _, cx| this.answer(id.clone(), Some(Scope::Act), cx))
         };
         let asks_to_act = request.scope == Scope::Act;
         let dialog = v_flex()
@@ -108,26 +131,24 @@ impl Workspace {
                         row.child(button("outside-act", "Allow read and act", true).on_click(act))
                     }),
             );
-        let outside_click = cx.listener(move |this, _, _, cx| this.answer_outside(id.clone(), None, cx));
-        Some(
-            deferred(
-                div()
-                    .id("outside-overlay")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .occlude()
-                    .bg(palette.scrim)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_mouse_down(MouseButton::Left, outside_click)
-                    .child(dialog),
-            )
-            .with_priority(3)
-            .into_any_element(),
+        let outside_click = cx.listener(move |this, _, _, cx| this.answer(id.clone(), None, cx));
+        deferred(
+            div()
+                .id("outside-overlay")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .bg(palette.scrim)
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, outside_click)
+                .child(dialog),
         )
+        .with_priority(3)
+        .into_any_element()
     }
 }
 

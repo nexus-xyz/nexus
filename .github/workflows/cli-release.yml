@@ -1,10 +1,19 @@
-# A release of the `nexus` CLI (apps/cli): a `cli-v<VERSION>` tag builds the binary for five platforms, signs each one
-# with the CLI release key, and publishes them to the downloads bucket that https://downloads.nexus.inc/cli/ serves.
+# A release of the `nexus` CLI (apps/cli). One run on main builds the binary for five platforms and signs each one
+# with the CLI release key. It then tags the commit `cli-v<VERSION>` and publishes the files to the downloads bucket
+# that https://downloads.nexus.inc/cli/ serves.
+#
+# How to release:
+#   1. Raise VERSION in a pull request, and merge it.
+#   2. Actions → cli-release → Run workflow, on main. Turn `dry_run` off. `sha` picks a commit on main; empty takes
+#      the commit the run is on.
+#   3. The run reads VERSION at that commit and refuses a version that is released already. It builds and signs, then
+#      creates the tag `cli-v<VERSION>` on the commit with its own token, before anything uploads. Then it publishes.
+#      The tag starts no second run: a pushed tag starts nothing here.
 #
 # What a release publishes, in this order (apps/cli/release/stage.sh makes the files):
 #   1. `cli/<channel>/<version>/`: `nexus-darwin-arm64`, `nexus-darwin-x64`, `nexus-linux-x64`, `nexus-linux-arm64`,
 #      `nexus-win32-x64.exe`, a `.sha256` and a `.sig` beside each, the version's `latest.json`, then `SHA256SUMS`
-#      last, as the folder's completion mark. Written once: a run again on the tag uploads nothing.
+#      last, as the folder's completion mark. Written once: a run again on the same version uploads nothing.
 #   2. `cli/<channel>/latest.json`, the channel's pointer. It only moves forward.
 #   3. On `stable`, the Homebrew tap's `nexus-cli` formula, when the environment holds the tap App's secrets.
 #   4. A GitHub release of the tag, with the version's files as the bucket serves them. Never "Latest": that stays the
@@ -13,16 +22,19 @@
 # Each Gateway's installer and `nexus update` read `cli/stable/<the Gateway's own version>/latest.json`
 # (NEXUS_CLI_DOWNLOADS). So a Gateway offers this CLI only when its version is the same as VERSION here.
 #
-# Who can release: a tag ruleset limits who pushes `cli-v*` tags. The `cli-release` environment allows only `cli-v*`
-# tags, waits for a reviewer who did not push the tag, and holds the publisher's settings. Only the `release` job uses
-# it. The bucket's identity accepts only that environment on a `cli-v*` tag of this repository.
+# Who can release: anyone with write access, which is what GitHub asks for "Run workflow". Nothing waits for an
+# approval. The `cli-release` environment accepts only `main` and holds the publisher's settings. Only the `release`
+# job uses it. The bucket's identity, which also reaches the signing key, accepts only that environment on `main` of
+# this repository. Why no tag starts a release: a tag run uses the workflow file at the tagged commit, on any branch.
+# Anyone with write could change that file and read the credentials. A run of `main` uses only reviewed code.
 #
-# Rehearsals publish nothing:
-#   - A manual run (workflow_dispatch) on any branch builds every binary and stages the files, with no environment
-#     and no credential. The files stay as the `rehearsal` artifact for three days.
-#   - A `cli-v0.0.0-test.<N>` tag on main also runs the `release` job: the environment, its approval, the bucket
-#     identity and the signing key. It signs and checks every binary, then uploads nothing, attests nothing and
-#     moves no pointer. Use it after a change to the environment, the identity or the key.
+# Rehearsals publish nothing and make no tag:
+#   - `dry_run` on, the default: builds every binary and stages the files, with no environment and no credential.
+#     It may run on any branch, so it also tests a change to this file. The files stay as the `rehearsal` artifact
+#     for three days.
+#   - `sign_only` on and `dry_run` off, on main: also runs the `release` job, with the environment, the bucket
+#     identity and the signing key. It signs and checks every binary, then uploads nothing, attests nothing, tags
+#     nothing and moves no pointer. Use it after a change to the environment, the identity or the key.
 #
 # Unsigned on macOS and Windows: curl sets no quarantine flag, so Gatekeeper does not check the binary, and the
 # linker's ad hoc signature is what Apple silicon needs. The `.sig` files are the CLI release key's (Cloud KMS).
@@ -35,15 +47,27 @@
 name: cli-release
 
 on:
-  push:
-    tags: ["cli-v*"]
   workflow_dispatch:
+    inputs:
+      sha:
+        description: A commit on main (40 hex). Empty takes the commit this run is on.
+        type: string
+        default: ""
+      dry_run:
+        description: A rehearsal. Builds and stages every file, reads no secret, makes no tag, publishes nothing. Turn it off to release.
+        type: boolean
+        default: true
+      sign_only:
+        description: With dry_run off, sign in cli-release and publish nothing, with no tag. For a change to the environment, the identity or the key.
+        type: boolean
+        default: false
 
 permissions: {}
 
-# One run per tag, never cancelled halfway.
+# Releases and signing rehearsals share one group and are never cancelled halfway: a second one waits. GitHub keeps
+# one waiting run per group, so a third replaces the one that waits. A dry run waits for no one.
 concurrency:
-  group: cli-release-${{ github.ref }}
+  group: ${{ inputs.dry_run && format('cli-release-dry-run-{0}', github.run_id) || 'cli-release' }}
   cancel-in-progress: false
 
 env:
@@ -54,16 +78,22 @@ env:
   REQUIRED_TARGETS: darwin-arm64,darwin-x64,linux-x64,linux-arm64
 
 jobs:
-  # The version and the channel, from VERSION. A tag must name VERSION and sit on main; else nothing builds.
+  # The commit, the version, the channel and the tag. A release or a signing rehearsal runs from main and builds a
+  # commit on main. A release refuses a version that is released already. Else nothing builds.
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
+      # dry_run, sign or release.
+      mode: ${{ steps.plan.outputs.mode }}
+      commit: ${{ steps.plan.outputs.commit }}
       version: ${{ steps.plan.outputs.version }}
       channel: ${{ steps.plan.outputs.channel }}
       publish: ${{ steps.plan.outputs.publish }}
+      # `cli-v<version>`, which a release's `release` job creates on the commit before it uploads.
+      tag: ${{ steps.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -72,40 +102,102 @@ jobs:
           filter: blob:none
           sparse-checkout: VERSION
           sparse-checkout-cone-mode: false
-      - name: The version this run builds
+      - name: The commit and the version this run builds
         id: plan
+        # The inputs reach the shell through `env:`, never through ${{ }} in the script.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA_INPUT: ${{ inputs.sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SIGN_ONLY: ${{ inputs.sign_only }}
+          LOGIN: ${{ github.triggering_actor }}
         run: |
           set -euo pipefail
-          stop() { echo "::error::$1"; exit 1; }
-          version="$(tr -d '[:space:]' < VERSION)"
+          stop() { echo "::error::$1 Nothing was built."; exit 1; }
+          if [[ "$DRY_RUN" != false ]]; then
+            mode=dry_run
+            [[ "$SIGN_ONLY" != true ]] || echo "::notice title=sign_only ignored::sign_only needs dry_run off. This run is a dry run."
+          elif [[ "$SIGN_ONLY" == true ]]; then
+            mode=sign
+          else
+            mode=release
+          fi
+          # Only main reaches the `cli-release` environment. Refuse elsewhere before any runner builds.
+          if [[ "$mode" != dry_run && "$GITHUB_REF" != refs/heads/main ]]; then
+            stop "A release or a signing rehearsal runs from main, not from $GITHUB_REF_NAME. Only a dry run runs elsewhere."
+          fi
+
+          # The commit: sha, or the commit this run is on. Only main releases: a commit elsewhere would ship code that
+          # no pull request merged.
+          sha="$(tr -d '[:space:]' <<< "$SHA_INPUT")"
+          if [[ -n "$sha" ]]; then
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || stop "sha is not a commit: 40 lowercase hex characters."
+            git cat-file -e "$sha^{commit}" 2> /dev/null || stop "$sha is not a commit of this repository."
+          else
+            sha="$GITHUB_SHA"
+          fi
+          if [[ "$mode" != dry_run || -n "$SHA_INPUT" ]]; then
+            git merge-base --is-ancestor "$sha" origin/main || stop "$sha is not on main."
+          fi
+
+          version="$(git show "$sha:VERSION" | tr -d '[:space:]')"
           if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             channel=stable
           elif [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+$ ]]; then
             channel=beta
           else
-            stop "VERSION is '$version': not a stable (X.Y.Z) or beta (X.Y.Z-<pre>) version."
+            stop "VERSION at $sha is '$version': not a stable (X.Y.Z) or beta (X.Y.Z-<pre>) version."
           fi
+
+          # The tag must be a valid ref name. Else "Create the tag" would fail only after the builds (0.45.0-a..b).
+          tag="cli-v$version"
+          git check-ref-format "refs/tags/$tag" ||
+            stop "VERSION at $sha is '$version': $tag is not a valid tag name (git check-ref-format)."
+
+          # A version is released once. A GitHub release of its tag, or its tag on another commit, refuses a release.
+          # Its tag on this same commit is a run that stopped after it made the tag, and may go on.
+          refuse=''
+          if found="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" 2>&1)"; then
+            refuse="A GitHub release of $tag exists. Raise VERSION: a published version never changes."
+          elif ! grep -qi 'not found' <<< "$found"; then
+            stop "Could not check for a GitHub release of $tag: $found"
+          fi
+          if tagged="$(git rev-parse -q --verify "refs/tags/$tag^{commit}")" && [[ "$tagged" != "$sha" ]]; then
+            refuse="${refuse:+$refuse }The tag $tag is on $tagged, not on $sha. Raise VERSION."
+          fi
+          if [[ -n "$refuse" && "$mode" == release ]]; then
+            stop "$refuse"
+          fi
+          [[ -z "$refuse" ]] || echo "::warning title=A release would stop::$refuse"
+
           publish=false
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            named="${GITHUB_REF_NAME#cli-v}"
-            if [[ "$named" =~ ^0\.0\.0-test\.[0-9]+$ ]]; then
-              echo "::notice title=Rehearsal::$GITHUB_REF_NAME signs $version and publishes nothing."
-            elif [ "$named" = "$version" ]; then
-              publish=true
-            else
-              stop "$GITHUB_REF_NAME does not name VERSION ($version). A release is cli-v$version; a rehearsal is cli-v0.0.0-test.<N>."
-            fi
-            git merge-base --is-ancestor "$GITHUB_SHA" origin/main || stop "$GITHUB_REF_NAME is not on main."
-          fi
+          [[ "$mode" != release ]] || publish=true
           {
+            echo "mode=$mode"
+            echo "commit=$sha"
             echo "version=$version"
             echo "channel=$channel"
             echo "publish=$publish"
+            echo "tag=$tag"
           } >> "$GITHUB_OUTPUT"
-          echo "$version ($channel), publish: $publish" >> "$GITHUB_STEP_SUMMARY"
+          case "$mode" in
+            dry_run) note="Dry run: builds and stages the files. No secret, no tag, nothing published." ;;
+            sign) note="Signing rehearsal: builds and signs in \`cli-release\`. No tag, nothing published." ;;
+            release) note="Release: builds, signs, creates the tag $tag on the commit, then publishes." ;;
+          esac
+          {
+            echo "Asked by $LOGIN. Version $version ($channel), tag $tag."
+            echo
+            echo "Commit $sha: $(git log -1 --format=%s "$sha")"
+            echo
+            echo "$note"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # darwin-arm64 and darwin-x64 on one macOS runner, linux-x64 and linux-arm64 static (musl) on one Linux runner with
   # cargo-zigbuild, and win32-x64 on Windows. Windows may fail alone: no install path requires it yet.
+  # The build checks out the plan's commit. `rehearse` and `release` run the release scripts and read the keys at the
+  # commit the run is on: on main, the job that holds the signing key runs only main's scripts and main's keys, even
+  # for an older `sha` whose keys may predate a key rotation.
   build:
     needs: plan
     strategy:
@@ -128,6 +220,7 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      COMMIT: ${{ needs.plan.outputs.commit }}
       OUT: ${{ github.workspace }}/cli-out
       ZIG_VERSION: 0.15.2
       CARGO_ZIGBUILD_VERSION: 0.24.0
@@ -135,10 +228,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          ref: ${{ needs.plan.outputs.commit }}
       # The binary reports <VERSION>+<sha7> (build/version.rs).
       - name: Build settings
         run: |
-          echo "NEXUS_BUILD_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          echo "NEXUS_BUILD_SHA=${COMMIT::7}" >> "$GITHUB_ENV"
           mkdir -p "$OUT"
       # RUSTUP_TOOLCHAIN wins over rust-toolchain.toml (1.97), so the CLI keeps building on RUST_VERSION.
       - name: Rust ${{ env.RUST_VERSION }}
@@ -208,15 +302,16 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # A manual run's rehearsal: the files a release would publish, without a signature, an environment or a credential.
+  # A dry run: the files a release would publish, without a signature, an environment or a credential.
   rehearse:
     needs: [plan, build]
-    if: github.event_name == 'workflow_dispatch'
+    if: needs.plan.outputs.mode == 'dry_run'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
+      # The scripts at the run's own commit, as `release` runs them.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
@@ -230,10 +325,11 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           CHANNEL: ${{ needs.plan.outputs.channel }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
           node apps/cli/release/cli-sign.mjs self-test
-          apps/cli/release/stage.sh "$RUNNER_TEMP/cli" "$RUNNER_TEMP/cli" "$VERSION" "$CHANNEL" "$GITHUB_SHA"
-          echo "Rehearsal of $VERSION ($CHANNEL): staged, nothing published." >> "$GITHUB_STEP_SUMMARY"
+          apps/cli/release/stage.sh "$RUNNER_TEMP/cli" "$RUNNER_TEMP/cli" "$VERSION" "$CHANNEL" "$COMMIT"
+          echo "Dry run of $VERSION ($CHANNEL) at ${COMMIT::10}: staged, nothing published." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rehearsal
@@ -241,10 +337,10 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-  # Signs and publishes. The only job with an environment or a credential; it waits for the environment's reviewer.
+  # Signs, tags and publishes; a signing rehearsal only signs. The only job with an environment or a credential.
   release:
     needs: [plan, build]
-    if: github.event_name == 'push'
+    if: needs.plan.outputs.mode == 'release' || needs.plan.outputs.mode == 'sign'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # One publish at a time, so two runs never race the pointer.
@@ -253,7 +349,7 @@ jobs:
       cancel-in-progress: false
     environment: cli-release
     permissions:
-      contents: write # the GitHub release
+      contents: write # the tag and the GitHub release
       id-token: write # the bucket's identity (Workload Identity Federation, no key), and provenance
       attestations: write
     defaults:
@@ -263,6 +359,8 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       CHANNEL: ${{ needs.plan.outputs.channel }}
       PUBLISH: ${{ needs.plan.outputs.publish }}
+      COMMIT: ${{ needs.plan.outputs.commit }}
+      TAG: ${{ needs.plan.outputs.tag }}
       CLI_BUCKET: ${{ vars.CLI_BUCKET }}
       CLI_SIGNING_KEY: ${{ vars.CLI_SIGNING_KEY }}
       GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
@@ -286,6 +384,8 @@ jobs:
             echo "STAGE=$RUNNER_TEMP/stage"
           } >> "$GITHUB_ENV"
 
+      # The scripts and the keys at the run's own commit on main, never at an older `sha`: SIGNING_PUB must match the
+      # KMS key the environment names today.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
@@ -300,7 +400,7 @@ jobs:
           merge-multiple: true
 
       - name: Stage the files
-        run: apps/cli/release/stage.sh "$BINS" "$STAGE" "$VERSION" "$CHANNEL" "$GITHUB_SHA"
+        run: apps/cli/release/stage.sh "$BINS" "$STAGE" "$VERSION" "$CHANNEL" "$COMMIT"
 
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
@@ -309,9 +409,10 @@ jobs:
 
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
-      # A version folder is written once. A complete one (SHA256SUMS present) means a run again on the tag: nothing is
-      # uploaded, and the pointer step reads the folder's own manifest. Only "matched no objects" means absent: any
-      # other read error stops the job before it writes.
+      # A version folder is written once. A complete one (SHA256SUMS present) built from this commit means a run again:
+      # nothing is uploaded, and the pointer step reads the folder's own manifest. Built from another commit, it stops
+      # the job before the tag. Only "matched no objects" means absent: any other read error stops the job before it
+      # writes.
       - name: Is cli/${{ env.CHANNEL }}/${{ env.VERSION }}/ published already?
         id: folder
         if: env.PUBLISH == 'true'
@@ -326,8 +427,13 @@ jobs:
           }
           DEST="gs://$CLI_BUCKET/cli/$CHANNEL/$VERSION"
           if listed "$DEST/SHA256SUMS"; then
-            echo "::notice title=Already published::cli/$CHANNEL/$VERSION/ is already published; nothing is uploaded."
             gcloud storage cp "$DEST/latest.json" "$STAGE/latest.json"
+            built="$(jq -r '.commit // empty' "$STAGE/latest.json")"
+            if [[ -n "$built" && "$built" != "$COMMIT" ]]; then
+              echo "::error title=Published from another commit::cli/$CHANNEL/$VERSION/ was built from $built, not $COMMIT. Raise VERSION. Nothing was tagged or uploaded."
+              exit 1
+            fi
+            echo "::notice title=Already published::cli/$CHANNEL/$VERSION/ is already published; nothing is uploaded."
             echo "state=complete" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -348,15 +454,37 @@ jobs:
           token="$(gcloud auth print-access-token)"
           echo "::add-mask::$token"
           KMS_ACCESS_TOKEN="$token" node apps/cli/release/cli-sign.mjs sign --dir "$BINS" --out "$RUNNER_TEMP/sigs" \
-            --version "$VERSION+${GITHUB_SHA::7}" --kms-key "$CLI_SIGNING_KEY" --pub "$SIGNING_PUB" --keys "$TRUSTED_KEYS"
+            --version "$VERSION+${COMMIT::7}" --kms-key "$CLI_SIGNING_KEY" --pub "$SIGNING_PUB" --keys "$TRUSTED_KEYS"
 
       - name: Rehearsal, nothing published
         if: env.PUBLISH != 'true'
         run: |
-          echo "Rehearsal of $VERSION ($CHANNEL): built, staged and signed. Nothing uploaded, attested or moved." >> "$GITHUB_STEP_SUMMARY"
+          echo "Signing rehearsal of $VERSION ($CHANNEL): built, staged and signed. Nothing tagged, uploaded, attested or moved." >> "$GITHUB_STEP_SUMMARY"
 
-      # Provenance: which workflow run built each binary, from which commit. Before the upload, so a published binary
-      # always has one.
+      # The release's tag, made by this run with its own token once signing worked and before anything uploads. A tag
+      # made with the run's token starts no workflow. The tag already on this commit is a run again, and goes on.
+      - name: Create the tag
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if out="$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha 2>&1)"; then
+            [[ "$out" == "$COMMIT" ]] || { echo "::error::The tag $TAG is on $out, not on $COMMIT. Nothing was uploaded."; exit 1; }
+            echo "The tag $TAG was already on $COMMIT." >> "$GITHUB_STEP_SUMMARY"
+          elif grep -qiE 'no commit found|not found|422' <<< "$out"; then
+            if ! made="$(gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" 2>&1)"; then
+              echo "::error title=Tag refused::Could not create $TAG: $made. The tag ruleset must let this workflow create cli-v* tags. Nothing was uploaded."
+              exit 1
+            fi
+            echo "Created the tag $TAG on $COMMIT." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::Could not read the tag $TAG: $out"
+            exit 1
+          fi
+
+      # Provenance: which workflow run built each binary. It names the workflow's commit on main; the release notes
+      # name the commit built. Before the upload, so a published binary always has one.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: env.PUBLISH == 'true' && steps.folder.outputs.state == 'new'
         with:
@@ -438,13 +566,12 @@ jobs:
         run: apps/cli/release/homebrew/update-tap.sh formula "$VERSION"
 
       # The GitHub release, last: the files and the pointer are out already, so a failure here says so and leaves them.
-      # It carries the files the bucket serves, read back by name, so a run again on the tag (which signs nothing)
+      # It carries the files the bucket serves, read back by name, so a run again on the version (which signs nothing)
       # attaches the same files. A release that exists already is kept.
       - name: Create the GitHub release
         if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           if found="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" 2>&1)"; then
@@ -475,7 +602,7 @@ jobs:
           [ "$CHANNEL" != beta ] || flags+=(--prerelease)
           notes="$RUNNER_TEMP/github-release-notes.md"
           {
-            echo "The \`nexus\` CLI $VERSION ($CHANNEL), built from ${GITHUB_SHA::10}."
+            echo "The \`nexus\` CLI $VERSION ($CHANNEL), built from ${COMMIT::10}."
             echo
             echo "Each Gateway's installer and \`nexus update\` read the same files from $DOWNLOADS_URL/cli/$CHANNEL/$VERSION/."
             echo "\`SHA256SUMS\` lists the binaries' checksums. Each \`.sig\` is the binary's signature by the CLI release key,"

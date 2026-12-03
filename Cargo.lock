@@ -5771,6 +5771,7 @@ dependencies = [
  "raw-window-handle",
  "regex",
  "reqwest",
+ "rusqlite",
  "rust-i18n",
  "serde",
  "serde_json",

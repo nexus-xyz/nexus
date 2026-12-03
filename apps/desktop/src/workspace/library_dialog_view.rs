@@ -202,7 +202,7 @@ impl LibraryDialog {
             .iter()
             .filter_map(|version| {
                 let number = version["version"].as_u64()?;
-                let request_path = format!("/v1/pages/{}/versions/{number}/frame", nexus_client::url::enc(page));
+                let request_path = nexus_client::library::page_frame(page, number);
                 let detail = format!(
                     "{} · {}",
                     version["title"].as_str().unwrap_or_default(),

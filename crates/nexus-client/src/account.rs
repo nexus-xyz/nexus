@@ -21,6 +21,8 @@ pub const TOKENS: &str = "/v1/auth/tokens";
 pub const MODULES: &str = "/v1/modules";
 /// `GET`: this person's referrals.
 pub const REFERRALS: &str = "/v1/referrals";
+/// `GET`: the person's cloud account. Its answers are never kept in the warm cache.
+pub const CLOUD_ACCOUNT: &str = "/v1/cloud/account";
 /// `GET`: the organization's members.
 pub const MEMBERS: &str = "/v1/orgs/members";
 /// `GET`: the organization's verified domains. `POST`: add one.

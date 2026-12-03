@@ -37,7 +37,7 @@ page-short-links = []
 # The providers an organization may bring a key for (`nexus keys`), and the agent routes (`agent_routes.rs`).
 # `nexus chat --image`: the files as base64 (the workspace's pin, which nexus-client already builds).
 base64.workspace = true
-nexus-client = { workspace = true, features = ["blocking", "mcp"] }
+nexus-client = { workspace = true, features = ["blocking", "mcp", "runner"] }
 serde.workspace = true
 serde_json.workspace = true
 reqwest = { workspace = true, features = ["blocking", "rustls-no-provider"] }

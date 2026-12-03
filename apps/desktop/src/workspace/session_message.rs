@@ -179,19 +179,34 @@ impl Workspace {
     ) -> AnyElement {
         let group = format!("session-result-{seq}-{child}");
         let key = (seq as u64) << 8 | child as u64;
-        let head = fold_head(group.clone(), Some(open), palette)
+        let shown = matches!(&self.view, View::Code(view) if view.hovered_result == Some((seq, child)));
+        // Open fades in and out on the same motion as a single message's actions.
+        let head = fold_head(group, Some(open), palette)
             .child(status_mark(result.status, palette))
             .child(session_title(&result.title, palette))
             .child(agent_tag(result.agent, palette))
             .child(div().flex_1())
-            .child(
-                div()
-                    .flex_none()
-                    .opacity(0.)
-                    .group_hover(SharedString::from(group), |style| style.opacity(1.))
-                    .child(self.open_button(("session-result-open", key), &result.session_id, palette, cx)),
-            )
+            .child(motion::fade_to(
+                div().flex_none().child(self.open_button(
+                    ("session-result-open", key),
+                    &result.session_id,
+                    palette,
+                    cx,
+                )),
+                ("session-result-actions", key),
+                if shown { 1. } else { 0. },
+            ))
             .child(facts(tr(result.status_label()).to_string(), palette))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if let View::Code(view) = &mut this.view {
+                    if *hovered {
+                        view.hovered_result = Some((seq, child));
+                    } else if view.hovered_result == Some((seq, child)) {
+                        view.hovered_result = None;
+                    }
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_message(ix, seq, Some(child), cx)));
         let preview = (!open).then(|| {
             rail(palette)

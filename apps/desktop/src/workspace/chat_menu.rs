@@ -503,7 +503,7 @@ pub(super) fn key_text(keystroke: &str, palette: Palette) -> impl IntoElement + 
 }
 
 pub(super) fn chat_path(id: &str) -> String {
-    format!("/v1/chat/sessions/{}", urlencoding(id))
+    nexus_client::chat::session_form(id)
 }
 
 fn urlencoding(id: &str) -> String {

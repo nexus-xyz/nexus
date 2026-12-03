@@ -352,14 +352,39 @@ impl CodeForm {
     }
 
     /// The choices a new session in the picked project starts with: the remembered picks, then the project's own
-    /// defaults over them (the Nexus app's `startingChoice`). Read again each time the project changes.
+    /// defaults over them (the Nexus app's `startingChoice`). Read when New session opens; a project picked on the
+    /// open form goes through [`CodeForm::switch_project`].
     pub(super) fn use_project(&mut self) {
-        let defaults = self
-            .project
+        self.apply_defaults(self.project_defaults());
+    }
+
+    /// A project picked on the open New session: only the project changes. Its workspace applies, but the agent, model,
+    /// effort, mode and payer on screen stay, as what is typed does. The project's own agent and model wait for the
+    /// next New session.
+    pub(super) fn switch_project(&mut self) {
+        let defaults = self.project_defaults();
+        self.apply_workspace(&defaults);
+        self.defaults = defaults;
+    }
+
+    fn project_defaults(&self) -> ProjectDefaults {
+        self.project
             .as_deref()
             .map(crate::code_run::project_defaults)
-            .unwrap_or_default();
-        self.apply_defaults(defaults);
+            .unwrap_or_default()
+    }
+
+    /// Another project starts on its own workspace: a pull request picked is the old repository's.
+    fn apply_workspace(&mut self, defaults: &ProjectDefaults) {
+        self.review.clear();
+        self.worktree = match defaults.workspace {
+            Some(workspace) => workspace == WorksIn::Worktree,
+            None => match self.remembered["workspace"].as_str() {
+                Some("folder") => false,
+                Some("worktree") => true,
+                _ => CodeForm::default().worktree,
+            },
+        };
     }
 
     fn apply_defaults(&mut self, defaults: ProjectDefaults) {
@@ -376,16 +401,7 @@ impl CodeForm {
             } else {
                 first.agent
             });
-        // Another project starts on its own workspace: a pull request picked is the old repository's.
-        self.review.clear();
-        self.worktree = match defaults.workspace {
-            Some(workspace) => workspace == WorksIn::Worktree,
-            None => match remembered["workspace"].as_str() {
-                Some("folder") => false,
-                Some("worktree") => true,
-                _ => first.worktree,
-            },
-        };
+        self.apply_workspace(&defaults);
         // A project's own agent or model wins over "Auto · any agent"; with none, the remembered Auto stays.
         let explicit = defaults.agent.is_some() || defaults.model.is_some();
         self.defaults = defaults;
@@ -1087,7 +1103,7 @@ impl Workspace {
             self.code_form.model = Some(model);
         }
         let prompt = link.prompt;
-        // The link's project has its own draft: that is the one the link's prompt meets.
+        // New session's one draft: the link's prompt meets it.
         self.sync_draft(window, cx);
         // A different draft already here goes to the stash first, so nothing typed is lost.
         if self.stash_for_link(&prompt, cx) {
@@ -1514,10 +1530,17 @@ impl Workspace {
 
     /// A new session in `project_id`, from its "+" in the sidebar or the project menu.
     pub(super) fn open_new_code_in(&mut self, project_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let open = matches!(self.view, View::NewCode);
         self.open_new_code(window, cx);
         self.code_form.project = Some(project_id.clone());
         self.code_form.plain = false;
-        self.code_form.use_project();
+        if open {
+            self.code_form.switch_project();
+            // Leaving Cloud: an agent that runs only there gives way, as "Run on this computer" does.
+            self.leave_cloud(cx);
+        } else {
+            self.code_form.use_project();
+        }
         self.cloud_ui.on = false;
         self.check_claude_trust(cx);
         self.cloud_ui.missing = None;

@@ -17,12 +17,13 @@ import { isDataFile, resend, type ResentFile } from "@/chat-files";
 import { addSuggestionToDraft, nextStepModel } from "@/chat-next-step";
 import { ChatNextStep } from "@/chat-next-step-card";
 import { fromStored, isImage, keepSent, readImage, toInput, type ComposerImage } from "@/chat-images";
-import { haloOf } from "@/composer-halo";
 import { Composer } from "@/conversation-composer";
 import { ComposerPicker, ComposerSend, composerControls, INPUT_PAD } from "@/composer-controls";
 import { ConsentSheet, keptConsent } from "@/consent-sheet";
 import { ScreenKeyboardAvoidingView } from "@/screen-keyboard";
 import { useScreenFocused } from "@/screen-focus";
+import { useFocusOnOpen } from "@/focus-on-open";
+import { OpeningMark, useArrival, useOpening, type Opening } from "@/opening";
 import { contextUse } from "@/context";
 import { ContextRing } from "@/context-ring";
 import { TextInput } from "@/controls";
@@ -56,9 +57,8 @@ import { AUTO } from "@/meta";
 import { nameOf, useModelCatalog } from "@/models";
 import { splitCurrent } from "@/current-models";
 import { ProviderMark } from "@/provider-mark";
-import { DURATION, timing } from "@/motion";
+import { DURATION, OPENING, timing } from "@/motion";
 import { swapIn, Thinking } from "@/thinking";
-import { NexusMark } from "@/nexus-mark";
 import { explainRefusal, freeStartPays, payLineParts, payLineText, payNotice, storedDetails, usageLine, type FreeStartModels, type Plan } from "@/plan";
 import { PlanLine, PlanNotice } from "@/plan-notice";
 import { phoneTitle } from "@/phone-billing-words";
@@ -248,7 +248,7 @@ export default function Session() {
   const [question, setQuestion] = useState<{ names: string[]; answer: (allow: boolean) => void } | null>(null);
   const [busy, setBusy] = useState(false);
   const [searchingWeb, setSearchingWeb] = useState(false);
-  // The message field has focus: a new chat's ice halo brightens its edge, as Nexus UI's chat home does.
+  // The message field has focus: the composer's ring strengthens, as the desktop's does.
   const [focused, setFocused] = useState(false);
   const composerGesture = useMemo(() => Gesture.Native().disallowInterruption(true).shouldActivateOnStart(true), []);
   // Free or pay as you go, and what is left of the free start: a used-up one says so above the composer.
@@ -978,6 +978,14 @@ export default function Session() {
     Keyboard.dismiss();
     voice.start();
   };
+  // A new chat is empty until its first message. The first one a launch shows plays the app's opening, and its message
+  // field takes focus as the screen opens, after the opening.
+  const empty = !id && !messages.length;
+  const opening = useOpening(!id);
+  const greetingArrives = useArrival(opening, OPENING.textAt, OPENING.text, OPENING.textRise);
+  const dockArrives = useArrival(opening, OPENING.dockAt, OPENING.dock, OPENING.dockRise);
+  const overlay = !!(sheet || answerMenu || question || picking || attaching || editing || editorAttach || sendMenu || choosingTeam || openQuote || restoring || showContext);
+  useFocusOnOpen(editorInput, empty && screenFocused && !overlay, opening.playing ? OPENING.afterSplash + OPENING.total : undefined);
 
   if (voice.open) return (
     <View style={[styles.screen, { paddingTop: insets.top, backgroundColor: theme.screen }]}>
@@ -1033,7 +1041,7 @@ export default function Session() {
             scrolledFor.current = messages.length;
             if (atBottom.current) list.current?.scrollToEnd({ animated: added });
           }}
-          ListEmptyComponent={id ? undefined : <Greeting theme={theme} name={name} planLine={usage?.usedUp ? undefined : freeLine} room={listHeight === undefined ? undefined : listHeight - top - 4 - dock - 8} />}
+          ListEmptyComponent={id ? undefined : <Greeting theme={theme} opening={opening} arrives={greetingArrives} name={name} planLine={usage?.usedUp ? undefined : freeLine} room={listHeight === undefined ? undefined : listHeight - top - 4 - dock - 8} />}
           keyboardShouldPersistTaps="handled"
           ListFooterComponent={id && last && nextModel ? (
             <ChatNextStep key={`${id}:${last.id}`} core={core} sessionId={id} consent={(signal) => consented(nextModel, signal)}
@@ -1137,7 +1145,7 @@ export default function Session() {
           centerInset={id ? 112 : 64}
           centered={!id}
         />
-        <View style={styles.dock} pointerEvents="box-none" onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
+        <Reanimated.View style={[styles.dock, dockArrives]} pointerEvents="box-none" onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
           {/* What is there when the screen opens is shown, not played in. */}
           <LayoutAnimationConfig skipEntering>
             {suggestionsVisible ? <HistorySuggestions /> : null}
@@ -1154,7 +1162,7 @@ export default function Session() {
           {reference ? <ComposerReferences query={reference.query} pending={referencePending} onPick={(read) => addReference(read, reference)}
             onClose={() => setDismissedReference(draft)} /> : null}
           {slash !== null ? <SlashMenu entries={[...skills, ...COMMANDS]} query={slash} onPick={pickSlash} /> : null}
-          <Composer theme={theme} halo={haloOf({ busy, chat: id, sent: messages.length })} focused={focused} box={lines > 1 || pastes.length > 0}>
+          <Composer theme={theme} focused={focused} box={lines > 1 || pastes.length > 0}>
             {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft} onLeaveChat={() => kept.remove()} /> : null}
             <ImageTray images={attached.images} problem={attached.problem} preparing={attached.preparing} onRemove={removeImage} theme={theme} />
             <ComposerQuotes quotes={quotes} onOpen={(quote) => { haptic("tap"); setOpenQuote(quote); }} onRemove={removeQuote} />
@@ -1247,7 +1255,7 @@ export default function Session() {
               {sendButton(true)}
             </View>
           </Composer>
-        </View>
+        </Reanimated.View>
         <RestoreSheet question={restoring} onClose={() => setRestoring(null)} onRestore={(q) => void restore(q)} />
         <ShareSheet actions={sheet} onClose={() => setSheet(null)} onError={(message) => Alert.alert("Couldn't do that", message)} />
         <AnswerSheet
@@ -1393,9 +1401,16 @@ function ChatActions({ theme, onShare, onNew }: { theme: Theme; onShare: () => v
 
 /**
  * The empty session's Nexus mark and greeting. On Free, a line
- * says so and what is left, and opens Billing.
+ * says so and what is left, and opens Billing. In the app's opening the mark assembles and the words arrive after it.
  */
-function Greeting({ theme, name, planLine, room }: { theme: Theme; name?: string; planLine?: string; room?: number }) {
+function Greeting({ theme, opening, arrives, name, planLine, room }: {
+  theme: Theme;
+  opening: Opening;
+  arrives: ReturnType<typeof useArrival>;
+  name?: string;
+  planLine?: string;
+  room?: number;
+}) {
   // `room` is what the list shows between the top bar and the dock. With the keyboard up it can be less than the
   // greeting's height, and the dock (suggestions and composer) would then sit over it: the greeting fades out instead.
   const [needs, setNeeds] = useState<number>();
@@ -1414,13 +1429,16 @@ function Greeting({ theme, name, planLine, room }: { theme: Theme; name?: string
         accessibilityElementsHidden={!fits}
         importantForAccessibility={fits ? "auto" : "no-hide-descendants"}
       >
-        <NexusMark size={40} />
-        {/* Push-out keeps a last word from standing alone on its line, as the Mac panel's `text-wrap: balance`. Already a
-            28 pt headline, it grows only to the first accessibility size, so the whole line fits above the composer. */}
-        <Text style={[styles.greetingTitle, { color: theme.foreground }]} accessibilityRole="header" lineBreakStrategyIOS="push-out" maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>
-          {greeting(name)}
-        </Text>
-        {planLine ? <PlanLine label={planLine} theme={theme} /> : null}
+        {/* Assembled 28 pt under its place, the middle of the mark and the words under it. */}
+        <OpeningMark opening={opening} size={40} lift={28} />
+        <Reanimated.View style={[styles.greetingWords, arrives]}>
+          {/* Push-out keeps a last word from standing alone on its line, as the Mac panel's `text-wrap: balance`. Already
+              a 28 pt headline, it grows only to the first accessibility size, so the whole line fits above the composer. */}
+          <Text style={[styles.greetingTitle, { color: theme.foreground }]} accessibilityRole="header" lineBreakStrategyIOS="push-out" maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>
+            {greeting(name)}
+          </Text>
+          {planLine ? <PlanLine label={planLine} theme={theme} /> : null}
+        </Reanimated.View>
       </Reanimated.View>
     </View>
   );
@@ -1440,6 +1458,7 @@ const styles = StyleSheet.create({
   staleText: { ...text.sm, fontFamily: font.regular, textAlign: "center", marginBottom: 12 },
   greeting: { flex: 1, justifyContent: "center", paddingHorizontal: 32 },
   greetingContent: { alignItems: "center", gap: 18 },
+  greetingWords: { alignItems: "center", gap: 18 },
   greetingTitle: { ...text.xxl, fontFamily: font.display, textAlign: "center" },
   heading: { alignItems: "center" },
   title: { ...text.secondary, fontFamily: font.medium },
