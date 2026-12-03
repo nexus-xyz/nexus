@@ -89,6 +89,7 @@ pub mod blocking;
 pub mod mcp;
 #[cfg(feature = "mcp")]
 pub mod mcp_ask;
+pub mod mcp_catalog;
 
 pub use error::{CoreError, Error, Result, Transport};
 pub use sse::ChatOutcome;

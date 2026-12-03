@@ -158,8 +158,10 @@ impl McpStatus {
 }
 
 /// The names an agent uses to call the MCP tools described in its prompt.
+#[derive(Clone, Copy, Debug)]
 pub enum ToolNames {
     Bare,
+    /// Use the `<server>__<tool>` form.
     ServerQualified,
 }
 

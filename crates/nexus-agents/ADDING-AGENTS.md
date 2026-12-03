@@ -89,15 +89,16 @@ In `nexus-workbench`:
 
 #### Nexus tools
 
-Keep MCP off by default. Enable it only after you choose how the agent receives the tools.
+Until you choose a delivery, return `McpDelivery::NotOffered` from `mcp_servers`, `None` from `mcp_launcher`,
+and `AppTools::NotOffered` from `app_tools`.
 
 - Set `Harness::mcp_servers` to choose how configured MCP servers reach the agent.
 - Set `Harness::mcp_launcher` when the agent needs arguments and variables for the shared launcher.
 - Set `Harness::app_tools` to choose whether the agent receives the app's session tools.
 - For ACP agents that receive servers in the session, use the shared `mcp_servers::session_servers` helper.
 - Set the ACP `Profile` hooks `mcp_tool_name` and `mcp_tool_output` when the agent wraps or renames tool calls.
-- Choose the tool naming in `Harness::instructions` when the agent receives session tool guidance.
-- Update the [MCP delivery guard test](../nexus-workbench/src/harness/mcp_delivery_tests.rs) with the agent's delivery and app tool choice.
+- Pass `ToolNames::ServerQualified` in `Instructions::SessionTools` when the agent calls tools as `<server>__<tool>`.
+- Update the [MCP delivery guard test](../nexus-workbench/src/harness/mcp_delivery_tests.rs) with the agent's delivery, launcher and app tool choices.
 
 ### 4. Cloud and desktop
 

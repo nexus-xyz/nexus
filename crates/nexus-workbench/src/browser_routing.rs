@@ -18,6 +18,9 @@ use crate::event::WbEvent;
 use crate::mcp_servers::BROWSER;
 use crate::{Live, Workbench};
 
+mod tools;
+pub use tools::tool_definitions;
+
 /// What every agent's system prompt says about browsing ([`crate::driver::instructions`]).
 pub const GUIDANCE: &str = include_str!("browser_routing/instructions.txt").trim_ascii_end();
 /// The Nexus browser's tool that records a bypass.

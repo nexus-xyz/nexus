@@ -3,12 +3,13 @@
 use std::borrow::Cow;
 
 use crate::acp::McpTool;
+use crate::mcp_servers::{BROWSER, BUILTIN};
 use serde_json::{Value, json};
 
 pub(super) fn instructions(text: String) -> String {
     format!(
         "Use search_tool to discover MCP tools. Pass the full `server__tool` name to use_tool. \
-         Nexus tools use `nexus__<tool>` and browser tools use `nexus_browser__<tool>`.\n\n{text}"
+         Nexus tools use `{BUILTIN}__<tool>` and browser tools use `{BROWSER}__<tool>`.\n\n{text}"
     )
 }
 

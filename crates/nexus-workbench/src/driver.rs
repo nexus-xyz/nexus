@@ -77,6 +77,7 @@ pub fn session_tool_instructions() -> String {
     session_tool_instructions_with(ToolNames::Bare)
 }
 
+/// Render session tool guidance with the names the agent uses to call those tools.
 pub(crate) fn session_tool_instructions_with(names: ToolNames) -> String {
     use crate::mcp_servers::{BROWSER, BUILTIN};
 
@@ -84,27 +85,43 @@ pub(crate) fn session_tool_instructions_with(names: ToolNames) -> String {
     match names {
         ToolNames::Bare => render_session_tool_instructions(browser, PAGE_INSTRUCTIONS),
         ToolNames::ServerQualified => {
+            let page_tools = nexus_client::mcp_catalog::tool_names();
             let pages = qualify_tool_names(
-                PAGE_INSTRUCTIONS.split_inclusive('`').enumerate().map(|(index, span)| {
-                    let name = span.trim_end_matches('`');
-                    // The page guide writes tool names as backticked lowerCamelCase identifiers.
-                    let is_tool = index % 2 == 1
-                        && name.starts_with(|ch: char| ch.is_ascii_lowercase())
-                        && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                        && name.bytes().any(|byte| byte.is_ascii_uppercase());
-                    (span, is_tool)
+                page_spans(PAGE_INSTRUCTIONS).map(|(span, code)| {
+                    (
+                        span,
+                        code.is_some_and(|code| page_tools.iter().any(|name| name == code)),
+                    )
                 }),
                 BUILTIN,
             );
+            let browser_tools = crate::browser_routing::tool_definitions();
             let browser = qualify_tool_names(
-                browser
-                    .split_inclusive(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-                    .map(|token| (token, token.starts_with("browser_"))),
+                browser.split_inclusive(|ch| !tool_name_char(ch)).map(|span| {
+                    let word = span.trim_end_matches(|ch| !tool_name_char(ch));
+                    (
+                        span,
+                        browser_tools.iter().any(|tool| tool["name"].as_str() == Some(word)),
+                    )
+                }),
                 BROWSER,
             );
             render_session_tool_instructions(&browser, &pages)
         }
     }
+}
+
+// Qualify only backticked catalog names. Pair backticks on each line.
+fn page_spans(text: &str) -> impl Iterator<Item = (&str, Option<&str>)> {
+    text.split_inclusive('\n').flat_map(|line| {
+        line.split_inclusive('`')
+            .enumerate()
+            .map(|(index, span)| (span, span.strip_suffix('`').filter(|_| index % 2 == 1)))
+    })
+}
+
+fn tool_name_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')
 }
 
 fn qualify_tool_names<'a>(spans: impl Iterator<Item = (&'a str, bool)>, server: &str) -> String {
@@ -606,6 +623,55 @@ mod tests {
         assert!(watch.contains("only for what Nexus cannot watch"));
         // An agent with no shared terminal is not told about it.
         assert!(!session_tool_instructions().contains("terminal_run"));
+    }
+
+    #[test]
+    fn qualified_session_guidance_names_only_the_expected_tools() {
+        use std::collections::BTreeSet;
+
+        let page_tools = nexus_client::mcp_catalog::tool_names();
+        let unknown_page_names: BTreeSet<_> = page_spans(PAGE_INSTRUCTIONS)
+            .filter_map(|(_, code)| code)
+            .filter(|code| {
+                code.starts_with(|ch: char| ch.is_ascii_lowercase())
+                    && code.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    && code.bytes().any(|byte| byte.is_ascii_uppercase())
+                    && !page_tools.iter().any(|name| name == code)
+            })
+            .collect();
+        assert!(
+            unknown_page_names.is_empty(),
+            "Backticked camelCase names in page guidance must name Nexus tools: {unknown_page_names:?}"
+        );
+
+        let text = session_tool_instructions_with(ToolNames::ServerQualified);
+        let actual: BTreeSet<_> = text
+            .split(|ch| !tool_name_char(ch))
+            .filter(|word| word.starts_with("nexus__") || word.starts_with("nexus_browser__"))
+            .collect();
+        let expected = BTreeSet::from([
+            "nexus__checkPage",
+            "nexus__createPage",
+            "nexus__getDesignSystem",
+            "nexus__getPage",
+            "nexus__getPageSource",
+            "nexus__writePageVersion",
+            "nexus_browser__browser_bypass",
+            "nexus_browser__browser_click",
+            "nexus_browser__browser_open",
+            "nexus_browser__browser_read",
+            "nexus_browser__browser_screenshot",
+            "nexus_browser__browser_type",
+        ]);
+        assert_eq!(actual, expected, "Qualified tool names in session guidance changed");
+        assert!(
+            !text.contains("nexus__nexus__"),
+            "A Nexus tool name was qualified twice"
+        );
+        assert!(
+            !text.contains("terminal_run"),
+            "Session tool guidance names the shared terminal"
+        );
     }
 
     #[test]

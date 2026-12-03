@@ -277,5 +277,13 @@ fn groks_own_browser_tool_reaches_routing_with_empty_arguments() {
 fn groks_session_new_rules_match_the_recorded_prompt() {
     let (_, new) = open(Default, false);
     let rules = new["params"]["_meta"]["rules"].as_str().expect("Grok's session rules");
-    assert_eq!(rules, include_str!("../../../../tests/fixtures/grok-session-rules.txt"));
+    let expected = include_str!("../../../../tests/fixtures/grok-session-rules.txt");
+    if rules != expected {
+        let first_difference = rules
+            .bytes()
+            .zip(expected.bytes())
+            .position(|(actual, expected)| actual != expected)
+            .unwrap_or_else(|| rules.len().min(expected.len()));
+        panic!("Grok's session rules differ from the recorded prompt at byte {first_difference}");
+    }
 }
