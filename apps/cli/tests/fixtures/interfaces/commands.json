@@ -4096,7 +4096,7 @@
         {
           "name": "devices phone",
           "usage": "nexus devices phone [list|revoke <device-id>] [--json]",
-          "description": "Connect a phone to this computer, as the desktop's Connect phone does: scan the QR code with the phone's Connect a computer screen, compare its code and approve it here. When your org approves new devices, `nexus devices serve` answers only the phones you connected. `list` shows them and `revoke` disconnects one",
+          "description": "Connect a phone to this computer, as the desktop's Connect phone does: scan the QR code with the phone's Connect a computer screen, compare its code and approve it here. When your org approves new devices, `nexus devices serve` answers only the phones you connected. `list` shows every trusted device that can control this computer: whether you connected it here, when it was last used here and when it was last seen. `revoke` disconnects one you connected",
           "flags": [
             {
               "name": "--json",

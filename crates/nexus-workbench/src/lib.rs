@@ -506,6 +506,10 @@ pub struct Config {
     /// Where Nexus keeps its copy of each Claude Code transcript (`<this>/<session>/<id>.jsonl`,
     /// [`claude_transcripts`]); None: no copies.
     pub transcripts: Option<PathBuf>,
+    /// Other runners' stores on this computer whose record of who controlled it this one reads too, read only
+    /// ([`session_sync::control_records`]): the desktop's are the `nexus` CLI's. "Last used" is the latest across them.
+    /// None by default.
+    pub control_records: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -535,6 +539,7 @@ impl Default for Config {
             schedule_clock: schedules::Clock::default(),
             shell: process::Shell::Login,
             transcripts: None,
+            control_records: Vec::new(),
         }
     }
 }

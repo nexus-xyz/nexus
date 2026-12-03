@@ -479,21 +479,6 @@ impl Store {
     }
 }
 
-/// When each device last had something run on this computer, by any account, from the store file at `path`: read only,
-/// for a listing that names only the person's own devices (`nexus devices list`). Empty when the file has no record.
-pub fn devices_last_used(path: &std::path::Path) -> HashMap<String, i64> {
-    let read = || -> rusqlite::Result<HashMap<String, i64>> {
-        let db = rusqlite::Connection::open_with_flags(
-            path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        let mut query = db.prepare("select device_id,max(last_used) from code_control_devices group by device_id")?;
-        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        rows.collect()
-    };
-    read().unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -715,24 +700,6 @@ mod tests {
         store.control_used(&me, "dev_phone", Some("new"), now).expect("new");
         assert_eq!(store.control_thread_sender(&me, "old").expect("pruned"), None);
         assert!(store.control_thread_sender(&me, "new").expect("kept").is_some());
-    }
-
-    #[test]
-    fn a_listing_reads_each_devices_last_use_from_the_file_alone() {
-        let root = std::env::temp_dir().join(format!("nexus-control-used-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).expect("folder");
-        let path = root.join("workbench.sqlite3");
-        assert!(devices_last_used(&path).is_empty(), "no file");
-        let store = Store::open(&path).expect("store");
-        store
-            .control_used(&identity("gw|a"), "dev_phone", None, 5)
-            .expect("used");
-        store
-            .control_used(&identity("gw|b"), "dev_phone", None, 9)
-            .expect("used");
-        drop(store);
-        assert_eq!(devices_last_used(&path), HashMap::from([("dev_phone".to_string(), 9)]));
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

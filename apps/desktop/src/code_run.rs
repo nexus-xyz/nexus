@@ -781,6 +781,11 @@ impl CodeRunner {
             transcripts: Some(data.join("transcripts")),
             trigger_port: Some(nexus_workbench::schedules::trigger::DEFAULT_PORT),
             shell: shell(),
+            // Settings › Devices' "Last used" counts the phone's commands to `nexus claude` runs and `nexus devices
+            // serve` on this computer too, read from the CLI's own files.
+            control_records: nexus_workbench::session_sync::control_records::cli_records(&|name| {
+                std::env::var(name).ok()
+            }),
             ..Config::default()
         };
         // `new` recovers the sessions the last owner left: it may start tasks, so it runs inside the runtime.

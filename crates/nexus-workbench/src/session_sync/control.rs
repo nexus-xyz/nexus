@@ -1,6 +1,8 @@
 //! Owner-device commands for synced Code sessions. The computer opts in locally; Gateway cannot enable it. When
 //! Gateway vouches for the person's devices (`DeviceTrust::Gateway`), it is on until the person turns it off here.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -319,7 +321,7 @@ impl Workbench {
         let identity = backend.identity();
         let trust = backend.device_trust();
         let granted = self.store().control_grants(identity).unwrap_or_default();
-        let used = self.store().control_last_used(identity).unwrap_or_default();
+        let used = self.control_last_used(identity);
         // Commands wait while this device's trust does not verify, or content stays on the computer.
         let open = enabled
             && backend.control_hindrance().is_none()
@@ -338,6 +340,21 @@ impl Workbench {
                 device_id,
             })
             .collect()
+    }
+
+    /// When each device last had something run on this computer for `identity`: the latest across this store and the
+    /// other runners' records ([`crate::Config::control_records`]), which are read only.
+    fn control_last_used(&self, identity: &super::Identity) -> HashMap<String, i64> {
+        let mut used = self.store().control_last_used(identity).unwrap_or_default();
+        let others = self
+            .inner
+            .config
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .control_records
+            .clone();
+        super::control_records::latest(&mut used, super::control_records::last_used(&others, Some(identity)));
+        used
     }
 
     /// Keeps that `device_id`, a sender this computer verified, had something run here now: a command in `local` (a
