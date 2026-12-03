@@ -170,6 +170,10 @@ pub(super) struct Sidebar {
     pub(super) section_show_all: std::collections::HashSet<String>,
     /// Each section head's ⋯ sliding in on hover, as a project head's actions do (`sidebar_sections.rs`).
     pub(super) section_hover_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
+    /// Sections the person folded in the sidebar, by the section's id, kept as `folded_projects` is.
+    pub(super) folded_sections: std::collections::HashSet<String>,
+    /// Each section's fold, drawn as a project's (`project_fold_motion`).
+    pub(super) section_fold_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     pub(super) project_hover_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     pub(super) project_fold_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     /// Deleted sessions' rows leaving the sidebar, or coming back when the delete failed (`row_exit.rs`).
@@ -217,6 +221,8 @@ impl Sidebar {
             project_show_all: Default::default(),
             section_show_all: Default::default(),
             section_hover_motion: Default::default(),
+            folded_sections: Default::default(),
+            section_fold_motion: Default::default(),
             project_hover_motion: Default::default(),
             project_fold_motion: Default::default(),
             row_exits: Default::default(),

@@ -472,6 +472,130 @@ fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppCont
     });
 }
 
+/// Lets a fold end and draws what it left. The fold reads the real clock (`folder_motion.rs`), and a test window runs no
+/// animation frames, so the views are told to draw again.
+fn settle_fold(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    std::thread::sleep(crate::motion::UI_LONG * 2);
+    cx.executor().advance_clock(crate::motion::UI_LONG * 2);
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| {
+        workspace.sidebar.edit(cx, |_, cx| cx.notify());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+        .center();
+    cx.simulate_click(at, gpui_kit::Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn folded(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, id: &str) -> bool {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace.sidebar.state(cx).folded_sections.contains(id)
+    })
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_section_head_folds_it_and_another_opens_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let ids: Vec<String> = (0..7).map(|at| format!("s{at}")).collect();
+    let sessions = || ids.iter().map(|id| session(id, "gateway")).collect::<Vec<_>>();
+    let (workspace, cx) = fixture(cx, vec![project("gateway", sessions())]);
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let groups = &mut workspace.groups.groups;
+        let week = groups.add_section("Release week", 1);
+        for id in &ids {
+            groups.file_in_section(id, Some(&week));
+        }
+        cx.notify();
+        week
+    });
+    cx.run_until_parked();
+    let head = format!("section-{week}").leak();
+    let more = format!("section-show-more-{week}").leak();
+    assert!(cx.debug_bounds("code-s0-title").is_some());
+    assert!(cx.debug_bounds(more).is_some());
+
+    click(cx, head);
+    assert!(folded(&workspace, cx, &week), "the click folds it");
+    settle_fold(&workspace, cx);
+    assert!(cx.debug_bounds("code-s0-title").is_none(), "its rows fold away");
+    assert!(cx.debug_bounds(more).is_none(), "and Show N more with them");
+    assert!(cx.debug_bounds(head).is_some(), "its head stays");
+    assert!(top(cx, head) < top(cx, "project-gateway"));
+
+    // It stays folded as a project does: while the window lives, across the store's next list.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![project("gateway", sessions())];
+        cx.notify();
+    });
+    settle_fold(&workspace, cx);
+    assert!(folded(&workspace, cx, &week));
+    assert!(cx.debug_bounds("code-s0-title").is_none());
+
+    click(cx, head);
+    assert!(!folded(&workspace, cx, &week), "another click opens it");
+    settle_fold(&workspace, cx);
+    assert!(cx.debug_bounds("code-s0-title").is_some(), "its rows are back");
+    assert!(cx.debug_bounds(more).is_some());
+
+    // Deleted folded, Undo brings it back folded.
+    click(cx, head);
+    let notice = workspace.update_in(cx, |workspace, _, cx| workspace.delete_section(&week, cx));
+    assert!(!folded(&workspace, cx, &week), "its fold goes with it");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.run_notice_action(notice.expect("a notice with Undo"), window, cx)
+    });
+    cx.run_until_parked();
+    assert!(folded(&workspace, cx, &week), "Undo folds it again");
+}
+
+#[gpui_kit::test]
+fn the_heads_more_and_plus_do_not_fold_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        workspace.groups.groups.file_in_section("one", Some(&week));
+        // The pointer is on the head: + and ⋯ are out.
+        workspace.sidebar.edit(cx, |sidebar, cx| {
+            sidebar
+                .section_hover_motion
+                .insert(week.clone(), super::super::folder_motion::Transition::settled(1.));
+            cx.notify();
+        });
+        cx.notify();
+        week
+    });
+    cx.run_until_parked();
+    click(cx, format!("section-more-{week}").leak());
+    assert!(
+        workspace.read_with(cx, |workspace, _| workspace.overlay.section_menu().is_some()),
+        "⋯ opens the menu"
+    );
+    assert!(!folded(&workspace, cx, &week), "and does not fold the section");
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.overlay.close_section_menu();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, format!("section-new-{week}").leak());
+    assert!(
+        workspace.read_with(cx, |workspace, _| matches!(
+            workspace.view,
+            crate::workspace::View::NewCode
+        )),
+        "+ opens New session"
+    );
+    assert!(!folded(&workspace, cx, &week), "and does not fold the section");
+}
+
 #[gpui_kit::test]
 fn an_empty_section_says_how_to_fill_it(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());

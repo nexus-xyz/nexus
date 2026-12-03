@@ -1,9 +1,10 @@
 //! The sections the person made, drawn over the projects (Claude's "New section", canon
 //! `interfaces.sessions.sidebar.custom-sections`): each a plain head, as Pinned's and Recents' (`sidebar::group_head`),
-//! with the sessions moved into it under it, from any project. Their rows are the projects' rows. A section does not
-//! fold; past five rows it shows "Show N more", and a row that needs the person or runs always shows, as in a project.
-//! Which rows go where is `session_sections.rs`; the sections themselves are kept with the sidebar's order
-//! (`project_groups.rs`).
+//! with the sessions moved into it under it, from any project. Their rows are the projects' rows. A click on its head
+//! folds it and opens it again, as a project's does (`Sidebar::fold_section`, `folded_sections`): its rows fold over
+//! `motion::UI_LONG`, and its head then shows the loudest state behind it. Past five rows it shows "Show N more", and a
+//! row that needs the person or runs always shows, as in a project. Which rows go where is `session_sections.rs`; the
+//! sections themselves are kept with the sidebar's order (`project_groups.rs`).
 
 use std::rc::Rc;
 
@@ -21,7 +22,7 @@ use super::overlay::OverlaySlot as _;
 use super::session_drag::RowSlot;
 use super::session_drop::{Facts, Place, Target};
 use super::session_sections::Filed;
-use super::sidebar::{ROW, ROW_TEXT, SESSION_INDENT, Sidebar, group_head_frame, small_button};
+use super::sidebar::{ROW, ROW_TEXT, SESSION_INDENT, Sidebar, SidebarEvent, group_head_frame, small_button};
 use gpui_kit::assets::IconName as Lucide;
 
 /// The section head's + and ⋯, two small buttons and the gap between them wide, as a project head's (board H3).
@@ -42,6 +43,33 @@ pub(super) struct SectionRenaming {
     pub new: bool,
     pub input: Entity<InputState>,
     pub _subscription: Subscription,
+}
+
+impl Sidebar {
+    /// Fold section `id` (`folded`) or unfold it, as `fold_project` does a project: its rows fold over
+    /// `motion::UI_LONG`. Its head's click, a drag resting on it (`session_drag_edge.rs`) and the edge cue
+    /// (`sidebar_edge_cue.rs`) fold it here.
+    pub(super) fn fold_section(&mut self, id: &str, folded: bool, cx: &mut Context<Sidebar>) {
+        // The next action on the sidebar clears a refused write's line.
+        cx.emit(SidebarEvent::ClearProjectErrors);
+        let changed = if folded {
+            self.folded_sections.insert(id.to_string())
+        } else {
+            self.folded_sections.remove(id)
+        };
+        if !changed {
+            return;
+        }
+        if folded {
+            self.section_show_all.remove(id);
+        }
+        let open = !folded;
+        self.section_fold_motion
+            .entry(id.to_string())
+            .or_insert_with(|| Transition::settled(if open { 0. } else { 1. }))
+            .retarget(if open { 1. } else { 0. }, motion::UI_LONG);
+        cx.notify();
+    }
 }
 
 impl Workspace {
@@ -247,17 +275,37 @@ impl Workspace {
         cx.notify();
         let removed = removed?;
         self.save_groups();
+        // Its fold goes with it; Undo folds it again.
+        let folded = self.sidebar.edit(cx, |sidebar, _| {
+            sidebar.section_fold_motion.remove(id);
+            sidebar.section_show_all.remove(id);
+            sidebar.section_hover_motion.remove(id);
+            sidebar.folded_sections.remove(id)
+        });
         let text = tr("Deleted {name}").replace("{name}", &removed.section.name);
         Some(self.show_notice(
             text,
-            Some(("Undo", NoticeDo::RestoreSection(removed))),
+            Some(("Undo", NoticeDo::RestoreSection(removed, folded))),
             nexus_desktop_core::notice::UNDO,
             cx,
         ))
     }
 
-    /// Undo on a deleted section's notice: it comes back in its place, with its sessions in their order.
-    pub(super) fn restore_section(&mut self, removed: crate::project_groups::RemovedSection, cx: &mut Context<Self>) {
+    /// Undo on a deleted section's notice: it comes back in its place, with its sessions in their order, and folded
+    /// if it was.
+    pub(super) fn restore_section(
+        &mut self,
+        removed: crate::project_groups::RemovedSection,
+        folded: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if folded {
+            let id = removed.section.id.clone();
+            self.sidebar.edit(cx, move |sidebar, cx| {
+                sidebar.folded_sections.insert(id);
+                cx.notify();
+            });
+        }
         self.groups.groups.restore_section(removed);
         self.save_groups();
         cx.notify();
@@ -387,11 +435,25 @@ impl Workspace {
         let (shown, hidden) = self.shown_in_list(&full_tree, filtering || expanded, cx);
         let tree = keep_shown(&full_tree, &shown);
         let gliding = sb.hold.moving(&key, moment);
+        // A search folds nothing, as in a project.
+        let folded = !filtering && sb.folded_sections.contains(&section.id);
+        let expansion = if filtering {
+            Transition::settled(1.)
+        } else {
+            sb.section_fold_motion
+                .get(&section.id)
+                .copied()
+                .unwrap_or_else(|| Transition::settled(if folded { 0. } else { 1. }))
+        };
+        // A folded section hides its rows' marks: its head shows the loudest, so work and a wait stay in sight.
+        let hidden_state = folded
+            .then(|| super::sidebar::loudest(active.iter().map(|session| self.session_mark(session, cx))))
+            .flatten();
         // The order on screen, for a drop that moves one of them; a search's partial list moves none.
         let listed: Option<Rc<[String]>> =
             (!filtering).then(|| active.iter().map(|session| session.id.clone()).collect());
         let place = Place::Section(section.id.clone());
-        let rows = super::sidebar_marks::in_place_while(gliding, || {
+        let rows = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
             let crews = super::session_tree::in_crew(&tree);
             let at: Vec<(&str, usize)> = tree
                 .iter()
@@ -406,6 +468,7 @@ impl Workspace {
                 .iter()
                 .zip(crews)
                 .zip(&families)
+                .filter(|_| expansion.visible())
                 .map(|(((session, depth), crew), (top, last))| {
                     let row = self.render_session_row_at(sb, session, *depth, crew, None, now_ms, palette, window, cx);
                     let open = super::sidebar_filter::Open::Code(session.id.clone());
@@ -447,28 +510,53 @@ impl Workspace {
                 .child(tr("Move sessions here from their ⋯ menu, or drag them."))
         });
         let target = || Target::Section(section.id.clone());
-        let head = self.render_section_head(sb, section, palette, cx);
-        // The head takes a dropped session, and so does the foot under the rows, as a project's do.
+        let head = self.render_section_head(sb, section, hidden_state, palette, cx);
+        // The head takes a dropped session, and so does the foot under the rows, as a project's do. Folded, only the
+        // head is there to take it, and to light.
         let head = self.drop_zone(sb, head, format!("section-head-{}", section.id), target(), palette, cx);
-        let foot = v_flex().flex_none().children(show_more).children(empty);
-        let foot = self.drop_zone(
-            sb,
-            foot.into_any_element(),
-            format!("section-foot-{}", section.id),
-            target(),
-            palette,
-            cx,
+        let foot = expansion.visible().then(|| {
+            let foot = v_flex().flex_none().children(show_more).children(empty);
+            self.drop_zone(
+                sb,
+                foot.into_any_element(),
+                format!("section-foot-{}", section.id),
+                target(),
+                palette,
+                cx,
+            )
+        });
+        // The rows fold from their real height, as a project's (`render_projects`): only the rows the limit shows
+        // count, with "Show N more" under them, or the empty line.
+        let rows_height = sb.row_exits.height(
+            tree.iter()
+                .map(|(session, _)| (session.id.as_str(), super::session_tree::row_height(session))),
+            std::time::Instant::now(),
+            cx.reduce_motion(),
+        ) - sb.hold.shortfall(&key, moment);
+        let height = rows_height + if active.is_empty() || hidden > 0 { ROW } else { 0. };
+        let contents = v_flex().flex_none().children(rows).children(foot);
+        let sessions = expansion.draw(
+            div().flex_none().child(contents),
+            format!("section-sessions-{}", section.id),
+            move |frame, value| {
+                // At rest open, the rows take the height they need: the empty line may wrap.
+                frame
+                    .when(value < 1., |frame| frame.h(px(height * value)).overflow_hidden())
+                    .opacity(value)
+            },
         );
-        v_flex().child(head).children(rows).child(foot).into_any_element()
+        v_flex().child(head).child(sessions).into_any_element()
     }
 
     /// A section's head: its name, as Pinned's head (canon `head()`), or the field that names it while it is renamed
     /// (board M2). A section just made arrives over `motion::arrive`. On hover its ⋯ slides in, one button wide, as a
-    /// project head's actions do (board H3); ⋯ or a right-click opens its menu.
+    /// project head's actions do (board H3); ⋯ or a right-click opens its menu. A click elsewhere on it folds the
+    /// section or opens it, as a project head's does; folded, it shows `hidden_state`, the loudest state of its rows.
     fn render_section_head(
         &self,
         sb: &Sidebar,
         section: &Section,
+        hidden_state: Option<Status>,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -555,13 +643,24 @@ impl Workspace {
                 frame.w(px(ACTIONS * value)).ml(px(-8. * (1. - value))).opacity(value)
             },
         );
+        let renamed = renaming.is_some();
         let head = group_head_frame(palette)
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .relative()
             .gap(px(8.))
             .rounded(px(crate::tokens::radius::CONTROL))
+            .when(!renamed, |head| head.cursor_pointer())
             .hover(|style| style.bg(palette.hover))
+            // A click folds it or opens it, as a project head's does; not while its name is edited in it.
+            .when(!renamed, |head| {
+                let id = id.clone();
+                head.on_click(sb.on(move |sb, _, _, cx| {
+                    cx.emit(SidebarEvent::ProjectHeadClicked);
+                    let folded = sb.folded_sections.contains(&id);
+                    sb.fold_section(&id, !folded, cx);
+                }))
+            })
             .on_hover({
                 let id = id.clone();
                 sb.on(move |sb, hovered: &bool, _, cx| {
@@ -580,7 +679,22 @@ impl Workspace {
                     cx.notify();
                 })
             })
+            // The actions slide in on hover, so a press can land where "+" is going before its hitbox is there. This
+            // fixed zone, painted under them, keeps that press from folding the section instead, as on a project's.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(4.))
+                    .w(px(ACTIONS))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+            )
             .child(name)
+            .when_some(hidden_state, |head, state| {
+                let mark = format!("{}{}", super::sidebar_edge_cue::SECTION_MARK, section.id);
+                head.child(super::sidebar::status_mark(&mark, state, palette))
+            })
             .child(actions)
             .when(menu_open, |head| {
                 head.child(self.render_section_menu(section, palette, cx))
