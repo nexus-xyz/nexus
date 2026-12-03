@@ -147,6 +147,9 @@ pub struct McpTool<'a> {
 /// JSON-RPC's code for a method the client does not offer.
 const NO_SUCH_METHOD: i64 = -32601;
 
+/// JSON-RPC's code for a parameter the method does not accept (`Invalid params`).
+const INVALID_PARAMS: i64 = -32602;
+
 /// ACP's code for a request that needs the person signed in (`auth_required`).
 pub(crate) const AUTH_REQUIRED: i64 = -32000;
 
@@ -158,10 +161,6 @@ enum Asked {
     /// `session/new` or `session/load`.
     Open,
     Prompt,
-    /// A request from the workbench: its answer is an [`Out::Ack`].
-    Ack(String),
-    /// A setting applied as the conversation opens: only a refusal is said.
-    Setting(&'static str),
     /// A mode request, with the native `acp_mode` and the sequence number for its answer.
     /// `request` is None for the opening mode.
     Mode {
@@ -174,6 +173,10 @@ enum Asked {
     Model {
         request: Option<String>,
         model: String,
+    },
+    /// A thinking level: the workbench's request, or none as the session opens.
+    Level {
+        request: Option<String>,
     },
 }
 
@@ -471,7 +474,9 @@ impl Driver {
     }
 
     /// A thinking level waits for the model change, so the new model supplies its valid levels.
-    fn set_level(&mut self, asked: Asked, level: &str) -> Vec<Out> {
+    /// `request` is none as the conversation opens, and the workbench's request when the level changes.
+    fn set_level(&mut self, request: Option<String>, level: &str) -> Vec<Out> {
+        let asked = Asked::Level { request };
         if self.changing_model() {
             self.held_levels.push((asked, level.to_string()));
             return Vec::new();
@@ -606,7 +611,7 @@ impl Driver {
         }
         if let Some(effort) = self.effort {
             match self.thought_level(effort) {
-                Some(level) => settings.extend(self.set_level(Asked::Setting("thinking level"), level)),
+                Some(level) => settings.extend(self.set_level(None, level)),
                 None => out.push(Out::Event(WbEvent::Notice {
                     text: format!("{} This session uses its default.", self.unsupported_level()),
                 })),
@@ -952,7 +957,6 @@ impl Driver {
             }
             (Asked::Prompt, Some(error)) if signed_out => self.end_turn(Some(&result), Some(self.sign_in(&error))),
             (Asked::Prompt, error) => self.end_turn(Some(&result), error),
-            (Asked::Ack(request_id), error) => vec![Out::Ack { request_id, error }],
             (Asked::Model { request, model }, error) => {
                 let mut out = Vec::new();
                 match (request, error) {
@@ -1091,13 +1095,32 @@ impl Driver {
                 }
                 out
             }
-            (Asked::Setting(_), None) => self.settled(),
-            (Asked::Setting(what), Some(error)) => {
-                let mut out = vec![Out::Event(WbEvent::Notice {
-                    text: format!("{} did not take this session's {what}: {error}", self.profile.name),
-                })];
-                out.extend(self.settled());
-                out
+            (Asked::Level { request }, error) => {
+                // Only a rejected parameter is "this level is not one the model lists". Any other
+                // error, including auth and an older CLI, keeps its own message.
+                let invalid = code == Some(INVALID_PARAMS);
+                let error = if invalid {
+                    error.map(|_| self.unsupported_level().to_string())
+                } else {
+                    error
+                };
+                match request {
+                    Some(request_id) => vec![Out::Ack { request_id, error }],
+                    None => {
+                        let mut out = Vec::new();
+                        if let Some(error) = error {
+                            let suffix = if invalid { " This session uses its default." } else { "" };
+                            out.push(Out::Event(WbEvent::Notice {
+                                text: format!(
+                                    "{} did not take this session's thinking level: {error}{suffix}",
+                                    self.profile.name
+                                ),
+                            }));
+                        }
+                        out.extend(self.settled());
+                        out
+                    }
+                }
             }
         }
     }
@@ -1679,7 +1702,7 @@ impl Protocol for Driver {
             Say::Effort { request, effort: None } => {
                 self.effort = None;
                 match self.default_level.clone().filter(|_| self.session.is_some()) {
-                    Some(level) => self.set_level(Asked::Ack(request), &level),
+                    Some(level) => self.set_level(Some(request), &level),
                     None => ack(request),
                 }
             }
@@ -1692,7 +1715,7 @@ impl Protocol for Driver {
                 Some(level) => {
                     self.effort = Some(effort);
                     match self.session {
-                        Some(_) => self.set_level(Asked::Ack(request), level),
+                        Some(_) => self.set_level(Some(request), level),
                         // Asked for as the conversation opens.
                         None => ack(request),
                     }

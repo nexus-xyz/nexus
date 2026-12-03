@@ -22,12 +22,14 @@
 #              NEXUS_MOBILE_EAS_OWNER, NEXUS_MOBILE_IOS_BUNDLE_ID, NEXUS_MOBILE_APPLE_TEAM_ID,
 #              NEXUS_MOBILE_ANDROID_PACKAGE and NEXUS_MOBILE_ASC_APP_ID (the store accounts: not secrets, kept as
 #              secrets so this public repository's logs never show them); BRAND_ASSETS_KEY (a read-only deploy key of
-#              the private nexus-xyz/nexus-brand, which holds Nexus's icons).
+#              the private nexus-xyz/nexus-brand, which holds Nexus's icons); RELEASE_SLACK_TOKEN (optional: the
+#              token of a Slack app that can only post, for the release's notice).
 #   variables  GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_SERVICE_ACCOUNT (the Play uploader, through Workload Identity
 #              Federation: no key file), GOOGLE_PLAY_UPLOAD_CERT_SHA256, MOBILE_VERSION_CODE_BASE (added to the run
 #              number for Android's versionCode, which must stay above every code Play has seen),
 #              NEXUS_MOBILE_AGENTS_API_URL, NEXUS_MOBILE_AGENT_VOICE, NEXUS_MOBILE_LEGACY_UI_HOST,
-#              NEXUS_MOBILE_LEGACY_GATEWAY_HOST and NEXUS_MOBILE_DEV_GATEWAY_HOST.
+#              NEXUS_MOBILE_LEGACY_GATEWAY_HOST and NEXUS_MOBILE_DEV_GATEWAY_HOST; RELEASE_SLACK_CHANNEL_ID
+#              (optional: the channel of the release's notice).
 name: mobile-release
 
 on:
@@ -44,6 +46,10 @@ on:
         description: A rehearsal. It reads no secret, makes no tag and publishes nothing. Turn it off to release.
         type: boolean
         default: true
+      requested_by:
+        description: Leave it empty. A request fills it in with who asked, for the release's Slack notice.
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -187,7 +193,8 @@ jobs:
             echo "::error title=The tag was not made::GitHub refused $tag. Either the tag exists, or the tag ruleset does not let this workflow create it. Nothing was built."
             exit 1
           fi
-          gh workflow run mobile-release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag" -f "track=$TRACK" -f dry_run=false
+          gh workflow run mobile-release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag" -f "track=$TRACK" -f dry_run=false \
+            -f "requested_by=$GITHUB_ACTOR"
           {
             echo "$GITHUB_ACTOR asked for Nexus for Android and iPhone **$VERSION**, track **$TRACK**."
             echo
@@ -407,19 +414,45 @@ jobs:
 
   # The Play uploader gets the checked bundle on its own runner, with no signing credential. Workload Identity
   # Federation trusts this workflow in the `mobile-release` environment only.
+  #
+  # Every job that enters the environment waits for its own approval when it starts. So this job needs only `plan`:
+  # it waits for approval together with `android` and `ios`, and one approval starts all three. It then waits for
+  # the `android` job's result before it downloads the bundle. A failed Android build fails this job too, so "Re-run
+  # failed jobs" runs both again, under one approval.
   play-upload:
-    needs: [plan, android]
+    needs: plan
     if: needs.plan.outputs.mode == 'release'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The Android build's 90 minutes, then the upload.
+    timeout-minutes: 110
     environment: mobile-release
     permissions:
       contents: read
       id-token: write
+      # The wait reads how the android job ends. The Slack notice reads who approved the run and how ios ended.
+      actions: read
     concurrency:
       group: mobile-release-play-internal
       cancel-in-progress: false
     steps:
+      # The latest attempt of the android job: a re-run of failed jobs runs it again.
+      - name: Wait for the Android build
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while :; do
+            state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest" \
+              --jq '.jobs[] | select(.name == "android") | "\(.status) \(.conclusion)"' 2> /dev/null)" || state=""
+            case "$state" in
+              "completed success") break ;;
+              completed*)
+                echo "::error title=No Android build::The android job ended: ${state#completed }. Nothing was uploaded."
+                exit 1
+                ;;
+            esac
+            sleep 30
+          done
       # auth writes its temporary credentials in the workspace, so it needs a checkout first.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -459,6 +492,7 @@ jobs:
         run: |
           echo "::warning title=Play upload is a draft::The completed upload failed, so the release goes up as a draft. If the app was never published, Play refuses a completed release: a person rolls out this release once in Play Console. Read the failed step's log to rule out another cause."
       - name: Upload to Google Play as a draft
+        id: play-draft
         if: needs.plan.outputs.track != 'internal' || steps.play-completed.outcome == 'failure'
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
         with:
@@ -474,6 +508,71 @@ jobs:
           CREDENTIALS_FILE: ${{ steps.auth.outputs.credentials_file_path }}
         run: |
           if [ -n "$CREDENTIALS_FILE" ]; then rm -f "$CREDENTIALS_FILE"; fi
+      # One notice per release, from a Slack app that can only post. It is this job's last step because this job is
+      # already in the `mobile-release` environment: a job of its own there would wait for one more approval. It also
+      # posts when the Android build fails. Without the token or the channel it posts nothing. A Slack failure is a
+      # warning: the notice never fails the release.
+      - name: Post the release notice to Slack
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLACK_TOKEN: ${{ secrets.RELEASE_SLACK_TOKEN }}
+          SLACK_CHANNEL: ${{ vars.RELEASE_SLACK_CHANNEL_ID }}
+          REQUESTED_BY: ${{ inputs.requested_by }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TRACK: ${{ needs.plan.outputs.track }}
+          PLAY_COMPLETED: ${{ steps.play-completed.outcome }}
+          PLAY_DRAFT: ${{ steps.play-draft.outcome }}
+          ANDROID_BUILD: ${{ steps.wait.outcome }}
+        run: |
+          if [ -z "$SLACK_TOKEN" ] || [ -z "$SLACK_CHANNEL" ]; then
+            echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the mobile-release environment."
+            exit 0
+          fi
+          # A request's release run is started by the workflow, which passes who asked.
+          who="$GITHUB_ACTOR"
+          if [[ "$GITHUB_ACTOR" == *"[bot]" && "$REQUESTED_BY" =~ ^[A-Za-z0-9-]+$ ]]; then
+            who="$REQUESTED_BY"
+          fi
+          approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
+            --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
+          if [ "$PLAY_COMPLETED" = success ]; then
+            android="completed on the $TRACK track, so testers get it now"
+          elif [ "$PLAY_DRAFT" = success ]; then
+            android="a draft on the $TRACK track: a person rolls it out once in Play Console"
+          elif [ "$ANDROID_BUILD" != success ]; then
+            android="the build failed, so nothing was uploaded"
+          else
+            android="not uploaded, see the run"
+          fi
+          ios="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
+            --jq '.jobs[] | select(.name == "ios") | .conclusion // .status' 2> /dev/null)" || ios=""
+          case "$ios" in
+            success) iphone="queued on EAS, which submits it to TestFlight" ;;
+            "") iphone="unknown, see the run" ;;
+            queued | waiting | pending | in_progress) iphone="still running, see the run" ;;
+            *) iphone="$ios, see the run" ;;
+          esac
+          text="Nexus mobile $VERSION, track $TRACK. Asked by $who${approvers:+, approved by $approvers}."
+          text+=$'\n'"Android: $android."$'\n'"iPhone: $iphone."
+          text+=$'\n'"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="$RUNNER_TEMP/slack-notice.json"
+          jq -n --arg channel "$SLACK_CHANNEL" --arg text "$text" \
+            '{channel: $channel, text: $text, unfurl_links: false}' > "$body"
+          # The token reaches curl on stdin, never in its arguments, which `ps` shows.
+          reply="$(printf 'header = "Authorization: Bearer %s"\n' "$SLACK_TOKEN" |
+            curl --silent --max-time 20 --config - -H 'Content-Type: application/json; charset=utf-8' \
+              --data-binary @"$body" https://slack.com/api/chat.postMessage)" || reply=""
+          rm -f "$body"
+          ok="$(jq -r '.ok // false' <<< "$reply" 2> /dev/null)" || ok=false
+          if [ "$ok" = true ]; then
+            echo "Slack notice posted." >> "$GITHUB_STEP_SUMMARY"
+          else
+            error="$(jq -r '.error // empty' <<< "$reply" 2> /dev/null)" || error=""
+            echo "::warning title=No Slack notice::Slack did not take the notice (${error:-no answer}). The release is not affected."
+          fi
 
   # iOS. A release builds on EAS (Expo's Mac builders, with the distribution certificate and profile EAS holds), and
   # EAS Submit uploads the build to TestFlight when it finishes. eas.json, which names the store accounts, is written

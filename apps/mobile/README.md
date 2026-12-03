@@ -332,7 +332,7 @@ A person with write access can ask for a release. No admin pushes the tag.
 1. Raise `VERSION` and `app.json`'s version in a pull request, and merge it.
 2. Open Actions → mobile-release → Run workflow, on `main`. Keep `track` at `internal`. Turn `dry_run` off.
 3. The run makes the tag `mobile-v<VERSION>` on that commit of `main`, and starts the release on the tag.
-4. A reviewer of the `mobile-release` environment approves that second run. It builds and uploads.
+4. A reviewer of the `mobile-release` environment approves that second run once. It builds and uploads.
 
 With `dry_run` on, which is the default, the run is the rehearsal: no tag, no secret, nothing published.
 
@@ -346,6 +346,17 @@ Repository admins can bypass the ruleset. The environment's approval is the gate
 
 The second run is started by the workflow, not by the person who asked. So the environment's "prevent
 self-review" does not stop a reviewer who asked from approving that run. The first run's summary names who asked.
+
+### Release notice
+
+Each release posts one notice in Slack, from the last step of the Play upload job.
+It names who asked, who approved, the version and the track, where each build went, and the run.
+A request passes who asked to the release run, in the `requested_by` input.
+
+The notice needs two settings of the `mobile-release` environment. The secret `RELEASE_SLACK_TOKEN` is the token
+of a Slack app that can only post (`chat:write`). The variable `RELEASE_SLACK_CHANNEL_ID` is the release channel.
+Without either, the run posts nothing and says so in a notice. A Slack failure is a warning, never a failed release.
+A run whose Android build fails also posts, and says nothing was uploaded.
 
 ## Checks
 
