@@ -366,7 +366,8 @@ impl Workspace {
         self.draft.images = draft.images;
         self.draft.files = draft.files;
         self.draft_attachments = signature(&self.draft);
-        self.composer.empty = self.draft_text.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = self.draft_text.trim().is_empty());
         if different {
             self.composer
                 .text

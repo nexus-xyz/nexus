@@ -532,8 +532,14 @@ impl Workspace {
     pub(super) fn pick_repo(&mut self, repo: CloudRepo, window: &mut Window, cx: &mut Context<Self>) {
         self.cloud_ui.repo = Some(repo);
         self.overlay.close_launch_menu();
-        if self.composer.note.as_ref().is_some_and(|note| note == PICK_FIRST) {
-            self.composer.note = None;
+        if self
+            .composer
+            .state(cx)
+            .note
+            .as_ref()
+            .is_some_and(|note| note == PICK_FIRST)
+        {
+            self.composer.edit(cx, |composer, _| composer.note = None);
         }
         self.focus_composer(window, cx);
         cx.notify();
@@ -551,7 +557,7 @@ impl Workspace {
             {
                 self.toggle_launch_menu(LaunchMenu::Project, window, cx);
             }
-            self.composer.note = Some(blocker);
+            self.composer.edit(cx, |composer, _| composer.note = Some(blocker));
             cx.notify();
             return false;
         }
@@ -588,7 +594,7 @@ impl Workspace {
         };
         self.begin_launch_motion(cx);
         let launch_motion = self.launch_motion.clone();
-        self.reset_chat();
+        self.reset_chat(cx);
         self.launch_motion = launch_motion;
         self.title = words::session_title(&new.text).into();
         let mut view = CodeView::pending(new, window, cx);
@@ -681,7 +687,8 @@ impl Workspace {
         self.composer
             .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer.empty = text.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
     }
 
     /// The open view's cloud session while it starts.
@@ -694,7 +701,7 @@ impl Workspace {
 
     /// A message sent in a cloud session that is still starting: it waits behind the first, and goes once the session
     /// is made. Made already (its first events not read yet), it goes now.
-    pub(super) fn send_while_starting(&mut self, prompt: String) {
+    pub(super) fn send_while_starting(&mut self, prompt: String, cx: &mut App) {
         let Some(start) = self.starting_cloud() else {
             return;
         };
@@ -714,7 +721,8 @@ impl Workspace {
             // `submit_code` stops a full queue before the composer is cleared; this is its backstop.
             Push::Full(message) => {
                 self.draft = message.attachments;
-                self.composer.note = Some(waiting_full_note().into());
+                self.composer
+                    .edit(cx, |composer, _| composer.note = Some(waiting_full_note().into()));
             }
             Push::Queued => {}
         }
@@ -724,13 +732,14 @@ impl Workspace {
     pub(super) fn take_back_waiting(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let taken = self.starting_cloud().and_then(|start| start.waiting.take_back(id));
         if let Some(message) = taken
-            && self.composer.empty
+            && self.composer.state(cx).empty
         {
             self.draft = message.attachments;
             self.composer
                 .text
                 .update(cx, |state, cx| state.set_value(message.text.clone(), window, cx));
-            self.composer.empty = message.text.trim().is_empty();
+            self.composer
+                .edit(cx, |composer, _| composer.empty = message.text.trim().is_empty());
         }
         self.focus_composer(window, cx);
         cx.notify();
@@ -775,7 +784,7 @@ impl Workspace {
 
     /// The person typed in the open session's composer: a sleeping cloud machine starts waking now, so it is (nearly)
     /// up by the time they send. Once per sleep; opening the session alone never wakes it.
-    pub(super) fn wake_on_typing(&mut self, typed: bool) {
+    pub(super) fn wake_on_typing(&mut self, typed: bool, cx: &mut App) {
         let View::Code(view) = &self.view else {
             return;
         };
@@ -787,7 +796,7 @@ impl Workspace {
             && let Some(cloud) = crate::cloud::get()
             && let Err(error) = cloud.wake(&id)
         {
-            self.composer.note = Some(error.into());
+            self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
         }
     }
 
@@ -964,7 +973,7 @@ impl Workspace {
         if let Some(cloud) = crate::cloud::get()
             && let Err(error) = cloud.retry(machine)
         {
-            self.composer.note = Some(error.into());
+            self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
         }
         cx.notify();
     }
@@ -981,7 +990,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(cloud) = crate::cloud::get() else {
-            self.composer.note = Some(NOT_HERE.into());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some(NOT_HERE.into()));
             cx.notify();
             return;
         };
@@ -1019,7 +1029,9 @@ impl Workspace {
                     if open.is_some() || matches!(&this.view, View::Code(open) if open.id == session) {
                         this.open_new_code(window, cx);
                     }
-                    this.composer.note = Some(words::ended_text(&title, end).into());
+                    this.composer.edit(cx, |composer, _| {
+                        composer.note = Some(words::ended_text(&title, end).into())
+                    });
                     this.machines_changed(cx);
                 }
                 Ok(crate::cloud::Ended::Unpushed(unpushed)) => {
@@ -1034,7 +1046,9 @@ impl Workspace {
                         End::Archive => "archive",
                         End::Delete => "delete",
                     };
-                    this.composer.note = Some(format!("Couldn\u{2019}t {doing}: {error}").into());
+                    this.composer.edit(cx, |composer, _| {
+                        composer.note = Some(format!("Couldn\u{2019}t {doing}: {error}").into())
+                    });
                 }
             },
         );

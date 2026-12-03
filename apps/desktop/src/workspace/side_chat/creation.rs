@@ -76,7 +76,8 @@ impl Workspace {
 
     fn start_side_chat(&mut self, prompt: Option<String>, draft: String, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(reason) = self.session_account_control_reason() {
-            self.composer.note = Some(reason.into());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some(reason.into()));
             cx.notify();
             return;
         }
@@ -181,7 +182,7 @@ impl Workspace {
         match created.result {
             Err(error) => {
                 self.side.side_chat_error = Some(error.clone());
-                self.composer.note = Some(error.into());
+                self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
             }
             Ok((summary, error)) => {
                 let parent = created.parent;
@@ -213,7 +214,7 @@ impl Workspace {
                         self.composer
                             .text
                             .update(cx, |input, cx| input.set_value("", window, cx));
-                        self.composer.empty = true;
+                        self.composer.edit(cx, |composer, _| composer.empty = true);
                     }
                 }
                 self.adopt_side_chats(window, cx);

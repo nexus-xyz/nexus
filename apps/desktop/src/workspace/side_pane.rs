@@ -1258,7 +1258,8 @@ impl Workspace {
             state.set_value(value.clone(), window, cx);
             state.focus(window, cx);
         });
-        self.composer.empty = value.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = value.trim().is_empty());
         cx.notify();
     }
 
@@ -1945,7 +1946,9 @@ impl Workspace {
                 };
                 let key = self.side.browser_key();
                 if self.side.parked_browsers.iter().any(|saved| saved.session == key) {
-                    self.composer.note = Some("This browser is waiting for its original local source.".into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some("This browser is waiting for its original local source.".into())
+                    });
                 } else {
                     let _ = self.make_browser(key, url, window, cx);
                 }

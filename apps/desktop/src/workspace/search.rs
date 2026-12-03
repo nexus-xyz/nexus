@@ -958,7 +958,9 @@ impl Workspace {
         }
         let text = self.composer.text.read(cx).value();
         if text.trim().is_empty() {
-            self.composer.note = Some("Write the prompt first: the link carries it.".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Write the prompt first: the link carries it.".into())
+            });
             cx.notify();
             return;
         }
@@ -976,15 +978,18 @@ impl Workspace {
             self.code_form.model.as_deref(),
         );
         cx.write_to_clipboard(ClipboardItem::new_string(written.link));
-        self.composer.note = Some(if written.cut {
-            format!(
-                "Prompt link copied. It keeps the prompt's first {} characters.",
-                crate::links::MAX_PROMPT
-            )
-            .into()
-        } else {
-            "Prompt link copied".into()
-        });
+        self.composer.set_note(
+            Some(if written.cut {
+                format!(
+                    "Prompt link copied. It keeps the prompt's first {} characters.",
+                    crate::links::MAX_PROMPT
+                )
+                .into()
+            } else {
+                "Prompt link copied".into()
+            }),
+            cx,
+        );
         cx.notify();
     }
 

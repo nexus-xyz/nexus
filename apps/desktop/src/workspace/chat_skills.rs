@@ -37,7 +37,8 @@ impl Workspace {
         self.chat_skills.dismissed = None;
         self.chat_skills.active = 0;
         self.chat_skills.key.clear();
-        cx.notify();
+        // The skills menu is the composer's: typing draws the composer, not the window.
+        self.composer.edit(cx, |_, cx| cx.notify());
     }
 
     pub(super) fn sync_chat_skills(&mut self, cx: &mut Context<Self>) {
@@ -104,7 +105,7 @@ impl Workspace {
     }
 
     fn chat_skill_rows(&self, cx: &App) -> Option<(Token, Vec<Skill>)> {
-        if !self.composer.focused {
+        if !self.composer.state(cx).focused {
             return None;
         }
         let token = self.chat_skill_token(cx)?;
@@ -183,7 +184,7 @@ impl Workspace {
             input.set_cursor_position(position, window, cx);
             input.focus(window, cx);
         });
-        self.composer.empty = false;
+        self.composer.edit(cx, |composer, _| composer.empty = false);
         cx.notify();
     }
 

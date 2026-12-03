@@ -72,7 +72,7 @@ fn another_commands_failure_keeps_the_start_going(cx: &mut TestAppContext) {
         assert_eq!(id, draft);
         assert!(!failed, "the start has not failed: no Try again");
         assert_eq!(workspace.code_form.starting.as_deref(), Some(draft.as_str()));
-        assert_eq!(workspace.composer.note.as_deref(), Some("Could not approve."));
+        assert_eq!(workspace.composer.state(cx).note.as_deref(), Some("Could not approve."));
     });
 }
 

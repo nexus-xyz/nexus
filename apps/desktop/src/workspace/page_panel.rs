@@ -998,7 +998,7 @@ impl Workspace {
         };
         self.side.leave_page_full();
         self.visit(Place::Chat(Some(session.clone())));
-        self.reset_chat();
+        self.reset_chat(cx);
         self.moving = None;
         self.current = Some(session.id);
         self.title = session.title.into();
