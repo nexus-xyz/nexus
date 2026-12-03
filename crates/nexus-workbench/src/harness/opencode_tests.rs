@@ -62,6 +62,10 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                     );
                 }
                 expected.extend(["nexus_app_terminal_read", "nexus_app_terminal_list"].map(|key| (key, "allow")));
+                if effect != "allow" {
+                    expected
+                        .extend(["nexus_app_terminal_input", "nexus_app_terminal_interrupt"].map(|key| (key, "deny")));
+                }
                 if native.is_empty() {
                     expected.push(("bash", "deny"));
                 }
@@ -165,7 +169,7 @@ fn reasoning_levels_are_opencodes_variant_ids() {
 }
 
 #[test]
-fn opencode_skips_non_ascii_server_names() {
+fn opencode_skips_non_ascii_and_reserved_server_names() {
     use crate::mcp_servers::{BROWSER, BUILTIN, browser, builtin, session_entries};
 
     let (nexus, mut values) =
@@ -178,7 +182,13 @@ fn opencode_skips_non_ascii_server_names() {
     let remote = serde_json::from_value(json!({"name":"docs😀","url":"https://mcp.example.test"}))
         .expect("remote Settings server");
 
-    let McpDelivery::Session(servers) = Opencode.mcp_servers(&[nexus, browser, unicode, remote], &values) else {
+    let shadow =
+        serde_json::from_value(json!({"name":"nexus.app","command":"custom-server"})).expect("Settings server");
+    let reserved =
+        serde_json::from_value(json!({"name":"nexus_app","command":"custom-server"})).expect("Settings server");
+    let McpDelivery::Session(servers) =
+        Opencode.mcp_servers(&[nexus, browser, unicode, remote, shadow, reserved], &values)
+    else {
         panic!("OpenCode should deliver its servers through ACP");
     };
     assert!(
@@ -191,7 +201,7 @@ fn opencode_skips_non_ascii_server_names() {
 
     let entries = session_entries("/app", "127.0.0.1:1234", "launch-token", &servers);
     assert_eq!(entries.names(), [BUILTIN, BROWSER]);
-    assert_eq!(entries.invalid_names, ["a😀b"]);
+    assert_eq!(entries.invalid_names, ["a😀b", "nexus.app", "nexus_app"]);
     assert_eq!(entries.remote, ["docs😀"]);
     assert!(entries.left_out.is_empty());
 

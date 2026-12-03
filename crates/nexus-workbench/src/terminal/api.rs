@@ -288,7 +288,7 @@ impl Workbench {
                 entry.stop();
                 return Ok(json!(entry.view(false)));
             }
-            "input" | "interrupt" => {
+            op if LEASE_WRITES.contains(&op) => {
                 if !human {
                     agent_write(&state, mode, &args)?;
                 }
@@ -393,6 +393,15 @@ impl Workbench {
             state.info.for_agent()
         }))
     }
+}
+
+const LEASE_WRITES: [&str; 2] = ["input", "interrupt"];
+
+#[cfg(feature = "opencode")]
+pub(crate) fn lease_write_tools() -> impl Iterator<Item = String> {
+    LEASE_WRITES
+        .into_iter()
+        .map(|operation| format!("terminal_{operation}"))
 }
 
 fn stages_command(op: &str) -> bool {

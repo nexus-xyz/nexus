@@ -220,7 +220,7 @@ fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
         [
             "OpenCode sessions in Nexus take only local MCP servers. Skipped: docs😀. \
              To use one, add it in Settings as a Local command.",
-            "OpenCode takes only ASCII MCP server names. Skipped: a😀b. Rename these servers in Settings to use them.",
+            "OpenCode skipped these MCP server names: a😀b. Rename these servers in Settings to use them.",
             "These MCP servers did not start in this session: nexus_browser. Start the session again to try them again.",
         ]
     );

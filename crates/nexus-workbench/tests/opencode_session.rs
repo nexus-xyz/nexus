@@ -56,12 +56,13 @@ async fn opencode_refuses_a_mode_it_cannot_enforce() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// Each start's `OPENCODE_CONFIG_CONTENT`, as the stand-in recorded it (Null: unset).
+/// Each session start's `OPENCODE_CONFIG_CONTENT`, excluding capability probes.
 fn opencode_configs(s: &Setup) -> Vec<serde_json::Value> {
     std::fs::read_to_string(s.host.memory.join("opencode_config"))
         .unwrap_or_default()
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap_or(serde_json::Value::Null))
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_str(line).expect("OpenCode config"))
         .collect()
 }
 
@@ -116,6 +117,80 @@ async fn opencode_gets_the_app_server_only_on_a_host_with_app_tools() {
             assert_eq!(config["permission"]["nexus_app_terminal_list"], "allow");
             assert_eq!(config["permission"]["bash"], "deny");
         }
+        s.workbench.shutdown().await;
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
+}
+
+#[tokio::test]
+async fn opencode_keeps_bash_when_it_cannot_use_nexus_app() {
+    for (name, notice) in [
+        (
+            "no-http",
+            "This OpenCode version cannot take Nexus's subsession and terminal tools.",
+        ),
+        ("user-conflict", "rename nexus_app in your OpenCode config"),
+        ("project-conflict", "rename nexus_app in your OpenCode config"),
+    ] {
+        let s = setup_with(&format!("opencode-{name}"), Default::default(), true, |mut config| {
+            config.terminal = true;
+            config
+        });
+        {
+            let mut env = s.host.extra.lock().expect("fixture environment");
+            let user = s.root.join("config");
+            env.insert("XDG_CONFIG_HOME".into(), user.display().to_string());
+            let native = r#"{
+                // The other server keeps the namespace.
+                "mcp": {"nexus_app": {"type": "local", "command": ["fixture"]}},
+            }"#;
+            match name {
+                "no-http" => {
+                    env.insert("FAKE_AGY_NO_HTTP".into(), "1".into());
+                }
+                "user-conflict" => {
+                    std::fs::create_dir_all(user.join("opencode")).expect("user config folder");
+                    std::fs::write(
+                        user.join("opencode/opencode.jsonc"),
+                        r#"{"mcp": {"servers": {"nexus_app": {"type": "local", "command": ["fixture"]}}}}"#,
+                    )
+                    .expect("user config");
+                }
+                _ => {
+                    std::fs::write(s.root.join("repo/opencode.jsonc"), native).expect("project config");
+                }
+            }
+        }
+        if name == "project-conflict" {
+            s.workbench.set_claude_trust(&s.project, true).expect("trust project");
+        }
+        let session = root(
+            &s,
+            NewThread {
+                agent: SessionAgent::Opencode,
+                permission_mode: PermissionMode::Default,
+                orchestration: false,
+                ..new_root(&s.project, "hello")
+            },
+        )
+        .await;
+        let configs = opencode_configs(&s);
+        assert_eq!(configs.len(), 1);
+        assert_eq!(configs[0]["permission"]["bash"], "ask");
+        assert!(configs[0]["permission"].get("nexus_app_*").is_none());
+        assert_eq!(s.workbench.runs_as(&session)["bash"], "ask");
+        assert_eq!(
+            std::fs::read_to_string(s.host.memory.join("mcp_servers"))
+                .expect("ACP servers")
+                .trim(),
+            "[]"
+        );
+        let events = s.workbench.events(&session.id, 0).expect("session events");
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(&event.event, WbEvent::Notice { text } if text.contains(notice)))
+        );
         s.workbench.shutdown().await;
         let _ = std::fs::remove_dir_all(&s.root);
     }

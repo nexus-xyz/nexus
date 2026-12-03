@@ -58,16 +58,17 @@ Pick OpenCode, or an open-weight model, for a Cloud session in Nexus Desktop or 
 Nexus configures OpenCode's provider. You configure nothing.
 OpenCode never runs on a personal plan.
 On Linux, Nexus Desktop can also start OpenCode locally with the provider configured in OpenCode.
-Signed-in sessions on this computer or a remote server linked to Desktop can use Nexus tools and the Browser tab.
+Sessions on this computer or a remote server linked to Desktop can use Nexus tools and the Browser tab.
 Nexus tools include shared memory locally.
-OpenCode can use subsessions when enabled on these sessions. The saved-provider route has no subsession tools.
+OpenCode can use subsessions when enabled on these sessions.
 When shared terminal tools are available, OpenCode stages commands or opens shells through the Terminal tab.
 Ask first and Accept edits ask in the Terminal tab before running commands or opening shells.
 Ask first and Accept edits ask before Settings tools, unless your OpenCode config allows them.
 They ask before browser tools that do more than read and before Nexus tools that change data or spend model budget.
 They also ask before managing subsessions. Waiting, subscribing and reporting results need no approval.
 Plan only allows read-only Nexus, browser and `nexus_app` tools unasked. It also allows waiting, subscribing and reporting.
-Plan only still asks before edits. Full access allows tool calls within the session's grants.
+Nexus's OpenCode rules ask before edits in Plan only. With shared terminal tools on, Plan only runs no commands.
+In Full access, commands run directly in the Terminal tab.
 Your own or a trusted project's config can allow Bash or `nexus_app` tools with a later wildcard or more specific rule.
 OpenCode can switch live between Ask first and Plan only.
 Restart the session to switch from Accept edits or Full access to Plan only.

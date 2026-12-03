@@ -251,10 +251,15 @@ impl Harness for Opencode {
     }
 
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
+        let terminal = run.app_tools.is_some_and(|tools| tools.terminal);
         let mut settings: Vec<(&'static str, String)> = rules(mode)
             .into_iter()
-            .filter(|(tool, _)| *tool != "bash")
-            .map(|(tool, effect)| (tool, effect.to_owned()))
+            .map(|(tool, effect)| {
+                (
+                    tool,
+                    if tool == "bash" && terminal { "deny" } else { effect }.to_owned(),
+                )
+            })
             .collect();
         let mcp = mcp_effect(mode);
         settings.push(("MCP tools", mcp.into()));
@@ -264,9 +269,6 @@ impl Harness for Opencode {
         }
         #[cfg(feature = "opencode")]
         if let Some(tools) = run.app_tools {
-            if tools.terminal {
-                settings.push(("bash", "deny".into()));
-            }
             let allowed: Vec<_> = opencode_mcp::app_allows(tools, mode).collect();
             if !allowed.is_empty() {
                 settings.push(("nexus_app tools allowed unasked", allowed.join(", ")));
@@ -337,9 +339,18 @@ impl Harness for Opencode {
     fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
         let mut session = session_servers(servers, values);
         session.strip_inherited_fence = true;
-        // Code Mode and permission rules must use the same server name. Limit launch names to ASCII.
+        // Code Mode and permission rules must use the same server namespace.
+        let conflicts = |name: &str| opencode_mcp::app_server_name(name);
+        session.remote.retain(|name| {
+            if conflicts(name) {
+                session.invalid_names.push(name.clone());
+                false
+            } else {
+                true
+            }
+        });
         session.launchable.retain(|name, server| {
-            if !name.is_ascii() {
+            if !name.is_ascii() || conflicts(name) {
                 session.invalid_names.push(name.clone());
                 return false;
             }

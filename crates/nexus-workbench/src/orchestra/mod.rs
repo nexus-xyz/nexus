@@ -344,6 +344,21 @@ impl Workbench {
                 return;
             }
         }
+        if tools == AppTools::AcpHttp {
+            use crate::harness::opencode_launch;
+            let config = spawn.clone();
+            let named = tokio::task::spawn_blocking(move || opencode_launch::config_names_app(&config))
+                .await
+                .unwrap_or(true);
+            if named {
+                notice("OpenCode can use Nexus's subsession and terminal tools after you rename nexus_app in your OpenCode config.".into());
+                return;
+            }
+            if !opencode_launch::supports_http(spawn).await {
+                notice(opencode_launch::HTTP_UNAVAILABLE.into());
+                return;
+            }
+        }
         let port = match self.orchestra().await {
             Ok(port) => port,
             Err(error) => {

@@ -171,9 +171,13 @@ fn main() {
                     }))),
                 }
             }
-            Some("initialize") => say(answer(
-                json!({ "protocolVersion": 1, "agentInfo": { "name": "fake agy", "version": "0.0.0-fake" } }),
-            )),
+            Some("initialize") => say(answer(json!({
+                "protocolVersion": 1,
+                "agentInfo": { "name": "fake agy", "version": "0.0.0-fake" },
+                "agentCapabilities": {
+                    "mcpCapabilities": { "http": std::env::var_os("FAKE_AGY_NO_HTTP").is_none() }
+                }
+            }))),
             Some("session/new" | "session/load" | "authenticate") if signed_out => say(
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "Authentication required" } }),
             ),

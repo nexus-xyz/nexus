@@ -425,7 +425,7 @@ impl Driver {
         });
         let invalid_names = (!self.mcp.invalid_names.is_empty()).then(|| {
             format!(
-                "{} takes only ASCII MCP server names. Skipped: {}. Rename these servers in Settings to use them.",
+                "{} skipped these MCP server names: {}. Rename these servers in Settings to use them.",
                 self.profile.name,
                 self.mcp.invalid_names.join(", ")
             )
@@ -913,6 +913,11 @@ impl Driver {
                     .pointer("/agentInfo/version")
                     .and_then(Value::as_str)
                     .map(String::from);
+                if self.mcp.app_servers.session_tools.is_some()
+                    && !crate::harness::opencode_launch::advertises_http(&result)
+                {
+                    return Driver::fail(crate::harness::opencode_launch::HTTP_UNAVAILABLE.into());
+                }
                 vec![self.open_session()]
             }
             (Asked::Initialize, Some(error)) => {

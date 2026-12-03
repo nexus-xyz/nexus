@@ -58,6 +58,11 @@ pub(super) fn permissions(mcp: &SessionMcp, mode: PermissionMode) -> Map<String,
             allow(SERVER, &tool);
         }
     }
+    if app_tools.is_some_and(|tools| tools.terminal) && !mode.allows_unasked() {
+        for tool in terminal::lease_write_tools() {
+            rules.insert(format!("{SERVER}_{tool}"), Value::String("deny".into()));
+        }
+    }
     rules
 }
 
@@ -74,7 +79,10 @@ pub(super) fn app_allows(toolsets: Toolsets, mode: PermissionMode) -> impl Itera
         })
 }
 
-#[cfg(feature = "opencode")]
+pub(super) fn app_server_name(name: &str) -> bool {
+    sanitize(name).eq_ignore_ascii_case(crate::orchestra::SERVER)
+}
+
 fn sanitize(name: &str) -> String {
     name.chars().map(|c| if name_char(c) { c } else { '_' }).collect()
 }

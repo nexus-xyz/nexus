@@ -396,7 +396,7 @@ fn inspect_opencode(dir: &Path, variable: &str, native: &mut NativeMcp) -> Resul
     Ok(())
 }
 
-fn read_native_config(path: &Path) -> std::io::Result<Option<String>> {
+pub(crate) fn read_native_config(path: &Path) -> std::io::Result<Option<String>> {
     use std::io::{ErrorKind, Read};
     const LIMIT: u64 = 2 * 1024 * 1024;
     let meta = match path.metadata() {
@@ -472,7 +472,7 @@ fn inspect_config(path: &Path, fields: &[&str], variable: &str, native: &mut Nat
     Ok(())
 }
 /// JSONC permits comments and trailing commas. Leave all string bytes untouched.
-fn jsonc(input: &str) -> Option<serde_json::Value> {
+pub(crate) fn jsonc(input: &str) -> Option<serde_json::Value> {
     let mut out = Vec::with_capacity(input.len());
     let mut input = input.bytes().peekable();
     let mut in_string = false;

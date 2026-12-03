@@ -124,6 +124,7 @@ fn every_agents_mode_settings() {
         ] {
             let mut expected = vec![
                 ("edit", edit),
+                ("bash", rest),
                 ("webfetch", rest),
                 ("external_directory", rest),
                 ("MCP tools", mcp),
