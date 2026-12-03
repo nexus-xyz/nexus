@@ -30,6 +30,7 @@ pub(in crate::workspace) use creation::Creation;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::*;
+use nexus_workbench::agent_models::Model;
 use nexus_workbench::event::{StoredEvent, ThreadSummary};
 pub(in crate::workspace) use retention::{RetainedChat, RetainedSides};
 use serde_json::{Value, json};
@@ -70,7 +71,7 @@ pub(super) struct SideChat {
     working_since: Option<std::time::Instant>,
     history: history::History,
     dock_height: super::floating_dock::DockHeight,
-    models: Vec<composer::Choice>,
+    models: Vec<Model>,
     model_input: Entity<InputState>,
     models_loading: bool,
     catalog_problem: Option<String>,

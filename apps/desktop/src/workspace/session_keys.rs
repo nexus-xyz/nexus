@@ -15,7 +15,7 @@ use nexus_workbench::cycle;
 use nexus_workbench::event::Effort;
 
 use super::code_dock::Menu;
-use super::new_code::LaunchMenu;
+use super::new_code::{LaunchMenu, LaunchRow};
 use super::session_menu::{MenuPage, SessionMenu};
 use super::side_pane::Tool;
 use super::sidebar::Sidebar;
@@ -279,10 +279,10 @@ impl Workspace {
                 .map(|model| model.id)
                 .collect();
             let next = cycle::next_model(&cycle::latest_models(&ids), self.code_form.model.as_deref());
-            // An effort stays only with the model it was picked for, as a pick in the menu.
-            if self.code_form.model != next {
-                self.code_form.effort = None;
-            }
+            self.code_form.effort = self.launch_row_effort(&LaunchRow {
+                agent: self.code_form.agent,
+                model: next.clone(),
+            });
             self.code_form.model = next;
             self.code_form.remember();
             cx.notify();

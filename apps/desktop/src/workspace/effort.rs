@@ -59,11 +59,24 @@ pub(in crate::workspace) fn options(
         .collect()
 }
 
+pub(in crate::workspace) fn effort_after_model_change(
+    agent: SessionAgent,
+    models: &[Model],
+    model: Option<&str>,
+    effort: Option<Effort>,
+) -> Option<Effort> {
+    effort.filter(|picked| options(agent, models, model).iter().any(|(level, _)| level == picked))
+}
+
+#[cfg(test)]
+#[path = "effort_model_tests.rs"]
+mod effort_model_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn model(id: &str, efforts: &[Effort]) -> Model {
+    pub(super) fn model(id: &str, efforts: &[Effort]) -> Model {
         Model {
             id: id.into(),
             name: id.into(),

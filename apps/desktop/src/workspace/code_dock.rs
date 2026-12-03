@@ -1108,16 +1108,24 @@ impl Workspace {
         mode: Option<PermissionMode>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = self.code_session().map(|session| session.id.clone())
-            && let Some(runs) = self.runs(&id)
+        if let Some(session) = self.code_session()
+            && let Some(runs) = self.runs(&session.id)
         {
-            if let Some(session) = self.code_session() {
-                let values = session.picker_values();
-                let agent = session.agent;
-                let pair = (model.is_some() || effort.is_some())
-                    .then(|| (model.clone().unwrap_or(values.model), effort.unwrap_or(values.effort)));
-                self.remember_session_pick(agent, pair, mode);
-            }
+            let id = session.id.clone();
+            let values = session.picker_values();
+            let agent = session.agent;
+            let effort = match (&model, effort.unwrap_or(values.effort)) {
+                (Some(model), Some(selected)) => Some(effort::effort_after_model_change(
+                    agent,
+                    &self.agent_catalog(agent),
+                    model.as_deref(),
+                    Some(selected),
+                )),
+                (None, _) | (Some(_), None) => effort,
+            };
+            let pair = (model.is_some() || effort.is_some())
+                .then(|| (model.clone().unwrap_or(values.model), effort.unwrap_or(values.effort)));
+            self.remember_session_pick(agent, pair, mode);
             runs.update(id, model, effort, mode);
         }
         if let Some(dock) = self.dock_mut() {

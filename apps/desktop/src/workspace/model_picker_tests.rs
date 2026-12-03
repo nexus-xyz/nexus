@@ -1,4 +1,4 @@
-//! Headless production-path tests. No credentials, settings writes, or agent processes are used.
+//! Headless model picker tests with isolated settings and no agent processes.
 
 use super::{CodeForm, LaunchMenu, LaunchRow, PanelPick};
 use crate::model::ModelChoice;
@@ -82,12 +82,21 @@ fn agent(agent: SessionAgent, models: &[&str]) -> AgentInfo {
     }
 }
 
+fn codex_effort_catalog() -> AgentInfo {
+    let mut info = agent(SessionAgent::Codex, &["wide", "narrow", "plain"]);
+    let models = info.models.as_mut().unwrap();
+    models[0].efforts = vec![Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh];
+    models[1].efforts = vec![Effort::Low, Effort::Medium, Effort::High];
+    info
+}
+
 #[gpui_kit::test]
-fn code_picks_switch_agents_and_clear_effort_only_for_changed_models(cx: &mut TestAppContext) {
+fn code_picks_switch_agents_and_keep_supported_effort_for_default(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.view = View::NewCode;
+        workspace.code_agents[1].models.as_mut().unwrap()[0].efforts = vec![Effort::High];
         workspace.code_form.agent = SessionAgent::Claude;
         workspace.code_form.model = Some("sonnet".into());
         workspace.code_form.effort = Some(Effort::High);
@@ -129,7 +138,7 @@ fn code_picks_switch_agents_and_clear_effort_only_for_changed_models(cx: &mut Te
             window,
             cx,
         );
-        assert_eq!(workspace.code_form.effort, None);
+        assert_eq!(workspace.code_form.effort, Some(Effort::High));
         assert_eq!(workspace.code_form.model, None);
     });
 }
@@ -288,6 +297,7 @@ fn an_existing_code_session_offers_both_agents_without_applying_an_unconfirmed_s
             agent(SessionAgent::Claude, &["opus", "sonnet"]),
             agent(SessionAgent::Codex, &["gpt-5", "gpt-6"]),
         ];
+        workspace.code_agents[0].models.as_mut().unwrap()[0].efforts = vec![Effort::Low];
         let thread = serde_json::from_value(serde_json::json!({
             "id": "picker-session", "projectId": "local-project", "title": "Fixture", "agent": "claude",
             "model": "sonnet", "permissionMode": "default", "effort": "high", "via": "nexus",
@@ -592,7 +602,7 @@ fn permissions_keep_an_open_sessions_model_and_reasoning_moves_it(cx: &mut TestA
             model: Some("sonnet".into()),
         };
         assert_eq!(workspace.panel_session_model(&sonnet), (None, None));
-        // Another highlighted model: the session moves to it with the mode, and its effort clears.
+        // The highlighted model offers Low, so it cannot keep High.
         let opus = LaunchRow {
             agent: SessionAgent::Claude,
             model: Some("opus".into()),
@@ -625,8 +635,10 @@ fn reasoning_for_an_unpicked_row_shows_what_picking_it_keeps(cx: &mut TestAppCon
     let (workspace, cx) = fixture(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.view = View::NewCode;
+        workspace.code_agents[0].models.as_mut().unwrap()[0].efforts = vec![Effort::High];
+        workspace.code_agents[1] = codex_effort_catalog();
         workspace.code_form.agent = SessionAgent::Codex;
-        workspace.code_form.model = Some("gpt-5".into());
+        workspace.code_form.model = Some("wide".into());
         workspace.code_form.effort = Some(Effort::Low);
         workspace.code_form.remember_model();
         workspace.code_form.take_agent(SessionAgent::Claude);
@@ -645,13 +657,69 @@ fn reasoning_for_an_unpicked_row_shows_what_picking_it_keeps(cx: &mut TestAppCon
         );
         assert_eq!(workspace.launch_row_effort(&row(SessionAgent::Claude, "opus")), None);
         assert_eq!(
-            workspace.launch_row_effort(&row(SessionAgent::Codex, "gpt-5")),
+            workspace.launch_row_effort(&row(SessionAgent::Codex, "narrow")),
             Some(Effort::Low)
         );
-        assert_eq!(workspace.launch_row_effort(&row(SessionAgent::Codex, "gpt-6")), None);
-        // Picking the Codex row keeps exactly what it showed.
-        assert!(workspace.select_launch_row(row(SessionAgent::Codex, "gpt-5")));
+        assert_eq!(workspace.launch_row_effort(&row(SessionAgent::Codex, "plain")), None);
+        assert!(workspace.select_launch_row(row(SessionAgent::Codex, "narrow")));
         assert_eq!(workspace.code_form.effort, Some(Effort::Low));
+        assert!(workspace.select_launch_row(row(SessionAgent::Codex, "plain")));
+        assert_eq!(workspace.code_form.effort, None);
+        assert_eq!(
+            workspace.code_form.saved_pair(SessionAgent::Codex),
+            (Some("plain".into()), None)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn dock_model_picks_save_the_effort_and_send_a_reset_when_needed(cx: &mut TestAppContext) {
+    use nexus_workbench::api::UpdateArgs;
+    use serde_json::{Value, json};
+    use std::sync::Mutex;
+
+    const ID: &str = "effort-dock-thread";
+    const ORG: &str = "effort-dock-org";
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    let updates = Arc::new(Mutex::new(Vec::<UpdateArgs>::new()));
+    let captured = updates.clone();
+    let transport = crate::workspace::runs::Runs::deferred(
+        "effort-dock-fixture",
+        Arc::new(move |name, args| {
+            if name == "wb_thread_update" {
+                captured.lock().unwrap().push(serde_json::from_value(args).unwrap());
+            }
+            let (send, receive) = futures::channel::oneshot::channel();
+            drop(send.send(Ok(Value::Null)));
+            receive
+        }),
+    );
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.run_fixtures.insert(ID.into(), transport);
+        workspace.org_scope.account = crate::gateway::Account::from_json(&json!({"tenant":{"id":ORG},"role":"admin"}));
+        workspace.code_agents = vec![codex_effort_catalog()];
+        for (level, sent, saved) in [("xhigh", "", Value::Null), ("high", "high", json!("high"))] {
+            let thread = serde_json::from_value(json!({
+                "id": ID, "projectId": "local-project", "title": "Fixture", "agent": "codex",
+                "model": "wide", "permissionMode": "default", "effort": level, "via": "nexus",
+                "status": "running", "costUsd": 0.0, "nexusSessions": [], "contextTokens": null,
+                "contextWindow": null, "createdAt": 0, "updatedAt": 1, "archived": false,
+            }))
+            .unwrap();
+            workspace.archived_code = vec![crate::code::CodeSession::of(thread)];
+            let mut view = crate::workspace::code_view::CodeView::new(ID.into(), window, cx);
+            view.dock.menu = Some(crate::workspace::code_dock::Menu::Model);
+            workspace.view = View::Code(view);
+
+            workspace.update_session(Some(Some("narrow".into())), None, None, cx);
+
+            let update = updates.lock().unwrap().pop().expect("the dock sent an update");
+            assert_eq!(update.model.as_deref(), Some("narrow"));
+            assert_eq!(update.effort.as_deref(), Some(sent));
+            let defaults = crate::paths::new_session_defaults(ORG);
+            assert_eq!(defaults["models"]["codex"], json!({"model":"narrow", "effort":saved}));
+        }
     });
 }
 

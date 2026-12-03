@@ -23,7 +23,9 @@ use nexus_workbench::harness::EVERY_MODE;
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 use serde_json::{Value, json};
 
-use super::code_dock::{EFFORTS, MODES, menu_box, menu_label, menu_row, permission_copy};
+use super::code_dock::{
+    EFFORTS, MODES, effort::effort_after_model_change, menu_box, menu_label, menu_row, permission_copy,
+};
 use super::menu_side::Side;
 use super::model_menu::{bottom_fade, maker_mark};
 use super::place_links::{LinkNote, MissingRepo};
@@ -2594,10 +2596,7 @@ impl Workspace {
         if self.code_form.agent != row.agent {
             self.code_form.take_agent(row.agent);
         }
-        // An effort stays only with the effective model it was picked for.
-        let current = self.listed_pick(row.agent, self.code_form.model.as_deref());
-        self.code_form.effort =
-            super::code_picker::effort_after_pick(current.as_deref(), row.model.as_deref(), self.code_form.effort);
+        self.code_form.effort = self.launch_row_effort(&row);
         self.code_form.pick_catalog_model(row.model);
         true
     }
@@ -2645,15 +2644,12 @@ impl Workspace {
             self.pick_chat_row(row, window, cx);
             return;
         }
-        if let Some((agent, current)) = self.session_pick() {
+        if let Some((agent, _)) = self.session_pick() {
             if agent != row.agent {
                 self.request_agent_switch(row, None, cx);
                 return;
             }
-            let current = self.listed_pick(agent, current.as_deref());
-            let effort = self.code_session().and_then(|session| session.picker_values().effort);
-            let next_effort = super::code_picker::effort_after_pick(current.as_deref(), row.model.as_deref(), effort);
-            self.update_session(Some(row.model), Some(next_effort), None, cx);
+            self.update_session(Some(row.model), None, None, cx);
             self.close_dock_menu(cx);
             self.focus_composer(window, cx);
         } else {
@@ -3374,21 +3370,19 @@ impl Workspace {
         }
     }
 
-    /// The effort a new session would keep if this row were picked (`select_launch_row`): its agent's saved one when
-    /// the row is another agent's, and only while the effective model stays the same.
+    /// Preview the supported effort the new session keeps when it picks this row.
     pub(super) fn launch_row_effort(&self, row: &LaunchRow) -> Option<Effort> {
         let form = &self.code_form;
-        let (model, effort) = if form.agent == row.agent {
-            (form.model.clone(), form.effort)
+        let effort = if form.agent == row.agent {
+            form.effort
         } else {
-            form.saved_pair(row.agent)
+            form.saved_pair(row.agent).1
         };
-        let current = self.listed_pick(row.agent, model.as_deref());
-        super::code_picker::effort_after_pick(current.as_deref(), row.model.as_deref(), effort)
+        effort_after_model_change(row.agent, &self.agent_catalog(row.agent), row.model.as_deref(), effort)
     }
 
     /// The model and effort an open session's panel control sends with its own value: nothing when the highlighted
-    /// row is the session's model, else that row's model and the effort `effort_after_pick` keeps for it.
+    /// row is the session's model, else that row's model and supported effort.
     pub(super) fn panel_session_model(&self, row: &LaunchRow) -> (Option<Option<String>>, Option<Option<Effort>>) {
         let Some((agent, current)) = self.session_pick() else {
             return (None, None);
@@ -3399,9 +3393,8 @@ impl Workspace {
         if self.launch_row_picked(row, Some(&(agent, current.clone()))) {
             return (None, None);
         }
-        let current = self.listed_pick(agent, current.as_deref());
         let effort = self.code_session().and_then(|session| session.picker_values().effort);
-        let effort = super::code_picker::effort_after_pick(current.as_deref(), row.model.as_deref(), effort);
+        let effort = effort_after_model_change(agent, &self.agent_catalog(agent), row.model.as_deref(), effort);
         (Some(row.model.clone()), Some(effort))
     }
 
