@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::event::{
     AgentCapabilities, Effort, Image, PLAN_TOOL, PermissionMode, QUESTION_TOOL, SessionAgent, Usage, Via, WbEvent,
 };
-use crate::harness::{RunFacts, harness};
+use crate::harness::{RunFacts, ToolNames, harness};
 
 /// The most output an agent tool result keeps in its event.
 pub const MAX_TOOL_OUTPUT: usize = 64 * 1024;
@@ -74,10 +74,55 @@ pub fn instructions() -> String {
 /// shared terminal) or a structured question tool. The guidance that names a tool it lacks would only have it explain
 /// that the tool is missing.
 pub fn session_tool_instructions() -> String {
-    let commits = nexus_client::commit_trailer::INSTRUCTIONS;
+    session_tool_instructions_with(ToolNames::Bare)
+}
+
+pub(crate) fn session_tool_instructions_with(names: ToolNames) -> String {
+    use crate::mcp_servers::{BROWSER, BUILTIN};
+
     let browser = crate::browser_routing::GUIDANCE;
+    match names {
+        ToolNames::Bare => render_session_tool_instructions(browser, PAGE_INSTRUCTIONS),
+        ToolNames::ServerQualified => {
+            let pages = qualify_tool_names(
+                PAGE_INSTRUCTIONS.split_inclusive('`').enumerate().map(|(index, span)| {
+                    let name = span.trim_end_matches('`');
+                    // The page guide writes tool names as backticked lowerCamelCase identifiers.
+                    let is_tool = index % 2 == 1
+                        && name.starts_with(|ch: char| ch.is_ascii_lowercase())
+                        && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                        && name.bytes().any(|byte| byte.is_ascii_uppercase());
+                    (span, is_tool)
+                }),
+                BUILTIN,
+            );
+            let browser = qualify_tool_names(
+                browser
+                    .split_inclusive(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                    .map(|token| (token, token.starts_with("browser_"))),
+                BROWSER,
+            );
+            render_session_tool_instructions(&browser, &pages)
+        }
+    }
+}
+
+fn qualify_tool_names<'a>(spans: impl Iterator<Item = (&'a str, bool)>, server: &str) -> String {
+    let mut text = String::new();
+    for (span, is_tool) in spans {
+        if is_tool {
+            text.push_str(server);
+            text.push_str("__");
+        }
+        text.push_str(span);
+    }
+    text
+}
+
+fn render_session_tool_instructions(browser: &str, pages: &str) -> String {
+    let commits = nexus_client::commit_trailer::INSTRUCTIONS;
     format!(
-        "{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
+        "{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{pages}"
     )
 }
 

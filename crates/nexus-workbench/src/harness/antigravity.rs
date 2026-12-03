@@ -394,7 +394,7 @@ impl Harness for Antigravity {
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::SessionTools
+        Instructions::SessionTools(super::ToolNames::Bare)
     }
 
     fn accounts(&self) -> Option<AccountFolders> {

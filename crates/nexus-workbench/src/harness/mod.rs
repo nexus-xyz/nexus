@@ -23,6 +23,9 @@ pub(crate) mod grok;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
 
+#[cfg(test)]
+mod mcp_delivery_tests;
+
 pub use antigravity::args as legacy_acp_args;
 pub use nexus::Nexus;
 
@@ -154,12 +157,18 @@ impl McpStatus {
     }
 }
 
+/// The names an agent uses to call the MCP tools described in its prompt.
+pub enum ToolNames {
+    Bare,
+    ServerQualified,
+}
+
 pub enum Instructions {
     All {
         file: bool,
     },
     /// Only the guidance for the tools a session-protocol agent gets ([`crate::driver::session_tool_instructions`]).
-    SessionTools,
+    SessionTools(ToolNames),
     /// The agent builds its prompt itself.
     OwnPrompt,
 }
@@ -170,7 +179,7 @@ impl Instructions {
     pub(crate) fn text(self) -> String {
         match self {
             Self::All { .. } => crate::driver::instructions(),
-            Self::SessionTools => crate::driver::session_tool_instructions(),
+            Self::SessionTools(names) => crate::driver::session_tool_instructions_with(names),
             Self::OwnPrompt => String::new(),
         }
     }

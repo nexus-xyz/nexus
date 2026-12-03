@@ -274,30 +274,8 @@ fn groks_own_browser_tool_reaches_routing_with_empty_arguments() {
 }
 
 #[test]
-fn groks_session_new_rules_name_qualified_nexus_tools_and_omit_the_shared_terminal() {
+fn groks_session_new_rules_match_the_recorded_prompt() {
     let (_, new) = open(Default, false);
     let rules = new["params"]["_meta"]["rules"].as_str().expect("Grok's session rules");
-    for name in [
-        "nexus__createPage",
-        "nexus__writePageVersion",
-        "nexus__getPageSource",
-        "nexus__getPage",
-        "nexus__getDesignSystem",
-        "nexus__checkPage",
-        "nexus_browser__browser_open",
-        "nexus_browser__browser_bypass",
-    ] {
-        assert!(rules.contains(name), "{name}");
-    }
-    for wrong in [
-        "`createPage`",
-        "`writePageVersion`",
-        "call browser_bypass",
-        "terminal_run",
-        "nexus__nexus__",
-        "nexus_browser__nexus_browser__",
-    ] {
-        assert!(!rules.contains(wrong), "{wrong}");
-    }
-    assert!(rules.contains("Pass the full `server__tool` name to use_tool."));
+    assert_eq!(rules, include_str!("../../../../tests/fixtures/grok-session-rules.txt"));
 }
