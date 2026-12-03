@@ -29,9 +29,9 @@ pub const AGENT_CHAT_COMMANDS: Rows = &[
     ),
     (
         "pause",
-        "Pause Nexus in this organization: it sends nothing of its own, starts no sessions and holds routines",
+        "Pause Nexus for you in this organization: it sends nothing of its own, starts no sessions and holds routines",
     ),
-    ("resume", "Resume Nexus in this organization"),
+    ("resume", "Resume Nexus for you in this organization"),
 ];
 pub const AGENT_CHAT_VERBS: [&str; 4] = ["ask", "chat", "pause", "resume"];
 pub const AGENTS_API_URL_VAR: &str = "NEXUS_AGENTS_API_URL";
@@ -40,10 +40,12 @@ pub const AGENTS_API_URL_VAR: &str = "NEXUS_AGENTS_API_URL";
 /// production (`NEXUS_AGENT_PROXY`), so this stays off there too.
 pub const VIA_GATEWAY_VAR: &str = "NEXUS_AGENT_VIA_GATEWAY";
 pub const ASK_PATH: &str = "/agent/ask";
-/// The person's pause: `PUT` with `{ "paused" }` answers `{ paused, pausedAt? }`. Gateway does not proxy it.
+/// The person's pause: `PUT` with `{ "paused" }` answers `{ paused, pausedAt? }`.
 pub const PAUSE_PATH: &str = "/agent/pause";
 /// The ask through Gateway.
 pub const GATEWAY_ASK_PATH: &str = "/v1/agent/ask";
+/// The pause through Gateway, which passes the agent API's answer through as it came.
+pub const GATEWAY_PAUSE_PATH: &str = "/v1/agent/pause";
 /// Past the agent API's own 110 s deadline for an ask, so its 504 arrives first.
 const ASK_DEADLINE: Duration = Duration::from_secs(115);
 const RETRY: &str = "Try again in a moment.";
@@ -209,8 +211,9 @@ pub fn ask(
     Ok(payload)
 }
 
-/// Pauses or resumes Nexus for the signed-in person in their organization. Answers the API's view.
-pub fn set_paused(base: &str, api_key: &str, paused: bool) -> std::result::Result<Value, Failure> {
+/// Pauses or resumes Nexus for the signed-in person in their organization, at `base` and `path` (the agent API's
+/// own, or Gateway's). Answers the API's view.
+pub fn set_paused(base: &str, path: &str, api_key: &str, paused: bool) -> std::result::Result<Value, Failure> {
     nexus_client::install_tls();
     let http = reqwest::blocking::Client::builder()
         .user_agent(crate::client::USER_AGENT)
@@ -218,7 +221,7 @@ pub fn set_paused(base: &str, api_key: &str, paused: bool) -> std::result::Resul
         .build()
         .map_err(|_| unreachable(base, None))?;
     let response = http
-        .put(format!("{base}{PAUSE_PATH}"))
+        .put(format!("{base}{path}"))
         .bearer_auth(api_key)
         .header("content-type", "application/json")
         .header("x-nexus-client", format!("cli/{VERSION}"))
@@ -353,7 +356,7 @@ pub fn agent_chat_command(rest: &[String], cmd: &Cmd) -> Result<i32> {
     }
     let pausing = verb == "pause" || verb == "resume";
     if pausing && !question.is_empty() {
-        return usage(&format!("Usage: nexus agent {verb}"), Some("It takes no arguments."));
+        return usage(format!("Usage: nexus agent {verb}"), Some("It takes no arguments."));
     }
     let (style, json, io) = (cmd.style, cmd.json, &cmd.ctx.io);
     let fail = |failure: Failure| {
@@ -372,11 +375,15 @@ pub fn agent_chat_command(rest: &[String], cmd: &Cmd) -> Result<i32> {
         1
     };
     let through_gateway = via_gateway(cmd.ctx.var(VIA_GATEWAY_VAR).as_deref());
-    // The pause is the agent API's alone: Gateway proxies only the ask.
-    let target = if through_gateway && !pausing {
-        Some((cmd.config.url.trim_end_matches('/').to_string(), GATEWAY_ASK_PATH))
+    let (direct_path, gateway_path) = if pausing {
+        (PAUSE_PATH, GATEWAY_PAUSE_PATH)
     } else {
-        agents_api_url(cmd.ctx.var(AGENTS_API_URL_VAR).as_deref()).map(|base| (base, ASK_PATH))
+        (ASK_PATH, GATEWAY_ASK_PATH)
+    };
+    let target = if through_gateway {
+        Some((cmd.config.url.trim_end_matches('/').to_string(), gateway_path))
+    } else {
+        agents_api_url(cmd.ctx.var(AGENTS_API_URL_VAR).as_deref()).map(|base| (base, direct_path))
     };
     let Some((base, path)) = target else {
         return Ok(fail(failure(
@@ -390,7 +397,7 @@ pub fn agent_chat_command(rest: &[String], cmd: &Cmd) -> Result<i32> {
     };
     let api_key = cmd.config.api_key.clone().unwrap_or_default();
     if pausing {
-        let view = match set_paused(&base, &api_key, verb == "pause") {
+        let view = match set_paused(&base, path, &api_key, verb == "pause") {
             Ok(view) => view,
             Err(error) => return Ok(fail(error)),
         };
@@ -399,14 +406,14 @@ pub fn agent_chat_command(rest: &[String], cmd: &Cmd) -> Result<i32> {
         } else if view["paused"] == json!(true) {
             cmd.lines(vec![
                 format!(
-                    "{} Nexus is paused in this organization. It sends nothing of its own, starts no sessions and holds routines; running sessions finish.",
+                    "{} Nexus is paused for you in this organization. It sends nothing of its own, starts no sessions and holds routines; running sessions finish.",
                     style.ok
                 ),
                 style.dim("Resume it with `nexus agent resume`."),
             ]);
         } else {
             cmd.lines(vec![format!(
-                "{} Nexus is running again in this organization.",
+                "{} Nexus is running again for you in this organization.",
                 style.ok
             )]);
         }
