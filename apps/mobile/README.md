@@ -59,10 +59,6 @@ TestFlight ("TestFlight" below).
   ambient session, so the silent switch mutes it. Android speaks at the media volume. A tone picks one of A17's
   voices, as a pitch and a rate. Until the app reads the profile's tone, Calm's voice speaks. A build without the
   module shows no voice button.
-- **Proactivity** (Assistant A10): Account › Assistant › Proactivity sets how often Nexus writes first.
-  One dial: Quiet, Balanced or Hands-on, each with what it sends and about how often. Quiet hours hold everything but
-  the urgent, from one typed time to another in the phone's time zone. Each change saves at once
-  (`src/proactivity-words.ts`). An agent API with proactivity off says so on the page.
 - **Errands** (Assistant A12): a build with `EXPO_PUBLIC_NEXUS_AGENT_ERRANDS=on` shows the errands that
   need you and those that run in a strip on top of the Assistant. When any errand waits on you, the chat says
   "2 errands need you" with a row per errand. A tap opens the errand as its own thread (
@@ -112,8 +108,8 @@ TestFlight ("TestFlight" below).
   Try these sends an idea to the Assistant. Connect more says what each account unlocks and opens its page.
   Autonomy shows the approval tiers with your spend line. Teach it about you adds a note and opens Memory. What's
   new has a dot until this phone shows it (`src/discover-words.ts`; the ideas and the ladder are the kit's).
-- **The morning brief** (Assistant A1): today's thread starts with the brief from `GET /agent/brief/today`,
-  with "Why am I seeing this?", Fewer like this and Turn off. It is off while a conversation from History is open
+- **The morning brief** (Assistant A1): today's thread starts with the brief from `GET /agent/brief/today`.
+  It is off while a conversation from History is open
   (`src/brief-bubble.tsx`).
 - **Managed configuration**: device management may pin the organization, with the key `org` (a slug or an
   id). After sign-in, the app switches to it; if the switch fails, it stays in the person's own.
@@ -470,7 +466,7 @@ What the App Store build declares, and what it shows in each storefront:
 - What's new in Discover lists only lines about what the phone has for everyone (`PHONE_NEWS`,
   `src/discover-words.ts`). Assistant settings shows no "Not available yet" placeholder.
 - A server switch that turns a feature off says so on its page, instead of drawing an empty account (Passwords and
-  payments, Proactivity, Privacy).
+  payments, Privacy).
 - What the build tells Apple is true (guideline 5.6.2). Builds up to 0.1.1 (13) set `usesNonExemptEncryption: false`
   in `app.json`, which claims an exemption the app's own encryption may not have. The key is gone, as `ENCRYPTION.md`
   says, and `src/app-config.test.ts` keeps it out.
