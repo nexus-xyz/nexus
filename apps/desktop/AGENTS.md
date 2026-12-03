@@ -14,7 +14,8 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   `ChatEdits` (`workspace/chat_rewind.rs`), `ChatOpening` (`workspace/warm_chat.rs`),
   `SidebarFrame` (`workspace/sidebar.rs`, field `sidebar`) and `OrgScope` (`workspace/org_scope.rs`, field `org_scope`).
   `NoticeHost` (`workspace/notice_host.rs`), `Sidebar` (`workspace/sidebar.rs`, `sidebar.view`) and `SearchPalette`
-  (`workspace/palette_view.rs`) are their own entities.
+  (`workspace/palette_view.rs`) are their own entities, as are the dialogs `FeedbackDialog` (`feedback_dialog.rs`),
+  `CrashPrompt`, `UsagePrompt` and `OutsidePrompt`. A dialog in `Overlay` holds its view and subscription together.
   The sidebar's folds, hovers, drags and filter live in `Sidebar`. Read them with `sidebar.state(cx)`, change them with
   `sidebar.edit(cx, ..)` and `cx.notify()` on the context it gives. While the sidebar draws, its helpers get `sb: &Sidebar`.
 - `src/workspace/overlay.rs`: the one `Option<Overlay>` for menus and dialogs.
