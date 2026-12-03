@@ -251,7 +251,7 @@ fn a_refused_reasoning_effort_acks_the_error() {
         refused,
         [Out::Ack {
             request_id: "x".into(),
-            error: Some("Invalid params".into())
+            error: Some("Invalid params: unknown reasoning_effort value".into())
         }]
     );
     let again = sent(&driver.say(Say::Effort {

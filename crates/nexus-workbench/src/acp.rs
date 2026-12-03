@@ -844,16 +844,24 @@ impl Driver {
         Out::PlanReply(reply)
     }
 
+    /// A JSON-RPC error as text: its `message`, plus a string `data` that the message does not already contain.
+    /// Grok reports a refused reasoning level as `Invalid params` and puts the reason in `data`.
+    fn rpc_error_text(error: &Value) -> String {
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .map_or_else(|| error.to_string(), String::from);
+        match error.get("data").and_then(Value::as_str) {
+            Some(detail) if !detail.is_empty() && !message.contains(detail) => format!("{message}: {detail}"),
+            _ => message,
+        }
+    }
+
     fn answered(&mut self, id: u64, message: &Value) -> Vec<Out> {
         let Some(asked) = self.asked.remove(&id) else {
             return Vec::new();
         };
-        let error = message.get("error").map(|error| {
-            error
-                .get("message")
-                .and_then(Value::as_str)
-                .map_or_else(|| error.to_string(), String::from)
-        });
+        let error = message.get("error").map(Self::rpc_error_text);
         let code = message.pointer("/error/code").and_then(Value::as_i64);
         let signed_out = code == Some(AUTH_REQUIRED);
         let result = message.get("result").cloned().unwrap_or(Value::Null);
