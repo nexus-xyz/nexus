@@ -19,7 +19,8 @@ the stable keys in `NEXUS_UPDATER_STABLE_PUBKEY`. No path installs an older vers
 ## Cut a beta
 
 1. Make sure the commit is on `main` and its checks are green.
-2. Push a tag `v<x.y.z>-beta.<N>` on that commit. A tag ruleset limits who can push it.
+2. Push a tag `v<x.y.z>-beta.<N>` on that commit. A tag ruleset limits who can push it. Or ask for it: "Run workflow"
+   on `release.yml` with `beta` and that commit's `sha`. The run creates the tag after the approval in step 4.
 3. A second person approves the `release` environment for the Linux and Windows builds, which read only
    `BRAND_ASSETS_KEY` to package Nexus's icons. The workflow builds the app and the Nexus host.
 4. A second person approves the `release` environment again, for the `release` job. The person who pushed the tag
@@ -40,7 +41,8 @@ Stable is off until the `release` environment holds `STABLE_UPDATER_PRIVATE_KEY`
 signed or published.
 
 1. On `main`, set `version` in `apps/desktop/Cargo.toml` to the new version, newer than `desktop/stable/latest.json`.
-2. Push a tag `v<x.y.z>` with that version on that commit. The `plan` job refuses a tag that does not match.
+2. Push a tag `v<x.y.z>` with that version on that commit. The `plan` job refuses a tag that does not match. Or ask
+   for it: "Run workflow" on `release.yml` with `stable`. The run creates the tag after the approval.
 3. As for a beta: a second person approves `release`. It publishes `desktop/stable/<version>/`, the GitHub release, and
    then moves `desktop/stable/latest.json`, which installed stable builds, the one-line installers and the AUR package
    read.
@@ -64,7 +66,7 @@ can use it. [ON-DEMAND-RELEASE.md](ON-DEMAND-RELEASE.md) has the design and the 
 | --- | --- |
 | `internal` | Builds `<version>-internal.<run number>` and publishes `desktop/internal/`, for Nexus staff. No second person, no tag, no GitHub release. Off until the repository variable `DESKTOP_INTERNAL_RELEASES` is `true`. |
 | `rehearsal` | Builds `0.0.0-test.<run number>` with no environment and no secret. It publishes nothing and keeps the `rehearsal` artifact. |
-| `beta`, `stable` | With `dry_run` only: they publish from a tag. |
+| `beta`, `stable` | Builds `<version>-beta.<next N>` or the app's version, as the tag would. A second person approves `release`, then the `release` job creates the tag and publishes. The two settings it needs are in ON-DEMAND-RELEASE.md, "Settings". |
 
 `sha` is a commit on `main` whose `desktop` run on `main` is green. Leave it empty for the newest such commit.
 `dry_run` runs the `plan` job alone: its summary says the commit, the version and the channel, and nothing is built.
