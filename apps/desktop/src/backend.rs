@@ -183,8 +183,8 @@ pub trait Backend: Send + Sync {
     }
     /// Chat's personal and library skill lists. A missing optional library is represented by null.
     fn skill_catalog(&self) -> Request {
-        let own = self.request(Verb::Get, "/v1/skills".into(), None);
-        let library = self.request(Verb::Get, "/v1/skill-library".into(), None);
+        let own = self.request(Verb::Get, nexus_client::skills::SKILLS.into(), None);
+        let library = self.request(Verb::Get, nexus_client::skills::LIBRARY.into(), None);
         Box::pin(async move {
             let (own, library) = futures::join!(own, library);
             Ok(serde_json::json!({"own":own?,"library":library?}))

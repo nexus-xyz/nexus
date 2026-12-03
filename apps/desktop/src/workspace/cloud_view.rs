@@ -17,7 +17,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::code_dock::text_button;
-use super::code_view::{ASLEEP_UNREAD, CodeView, elapsed};
+use super::code_view::{ASLEEP_UNREAD, CodeView};
 use super::new_code::LaunchMenu;
 use super::{SettingsSection, View, Workspace, glyph};
 use crate::cloud::setup_line::{self, Blocker};
@@ -29,6 +29,7 @@ use crate::machines::{CloudView, HistoryRead, NOT_HERE};
 use crate::pages::PageId;
 use crate::pages::ui;
 use crate::palette::Palette;
+use crate::ui::format::elapsed_clock;
 
 /// Why a cloud session cannot start while it has no repository.
 const PICK_FIRST: &str = "Pick a repository first.";
@@ -927,7 +928,7 @@ impl Workspace {
                     .child(div().min_w(px(0.)).truncate().child(text))
                     .children(
                         view.working_since
-                            .map(|since| div().text_color(palette.faint).child(elapsed(since.elapsed()))),
+                            .map(|since| div().text_color(palette.faint).child(elapsed_clock(since.elapsed()))),
                     )
                     .child(div().flex_1())
                     .children(end)

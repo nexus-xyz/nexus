@@ -250,7 +250,7 @@ impl RetainedPrivateTerminals {
         {
             return false;
         }
-        match crate::code::CodeStore::open_reading_in(&origin.data, origin.scope.clone()) {
+        match crate::code::CodeStore::open_in(&origin.data, origin.scope.clone()) {
             Ok(Some(code)) => code.summary(&key.session).map_or(true, |summary| summary.is_some()),
             _ => true,
         }
@@ -2627,6 +2627,7 @@ impl Workspace {
             .on_drag(Resize, |_, _, _, cx| cx.new(|_| Resize));
         let pane = v_flex()
             .id("side-pane")
+            .debug_selector(|| "side-pane".into())
             .relative()
             .when(drawer_layout, |pane| {
                 pane.absolute()
@@ -2679,6 +2680,7 @@ impl Workspace {
         let title_head = title_head.map(|head| {
             let slot = h_flex()
                 .id("side-head")
+                .debug_selector(|| "side-head".into())
                 .relative()
                 .h_full()
                 // Maximized, the head takes the room the Workbench's toggle leaves, not the content area's width: a
@@ -3094,6 +3096,8 @@ mod home_tests;
 #[cfg(test)]
 mod install_terminal_tests;
 
+#[cfg(test)]
+mod head_rule_tests;
 #[cfg(test)]
 mod maximized_head_tests;
 

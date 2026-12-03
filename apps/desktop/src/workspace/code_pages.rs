@@ -145,16 +145,19 @@ impl Workspace {
     }
 
     /// Open the page the open Code session just wrote, if [`AutoPage`] says so. Called after each read.
-    pub(super) fn auto_open_code_page(&mut self, cx: &mut Context<Self>) {
+    /// True when it offered a page to the Workbench.
+    pub(super) fn auto_open_code_page(&mut self, cx: &mut Context<Self>) -> bool {
         let View::Code(view) = &mut self.view else {
-            return;
+            return false;
         };
         if !view.loaded {
-            return;
+            return false;
         }
-        if let Some(id) = view.auto_page.observe(&view.blocks, view.last_seq) {
-            self.offer_workbench(super::side_pane::navigation::Target::Page(id), true, cx);
-        }
+        let Some(id) = view.auto_page.observe(&view.blocks, view.last_seq) else {
+            return false;
+        };
+        self.offer_workbench(super::side_pane::navigation::Target::Page(id), true, cx);
+        true
     }
 }
 

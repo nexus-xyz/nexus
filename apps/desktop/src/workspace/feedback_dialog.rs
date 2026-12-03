@@ -22,7 +22,7 @@ use crate::gateway::Verb;
 use crate::pages::ui;
 use crate::palette::Palette;
 
-const ENDPOINT: &str = "/v1/diagnostics/feedback";
+const ENDPOINT: &str = nexus_client::diagnostics::FEEDBACK;
 
 /// Why a send failed, under the message: a channel no one set up on this Gateway is a quiet line nobody in the app can
 /// fix; any other failure is the red ✕ and the words, worth another try. The crash prompt shares it.

@@ -50,6 +50,10 @@
 # The schedule is the daily internal build. It builds only when main has a green commit newer than the last internal
 # build, and it does nothing while DESKTOP_INTERNAL_RELEASES is not `true`.
 #
+# Each publishing run and each move back posts one Slack notice at its end, from a Slack app that can only post: the
+# environment's secret RELEASE_SLACK_TOKEN and variable RELEASE_SLACK_CHANNEL_ID. Without either it posts nothing,
+# and a Slack failure is only a warning.
+#
 # Cost: three desktop builds with thin LTO and two host builds, with no cache (a release does not trust one).
 # Configuration: apps/desktop/packaging/RELEASE.md lists the environment's secrets and variables.
 name: release
@@ -562,6 +566,7 @@ jobs:
     permissions:
       contents: read
       id-token: write # the downloads bucket's identity
+      actions: read # who approved the run, for the Slack notice
     env:
       CHANNEL: ${{ needs.plan.outputs.channel }}
       FOLDER: ${{ needs.plan.outputs.folder }}
@@ -604,6 +609,52 @@ jobs:
           [[ "$CHANNEL" != beta ]] || cache="public, max-age=60"
           apps/desktop/packaging/move-feed-back.sh "gs://$BUCKET/$FOLDER" "$VERSION" "$cache" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # The same notice as a release's. A dry run never reaches this job, so it posts nothing.
+      - name: Post the move-back notice to Slack
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLACK_TOKEN: ${{ secrets.RELEASE_SLACK_TOKEN }}
+          SLACK_CHANNEL: ${{ vars.RELEASE_SLACK_CHANNEL_ID }}
+          ENVIRONMENT: ${{ needs.plan.outputs.environment }}
+          OUTCOME: ${{ job.status }}
+        run: |
+          if [[ -z "$SLACK_TOKEN" || -z "$SLACK_CHANNEL" ]]; then
+            echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the $ENVIRONMENT environment."
+            exit 0
+          fi
+          case "$GITHUB_EVENT_NAME" in
+            schedule) asked="The daily build" ;;
+            push) asked="Tag $GITHUB_REF_NAME, pushed by $GITHUB_ACTOR" ;;
+            *) asked="Asked by $GITHUB_TRIGGERING_ACTOR" ;;
+          esac
+          approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
+            --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [[ "$OUTCOME" == success ]]; then
+            result="The $CHANNEL feed moved back to $VERSION. Installed builds that took a newer version stay on it."
+          else
+            result="The move back failed, and the $CHANNEL feed did not move. See the run."
+          fi
+          text="Nexus for desktop, a move back of the $CHANNEL feed to $VERSION. $asked${approvers:+, approved by $approvers}."
+          text+=$'\n'"$result"$'\n'"$run"
+          body="$RUNNER_TEMP/slack-notice.json"
+          jq -n --arg channel "$SLACK_CHANNEL" --arg text "$text" \
+            '{channel: $channel, text: $text, unfurl_links: false}' > "$body"
+          reply="$(printf 'header = "Authorization: Bearer %s"\n' "$SLACK_TOKEN" |
+            curl --silent --max-time 20 --config - -H 'Content-Type: application/json; charset=utf-8' \
+              --data-binary @"$body" https://slack.com/api/chat.postMessage)" || reply=""
+          rm -f "$body"
+          ok="$(jq -r '.ok // false' <<< "$reply" 2> /dev/null)" || ok=false
+          if [[ "$ok" == true ]]; then
+            echo "Slack notice posted." >> "$GITHUB_STEP_SUMMARY"
+          else
+            error="$(jq -r '.error // empty' <<< "$reply" 2> /dev/null)" || error=""
+            echo "::warning title=No Slack notice::Slack did not take the notice (${error:-no answer}). The release is not affected."
+          fi
+
   # Signs and publishes. The only job that reads a secret, and it waits for the `release` environment's reviewer.
   # It runs on macOS because Apple's signing tools do. Each step gets only the secrets it names.
   release:
@@ -625,6 +676,7 @@ jobs:
       id-token: write # the downloads bucket's identity, and provenance
       attestations: write
       deployments: write # the record of an internal build, which the daily build reads
+      actions: read # who approved the run, for the Slack notice
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       CHANNEL: ${{ needs.plan.outputs.channel }}
@@ -1162,3 +1214,51 @@ jobs:
               -f description="The internal feed is at $VERSION." > /dev/null
           }
           record || echo "::warning title=Internal build not recorded::$VERSION is published, but its deployment record failed. The next daily build may build $COMMIT again."
+
+      # One notice per publishing run. It is this job's last step because this job is already in the environment: a job
+      # of its own there would wait for one more approval. A run that fails before this job posts nothing; its page
+      # shows the failure. A Slack failure is a warning: the notice never fails the release.
+      - name: Post the release notice to Slack
+        if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLACK_TOKEN: ${{ secrets.RELEASE_SLACK_TOKEN }}
+          SLACK_CHANNEL: ${{ vars.RELEASE_SLACK_CHANNEL_ID }}
+          ENVIRONMENT: ${{ needs.plan.outputs.environment }}
+          OUTCOME: ${{ job.status }}
+        run: |
+          if [[ -z "$SLACK_TOKEN" || -z "$SLACK_CHANNEL" ]]; then
+            echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the $ENVIRONMENT environment."
+            exit 0
+          fi
+          case "$GITHUB_EVENT_NAME" in
+            schedule) asked="The daily build" ;;
+            push) asked="Tag $GITHUB_REF_NAME, pushed by $GITHUB_ACTOR" ;;
+            *) asked="Asked by $GITHUB_TRIGGERING_ACTOR" ;;
+          esac
+          approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
+            --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [[ "$OUTCOME" == success ]]; then
+            result="The $CHANNEL feed is at $VERSION: installed builds update to it."
+          else
+            result="The release failed, and the $CHANNEL feed did not move. See the run."
+          fi
+          text="Nexus for desktop $VERSION, $CHANNEL. $asked${approvers:+, approved by $approvers}."
+          text+=$'\n'"$result"$'\n'"$run"
+          body="$RUNNER_TEMP/slack-notice.json"
+          jq -n --arg channel "$SLACK_CHANNEL" --arg text "$text" \
+            '{channel: $channel, text: $text, unfurl_links: false}' > "$body"
+          reply="$(printf 'header = "Authorization: Bearer %s"\n' "$SLACK_TOKEN" |
+            curl --silent --max-time 20 --config - -H 'Content-Type: application/json; charset=utf-8' \
+              --data-binary @"$body" https://slack.com/api/chat.postMessage)" || reply=""
+          rm -f "$body"
+          ok="$(jq -r '.ok // false' <<< "$reply" 2> /dev/null)" || ok=false
+          if [[ "$ok" == true ]]; then
+            echo "Slack notice posted." >> "$GITHUB_STEP_SUMMARY"
+          else
+            error="$(jq -r '.error // empty' <<< "$reply" 2> /dev/null)" || error=""
+            echo "::warning title=No Slack notice::Slack did not take the notice (${error:-no answer}). The release is not affected."
+          fi

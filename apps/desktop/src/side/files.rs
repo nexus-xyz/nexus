@@ -594,19 +594,6 @@ fn parse_status(porcelain: &str, prefix: &str) -> HashMap<String, char> {
     status
 }
 
-/// 25000 as "25,000".
-pub(crate) fn group_thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (ix, digit) in digits.chars().enumerate() {
-        if ix > 0 && (digits.len() - ix) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
 /// The highlighter's language for a file, from its extension (or its name, for a Makefile or a Dockerfile).
 pub(super) fn language_of(path: &str) -> &'static str {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -779,10 +766,13 @@ impl Render for Files {
                         .child(div().flex_1().min_w(px(0.)).truncate().child(if all {
                             format!(
                                 "Showing the first {} files: the folder has more",
-                                group_thousands(MAX_ALL)
+                                crate::ui::format::count(MAX_ALL as u64)
                             )
                         } else {
-                            format!("Showing the first {} files", group_thousands(files::MAX_FILES))
+                            format!(
+                                "Showing the first {} files",
+                                crate::ui::format::count(files::MAX_FILES as u64)
+                            )
                         }))
                         .when(!all, |footer| {
                             footer.child(

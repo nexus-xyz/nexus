@@ -117,13 +117,7 @@ impl Workspace {
             .stored
             .attachments
             .iter()
-            .map(|reference| {
-                account_gateway.query(format!(
-                    "/v1/chat/sessions/{}/attachments/{}",
-                    nexus_client::url::enc(session),
-                    nexus_client::url::enc(&reference.id),
-                ))
-            })
+            .map(|reference| account_gateway.query(nexus_client::chat::attachment(session, &reference.id)))
             .collect();
         start(entry, queries, cx);
     }
@@ -143,13 +137,7 @@ impl Workspace {
             .stored
             .attachments
             .iter()
-            .map(|reference| {
-                account_gateway.query(format!(
-                    "/v1/chat/sessions/{}/attachments/{}",
-                    nexus_client::url::enc(session),
-                    nexus_client::url::enc(&reference.id),
-                ))
-            })
+            .map(|reference| account_gateway.query(nexus_client::chat::attachment(session, &reference.id)))
             .collect();
         start(entry, queries, cx);
         cx.notify();

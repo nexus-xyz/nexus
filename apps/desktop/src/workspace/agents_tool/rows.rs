@@ -6,6 +6,7 @@ use super::super::sidebar::small_button;
 use super::*;
 use crate::crew_route::route_of;
 use crate::palette::Palette;
+use crate::ui::format::usd_flat;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
@@ -46,10 +47,6 @@ const TICK_TOP: f32 = 16.;
 /// Numbers that line up (`font-variant-numeric: tabular-nums`).
 pub(super) fn tabular() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
-}
-
-pub(super) fn usd(value: f64) -> String {
-    format!("${value:.2}")
 }
 
 /// A node's state as a mark in a 14px box (Nexus UI `status-mark.tsx`): shape tells the state, hue tells the route.
@@ -334,7 +331,7 @@ impl Workspace {
         };
         let meta = (!lead)
             .then(|| match node.cost_usd {
-                Some(cost) => Some(usd(cost)),
+                Some(cost) => Some(usd_flat(cost)),
                 None if live => Some(crew_fold::elapsed(
                     (node.ended_at.unwrap_or(crate::code::now_ms()) - node.started_at).max(0),
                 )),
@@ -602,7 +599,7 @@ impl Workspace {
         }
         let named = shares
             .iter()
-            .map(|share| format!("{} {}", share.label, usd(share.usd)))
+            .map(|share| format!("{} {}", share.label, usd_flat(share.usd)))
             .collect::<Vec<_>>()
             .join(" · ");
         let mut bar = h_flex()

@@ -35,6 +35,7 @@ mod proxy_errors;
 mod recipes;
 mod review_status;
 mod routines;
+mod runner;
 mod service_accounts;
 #[cfg(unix)]
 mod session_sync_e2e;

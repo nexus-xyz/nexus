@@ -14,9 +14,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;
 
+use crate::ui::format::share_percent;
+
 use super::usage::{
     Me, Report, Spend, amount, budget_text, card_head, cents, encode, hue, iso_day, kpi, load_of, meter, month_name,
-    next_month, percent, query, share, short_date, short_model, today,
+    next_month, query, share, short_date, short_model, today,
 };
 use super::{Ctx, Load, PageId, palette, ui};
 use crate::library::chrono_lite;
@@ -783,7 +785,7 @@ impl OverviewPage {
                             format!(
                                 "{} used · {} · resets {}",
                                 cents(spend.spent),
-                                percent(used),
+                                share_percent(used),
                                 short_date(&resets)
                             )
                         } else {
