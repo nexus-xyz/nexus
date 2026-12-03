@@ -53,7 +53,8 @@ pub fn resolve<'a>(models: &'a [Model], name: &'a str, complete: bool) -> Result
         {
             return Ok(name);
         }
-    } else {
+    }
+    if complete || !looks_like_id {
         let compact = letters_and_digits(&folded);
         if !compact.is_empty() {
             let exact = matching_ids(models, |model| {
@@ -131,6 +132,7 @@ fn segment(text: &str, name: &str) -> bool {
 
 fn starts_segment(before: &str) -> bool {
     !before.ends_with(char::is_alphanumeric)
+        && !before.ends_with(['@', '_'])
         && !before
             .strip_suffix('.')
             .is_some_and(|prefix| prefix.ends_with(|c: char| c.is_ascii_digit()))
@@ -294,19 +296,13 @@ mod tests {
     #[test]
     fn segment_matches_do_not_split_at_alias_id_or_decimal_boundaries() {
         let models = [
-            model("opus-20261101", "Claude Opus-20261101"),
             model("claude-opus-4-6@20261101", "Claude Opus 4 6@20261101"),
             model("pro_sample", "Pro_sample"),
+            model("codestral_latest", "Codestral_latest"),
+            model("sonnet@preview", "Sonnet@preview"),
             model("gemini-2.5-flash", "Gemini 2.5 Flash"),
         ];
-        for name in [
-            "opus@20261101",
-            "claude-opus-4-6",
-            "Claude Opus 4 6",
-            "pro",
-            "5 flash",
-            "opus_20261101",
-        ] {
+        for name in ["Claude Opus 4 6", "pro", "latest", "preview", "sonnet", "5 flash"] {
             assert!(
                 matches!(resolve(&models, name, false), Err(UnknownModel::NoMatch(_))),
                 "{name}"
@@ -324,5 +320,22 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn a_complete_catalog_matches_shortened_id_shaped_names() {
+        let models = [
+            model("claude-opus-4-6-thinking", "Claude Opus 4.6 Thinking"),
+            model("gpt-oss-120b-medium", "GPT OSS 120B Medium"),
+        ];
+        assert_eq!(
+            resolve(&models, "claude-opus-4-6", true),
+            Ok("claude-opus-4-6-thinking")
+        );
+        assert_eq!(resolve(&models, "gpt-oss-120b", true), Ok("gpt-oss-120b-medium"));
+        assert!(matches!(
+            resolve(&models, "gpt-oss-120b", false),
+            Err(UnknownModel::NoMatch(_))
+        ));
     }
 }

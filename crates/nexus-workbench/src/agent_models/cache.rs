@@ -11,12 +11,13 @@ use crate::event::SessionAgent;
 const TTL: Duration = Duration::from_secs(5 * 60);
 const UNKNOWN_MODEL_TTL: Duration = Duration::from_secs(30);
 const TOOL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(20);
+const PICKER_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The installed catalog shared by the API and linked sessions on this workbench.
 pub(crate) struct Cache {
     machine: Arc<dyn Machine>,
     entries: Mutex<HashMap<SessionAgent, Entry>>,
-    probes: HashMap<SessionAgent, tokio::sync::Mutex<Option<Probe>>>,
+    probes: HashMap<SessionAgent, tokio::sync::Mutex<Option<Instant>>>,
 }
 
 #[derive(Clone)]
@@ -25,10 +26,11 @@ pub(super) struct Entry {
     pub(super) info: AgentInfo,
 }
 
-// A failed probe counts toward the refresh interval without changing the last successful catalog.
-struct Probe {
-    finished: Instant,
-    entry: Entry,
+impl Entry {
+    fn with_current_info(self, mut info: AgentInfo) -> Self {
+        info.models = self.info.models;
+        Self { at: self.at, info }
+    }
 }
 
 impl Cache {
@@ -70,9 +72,6 @@ impl Cache {
     }
 
     async fn read_for_tool(self: &Arc<Self>, agent: SessionAgent, max_age: Duration) -> Result<Entry> {
-        if let Some(entry) = self.fresh(agent, max_age) {
-            return Ok(entry);
-        }
         // The tool can time out while the picker continues waiting for the same catalog.
         let cache = self.clone();
         let read = tokio::spawn(async move { cache.read(agent, max_age).await });
@@ -83,54 +82,51 @@ impl Cache {
     }
 
     async fn read(&self, agent: SessionAgent, max_age: Duration) -> Result<Entry> {
+        let machine = self.machine.clone();
+        let (mut info, path) = tokio::task::spawn_blocking(move || (machine.agent(agent), machine.tool_path()))
+            .await
+            .map_err(|error| error.to_string())?;
         if agent.coding().is_none() {
-            let machine = self.machine.clone();
-            let info = tokio::task::spawn_blocking(move || machine.agent(agent))
-                .await
-                .map_err(|error| error.to_string())?;
             return Ok(Entry {
                 at: Instant::now(),
                 info,
             });
         }
-        if let Some(entry) = self.fresh(agent, max_age) {
-            return Ok(entry);
+        let compatible = || {
+            self.cached(agent)
+                .filter(|entry| entry.info.path == info.path && entry.info.version == info.version)
+        };
+        if let Some(entry) = compatible().filter(|entry| entry.at.elapsed() < max_age) {
+            return Ok(entry.with_current_info(info));
         }
-        let mut probe = self.probes[&agent].lock().await;
-        if let Some(entry) = self.fresh(agent, max_age) {
-            return Ok(entry);
-        }
-        if let Some(previous) = probe
-            .as_ref()
-            .filter(|previous| previous.finished.elapsed() < UNKNOWN_MODEL_TTL)
+        let mut last_failure = self.probes[&agent].lock().await;
+        let previous = compatible();
+        if let Some(entry) = previous.as_ref()
+            && (entry.at.elapsed() < max_age || last_failure.is_some_and(|at| at.elapsed() < UNKNOWN_MODEL_TTL))
         {
-            return Ok(previous.entry.clone());
+            return Ok(entry.clone().with_current_info(info));
         }
 
-        let machine = self.machine.clone();
-        let (mut info, path) = tokio::task::spawn_blocking(move || (machine.agent(agent), machine.tool_path()))
-            .await
-            .map_err(|error| error.to_string())?;
         info.models = self
             .machine
             .discover_models(&info, &path)
             .await
             .filter(|models| !models.is_empty());
         let finished = Instant::now();
+        if info.models.is_none() {
+            // Keep retrying cold discovery so a new sign-in can populate the picker immediately.
+            *last_failure = previous.as_ref().map(|_| finished);
+            return Ok(match previous {
+                Some(entry) => entry.with_current_info(info),
+                None => Entry { at: finished, info },
+            });
+        }
+        *last_failure = None;
         let entry = Entry { at: finished, info };
-        let entry = if entry.info.models.is_some() {
-            self.entries
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(agent, entry.clone());
-            entry
-        } else {
-            self.cached(agent).unwrap_or(entry)
-        };
-        *probe = Some(Probe {
-            finished,
-            entry: entry.clone(),
-        });
+        self.entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(agent, entry.clone());
         Ok(entry)
     }
 
@@ -139,31 +135,43 @@ impl Cache {
         let mut agents: Vec<_> = SessionAgent::ALL
             .into_iter()
             .map(|agent| {
-                self.cached(agent).map_or_else(
-                    || AgentInfo {
-                        agent,
-                        path: None,
-                        version: None,
-                        models: None,
-                        problem: None,
-                    },
-                    |entry| entry.info,
-                )
+                self.cached(agent)
+                    .map_or_else(|| unavailable(agent), |entry| entry.info)
             })
             .collect();
+        let publish_partial = SessionAgent::ALL
+            .into_iter()
+            .any(|agent| agent.coding().is_some() && self.fresh(agent, TTL).is_none());
         let mut pending = futures::stream::FuturesUnordered::new();
         for (at, agent) in SessionAgent::ALL.into_iter().enumerate() {
-            if let Some(entry) = self.fresh(agent, TTL) {
-                agents[at] = entry.info;
-            } else {
-                pending.push(async move { (at, self.read(agent, TTL).await) });
-            }
+            pending.push(async move {
+                // Agents have their own discovery timeouts. This backstop keeps a hung probe from blocking the form.
+                let read = tokio::time::timeout(PICKER_DISCOVERY_TIMEOUT, self.read(agent, TTL)).await;
+                (at, read.ok().transpose())
+            });
         }
         while let Some((at, entry)) = pending.next().await {
-            agents[at] = entry?.info;
+            if let Some(entry) = entry? {
+                agents[at] = entry.info;
+            }
+            if publish_partial {
+                landed(agents.clone());
+            }
+        }
+        if !publish_partial {
             landed(agents.clone());
         }
         Ok(agents)
+    }
+}
+
+fn unavailable(agent: SessionAgent) -> AgentInfo {
+    AgentInfo {
+        agent,
+        path: None,
+        version: None,
+        models: None,
+        problem: None,
     }
 }
 

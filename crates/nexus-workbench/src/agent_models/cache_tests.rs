@@ -41,7 +41,10 @@ impl Machine for Lists {
         Box::pin(async { false })
     }
 
-    fn discover_models(&self, _: &AgentInfo, _: &str) -> BoxFuture<'static, Option<Vec<Model>>> {
+    fn discover_models(&self, info: &AgentInfo, _: &str) -> BoxFuture<'static, Option<Vec<Model>>> {
+        if info.agent != SessionAgent::Antigravity {
+            return Box::pin(async { None });
+        }
         let models = self
             .answers
             .lock()
@@ -70,23 +73,26 @@ fn list(id: &str) -> Vec<Model> {
 }
 
 #[tokio::test]
-async fn failed_discovery_backs_off_without_extending_an_old_catalog() {
-    let machine = Arc::new(probe_answers([None, Some(list("neon")), None, Some(list("carbon"))]));
-    let cache = Arc::new(Cache::new(machine.clone()));
+async fn a_cold_miss_retries_discovery_immediately() {
+    let machine = Arc::new(probe_answers([None, Some(list("neon"))]));
+    let cache = Arc::new(Cache::new(machine));
     let agent = SessionAgent::Antigravity;
     assert!(cache.get(agent).await.expect("first probe").info.models.is_none());
-    assert!(
-        cache
-            .get(agent)
-            .await
-            .expect("cold miss during back-off")
-            .info
-            .models
-            .is_none()
+    assert_eq!(
+        cache.get(agent).await.expect("next probe").info.models,
+        Some(list("neon"))
     );
-    assert_eq!(machine.answers.lock().expect("catalog answers").len(), 3);
-    expire_probe(&cache, agent).await;
-    assert_eq!(cache.get(agent).await.expect("retry").info.models, Some(list("neon")));
+}
+
+#[tokio::test]
+async fn failed_discovery_backs_off_without_extending_an_old_catalog() {
+    let machine = Arc::new(probe_answers([Some(list("neon")), None, Some(list("carbon"))]));
+    let cache = Arc::new(Cache::new(machine.clone()));
+    let agent = SessionAgent::Antigravity;
+    assert_eq!(
+        cache.get(agent).await.expect("first probe").info.models,
+        Some(list("neon"))
+    );
     let stale = Instant::now() - UNKNOWN_MODEL_TTL;
     cache
         .entries
@@ -95,7 +101,6 @@ async fn failed_discovery_backs_off_without_extending_an_old_catalog() {
         .get_mut(&agent)
         .expect("cached list")
         .at = stale;
-    expire_probe(&cache, agent).await;
     let old = cache.get(agent).await.expect("cached list");
     let failed = cache
         .refresh_unknown(agent, &old)
@@ -125,12 +130,7 @@ async fn failed_discovery_backs_off_without_extending_an_old_catalog() {
 }
 
 async fn expire_probe(cache: &Cache, agent: SessionAgent) {
-    cache.probes[&agent]
-        .lock()
-        .await
-        .as_mut()
-        .expect("previous probe")
-        .finished -= UNKNOWN_MODEL_TTL;
+    *cache.probes[&agent].lock().await.as_mut().expect("failed probe") -= UNKNOWN_MODEL_TTL;
 }
 
 #[tokio::test]
@@ -148,7 +148,6 @@ async fn unknown_model_refresh_reuses_the_catalog_a_concurrent_caller_refreshed(
         .expect("cached list")
         .at = Instant::now() - UNKNOWN_MODEL_TTL;
     let old = cache.get(agent).await.expect("list within the normal TTL");
-    expire_probe(&cache, agent).await;
     let (one, two) = tokio::join!(cache.refresh_unknown(agent, &old), cache.refresh_unknown(agent, &old));
     assert_eq!(one.expect("first refresh").info.models, Some(list("carbon")));
     assert_eq!(two.expect("shared refresh").info.models, Some(list("carbon")));
@@ -160,7 +159,12 @@ async fn the_picker_can_finish_a_discovery_past_the_tool_deadline() {
     machine.delay = TOOL_DISCOVERY_TIMEOUT + Duration::from_secs(1);
     let cache = Arc::new(Cache::new(Arc::new(machine)));
     let agent = SessionAgent::Antigravity;
-    let (tool, picker) = tokio::join!(cache.get(agent), cache.read(agent, TTL));
+    let (tool, picker) = tokio::join!(cache.get(agent), cache.each(|_| {}));
     assert!(tool.is_err());
-    assert_eq!(picker.expect("picker catalog").info.models, Some(list("neon")));
+    let picker = picker.expect("picker catalog");
+    let info = picker
+        .iter()
+        .find(|info| info.agent == agent)
+        .expect("Antigravity catalog");
+    assert_eq!(info.models, Some(list("neon")));
 }
