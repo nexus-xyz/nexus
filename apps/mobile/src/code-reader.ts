@@ -25,6 +25,10 @@ type Core = ReturnType<typeof createCoreClient>;
 const PENDING_POLL_MS = 3000;
 /** Events per read: a session opens on its last 100 and pages back 100 at a time. */
 export const EVENTS_PAGE = 100;
+/** How often a list or session with a locked thread asks again for its key copy. */
+export const LOCKED_POLL_MS = 15_000;
+/** Timed reads in a row with no new copy before the timer stops: 10 minutes. */
+const LOCKED_POLL_ROUNDS = 40;
 /** Titles opened at once on the list. */
 const TITLE_WORKERS = 4;
 
@@ -187,17 +191,38 @@ function threadKeys(core: Core, ready: Ready, threadId: string): ThreadKeys {
 
 /**
  * The threads this phone holds a key copy for, every page of `GET /v1/devices/{id}/keys`. Read again when the list
- * shows a thread no read covered, so a session synced since does not read as locked.
+ * shows a thread no read covered, so a session synced since does not read as locked. A computer gives this phone its
+ * copies later (after approval, or as it syncs), so while a listed thread is still locked it reads again on focus, back
+ * in the foreground, and every {@link LOCKED_POLL_MS}; one read at a time, and none while every thread opens.
  */
 export function useHeldThreads(core: Core, reader: SyncedReader | undefined, threads: readonly SyncedThread[]): Set<string> | undefined {
   const [state, setState] = useState<{ core: Core; deviceId: string; held: Set<string>; asked: Set<string> }>();
+  const [round, setRound] = useState(0);
   const deviceId = reader?.deviceId;
   const current = state?.core === core && state.deviceId === deviceId ? state : undefined;
   const unasked = threads.filter((thread) => thread.keyVersion !== null && !current?.held.has(thread.threadId) && !current?.asked.has(thread.threadId));
+  const locked = !!current && threads.some((thread) => thread.keyVersion !== null && thread.lastSeq !== null && !current.held.has(thread.threadId));
   const pending = current ? unasked.map((thread) => thread.threadId).join(",") : "first";
+  const lockedNow = useRef(locked);
+  lockedNow.current = locked;
+  const reading = useRef(false);
+  // Reads in a row that found no new copy: the timer stops after LOCKED_POLL_ROUNDS (a teammate's thread never gets
+  // one); focus and the foreground ask again.
+  const idle = useRef(0);
+  useFocusEffect(useCallback(() => {
+    const again = (fresh: boolean) => {
+      if (fresh) idle.current = 0;
+      if (lockedNow.current && !reading.current && idle.current < LOCKED_POLL_ROUNDS && AppState.currentState === "active") setRound((n) => n + 1);
+    };
+    again(true);
+    const timer = setInterval(() => again(false), LOCKED_POLL_MS);
+    const listener = AppState.addEventListener("change", (next) => { if (next === "active") again(true); });
+    return () => { clearInterval(timer); listener.remove(); };
+  }, []));
   useEffect(() => {
-    if (!deviceId || !pending) return;
+    if (!deviceId || (!pending && !round)) return;
     let live = true;
+    reading.current = true;
     const asked = new Set(threads.map((thread) => thread.threadId));
     (async () => {
       const held = new Set<string>();
@@ -207,14 +232,17 @@ export function useHeldThreads(core: Core, reader: SyncedReader | undefined, thr
         for (const copy of page.keys) held.add(copy.threadId);
         after = page.nextAfter ?? undefined;
       } while (after && live);
-      if (live) setState({ core, deviceId, held, asked });
-    })().catch(() => live && setState({ core, deviceId, held: current?.held ?? new Set(), asked }));
+      if (!live) return;
+      idle.current = [...held].some((id) => !current?.held.has(id)) ? 0 : idle.current + 1;
+      setState({ core, deviceId, held, asked });
+    })().catch(() => live && setState({ core, deviceId, held: current?.held ?? new Set(), asked })).finally(() => { if (live) reading.current = false; });
     return () => {
       live = false;
+      reading.current = false;
     };
-    // `threads` is read when a read starts; `pending` says when one starts.
+    // `threads` is read when a read starts; `pending` and `round` say when one starts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [core, deviceId, pending]);
+  }, [core, deviceId, pending, round]);
   return current?.held;
 }
 
@@ -315,7 +343,8 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string>();
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [keyHeld, setKeyHeld] = useState<{ threadId: string; keyVersion: number; held: boolean }>();
+  // `missing`: Gateway had no copy for this phone, so one may come later.
+  const [keyHeld, setKeyHeld] = useState<{ threadId: string; keyVersion: number; held: boolean; missing?: boolean }>();
   const [attempt, setAttempt] = useState(0);
   const keys = useRef<ThreadKeys | undefined>(undefined);
   const first = useRef<number | undefined>(undefined);
@@ -352,7 +381,7 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
         () => !signal.aborted && setKeyHeld({ threadId, keyVersion: version, held: true }),
         (failure: unknown) => {
           // A failed read is not a missing key: keep what is known and ask again with the next summary.
-          if (!signal.aborted && failure instanceof SyncedKeyError) setKeyHeld({ threadId, keyVersion: version, held: false });
+          if (!signal.aborted && failure instanceof SyncedKeyError) setKeyHeld({ threadId, keyVersion: version, held: false, missing: failure.kind === "none" });
         },
       );
     };
@@ -439,5 +468,23 @@ export function useSyncedThread(core: Core, ready: Ready | undefined, threadId: 
   }, [core, threadId, loadingOlder]);
 
   const known = keyHeld?.threadId === threadId && keyHeld.keyVersion === (thread?.keyVersion ?? 0) ? keyHeld.held : undefined;
+  // No copy for this phone yet: a computer may give it one (after approval, or as it syncs). Ask now and then, and
+  // load the session again when one is there.
+  const waitsForCopy = known === false && !!keyHeld?.missing && !!ready && !!thread?.keyVersion;
+  const version = thread?.keyVersion;
+  const readerId = ready?.reader.deviceId;
+  useEffect(() => {
+    if (!waitsForCopy || !version || !readerId) return;
+    const fetchCopy = gatewayKeyCopies(core, threadId, readerId);
+    let rounds = 0;
+    let asking = false;
+    const timer = setInterval(() => {
+      if (asking || AppState.currentState !== "active") return;
+      if (++rounds > LOCKED_POLL_ROUNDS) return clearInterval(timer);
+      asking = true;
+      fetchCopy(version).then((copy) => { if (copy) setAttempt((n) => n + 1); }, () => undefined).finally(() => { asking = false; });
+    }, LOCKED_POLL_MS);
+    return () => clearInterval(timer);
+  }, [core, threadId, readerId, version, waitsForCopy]);
   return { thread, events, more, live, deleted, missing, error, loadingOlder, loadOlder, keyHeld: known, retry };
 }
