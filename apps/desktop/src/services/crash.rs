@@ -222,7 +222,7 @@ mod tests {
     /// only here), and the next "start" takes the crash once.
     #[test]
     fn a_panic_is_kept_for_the_next_start() {
-        const NAME: &str = "crash::tests::a_panic_is_kept_for_the_next_start";
+        const NAME: &str = "services::crash::tests::a_panic_is_kept_for_the_next_start";
         if let Some(dir) = std::env::var_os("NEXUS_GPUI_TEST_PANIC") {
             nexus_desktop_core::app::set_version("9.9.9");
             nexus_desktop_core::crash::install(std::path::Path::new(&dir));
