@@ -312,7 +312,8 @@ mod tests {
         }
         assert_eq!(usd(0.), "$0.00");
         assert_eq!(usd(3.), "$3.00");
-        assert_eq!(usd(0.0042), "$0.0042");
+        assert_eq!(usd(0.0123), "$0.0123");
+        assert_eq!(usd(0.0042), "$0.004200");
         assert_eq!(usd(0.000042), "$0.000042");
         assert_eq!(usd(-3.), "-$3.00");
         assert_eq!(usd(1234.5), "$1,234.50");
