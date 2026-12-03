@@ -274,7 +274,18 @@ impl Api {
                     message: "Connect this device in the other computer's Nexus settings first.".into(),
                 }
             } else {
-                self.execute_computer(&backend, &info, request.clone()).await
+                // The request opened with its sender's verified signature.
+                wb.note_control_use(&identity, &target.sender, None);
+                let outcome = self.execute_computer(&backend, &info, request.clone()).await;
+                // A session it started names its sender too. The store's guard is let go before it is taken again.
+                let created = match &outcome {
+                    Outcome::Created { thread_id, .. } => wb.store().control_by_sync(&identity, thread_id),
+                    _ => Ok(None),
+                };
+                if let Ok(Some(created)) = created {
+                    wb.note_control_use(&identity, &target.sender, Some(&created.local));
+                }
+                outcome
             };
             let Ok(reply) = bounded(transport.seal_reply(target.clone(), outcome)).await else {
                 continue;

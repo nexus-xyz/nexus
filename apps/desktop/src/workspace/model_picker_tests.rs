@@ -855,6 +855,7 @@ fn cross_agent_confirmation_cancel_and_confirm_use_the_same_session_and_original
     };
     workspace.update_in(cx, |workspace, window, cx| {
         workspace
+            .code_state
             .run_fixtures
             .insert("switch-ui-session".into(), transport.clone());
         workspace.code_error = None;

@@ -11,7 +11,6 @@ import { DayMarker, NexusDraft, NexusTurn, PersonBubble } from "@/assistant-bubb
 import { AssistantMark } from "@/assistant-mark";
 import { layoutThread } from "@/assistant-texting";
 import { useCore } from "@/auth";
-import { haloOf } from "@/composer-halo";
 import { ComposerSend, composerControls } from "@/composer-controls";
 import { LINE, linesOf, MAX_LINES } from "@/composer-text";
 import { TextInput } from "@/controls";
@@ -260,7 +259,7 @@ export function ErrandThread({ agent, id }: { agent: AgentClient; id: string }) 
         {bar}
         {view && open && !draft ? (
           <View style={styles.dock} pointerEvents="box-none" onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
-            <Composer theme={theme} halo={haloOf({ busy: sending !== undefined, chat: view.errand.id, sent: view.thread.length })} focused={focused} box={lines > 1}>
+            <Composer theme={theme} focused={focused} box={lines > 1}>
               <View style={styles.row}>
                 <TextInput
                   value={draftText}

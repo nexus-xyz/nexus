@@ -140,13 +140,13 @@ Pull request checks, one workflow each:
 | `.github/workflows/architecture.yml` | The desktop architecture ratchet. |
 | `.github/workflows/leak-gate.yml` | Secrets and internal references. |
 
-Releases start from tags or from pushes to `main`. Each workflow's header comment explains its process.
+Releases start from tags, from pushes to `main`, or from a run by hand. Each workflow's header comment explains its process.
 
 | What | Trigger | Workflow |
 | --- | --- | --- |
 | Desktop app and `nexus-host` | a `v*` tag | `.github/workflows/release.yml` |
-| `nexus` CLI | a `cli-v*` tag | `.github/workflows/cli-release.yml` |
-| Phone app | a `mobile-v*` tag | `.github/workflows/mobile-release.yml` |
+| `nexus` CLI | a run by hand on `main`, which makes the `cli-v*` tag | `.github/workflows/cli-release.yml` |
+| Phone app | a run by hand on `main`, which makes the `mobile-v*` tag | `.github/workflows/mobile-release.yml` |
 | `@nexus/kit` tarball | a push to `main` that changes `packages/kit` | `.github/workflows/kit-release.yml` |
 
 The version of the Rust binaries comes from the `VERSION` file and the git sha (`build/version.rs`).

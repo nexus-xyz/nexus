@@ -297,7 +297,7 @@ impl Workspace {
             return;
         };
         self.refresh_code(cx);
-        let request = account_gateway.request(Verb::Get, "/v1/chat/sessions?limit=50&archived=only".into(), None);
+        let request = account_gateway.request(Verb::Get, nexus_client::chat::ARCHIVED.into(), None);
         fetch(cx, request, |this, answer, _| {
             this.archived_chats = Some(
                 answer

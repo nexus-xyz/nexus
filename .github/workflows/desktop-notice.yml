@@ -129,7 +129,7 @@ jobs:
           if [[ "$ACTION" == remove ]]; then
             if out="$(gcloud storage rm "$OBJECT" 2>&1)"; then
               echo "Removed desktop/stable/notice.json." >> "$GITHUB_STEP_SUMMARY"
-            elif grep -qi 'not found\|No URLs matched' <<< "$out"; then
+            elif grep -qi 'not found\|No URLs matched\|matched no objects' <<< "$out"; then
               echo "No notice was posted. Nothing to remove." >> "$GITHUB_STEP_SUMMARY"
             else
               echo "::error::$out"

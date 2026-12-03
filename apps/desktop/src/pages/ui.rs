@@ -965,18 +965,7 @@ pub fn dollars(value: &serde_json::Value) -> String {
     }
 }
 
-/// A count with thousands split: `12,340`.
-pub fn count(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (ix, digit) in digits.chars().enumerate() {
-        if ix > 0 && (digits.len() - ix) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
+pub(crate) use crate::ui::format::count;
 
 /// A text field of a JSON object, or empty.
 pub fn text<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {

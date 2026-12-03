@@ -278,13 +278,6 @@ fn a_message_sent_into_the_turn_leaves_the_now_line_on_the_call() {
 }
 
 #[test]
-fn elapsed_reads_as_the_working_line() {
-    assert_eq!(elapsed(Duration::from_secs(8)), "8s");
-    assert_eq!(elapsed(Duration::from_secs(125)), "2m 05s");
-    assert_eq!(elapsed(Duration::from_secs(3780)), "1h 03m");
-}
-
-#[test]
 fn plumbing_tools_take_no_row() {
     assert!(hidden_tool("ToolSearch"));
     assert!(hidden_tool("AskUserQuestion"));

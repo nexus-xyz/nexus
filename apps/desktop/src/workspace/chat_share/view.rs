@@ -638,10 +638,7 @@ impl ChatShare {
                     word(version, "status")
                 );
                 if self.confirm_revoke.as_deref() == Some(id.as_str()) {
-                    let endpoint = format!(
-                        "/v1/artifacts/{}",
-                        url::form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()
-                    );
+                    let endpoint = nexus_client::library::artifact_form(&id);
                     page = page.child(
                         h_flex()
                             .mx(px(10.))
