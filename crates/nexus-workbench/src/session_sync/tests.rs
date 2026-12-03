@@ -60,6 +60,8 @@ struct FakeBackend {
     /// `holders_gained`, and the synced threads whose keys a trusted device lacks.
     gained: AtomicU64,
     lacking: Mutex<Vec<String>>,
+    /// Why the last directory read refused this device.
+    hindrance: Mutex<Option<super::control::Hindrance>>,
 }
 impl FakeBackend {
     fn new(user: &str) -> Arc<Self> {
@@ -91,6 +93,7 @@ impl FakeBackend {
             claims: Mutex::new(Vec::new()),
             gained: AtomicU64::new(0),
             lacking: Mutex::new(Vec::new()),
+            hindrance: Mutex::new(None),
         })
     }
     async fn delay(&self) {
@@ -140,6 +143,9 @@ impl Backend for FakeBackend {
     }
     fn identity(&self) -> &Identity {
         &self.identity
+    }
+    fn control_hindrance(&self) -> Option<super::control::Hindrance> {
+        *self.hindrance.lock().expect("hindrance")
     }
     fn holders_gained(&self) -> u64 {
         self.gained.load(Ordering::SeqCst)
@@ -309,6 +315,8 @@ fn open(thread: &str, event: &Event) -> Result<Plaintext> {
 mod gateway_trust;
 #[path = "tests/policy_grace.rs"]
 mod policy_grace;
+#[path = "tests/presence.rs"]
+mod presence;
 #[path = "tests/shared_inbox.rs"]
 mod shared_inbox;
 

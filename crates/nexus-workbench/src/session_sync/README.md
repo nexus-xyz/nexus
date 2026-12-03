@@ -126,6 +126,9 @@ still may. A later off by the person stays off. `nexus devices phone` turns the 
 
 `code_control()` says why Remote control can't work (`Settings::reason`), and the Devices page shows it beside the switch.
 The reasons are sync off, a device that isn't registered or trusted yet, an approver not confirmed, a policy that keeps content on the computer, and a clock far from Gateway's.
+`code_control()` also says what the last presence means for the phone (`Settings::presence`): why it failed, from the
+directory's refusal, an unreachable Gateway or Gateway's status and code, or that the phone sees the computer with
+Remote control off. A change in the outcome is logged with the backend's fixed text. A presence that goes out clears it.
 When this device's trust does not verify, its lease still goes out, disabled, signed by its own key for its own id.
 The phone then reads "Remote control off" and not "offline". An enabled lease always needs a verified directory.
 

@@ -1,0 +1,63 @@
+//! Why the person's phone can't see this computer, from the last presence it published.
+use super::*;
+use crate::session_sync::control::Hindrance;
+
+#[test]
+fn the_devices_page_says_why_the_phone_cant_see_this_computer() {
+    let f = Fixture::new();
+    f.backend.controls.store(true, Ordering::SeqCst);
+    let me = f.backend.identity.clone();
+    let presence = || f.wb.code_control().expect("settings").presence;
+    assert_eq!(presence(), None, "nothing published yet");
+
+    f.wb.note_presence(&me, Err(super::super::gateway::UNREACHABLE.into()));
+    assert_eq!(
+        presence().as_deref(),
+        Some("Your phone can't see this computer. Nexus Gateway can't be reached. Nexus tries again every 15 seconds.")
+    );
+    f.wb.note_presence(&me, Err(crate::computer::TIMED_OUT.into()));
+    assert!(presence().is_some_and(|text| text.contains("can't be reached")));
+
+    // Refused by the directory: the reason the backend found, in the switch's words.
+    *f.backend.hindrance.lock().expect("hindrance") = Some(Hindrance::NotTrusted);
+    f.wb.note_presence(&me, Err(super::super::trust::NOT_TRUSTED.into()));
+    assert_eq!(
+        presence().as_deref(),
+        Some(
+            "Your phone can't see this computer. This computer isn't a trusted device yet. Approve it from a device \
+             you trust."
+        )
+    );
+    *f.backend.hindrance.lock().expect("hindrance") = None;
+    f.wb.note_presence(&me, Err(super::super::trust::APPROVER_UNCONFIRMED.into()));
+    assert!(presence().is_some_and(|text| text.ends_with("Confirm this computer's approver by its code first.")));
+
+    // Gateway refused the presence itself: its status and code, nothing else.
+    f.wb.note_presence(
+        &me,
+        Err("session sync: Gateway refused the call (403 computer_scope_mismatch)".into()),
+    );
+    assert_eq!(
+        presence().as_deref(),
+        Some(
+            "Your phone can't see this computer. Nexus Gateway refused it (403 computer_scope_mismatch). Nexus tries \
+             again every 15 seconds."
+        )
+    );
+
+    // Published, with Remote control off here: the phone sees it off.
+    f.wb.note_presence(&me, Ok(false));
+    assert!(presence().is_some_and(|text| text.contains("Remote control off")));
+    // On here and published on: nothing to say.
+    f.wb.set_code_control(true).expect("on");
+    f.wb.note_presence(&me, Ok(true));
+    assert_eq!(presence(), None);
+
+    // Another account's presence says nothing about this one.
+    let other = Identity {
+        scope: me.scope.clone(),
+        user: "user-b".into(),
+    };
+    f.wb.note_presence(&other, Err(super::super::gateway::UNREACHABLE.into()));
+    assert_eq!(presence(), None);
+}

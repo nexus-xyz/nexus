@@ -237,8 +237,20 @@ impl DevicesPage {
             (PhoneConnection::Ready, Load::Ready(settings)) if settings.available => {
                 let enabled = settings.enabled;
                 let busy = self.control_busy;
-                // Why the phone can't control this computer now, as the runner last found it.
-                let reason = settings.reason.clone();
+                // Why the phone can't see this computer, or can't control it now, as the runner last found it. A
+                // presence line that already names the reason stands alone.
+                let presence = settings.presence.clone();
+                let reason = settings
+                    .reason
+                    .clone()
+                    .filter(|reason| presence.as_ref().is_none_or(|line| !line.contains(reason.as_str())));
+                let note = |text: String| {
+                    div()
+                        .pl(px(ROW_TEXT_INSET))
+                        .pr(px(16.))
+                        .pb(px(12.))
+                        .child(ui::setting_detail(text, p).text_color(p.waiting()))
+                };
                 v_flex()
                     .child(row(
                         detail.into(),
@@ -248,15 +260,8 @@ impl DevicesPage {
                             })
                             .into_any_element(),
                     ))
-                    .when_some(reason, |column, reason| {
-                        column.child(
-                            div()
-                                .pl(px(ROW_TEXT_INSET))
-                                .pr(px(16.))
-                                .pb(px(12.))
-                                .child(ui::setting_detail(reason, p).text_color(p.waiting())),
-                        )
-                    })
+                    .when_some(presence, |column, presence| column.child(note(presence)))
+                    .when_some(reason, |column, reason| column.child(note(reason)))
             }
             (PhoneConnection::Ready | PhoneConnection::Unavailable, _) => {
                 row("Remote control needs encrypted session sync.".into(), locked())
