@@ -22,6 +22,7 @@ use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
 use nexus_workbench::harness::EVERY_MODE;
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::code_dock::{EFFORTS, MODES, effort, menu_box, menu_label, menu_row, permission_copy};
 use super::menu_side::Side;
@@ -117,6 +118,10 @@ pub(super) struct CodeForm {
     org: Option<String>,
     /// Those choices include `mode` for the shared pick and `agentModes` for agents with fewer modes.
     remembered: Value,
+    pick_revision: u64,
+    /// Draft values that would overwrite a pick accepted while the form was open.
+    preserved_model_pick: Option<(SessionAgent, Option<String>, Option<Effort>)>,
+    preserved_mode_pick: Option<(SessionAgent, PermissionMode)>,
     /// The picked project's own defaults (Settings › Projects), which win over the remembered choices.
     defaults: ProjectDefaults,
 }
@@ -165,6 +170,9 @@ impl Default for CodeForm {
             setup_line: crate::paths::setup_line(),
             org: None,
             remembered: Value::Null,
+            pick_revision: 0,
+            preserved_model_pick: None,
+            preserved_mode_pick: None,
             defaults: ProjectDefaults::default(),
         }
     }
@@ -292,6 +300,8 @@ impl CodeForm {
         self.plain = remembered["plain"] == true;
         self.org = Some(org.to_string());
         self.remembered = remembered;
+        self.preserved_model_pick = None;
+        self.preserved_mode_pick = None;
         self.apply_defaults(ProjectDefaults::default());
         self.auto_any = self.remembered["autoAny"] == true;
         if self.auto_any {
@@ -438,8 +448,11 @@ impl CodeForm {
         }
         let agent = self.agent.as_str();
         // What the project's defaults set is not a pick: the remembered choice under it stays (`session-defaults.ts`).
-        if self.defaults.mode != Some(self.mode) {
-            self.store_mode(self.agent, self.mode);
+        if self.preserved_mode_pick != Some((self.agent, self.mode)) {
+            self.preserved_mode_pick = None;
+            if self.defaults.mode != Some(self.mode) {
+                self.store_mode(self.agent, self.mode);
+            }
         }
         let defaults = &self.defaults;
         // A saved provider's agent is scoped to this form, even after a project change.
@@ -457,8 +470,12 @@ impl CodeForm {
         self.remembered["project"] = json!(self.project);
         self.remembered["plain"] = json!(self.plain);
         self.remembered["autoAny"] = json!(self.auto_any);
-        if defaults.agent != Some(self.agent) || defaults.model != self.model {
-            self.remember_pair(self.agent, self.model.clone(), self.effort);
+        let model_pick = (self.agent, self.model.clone(), self.effort);
+        if self.preserved_model_pick.as_ref() != Some(&model_pick) {
+            self.preserved_model_pick = None;
+            if defaults.agent != Some(self.agent) || defaults.model != self.model {
+                self.remember_pair(model_pick.0, model_pick.1, model_pick.2);
+            }
         }
         if !self.remembered["via"].is_object() {
             self.remembered["via"] = json!({});
@@ -468,7 +485,7 @@ impl CodeForm {
     }
 
     /// An explicit model or effort pick also counts when the project supplied that model.
-    fn remember_model(&mut self) {
+    pub(super) fn remember_model(&mut self) {
         self.remember_pair(self.agent, self.model.clone(), self.effort);
         self.remember();
     }
@@ -510,23 +527,47 @@ impl CodeForm {
         pair: Option<(Option<String>, Option<Effort>)>,
         mode: Option<PermissionMode>,
     ) {
+        if let Some((model, effort)) = &pair
+            && agent == self.agent
+        {
+            self.model = model.clone();
+            self.effort = *effort;
+        }
+        if let Some(mode) = mode
+            && mode_preference_agent(agent) == mode_preference_agent(self.agent)
+        {
+            self.mode = mode_for_agent(self.agent, Some(mode));
+        }
+        self.store_session_pick(agent, pair, mode);
+    }
+
+    fn store_session_pick(
+        &mut self,
+        agent: SessionAgent,
+        pair: Option<(Option<String>, Option<Effort>)>,
+        mode: Option<PermissionMode>,
+    ) {
         if let Some((model, effort)) = pair {
-            if agent == self.agent {
-                self.model = model.clone();
-                self.effort = effort;
-            }
             self.remember_pair(agent, model, effort);
         }
         if let Some(mode) = mode {
             self.store_mode(agent, mode);
-            if mode_preference_agent(agent) == mode_preference_agent(self.agent) {
-                self.mode = mode_for_agent(self.agent, Some(mode));
-            }
         }
         self.save_picks();
     }
 
-    fn save_picks(&self) {
+    pub(super) fn advance_pick_revision(&mut self) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.pick_revision = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.pick_revision
+    }
+
+    pub(super) fn pick_revision(&self) -> u64 {
+        self.pick_revision
+    }
+
+    fn save_picks(&mut self) {
+        self.advance_pick_revision();
         if let Some(org) = &self.org {
             crate::paths::save_new_session_defaults(org, self.remembered.clone());
         }
@@ -731,10 +772,20 @@ impl Workspace {
     ) {
         if let Some(org) = org {
             if matches!(self.view, View::NewCode) {
-                // A reply can arrive after the person starts another session draft.
-                let mut defaults = CodeForm::default();
-                defaults.restore(&org);
-                defaults.remember_session_pick(agent, pair, mode);
+                let form = &mut self.code_form;
+                if form.org.as_deref() == Some(org.as_str()) {
+                    if pair.is_some() && form.agent == agent {
+                        form.preserved_model_pick = Some((form.agent, form.model.clone(), form.effort));
+                    }
+                    if mode.is_some() && mode_preference_agent(agent) == mode_preference_agent(form.agent) {
+                        form.preserved_mode_pick = Some((form.agent, form.mode));
+                    }
+                    form.store_session_pick(agent, pair, mode);
+                } else {
+                    let mut defaults = CodeForm::default();
+                    defaults.restore(&org);
+                    defaults.remember_session_pick(agent, pair, mode);
+                }
             } else {
                 self.code_form.restore(&org);
                 self.code_form.remember_session_pick(agent, pair, mode);
@@ -3408,7 +3459,8 @@ impl Workspace {
     }
 
     fn panel_session_effort(&self, row: &LaunchRow, current: Option<Effort>) -> Option<Effort> {
-        let linked_limit = self.code_session()?.parent.as_ref().and(current);
+        let session = self.code_session().filter(|session| session.agent == row.agent)?;
+        let linked_limit = session.parent.as_ref().and(current);
         effort::effort_after_model_change(
             row.agent,
             &self.agent_catalog(row.agent),

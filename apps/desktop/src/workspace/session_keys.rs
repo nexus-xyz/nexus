@@ -284,7 +284,7 @@ impl Workspace {
                 model: next.clone(),
             });
             self.code_form.model = next;
-            self.code_form.remember();
+            self.code_form.remember_model();
             cx.notify();
         }
     }
@@ -299,7 +299,7 @@ impl Workspace {
             self.update_session(None, Some(next), None, cx);
         } else {
             self.code_form.effort = cycle::next_effort(&with_default(self.form_efforts()), self.code_form.effort);
-            self.code_form.remember();
+            self.code_form.remember_model();
             cx.notify();
         }
     }
@@ -315,7 +315,7 @@ impl Workspace {
             let modes = nexus_workbench::harness::harness(self.code_form.agent).offered_modes();
             if let Some(next) = cycle::next_mode(self.code_form.mode, modes) {
                 self.code_form.mode = next;
-                self.code_form.remember();
+                self.code_form.remember_mode();
                 cx.notify();
             }
         }

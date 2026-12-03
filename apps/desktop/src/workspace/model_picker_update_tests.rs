@@ -2,9 +2,15 @@ use super::{LaunchRow, codex_effort_catalog, fixture};
 use crate::workspace::{View, Workspace, code_dock::Menu, code_view::CodeView, runs::Runs};
 use futures::channel::oneshot;
 use gpui_kit::{Context, TestAppContext, Window};
-use nexus_workbench::{api::UpdateArgs, event::SessionAgent};
+use nexus_workbench::{
+    api::UpdateArgs,
+    event::{Effort, Pending, SessionAgent},
+};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+
+#[path = "model_picker_reply_tests.rs"]
+mod replies;
 
 const ID: &str = "effort-dock-thread";
 const ORG: &str = "effort-dock-org";
@@ -124,7 +130,9 @@ fn shortcut_lowers_linked_effort_and_a_refused_model_pick_does_not_replace_it(cx
     let (patch, answer) = updates.take();
     assert_eq!(patch.model.as_deref(), Some("plain"));
     assert_eq!(patch.effort.as_deref(), Some(""));
-    answer.send(Err("Raise that session's effort first.".into())).unwrap();
+    answer
+        .send(Err("This session can't use the model's default level.".into()))
+        .unwrap();
     cx.run_until_parked();
     assert_eq!(crate::paths::new_session_defaults(ORG), saved);
 }
@@ -143,13 +151,64 @@ fn saving_a_model_before_discovery_keeps_the_usual_level(cx: &mut TestAppContext
     });
     let (patch, answer) = updates.take();
     assert_eq!(patch.model.as_deref(), Some("narrow"));
-    assert_eq!(patch.effort, None);
+    assert_eq!(patch.effort.as_deref(), Some("xhigh"));
     answer.send(Ok(Value::Null)).unwrap();
     cx.run_until_parked();
     assert_eq!(
         crate::paths::new_session_defaults(ORG)["models"]["codex"],
         json!({"model":"narrow","effort":"xhigh"})
     );
+}
+
+#[gpui_kit::test]
+fn the_model_switch_repeats_pending_and_explicit_levels(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    let updates = Updates::default();
+    workspace.update_in(cx, |workspace, window, cx| {
+        open(workspace, window, cx, &updates, Some("xhigh"), None);
+        workspace.archived_code[0].pending = Some(Pending {
+            effort: Some(Some(Effort::High)),
+            ..Pending::default()
+        });
+        workspace.update_session(Some(Some("narrow".into())), None, None, cx);
+        assert_eq!(updates.take().0.effort.as_deref(), Some("high"));
+
+        workspace.archived_code[0].pending = Some(Pending {
+            effort: Some(None),
+            ..Pending::default()
+        });
+        workspace.update_session(Some(Some("narrow".into())), None, None, cx);
+        assert_eq!(updates.take().0.effort.as_deref(), Some(""));
+
+        workspace.archived_code[0].effort = None;
+        workspace.archived_code[0].pending = None;
+        workspace.update_session(Some(Some("narrow".into())), Some(None), None, cx);
+        assert_eq!(updates.take().0.effort.as_deref(), Some(""));
+    });
+}
+
+#[gpui_kit::test]
+fn the_new_session_shortcut_keeps_a_supported_level_and_drops_it_on_a_plain_model(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.view = View::NewCode;
+        workspace.code_agents = vec![codex_effort_catalog()];
+        workspace.code_form.agent = SessionAgent::Codex;
+        workspace.code_form.model = Some("wide".into());
+        workspace.code_form.effort = Some(Effort::High);
+        let cycle = crate::workspace::session_keys::CycleModel;
+        workspace.on_cycle_model(&cycle, window, cx);
+        assert_eq!(workspace.code_form.model.as_deref(), Some("narrow"));
+        assert_eq!(workspace.code_form.effort, Some(Effort::High));
+
+        workspace.on_cycle_model(&cycle, window, cx);
+        assert_eq!(workspace.code_form.model.as_deref(), Some("plain"));
+        assert_eq!(workspace.code_form.effort, None);
+    });
 }
 
 #[gpui_kit::test]

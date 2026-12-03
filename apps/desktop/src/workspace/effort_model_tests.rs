@@ -26,15 +26,6 @@ fn drops_a_level_the_new_model_omits() {
 }
 
 #[test]
-fn drops_effort_when_the_model_has_no_levels() {
-    let models = [model("plain", &[])];
-    assert_eq!(
-        effort_after_model_change(SessionAgent::Codex, &models, Some("plain"), Some(Effort::High), None),
-        None
-    );
-}
-
-#[test]
 fn an_unknown_model_uses_the_agents_usual_levels() {
     let models = [model("known", &[])];
     for (level, expected) in [(Effort::High, Some(Effort::High)), (Effort::Xhigh, None)] {
@@ -43,15 +34,6 @@ fn an_unknown_model_uses_the_agents_usual_levels() {
             expected
         );
     }
-}
-
-#[test]
-fn default_stays_default_even_when_the_model_offers_levels() {
-    let models = [model("reasoner", &[Effort::High])];
-    assert_eq!(
-        effort_after_model_change(SessionAgent::Codex, &models, Some("reasoner"), None, None),
-        None
-    );
 }
 
 #[test]
@@ -68,10 +50,12 @@ fn model_ids_with_the_same_leaf_keep_their_own_levels() {
 
 #[test]
 fn auto_does_not_inherit_usual_levels() {
-    assert_eq!(
-        effort_after_model_change(SessionAgent::Codex, &[], Some("auto"), Some(Effort::High), None),
-        None
-    );
+    for auto in ["auto", crate::model::AUTO] {
+        assert_eq!(
+            effort_after_model_change(SessionAgent::Codex, &[], Some(auto), Some(Effort::High), None),
+            None
+        );
+    }
 }
 
 #[test]

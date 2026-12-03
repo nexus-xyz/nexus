@@ -51,7 +51,9 @@ pub(in crate::workspace) fn options(
     models: &[Model],
     selected: Option<&str>,
 ) -> Vec<(Effort, &'static str)> {
-    if selected == Some(super::super::code_picker::AUTO) || !harness(agent).session_features().effort_selection {
+    if matches!(selected, Some(super::super::code_picker::AUTO | crate::model::AUTO))
+        || !harness(agent).session_features().effort_selection
+    {
         return Vec::new();
     }
     let model = entry(models, selected);
@@ -65,6 +67,8 @@ pub(in crate::workspace) fn options(
         .collect()
 }
 
+/// Keep a supported level, or use the new model's default. A linked session can use a lower supported level
+/// when its ancestors restrict Default.
 pub(in crate::workspace) fn effort_after_model_change(
     agent: SessionAgent,
     models: &[Model],
@@ -77,13 +81,21 @@ pub(in crate::workspace) fn effort_after_model_change(
     if options.iter().any(|(level, _)| *level == picked) {
         return Some(picked);
     }
-    // A linked session can keep a known lower level when its ancestors restrict Default.
     let limit = linked_limit?.min(picked);
     options
         .into_iter()
         .map(|(level, _)| level)
         .filter(|level| *level <= limit)
         .max()
+}
+
+/// Reapply explicit levels after selecting the model. Reset if either the saved or the pending choice is explicit.
+pub(in crate::workspace) fn model_effort_update(
+    next: Option<Effort>,
+    confirmed: Option<Effort>,
+    shown: Option<Effort>,
+) -> Option<Option<Effort>> {
+    (next.is_some() || confirmed.is_some() || shown.is_some()).then_some(next)
 }
 
 #[cfg(test)]

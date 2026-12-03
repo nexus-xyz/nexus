@@ -123,7 +123,7 @@ fn a_side_model_pick_sends_default_when_the_new_model_omits_the_level(cx: &mut T
     cx.run_until_parked();
     chat.update_in(cx, |chat, window, cx| {
         assert_eq!(chat.efforts(), [(Effort::High, "High")]);
-        chat.pick_model("narrow", window, cx);
+        chat.pick_model(Some("narrow"), window, cx);
     });
     cx.run_until_parked();
     assert_eq!(
@@ -138,12 +138,12 @@ fn a_side_model_pick_uses_usual_levels_before_the_catalog_loads(cx: &mut TestApp
     let (chat, cx) = chat(cx, &rpc);
     chat.update_in(cx, |chat, window, cx| {
         chat.summary.effort = Some(Effort::Xhigh);
-        chat.pick_model("narrow", window, cx);
+        chat.pick_model(Some("narrow"), window, cx);
     });
     cx.run_until_parked();
     assert_eq!(
         rpc.take("wb_thread_update").args,
-        json!({"threadId":"menu-side","model":"narrow"})
+        json!({"threadId":"menu-side","model":"narrow","effort":"xhigh"})
     );
 }
 
@@ -168,11 +168,30 @@ fn a_side_pick_of_default_keeps_the_pending_level_that_model_lists(cx: &mut Test
         ]}])))
         .unwrap();
     cx.run_until_parked();
-    chat.update_in(cx, |chat, window, cx| chat.pick_model("", window, cx));
+    chat.update_in(cx, |chat, window, cx| chat.pick_model(None, window, cx));
     cx.run_until_parked();
     assert_eq!(
         rpc.take("wb_thread_update").args,
-        json!({"threadId":"menu-side","model":""})
+        json!({"threadId":"menu-side","model":"","effort":"low"})
+    );
+}
+
+#[gpui_kit::test]
+fn a_side_model_pick_repeats_pending_default_while_an_explicit_level_is_confirmed(cx: &mut TestAppContext) {
+    let rpc = Rpc::default();
+    let (chat, cx) = chat(cx, &rpc);
+    chat.update_in(cx, |chat, window, cx| {
+        chat.summary.effort = Some(Effort::Xhigh);
+        chat.summary.pending = Some(Pending {
+            effort: Some(None),
+            ..Pending::default()
+        });
+        chat.pick_model(Some("narrow"), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        rpc.take("wb_thread_update").args,
+        json!({"threadId":"menu-side","model":"narrow","effort":""})
     );
 }
 

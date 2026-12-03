@@ -190,6 +190,7 @@ pub(super) struct Dock {
     /// The plan bar above the composer shows its whole list.
     todos_open: bool,
     pub(super) menu: Option<Menu>,
+    update_refusal: Option<SharedString>,
     /// The agent's request for a secret (`secret_card.rs`).
     pub(super) secret: super::secret_card::SecretCard,
     /// The keys that answer a tool approval (`approval_keys.rs`).
@@ -262,6 +263,7 @@ impl Dock {
             plan: None,
             todos_open: false,
             menu: None,
+            update_refusal: None,
             secret,
             keys: super::approval_keys::ApprovalKeys::new(cx),
             _subscriptions: subscriptions,
@@ -1114,34 +1116,51 @@ impl Workspace {
             let id = session.id.clone();
             let values = session.picker_values();
             let agent = session.agent;
-            let requested = effort.unwrap_or(values.effort);
-            let next = match &model {
-                Some(model) => effort::effort_after_model_change(
+            let next = match (&model, effort) {
+                (Some(model), None) => effort::effort_after_model_change(
                     agent,
                     &self.agent_catalog(agent),
                     model.as_deref(),
-                    requested,
+                    values.effort,
                     session.parent.as_ref().and(values.effort),
                 ),
-                None => requested,
+                (_, explicit) => explicit.unwrap_or(values.effort),
             };
             let pair = (model.is_some() || effort.is_some()).then(|| (model.clone().unwrap_or(values.model), next));
-            let effort = if model.is_some() {
-                (next != values.effort).then_some(next)
-            } else {
-                effort
-            };
+            let effort = effort.or_else(|| {
+                model
+                    .as_ref()
+                    .and_then(|_| effort::model_effort_update(next, session.effort, values.effort))
+            });
             let org = self.session_pick_org();
-            let answer = runs.update(id, model, effort, mode);
+            let revision = self.code_form.advance_pick_revision();
+            let answer = runs.update(id.clone(), model, effort, mode);
             cx.spawn(async move |this, cx| {
                 let answer = answer
                     .await
                     .unwrap_or_else(|_| Err("The settings update answer was lost.".into()));
                 if let Err(error) = this.update(cx, |this, cx| {
-                    match answer {
-                        Ok(_) if org == this.session_pick_org() => this.remember_session_pick(org, agent, pair, mode),
-                        Ok(_) => {}
-                        Err(error) => this.composer_note = Some(crate::machine_view::plain_error(&error).into()),
+                    if revision == this.code_form.pick_revision() && org == this.session_pick_org() {
+                        if let View::Code(view) = &mut this.view
+                            && view.id == id
+                        {
+                            match &answer {
+                                Ok(_) => {
+                                    let refusal = view.dock.update_refusal.take();
+                                    if this.composer_note == refusal {
+                                        this.composer_note = None;
+                                    }
+                                }
+                                Err(error) => {
+                                    let note: SharedString = crate::machine_view::plain_error(error).into();
+                                    view.dock.update_refusal = Some(note.clone());
+                                    this.composer_note = Some(note);
+                                }
+                            }
+                        }
+                        if answer.is_ok() {
+                            this.remember_session_pick(org, agent, pair, mode);
+                        }
                     }
                     this.refresh_code(cx);
                     cx.notify();

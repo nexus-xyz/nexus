@@ -207,8 +207,7 @@ impl SideChat {
         );
     }
 
-    /// The reasoning levels the side thread's model takes: its own when the agent reported them, else the agent's usual
-    /// ones (`Harness::usual_efforts`).
+    /// The reasoning choices for the model shown in the composer.
     pub(super) fn efforts(&self) -> Vec<(Effort, &'static str)> {
         effort::options(self.summary.agent, &self.models, self.picker_values().model.as_deref())
     }
@@ -222,17 +221,17 @@ impl SideChat {
         )
     }
 
-    pub(super) fn pick_model(&mut self, model: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn pick_model(&mut self, model: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.picker_values().effort;
         let next = effort::effort_after_model_change(
             self.summary.agent,
             &self.models,
-            (!model.is_empty()).then_some(model),
+            model,
             current,
             self.summary.parent_thread_id.as_ref().and(current),
         );
-        let mut args = json!({"model":model});
-        if next != current {
+        let mut args = json!({"model":model.unwrap_or_default()});
+        if let Some(next) = effort::model_effort_update(next, self.summary.effort, current) {
             args["effort"] = json!(next.map_or("", Effort::as_str));
         }
         self.update_thread(args, window, cx);
@@ -265,7 +264,7 @@ impl SideChat {
             .child(menu_label("Model", p))
             .child(
                 menu_row("side-model-default", "Default".into(), None, selected.is_none(), p)
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_model("", window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_model(None, window, cx))),
             )
             .children(self.models.iter().map(|model| {
                 let id = model.id.clone();
@@ -276,7 +275,7 @@ impl SideChat {
                     selected == Some(id.as_str()),
                     p,
                 )
-                .on_click(cx.listener(move |this, _, window, cx| this.pick_model(&id, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick_model(Some(&id), window, cx)))
             }))
             .when(self.models_loading, |menu| {
                 menu.child(
@@ -308,7 +307,7 @@ impl SideChat {
                         code_dock::answer_button("side-custom-model", "Use", false, !self.sending, p).on_click(
                             cx.listener(|this, _, window, cx| {
                                 let model = this.model_input.read(cx).value().trim().to_owned();
-                                this.pick_model(&model, window, cx);
+                                this.pick_model((!model.is_empty()).then_some(model.as_str()), window, cx);
                             }),
                         ),
                     ),

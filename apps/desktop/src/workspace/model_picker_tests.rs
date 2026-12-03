@@ -586,6 +586,8 @@ fn permissions_keep_an_open_sessions_model_and_reasoning_moves_it(cx: &mut TestA
             agent(SessionAgent::Claude, &["opus", "sonnet"]),
             agent(SessionAgent::Codex, &["gpt-5", "gpt-6"]),
         ];
+        workspace.code_agents[0].models.as_mut().unwrap()[0].efforts = vec![Effort::Low];
+        workspace.code_agents[1].models.as_mut().unwrap()[0].efforts = vec![Effort::High];
         let thread = serde_json::from_value(serde_json::json!({
             "id": "panel-session", "projectId": "local-project", "title": "Fixture", "agent": "claude",
             "model": "sonnet", "permissionMode": "default", "effort": "high", "via": "nexus",
@@ -609,6 +611,15 @@ fn permissions_keep_an_open_sessions_model_and_reasoning_moves_it(cx: &mut TestA
             model: Some("opus".into()),
         };
         assert_eq!(workspace.panel_session_model(&opus), Some(Some("opus".into())));
+        assert_eq!(
+            workspace.panel_session_effort(&opus, Some(Effort::Low)),
+            Some(Effort::Low)
+        );
+        let codex = LaunchRow {
+            agent: SessionAgent::Codex,
+            model: Some("gpt-5".into()),
+        };
+        assert_eq!(workspace.panel_session_effort(&codex, Some(Effort::High)), None);
         // Permissions on it: the mode is the session's, so it goes alone and the model stays.
         assert_eq!(
             workspace.panel_session_update(&opus, PanelPick::Mode(PermissionMode::Plan)),
