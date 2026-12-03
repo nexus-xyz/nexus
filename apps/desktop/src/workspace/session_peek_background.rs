@@ -108,7 +108,7 @@ pub(super) fn section(
             .when(more > 0, |list| {
                 list.child(note_owned(format!("+{more} more"), palette))
             })
-            .child(note("The Background tasks tab stops them.")),
+            .child(note("Stop them in the Overview tab.")),
     )
 }
 

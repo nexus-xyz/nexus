@@ -1,4 +1,5 @@
 use super::*;
+use nexus_client::connectors as wire;
 
 // ------------------------------------------------------------------ The page
 
@@ -64,7 +65,7 @@ impl ConnectorsPage {
         let gateway = self.ctx.gateway.clone();
         super::read(
             cx,
-            gateway.query("/v1/tenants/me".into()),
+            gateway.query(nexus_client::account::TENANT.into()),
             |this, answer, cx| match answer {
                 Ok(me) => {
                     let rights = parse_rights(&me);
@@ -78,7 +79,7 @@ impl ConnectorsPage {
 
     pub(super) fn load_rest(&mut self, rights: Rights, cx: &mut Context<Self>) {
         let gateway = self.ctx.gateway.clone();
-        super::read(cx, gateway.query("/v1/connectors".into()), |this, answer, _| {
+        super::read(cx, gateway.query(wire::CATALOG.into()), |this, answer, _| {
             refreshed(
                 &mut this.catalog,
                 answer
@@ -97,34 +98,26 @@ impl ConnectorsPage {
         if rights.manage && self.side == Side::Org {
             self.availability.get_or_insert(Load::Loading);
             self.chat.get_or_insert(Load::Loading);
-            super::read(
-                cx,
-                gateway.query("/v1/policies/connectors".into()),
-                |this, answer, _| {
-                    refreshed(
-                        this.availability.get_or_insert(Load::Loading),
-                        answer
-                            .map(|answer| parse_availability(&answer))
-                            .map_err(|error| plain(&error)),
-                        &mut this.refresh_errors,
-                        "availability",
-                    );
-                },
-            );
-            super::read(
-                cx,
-                gateway.query("/v1/policies/chat-writes".into()),
-                |this, answer, _| {
-                    refreshed(
-                        this.chat.get_or_insert(Load::Loading),
-                        answer.map_err(|error| plain(&error)).and_then(|answer| {
-                            parse_chat(&answer).ok_or_else(|| "The chat-write setting did not read.".into())
-                        }),
-                        &mut this.refresh_errors,
-                        "chat writes",
-                    );
-                },
-            );
+            super::read(cx, gateway.query(wire::AVAILABILITY.into()), |this, answer, _| {
+                refreshed(
+                    this.availability.get_or_insert(Load::Loading),
+                    answer
+                        .map(|answer| parse_availability(&answer))
+                        .map_err(|error| plain(&error)),
+                    &mut this.refresh_errors,
+                    "availability",
+                );
+            });
+            super::read(cx, gateway.query(wire::CHAT_WRITES.into()), |this, answer, _| {
+                refreshed(
+                    this.chat.get_or_insert(Load::Loading),
+                    answer.map_err(|error| plain(&error)).and_then(|answer| {
+                        parse_chat(&answer).ok_or_else(|| "The chat-write setting did not read.".into())
+                    }),
+                    &mut this.refresh_errors,
+                    "chat writes",
+                );
+            });
         } else {
             self.availability = None;
             self.chat = None;
@@ -133,7 +126,7 @@ impl ConnectorsPage {
 
     pub(super) fn load_connections(&mut self, cx: &mut Context<Self>) {
         let gateway = self.ctx.gateway.clone();
-        super::read(cx, gateway.query("/v1/connections".into()), |this, answer, _| {
+        super::read(cx, gateway.query(wire::CONNECTIONS.into()), |this, answer, _| {
             refreshed(
                 &mut this.connections,
                 answer
@@ -188,7 +181,7 @@ impl ConnectorsPage {
     /// Read what a connector lets agents do: the list's operations carry no effect, so Read and Change need its detail.
     fn load_abilities(&mut self, name: String, cx: &mut Context<Self>) {
         self.abilities.insert(name.clone(), Load::Loading);
-        let path = format!("/v1/connectors/{}", segment(&name));
+        let path = wire::connector(&name);
         super::read(cx, self.ctx.gateway.query(path), move |this, answer, _| {
             match answer {
                 Ok(answer) => {
@@ -237,7 +230,7 @@ impl ConnectorsPage {
             body["teams"] = json!(teams);
         }
         self.busy = Some(format!("{connector}|availability"));
-        let path = format!("/v1/policies/connectors/{}", segment(&connector));
+        let path = wire::availability(&connector);
         let request = self.ctx.gateway.request(Verb::Put, path, Some(body));
         fetch(cx, request, move |this, answer, cx| {
             let saved = answer.and_then(|answer| {
@@ -268,11 +261,10 @@ impl ConnectorsPage {
             return;
         }
         self.busy = Some("chat".into());
-        let request = self.ctx.gateway.request(
-            Verb::Put,
-            "/v1/policies/chat-writes".into(),
-            Some(json!({ "enabled": enabled })),
-        );
+        let request =
+            self.ctx
+                .gateway
+                .request(Verb::Put, wire::CHAT_WRITES.into(), Some(json!({ "enabled": enabled })));
         fetch(cx, request, move |this, answer, _| match answer {
             Ok(answer) => {
                 let now = parse_chat(&answer).unwrap_or(enabled);
@@ -324,7 +316,7 @@ impl ConnectorsPage {
         }
         let name = connector.name.clone();
         self.busy = Some(format!("{name}|{scope}|connect"));
-        let path = format!("/v1/connections/{}", segment(&name));
+        let path = wire::connect(&name);
         let request = self.ctx.gateway.request(Verb::Post, path, Some(Value::Object(body)));
         fetch(cx, request, move |this, answer, cx| match answer {
             Ok(answer) => {
@@ -418,17 +410,11 @@ impl ConnectorsPage {
         let connector = item.connector.clone();
         let account_name = item.name.clone();
         self.busy = Some(format!("{connector}|{}|disconnect", item.account));
-        let mut path = format!("/v1/connections/{}/{}", segment(&connector), segment(&item.account));
-        if item.scope == "org" {
-            path.push_str("?scope=org");
-        }
+        let path = wire::disconnect(&connector, &item.account, item.scope == "org");
         let request = self.ctx.gateway.request(Verb::Delete, path, None);
         fetch(cx, request, move |this, answer, cx| match answer {
             Ok(answer) => {
-                let gone = answer
-                    .get("disconnected")
-                    .and_then(|item| string(item, "name"))
-                    .unwrap_or(account_name);
+                let gone = parse_disconnected(&answer).unwrap_or(account_name);
                 this.done(
                     &connector,
                     Ok(format!("Disconnected {} {gone}.", connector_name(&connector))),

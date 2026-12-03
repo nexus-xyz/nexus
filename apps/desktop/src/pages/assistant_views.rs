@@ -27,6 +27,7 @@ mod approvals;
 mod discover;
 mod errands;
 mod memory;
+mod overview;
 mod privacy;
 mod proactivity;
 mod vault;
@@ -39,8 +40,10 @@ pub use discover::{DiscoverPage, Section};
 pub use errands::{ErrandsPage, mark as errand_mark};
 #[cfg(test)]
 pub use memory::{LineMode, MemoryPage};
+pub use overview::{LEDE as OVERVIEW_LEDE, OpenChat, OpenPart, OverviewPage, build as build_overview};
 #[cfg(test)]
-pub use privacy::{Asking, PrivacyPage};
+pub use privacy::Asking;
+pub use privacy::PrivacyPage;
 #[cfg(test)]
 pub use proactivity::{ProactivityPanel, lede as proactivity_lede, local_zone};
 pub use proactivity::{WhySheet, why_sheet};
@@ -54,8 +57,6 @@ pub use vault::{VaultPage, asks as vault_asks};
 #[derive(Clone, Default)]
 pub struct Moves {
     pub personal: bool,
-    /// The Assistant's name, as the person named it; Nexus when None. Read it with [`Moves::name`].
-    pub name: Option<SharedString>,
     /// The person's display name, for Approvals' two voices.
     pub person: Option<String>,
     pub hand_off: Option<HandOff>,
@@ -101,11 +102,9 @@ pub type Open = Rc<dyn Fn(PageId, Option<String>, &mut Window, &mut App)>;
 pub type Pick = Rc<dyn Fn(PageId, &mut Window, &mut App)>;
 
 impl Moves {
-    /// The Assistant's name: the person's choice, else Nexus.
+    /// The Assistant's name: always Nexus (A17).
     pub fn name(&self) -> SharedString {
-        self.name
-            .clone()
-            .unwrap_or_else(|| nexus_desktop_core::agent_cards::DEFAULT_ASSISTANT_NAME.into())
+        nexus_desktop_core::agent_cards::ASSISTANT_NAME.into()
     }
 
     /// Send `line` to Nexus as the person's message; without a window to hand it to, open the chat.
@@ -147,6 +146,123 @@ pub fn build_on(
         PageId::AgentPrivacy => privacy::build(ctx, moves, window, cx).into(),
         PageId::AgentWatches => watches::build(ctx, moves, window, cx).into(),
         _ => approvals::build(ctx, moves, window, cx).into(),
+    }
+}
+
+/// A view that Settings › Assistant lists and opens inside Settings. Proactivity has no view of its own beside the
+/// chat (it is a panel on Approvals): Settings opens the panel alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Part {
+    Memory,
+    Approvals,
+    Proactivity,
+    Watches,
+    Vault,
+    Privacy,
+}
+
+impl Part {
+    /// The list's order on Settings › Assistant.
+    pub const ALL: [Part; 6] = [
+        Part::Memory,
+        Part::Approvals,
+        Part::Proactivity,
+        Part::Watches,
+        Part::Vault,
+        Part::Privacy,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Part::Memory => "Memory",
+            Part::Approvals => "Approvals",
+            Part::Proactivity => "Proactivity",
+            Part::Watches => "Watches",
+            Part::Vault => "Passwords and payments",
+            Part::Privacy => "Privacy and trust",
+        }
+    }
+
+    /// Its row's one line on Settings › Assistant, and its search description.
+    pub fn description(self) -> &'static str {
+        match self {
+            Part::Memory => "What it noted about you. Import, export or forget it.",
+            Part::Approvals => "What it does freely, what it asks first, and what it always asks.",
+            Part::Proactivity => "How often Nexus writes first, and its quiet hours.",
+            Part::Watches => "Standing instructions. They tell and ask; they never act on their own.",
+            Part::Vault => "The logins and the card Nexus may use. It never sees a password or a card number.",
+            Part::Privacy => "Revoke all access, and what Nexus can see in each account.",
+        }
+    }
+
+    /// Its stable anchor under `/settings/assistant`.
+    pub fn anchor(self) -> &'static str {
+        match self {
+            Part::Memory => "memory",
+            Part::Approvals => "approvals",
+            Part::Proactivity => "proactivity",
+            Part::Watches => "watches",
+            Part::Vault => "vault",
+            Part::Privacy => "privacy",
+        }
+    }
+
+    pub fn keywords(self) -> &'static [&'static str] {
+        match self {
+            Part::Memory => &["memory", "notes", "what nexus knows", "forget", "export", "import"],
+            Part::Approvals => &["approvals", "tiers", "asks first", "spend", "learned rules"],
+            Part::Proactivity => &["proactivity", "quiet hours", "writes first", "brief", "dial"],
+            Part::Watches => &["watches", "standing instructions", "alerts"],
+            Part::Vault => &[
+                "passwords",
+                "payments",
+                "vault",
+                "logins",
+                "card",
+                "1password",
+                "bitwarden",
+                "freeze",
+            ],
+            Part::Privacy => &["pause", "revoke", "trust", "what it can see", "training", "disconnect"],
+        }
+    }
+
+    pub fn icon(self) -> gpui_kit::assets::IconName {
+        use gpui_kit::assets::IconName as Lucide;
+        match self {
+            Part::Memory => Lucide::Brain,
+            Part::Approvals => Lucide::ShieldCheck,
+            Part::Proactivity => Lucide::Bell,
+            Part::Watches => Lucide::Eye,
+            Part::Vault => Lucide::KeyRound,
+            Part::Privacy => Lucide::Lock,
+        }
+    }
+
+    /// The Assistant's view that draws it beside the chat: Approvals holds Proactivity.
+    pub fn page(self) -> PageId {
+        match self {
+            Part::Memory => PageId::AgentMemory,
+            Part::Approvals | Part::Proactivity => PageId::AgentApprovals,
+            Part::Watches => PageId::AgentWatches,
+            Part::Vault => PageId::AgentVault,
+            Part::Privacy => PageId::AgentPrivacy,
+        }
+    }
+
+    /// The part a view of the Assistant is, when Settings lists it.
+    pub fn of_page(id: PageId) -> Option<Part> {
+        Part::ALL
+            .into_iter()
+            .find(|part| *part != Part::Proactivity && part.page() == id)
+    }
+}
+
+/// The view for `part`, to draw inside Settings: the same views as beside the chat, and Proactivity's panel alone.
+pub fn build_part(part: Part, ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> AnyView {
+    match part {
+        Part::Proactivity => proactivity::alone(ctx, moves.name(), window, cx).into(),
+        other => build(other.page(), ctx, moves, window, cx),
     }
 }
 
@@ -467,22 +583,18 @@ mod tests {
         assert_eq!(Gather::default().push(Chunk::End).map(|reply| reply.status), Some(502));
     }
 
-    /// A view names the Assistant as the person named it, and Nexus without a name.
+    /// A view names the Assistant Nexus: the name stays Nexus (A17).
     #[test]
-    fn a_view_names_the_assistant_and_nexus_by_default() {
+    fn a_view_names_the_assistant_nexus() {
         use super::{Moves, Section};
-        assert_eq!(Moves::default().name(), "Nexus");
-        let named = Moves {
-            name: Some("Ada".into()),
-            ..Moves::default()
-        };
-        assert_eq!(named.name(), "Ada");
+        let moves = Moves::default();
+        assert_eq!(moves.name(), "Nexus");
         assert_eq!(
-            Section::Try.lede(&named.name()),
-            "One tap sends the words to Ada. Change them in the chat if you like."
+            Section::Try.lede(&moves.name()),
+            "One tap sends the words to Nexus. Change them in the chat if you like."
         );
         assert_eq!(
-            Section::Teach.lede("Ada"),
+            Section::Teach.lede("Nexus"),
             "It learns as you go. Correct anything in Memory; it forgets at once."
         );
     }

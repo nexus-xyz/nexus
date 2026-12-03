@@ -98,15 +98,16 @@ impl Workspace {
         let View::Code(view) = &self.view else {
             return;
         };
-        if view.id != session || !self.composer_empty {
+        if view.id != session || !self.composer.empty {
             return;
         }
         let Some(text) = last_message(&view.blocks) else {
             return;
         };
         self.composer
+            .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer_empty = text.trim().is_empty();
+        self.composer.empty = text.trim().is_empty();
         self.focus_composer(window, cx);
         cx.notify();
     }

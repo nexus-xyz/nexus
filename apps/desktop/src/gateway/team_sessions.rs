@@ -37,7 +37,7 @@ impl Drop for SessionStream {
 impl Gateway {
     pub(crate) fn session_stream(&self, thread: &str) -> SessionStream {
         let client = self.client();
-        let path = format!("/v1/threads/{}/stream?after=-1", nexus_client::url::enc(thread));
+        let path = nexus_client::team::thread_stream(thread);
         let (out, events) = unbounded();
         let task = self.inner.runtime.spawn(async move {
             let headers = [("accept".to_string(), "text/event-stream".to_string())];

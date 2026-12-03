@@ -164,7 +164,7 @@ export function CodeControlForm({ events, running, unlocked, checkingKey = false
           onRetry={() => { haptic("tap"); void control.retry(slot); }} onStopChecking={() => { haptic("tap"); control.stopChecking(slot); }}
           onCancel={() => { haptic("tap"); void control.cancel(slot); }} onRecheck={() => { haptic("tap"); void control.recheck(slot); }} />
       ))}
-      <Composer theme={theme} halo={pending || stopPending || running ? "working" : "waiting"} focused={focused} box={lines > 1}>
+      <Composer theme={theme} focused={focused} box={lines > 1}>
         <TextInput value={draft} onChangeText={setDraft} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           onContentSizeChange={(event) => setLines(linesOf(event.nativeEvent.contentSize.height - INPUT_PAD))}
           editable={unlocked} placeholder="Message" placeholderTextColor={theme.muted} multiline scrollEnabled textAlignVertical="top" maxLength={16_000}
@@ -195,9 +195,11 @@ function controlText(control: ControlState): string {
     case "loading": return "Checking the computer…";
     case "ready": return "";
     case "disabled": return "Turn on Remote control on the computer running this session.";
-    case "offline": return control.waits
-      ? `${control.waits.computer} is away. Your message can wait until it's back.`
-      : "Waiting for the computer. Reconnects automatically when Nexus is available.";
+    case "offline": return control.online
+      ? `${control.online.computer} is online, but this session can't take commands. Open Settings › Devices on ${control.online.computer} to see why.`
+      : control.waits
+        ? `${control.waits.computer} is away. Your message can wait until it's back.`
+        : "Waiting for the computer. Reconnects automatically when Nexus is available.";
     case "reconnecting": return "Reconnecting to Nexus…";
     case "unsupported": return "Update Gateway and Nexus desktop to control Code sessions from this phone.";
     case "locked": return "This phone needs the session's current key before it can send commands.";
@@ -251,6 +253,9 @@ function SlotActions({ slot, delivery, canStopChecking, canCancel, onRetry, onSt
     </>
   );
 }
+
+/** A request's card, with Allow, Deny with an optional note, and a question's choices: cloud sessions use it too. */
+export { ApprovalCard as CodeApprovalCard };
 
 function ApprovalCard({ approval, disabled, onSubmit }: { approval: Approval; disabled: boolean; onSubmit: (action: CodeAction) => void }) {
   const theme = useTheme();

@@ -1,5 +1,5 @@
 {
-  "name": "nexus-apps-tests",
+  "name": "nexus-tests",
   "private": true,
   "type": "module",
   "license": "MIT",

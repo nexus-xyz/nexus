@@ -1,0 +1,16 @@
+# The desktop app. Clippy reads the nearest clippy.toml above the crate, so crates/clippy.toml does not apply here.
+# main.rs denies these lints outside tests. .review-bot/rules/desktop-ui-thread-stays-free.md explains why.
+#
+# A writing open of the Code sessions' store migrates its schema, so it waits for the write lock that a running session
+# holds (up to 5 s). Readers open it with crate::local_store, which opens for reads only. Only the runner writes.
+[[disallowed-methods]]
+path = "nexus_workbench::store::Store::open"
+reason = "a writing open waits for a running session's write lock: read with crate::local_store::open_in"
+
+[[disallowed-methods]]
+path = "nexus_workbench::reader::open_in"
+reason = "a writing open waits for a running session's write lock: read with crate::local_store::open_in"
+
+[[disallowed-methods]]
+path = "nexus_workbench::reader::summaries_in"
+reason = "a writing open waits for a running session's write lock: read with crate::local_store::open_in"

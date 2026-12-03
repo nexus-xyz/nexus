@@ -120,6 +120,7 @@ fn workspace_with<'a>(
             sessions,
             machine: None,
             added_at: 0,
+            empty_workspace: false,
         }];
         // Drawn, an open session reads its agents and its project's commands from the store in the person's data
         // folder (`sync_agents_tool`, `project_commands::read`). Both are known up front here, so no test opens it.

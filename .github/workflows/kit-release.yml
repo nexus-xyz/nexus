@@ -1,12 +1,13 @@
 # The kit's pinned tarball. Each push to main that changes packages/kit publishes `npm pack` of the kit as
 # the asset `nexus-kit.tgz` of the release `kit-<commit sha>`, so closed repos depend on the kit at a fixed commit:
 #
-#   "@nexus/kit": "https://github.com/nexus-xyz/nexus-apps/releases/download/kit-<commit sha>/nexus-kit.tgz"
+#   "@nexus/kit": "https://github.com/nexus-xyz/nexus/releases/download/kit-<commit sha>/nexus-kit.tgz"
 #
 # A public release asset needs no token to download, so npm, Docker and Vercel builds install it as they are. The
 # consumer's package-lock.json records the asset's integrity, so a replaced asset fails `npm ci`. A release is never
-# marked latest and is never rewritten: a commit that already has one is skipped. README.md ("The kit as a dependency")
-# says how to bump a pin.
+# marked latest and is never rewritten: a commit that already has one is skipped. Each one is a prerelease, which sets
+# it apart from the apps on the Releases tab; the download URL is the same. README.md ("The kit as a dependency") says
+# how to bump a pin.
 name: kit-release
 
 on:
@@ -56,7 +57,7 @@ jobs:
           mkdir -p "$out"
           file="$(cd packages/kit && npm pack --silent --pack-destination "$out")"
           mv "$out/$file" "$out/nexus-kit.tgz"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$SHA" --latest=false \
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$SHA" --latest=false --prerelease \
             --title "kit at ${SHA:0:12}" \
             --notes "\`@nexus/kit\` (packages/kit) at $SHA. Pin it with \`\"@nexus/kit\": \"https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/nexus-kit.tgz\"\`." \
             "$out/nexus-kit.tgz"

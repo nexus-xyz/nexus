@@ -34,13 +34,13 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long [`Boat::desktop`] waits for boat to prepare the stream.
 const DESKTOP_WAIT: Duration = Duration::from_secs(30);
 
-/// rustls' ring provider for the process, once, before the first client: reqwest is built with
+/// rustls' aws-lc-rs provider for the process, once, before the first client: reqwest is built with
 /// `rustls-no-provider` (the app's pin), which has none of its own. The same call as nexus-client's `install_tls`;
 /// whichever runs first wins and the other is a no-op.
 fn install_tls() {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 

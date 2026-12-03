@@ -1,0 +1,131 @@
+import type { CloudMachine } from "@nexus/kit";
+import type { RelaySocket } from "@nexus/kit/cloud-relay";
+import { describe, expect, it, vi } from "vitest";
+import { steerRoute, turnOpen } from "./cloud-sessions";
+import { CloudSteer } from "./cloud-steer";
+
+/** A host that greets each stream and answers each call as `answer` says. */
+class Host {
+  calls: { call: string; args: Record<string, unknown> }[] = [];
+  opened = 0;
+  refuse = false;
+  answer: (call: string) => { ok?: unknown; error?: string } = () => ({ ok: null });
+  socket = (): RelaySocket => {
+    this.opened++;
+    const host = this;
+    const socket: RelaySocket & { readyState: number } = {
+      readyState: 0, onopen: null, onerror: null, onclose: null, onmessage: null,
+      send(data: string) {
+        const message = JSON.parse(data) as { id?: number; call?: string; args?: Record<string, unknown>; hello?: unknown };
+        const reply = (value: unknown) => queueMicrotask(() => socket.onmessage?.({ data: JSON.stringify(value) } as never));
+        if (message.hello) return reply({ hello: { protocol: 1 } });
+        host.calls.push({ call: message.call!, args: message.args! });
+        reply({ id: message.id, ...host.answer(message.call!) });
+      },
+      close() { socket.readyState = 3; },
+    };
+    queueMicrotask(() => {
+      if (host.refuse) { socket.readyState = 3; socket.onclose?.(undefined as never); return; }
+      socket.readyState = 1;
+      socket.onopen?.(undefined as never);
+    });
+    return socket;
+  };
+}
+
+const machine = (fields: Partial<CloudMachine> = {}) => ({ id: "cm_1", hostOnline: true, state: "ready", ...fields }) as CloudMachine;
+
+function core(host: Host, machines: CloudMachine[] = [machine()]) {
+  let look = 0;
+  return {
+    sendCloudSessionMessage: vi.fn(async () => ({}) as never),
+    stopCloudSession: vi.fn(async () => ({}) as never),
+    cloudMachine: vi.fn(async () => machines[Math.min(look++, machines.length - 1)]!),
+    wakeCloudMachine: vi.fn(async () => machine({ state: "starting", hostOnline: false })),
+    cloudMachineConnect: <T,>(id: string, open: (url: string, headers: Record<string, string>) => T) => open(`wss://gw.test/v1/cloud/machines/${id}/connect`, {}),
+    host,
+  };
+}
+
+const desk = { sessionId: null, machineId: "cm_1", threadId: "t_1" };
+const gateway = { sessionId: "cs_1", machineId: "cm_1", threadId: "t_1" };
+
+describe("steering a cloud session from the phone", () => {
+  it("sends a desktop session's message, an answer and Stop to its host on one stream", async () => {
+    const host = new Host();
+    const steer = new CloudSteer(core(host), host.socket, async () => undefined);
+    await steer.send(desk, "Use the blue button", true);
+    await steer.approve(desk, { requestId: "r_1", decision: "deny", message: "Run the tests first", answers: null });
+    expect(await steer.stop(desk)).toBe("interrupted");
+    expect(host.opened).toBe(1);
+    expect(host.calls).toEqual([
+      { call: "wb_send", args: { threadId: "t_1", text: "Use the blue button", images: [], files: [], queued: true } },
+      { call: "wb_approve", args: { threadId: "t_1", requestId: "r_1", decision: "deny", message: "Run the tests first", answers: null } },
+      { call: "wb_interrupt", args: { threadId: "t_1" } },
+    ]);
+  });
+
+  it("sends a Gateway session's message through Gateway, with one key for a retry of the same text", async () => {
+    const host = new Host();
+    const client = core(host);
+    client.sendCloudSessionMessage.mockRejectedValueOnce(new Error("offline"));
+    const steer = new CloudSteer(client, host.socket, async () => undefined);
+    await expect(steer.send(gateway, "Go on", false)).rejects.toThrow("offline");
+    await steer.send(gateway, "Go on", false);
+    const keys = client.sendCloudSessionMessage.mock.calls.map((call) => (call as unknown[])[2]);
+    expect(keys[0]).toBe(keys[1]);
+    expect(host.opened).toBe(0);
+  });
+
+  it("wakes a sleeping machine, waits for its host, then answers the request", async () => {
+    const host = new Host();
+    host.refuse = true;
+    const client = core(host, [machine({ state: "sleeping", hostOnline: false }), machine({ state: "starting", hostOnline: false }), machine()]);
+    const waits: number[] = [];
+    const steer = new CloudSteer(client, host.socket, async (ms) => { waits.push(ms); host.refuse = false; });
+    await steer.approve(desk, { requestId: "r_1", decision: "allow", message: null, answers: null });
+    expect(client.wakeCloudMachine).toHaveBeenCalledTimes(1);
+    expect(host.calls.map(({ call }) => call)).toEqual(["wb_approve"]);
+    expect(waits.length).toBeGreaterThan(0);
+  });
+
+  it("passes on a refusal from an awake host, and says when the machine is gone", async () => {
+    const host = new Host();
+    host.refuse = true;
+    await expect(new CloudSteer(core(host), host.socket, async () => undefined).stop(desk)).rejects.toThrow();
+    const gone = core(host, [machine({ state: "gone", hostOnline: false })]);
+    await expect(new CloudSteer(gone, host.socket, async () => undefined).send(desk, "hi", false)).rejects.toThrow("gone");
+  });
+
+  it("stops a Gateway session through Gateway when its host does not answer", async () => {
+    const host = new Host();
+    host.answer = () => ({ error: "No such thread." });
+    const client = core(host);
+    expect(await new CloudSteer(client, host.socket, async () => undefined).stop(gateway)).toBe("ended");
+    expect(client.stopCloudSession).toHaveBeenCalledWith("cs_1", expect.any(String));
+  });
+
+  it("opens the stream again after it closed", async () => {
+    const host = new Host();
+    const steer = new CloudSteer(core(host), host.socket, async () => undefined);
+    await steer.stop(desk);
+    steer.close();
+    await steer.stop(desk);
+    expect(host.opened).toBe(2);
+  });
+});
+
+describe("the pure parts", () => {
+  it("routes only a Gateway session's message through Gateway", () => {
+    expect(steerRoute("send", { sessionId: "cs_1" })).toBe("gateway");
+    expect(steerRoute("send", { sessionId: null })).toBe("host");
+    expect(steerRoute("approve", { sessionId: "cs_1" })).toBe("host");
+    expect(steerRoute("stop", { sessionId: "cs_1" })).toBe("host");
+  });
+
+  it("reads a turn as open from its start until its end", () => {
+    expect(turnOpen([{ kind: "turnStart" }, { kind: "text" }])).toBe(true);
+    expect(turnOpen([{ kind: "turnStart" }, { kind: "turnEnd" }])).toBe(false);
+    expect(turnOpen([{ kind: "user" }])).toBe(false);
+  });
+});

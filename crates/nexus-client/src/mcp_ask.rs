@@ -20,8 +20,7 @@ use crate::{Error, Method};
 
 const DEFINITION: &str = include_str!("mcp-ask.json");
 
-/// The tool's name.
-pub const NAME: &str = "ask";
+pub use crate::mcp_catalog::ASK_TOOL_NAME as NAME;
 
 /// The model a question runs on when the caller names none.
 pub const MODEL_AUTO: &str = "nexus/auto";

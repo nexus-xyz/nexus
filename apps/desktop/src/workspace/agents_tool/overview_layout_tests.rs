@@ -1,0 +1,177 @@
+//! Headless: the Overview tab's layout. A quiet session shows its lead and a note, never "Nothing open". A waiting
+//! agent gets a card on top. Many background commands fold under "N more", and the keys skip the folded ones.
+use super::*;
+use crate::workspace::side_pane::Tool;
+use crate::workspace::{code_view::CodeView, machine_source::MachineSource};
+use core::prelude::v1::test;
+use gpui_kit::{TestAppContext, VisualTestContext};
+
+const ID: &str = "overview-layout";
+
+fn overview(events: Vec<WbEvent>, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let (gateway, _) = crate::gateway::Gateway::start();
+    let (_, arrive) = futures::channel::mpsc::unbounded();
+    let (_, arrivals) = futures::channel::mpsc::unbounded();
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut workspace = Workspace::with_machine_source(
+            Arc::new(gateway),
+            arrive,
+            arrivals,
+            false,
+            MachineSource::isolated(),
+            window,
+            cx,
+        );
+        workspace._code_poll = Task::ready(());
+        workspace.code = None;
+        workspace.runner = None;
+        workspace.auth = crate::workspace::Auth::SignedIn;
+        let mut view = CodeView::new(ID.into(), window, cx);
+        view.loaded = true;
+        workspace.view = View::Code(view);
+        workspace.side.fixture_session(ID);
+        let events: Vec<StoredEvent> = events
+            .into_iter()
+            .enumerate()
+            .map(|(seq, event)| StoredEvent {
+                thread_id: ID.into(),
+                seq: seq as i64 + 1,
+                at: seq as i64 + 1,
+                event,
+            })
+            .collect();
+        let mut state = AgentsTool::resting(ID.into(), cx);
+        state.crew = Some(crew_fold::fold_crew(&events, SessionAgent::Claude));
+        state.events = Arc::new(events);
+        workspace.side.agents = Some(state);
+        workspace.side.open = true;
+        workspace.side.select_tool(Tool::Agents);
+        workspace
+    });
+    workspace.update_in(cx, |_, window, _| window.activate_window());
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+fn agent(id: &str, description: &str) -> WbEvent {
+    WbEvent::Tool {
+        id: id.into(),
+        name: "Agent".into(),
+        input: json!({"description": description}),
+        parent: None,
+    }
+}
+
+fn command(id: &str, line: &str) -> WbEvent {
+    WbEvent::Tool {
+        id: id.into(),
+        name: "Bash".into(),
+        input: json!({"command": line, "run_in_background": true}),
+        parent: None,
+    }
+}
+
+fn selector(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+/// The ids of the live background commands, in the order the tab lists them.
+fn command_ids(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    workspace.read_with(cx, |workspace, _| {
+        let state = workspace.side.agents.as_ref().unwrap();
+        let crew = state.crew.as_ref().unwrap();
+        let rows = model::folded_rows(crew, false, None, &state.collapsed);
+        rows.commands.iter().map(|node| node.id.clone()).collect()
+    })
+}
+
+#[gpui_kit::test]
+fn a_quiet_session_shows_its_lead_and_a_note_not_nothing_open(cx: &mut TestAppContext) {
+    let (_, cx) = overview(Vec::new(), cx);
+    assert!(cx.debug_bounds("nothing-open").is_none(), "the tool list is gone");
+    assert!(
+        cx.debug_bounds("agents-alone").is_some(),
+        "the lead works alone: the note says what will show here"
+    );
+    assert!(cx.debug_bounds("needs-you").is_none());
+    assert!(cx.debug_bounds("background-commands").is_none());
+}
+
+#[gpui_kit::test]
+fn a_sub_agent_replaces_the_note(cx: &mut TestAppContext) {
+    let (_, cx) = overview(vec![agent("child", "Inspect layout")], cx);
+    assert!(cx.debug_bounds("agents-alone").is_none());
+}
+
+#[gpui_kit::test]
+fn a_waiting_agent_gets_a_card_above_the_tree(cx: &mut TestAppContext) {
+    let approval = WbEvent::Approval {
+        request_id: "req".into(),
+        tool_use_id: Some("use".into()),
+        tool: "Bash".into(),
+        input: json!({"command": "cargo test -p nexus-types"}),
+        description: None,
+        suggestions: vec![],
+        parent: Some("child".into()),
+    };
+    let (_, cx) = overview(vec![agent("child", "Check the contract"), approval], cx);
+    assert!(cx.debug_bounds("needs-you").is_some(), "a waiting agent has a card");
+    assert!(
+        cx.debug_bounds("agents-key-hints").is_none(),
+        "the key hints wait for the list's focus"
+    );
+}
+
+#[gpui_kit::test]
+fn many_commands_fold_under_more_and_unfold_on_click(cx: &mut TestAppContext) {
+    let count = model::COMMANDS_SHOWN + 3;
+    let events = (0..count)
+        .map(|ix| command(&format!("sh{ix}"), &format!("npm run watch:{ix}")))
+        .collect();
+    let (workspace, cx) = overview(events, cx);
+    let ids = command_ids(&workspace, cx);
+    assert_eq!(ids.len(), count, "every command is live");
+    for (ix, id) in ids.iter().enumerate() {
+        let shown = cx.debug_bounds(selector(format!("crew-command-{id}"))).is_some();
+        assert_eq!(shown, ix < model::COMMANDS_SHOWN, "command {ix} shown: {shown}");
+    }
+    let more = cx
+        .debug_bounds("all-background-commands")
+        .expect("the rest fold under N more");
+    cx.simulate_click(more.center(), Modifiers::none());
+    cx.run_until_parked();
+    let all = workspace.read_with(cx, |workspace, _| {
+        workspace.side.agents.as_ref().unwrap().show_all_commands
+    });
+    let size = cx.update(|window, _| window.viewport_size());
+    assert!(all, "the click on {more:?} in {size:?} shows every command");
+    for id in &ids {
+        assert!(
+            cx.debug_bounds(selector(format!("crew-command-{id}"))).is_some(),
+            "after the click every command shows"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn the_keys_skip_folded_commands(cx: &mut TestAppContext) {
+    let count = model::COMMANDS_SHOWN + 2;
+    let events = (0..count)
+        .map(|ix| command(&format!("sh{ix}"), &format!("serve {ix}")))
+        .collect();
+    let (workspace, cx) = overview(events, cx);
+    let ids = command_ids(&workspace, cx);
+    let last_shown = ids[model::COMMANDS_SHOWN - 1].clone();
+    workspace.update(cx, |workspace, cx| {
+        for _ in 0..count + 4 {
+            workspace.agent_key("down", cx);
+        }
+        let cursor = workspace.side.agents.as_ref().unwrap().cursor.clone();
+        assert_eq!(
+            cursor.as_deref(),
+            Some(last_shown.as_str()),
+            "Down stops at the last command on screen"
+        );
+    });
+}

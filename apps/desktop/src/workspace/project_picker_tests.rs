@@ -55,6 +55,7 @@ fn project(id: &str, remote: Option<&str>, machine: Option<&str>) -> CodeProject
         sessions: Vec::new(),
         machine: machine.map(String::from),
         added_at: 0,
+        empty_workspace: false,
     }
 }
 
@@ -324,4 +325,18 @@ fn a_lit_row_maps_to_its_child_past_the_section_titles() {
     assert_eq!(rows.child_of(3), Some(6));
     assert_eq!(rows.child_of(4), Some(7));
     assert_eq!(rows.child_of(5), None, "New project sits under the list");
+}
+
+#[gpui_kit::test]
+fn picking_another_project_keeps_the_picked_agent_and_model(cx: &mut TestAppContext) {
+    use nexus_workbench::event::SessionAgent;
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.code_form.agent = SessionAgent::Codex;
+        workspace.code_form.model = Some("picked-model".into());
+        workspace.open_new_code_in("local".into(), window, cx);
+        assert_eq!(workspace.code_form.project.as_deref(), Some("local"));
+        assert_eq!(workspace.code_form.agent, SessionAgent::Codex);
+        assert_eq!(workspace.code_form.model.as_deref(), Some("picked-model"));
+    });
 }

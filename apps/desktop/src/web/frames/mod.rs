@@ -37,11 +37,11 @@ pub(super) fn off() -> bool {
 pub(super) fn wanted() -> bool {
     !off()
         // Off unless asked for, until it is tested on more GPUs and drivers than one AMD laptop (2026-11-05).
-        && std::env::var("NEXUS_WEB_GPU").is_ok_and(|value| value == "1")
+        && crate::services::config::web_gpu_is_on()
         // Chromium shares frames only through its X11 backend (XWayland on Wayland), and paints none at all when
         // asked to on another. So: an X display, and no other backend asked for.
         && std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty())
-        && std::env::var("NEXUS_CEF_OZONE").map_or(true, |ozone| ozone == "x11")
+        && crate::services::config::cef_ozone().map_or(true, |ozone| ozone == "x11")
         && gpui_wgpu::shared_device().is_some_and(|(device, _)| {
             device
                 .features()
@@ -52,7 +52,7 @@ pub(super) fn wanted() -> bool {
 /// Turn GPU frames off for the app's life, and open this page again with CPU frames.
 fn turn_off(shared: &mut Shared, why: &str) {
     if !OFF.swap(true, Ordering::Relaxed) {
-        eprintln!("nexus-desktop-gpui: GPU frames off, pages use CPU frames: {why}");
+        log::warn!("GPU frames off, pages use CPU frames: {why}");
     }
     shared.gpu_failed = true;
 }

@@ -2,7 +2,7 @@ import type { E2eDevice } from "./api";
 import type { ComputerBranchList, ComputerOperation, ComputerPresence, ComputerProjectChoice, ComputerReplyEnvelope, ComputerRequestEnvelope, ComputerResult, ComputerScope, ExecutionOrigin } from "./computer-types";
 import { b64u, type DeviceKey, sign, verify } from "./e2e";
 import type { DeviceTrustMode } from "./device-trust";
-import { type DeviceReader, trustedRunner } from "./remote-control";
+import { type DeviceReader, RunnerTrustError, trustedRunner } from "./remote-control";
 import { isComputerAgent, readComputerAgents, readComputerModelSettings, readComputerPayer, readComputerSelection, readComputerSessionSettings } from "./computer-settings";
 import { binary, COMPUTER_LEASE_MS, computerName, computerPresenceMessage, computerReplyMessage, computerRequestHash, computerRequestMessage, deviceId, integer, MAX_COMPUTER_PROMPT_BYTES, MAX_COMPUTER_REPLY_BYTES, MAX_COMPUTER_REQUEST_BYTES, object, openObject, protocolError, randomUuid, readScope, sameScope, sealObject, text, uuid } from "./computer-protocol";
 
@@ -64,6 +64,29 @@ export async function verifyComputerPresence({ presence: value, scope, reader, d
   const runner = await trustedRunner(devices, reader, presence.runnerDeviceId);
   if (!await verify(binary(runner.signingKey, 32), computerPresenceMessage(presence), binary(presence.signature, 64))) throw protocolError("This computer's identity could not be verified. Connect it again.");
   return presence;
+}
+
+/**
+ * Why a computer Gateway lists is not a destination. `organization`: it signed in to another of the person's
+ * organizations (`tenantId`). `unconfirmed`: this phone's approver is not confirmed here, so it trusts no computer yet.
+ * `untrusted`: this phone does not trust the computer's device. `invalid`: its presence does not verify.
+ */
+export type ComputerProblem = { reason: "organization"; tenantId: string } | { reason: "unconfirmed" | "untrusted" | "invalid" };
+
+/** {@link verifyComputerPresence}, with the reason instead of an error when it does not verify. */
+export async function checkComputerPresence(input: Parameters<typeof verifyComputerPresence>[0]): Promise<{ presence: ComputerPresence } | { problem: ComputerProblem }> {
+  let presence: ComputerPresence;
+  try { presence = parseComputerPresence(input.presence); } catch { return { problem: { reason: "invalid" } }; }
+  if (!sameScope(presence.scope, input.scope)) {
+    const other = presence.scope.gateway === input.scope.gateway && presence.scope.personId === input.scope.personId;
+    return { problem: other ? { reason: "organization", tenantId: presence.scope.tenantId } : { reason: "invalid" } };
+  }
+  try {
+    return { presence: await verifyComputerPresence(input) };
+  } catch (error) {
+    if (!(error instanceof RunnerTrustError)) return { problem: { reason: "invalid" } };
+    return { problem: { reason: error.kind === "unconfirmed" ? "unconfirmed" : "untrusted" } };
+  }
 }
 
 export function parseComputerReplyEnvelope(value: unknown): ComputerReplyEnvelope {

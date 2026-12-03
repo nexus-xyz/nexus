@@ -7,7 +7,10 @@
 //! A note is the agent's own text: its Markdown markers are stripped (`note_lines`), and it is drawn as plain text.
 //! The words, the files and the export are `nexus_desktop_core::agent_memory`'s.
 
-use gpui_kit::component::input::{Textarea, TextareaState};
+mod import;
+
+use crate::workspace::glass::FloatingGround;
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -17,6 +20,7 @@ use super::{Moves, Reply, call, day, pill, primary_pill, problem, quiet, quiet_p
 use crate::agent::Call;
 use crate::palette::Palette;
 use nexus_desktop_core::agent::Problem;
+use nexus_desktop_core::agent_compaction;
 use nexus_desktop_core::agent_memory::{self as words, MemoryFile, MemoryView, Note};
 
 /// A line of a file: its note's index in the view, and its place in that note.
@@ -59,9 +63,23 @@ pub struct MemoryPage {
     refused: Option<Problem>,
     status: Option<String>,
     working: bool,
+    /// Whether long conversations are summarised; None until read, and for an API that has no such setting.
+    compaction: Option<bool>,
+    /// The import sheet, while it is open.
+    import: Option<import::Importing>,
+    /// What the last import added, with its Undo.
+    bar: Option<import::Bar>,
+    paste: Entity<TextareaState>,
+    row_editor: Entity<TextareaState>,
+    /// The sheet's focus, so Esc closes it.
+    focus: FocusHandle,
     _read: Task<()>,
+    _compaction: Task<()>,
     _change: Option<Task<()>>,
     _export: Option<Task<()>>,
+    _import: Option<Task<()>>,
+    _file: Option<Task<()>>,
+    _paste: Subscription,
 }
 
 pub fn build(ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> Entity<MemoryPage> {
@@ -72,9 +90,33 @@ pub fn build(ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> Entit
                 .placeholder("Lily is in 1st grade at Rooftop.")
                 .auto_grow(2, 8)
         });
+        let paste = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Paste the assistant’s answer here.")
+                .auto_grow(4, 10)
+        });
+        let row_editor = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6));
+        let paste_sub = cx.subscribe(&paste, |page: &mut MemoryPage, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                page.paste_changed(cx);
+            }
+        });
         let read = call(&ctx, Call::Memory, window, cx, |page: &mut MemoryPage, reply, _, _| {
             page.read(reply)
         });
+        let compaction = call(
+            &ctx,
+            Call::Compaction,
+            window,
+            cx,
+            |page: &mut MemoryPage, reply, _, cx| {
+                page.compaction = reply
+                    .ok()
+                    .then(|| reply.body.as_ref().and_then(agent_compaction::enabled_of))
+                    .flatten();
+                cx.notify();
+            },
+        );
         MemoryPage {
             ctx,
             moves,
@@ -91,9 +133,19 @@ pub fn build(ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> Entit
             refused: None,
             status: None,
             working: false,
+            compaction: None,
+            import: None,
+            bar: None,
+            paste,
+            row_editor,
+            focus: cx.focus_handle(),
             _read: read,
+            _compaction: compaction,
             _change: None,
             _export: None,
+            _import: None,
+            _file: None,
+            _paste: paste_sub,
         }
     })
 }
@@ -318,6 +370,26 @@ impl MemoryPage {
                     if let Some(view) = &mut page.view {
                         view.learning = Some(learning);
                     }
+                }
+                None => page.refused = Some(words::memory_change_problem(502, None)),
+            },
+        );
+    }
+
+    fn summarise(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(
+            Some(Call::save_compaction(enabled)),
+            false,
+            window,
+            cx,
+            |page, body, _, _| match agent_compaction::enabled_of(&body) {
+                Some(enabled) => {
+                    page.compaction = Some(enabled);
+                    page.status = Some(if enabled {
+                        "Long conversations are summarised.".into()
+                    } else {
+                        "Long conversations are not summarised.".into()
+                    });
                 }
                 None => page.refused = Some(words::memory_change_problem(502, None)),
             },
@@ -551,6 +623,18 @@ impl Render for MemoryPage {
                 )));
         }
         head = head.child(div().flex_1());
+        if let (true, Some(on)) = (controls, self.compaction) {
+            head = head.child(
+                h_flex()
+                    .gap(px(8.))
+                    .text_color(palette.muted)
+                    .child(agent_compaction::SWITCH_LABEL)
+                    .child(
+                        ui::switch("memory-compaction", on, working, palette)
+                            .on_click(cx.listener(move |page, _, window, cx| page.summarise(!on, window, cx))),
+                    ),
+            );
+        }
         if controls {
             head = head
                 .child(
@@ -559,8 +643,10 @@ impl Render for MemoryPage {
                             .on_click(cx.listener(move |page, _, window, cx| page.pause(!paused, window, cx))),
                     ),
                 )
+                .child(pill("memory-export", "Export", palette).on_click(cx.listener(|page, _, _, cx| page.export(cx))))
                 .child(
-                    pill("memory-export", "Export", palette).on_click(cx.listener(|page, _, _, cx| page.export(cx))),
+                    pill("memory-import", "Import", palette)
+                        .on_click(cx.listener(|page, _, window, cx| page.open_import(window, cx))),
                 );
         }
         if !self.files.is_empty() && !self.forget_all {
@@ -574,6 +660,9 @@ impl Render for MemoryPage {
 
         // Over the file: what changed, what failed, the switch's state, Add a note and the saved model.
         let mut notes = v_flex().w_full().gap(px(10.)).px(px(16.)).pt(px(12.));
+        if let Some(bar) = self.import_bar(cx, palette) {
+            notes = notes.child(bar);
+        }
         if let Some(status) = &self.status {
             notes = notes.child(quiet(status.clone(), palette));
         }
@@ -640,6 +729,14 @@ impl Render for MemoryPage {
                 .text_color(palette.faint)
                 .child(format!("Saved model · {}", words::saved_model_text(&view.saved_model))),
         );
+        if controls {
+            notes = notes.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(palette.faint)
+                    .child(nexus_desktop_core::agent_memory_import::count_text(view.notes.len())),
+            );
+        }
 
         // The file in the code theme.
         let mut code = v_flex()
@@ -701,11 +798,7 @@ impl Render for MemoryPage {
                         ));
                         continue;
                     }
-                    let source = format!(
-                        "{} · {}",
-                        words::source_text(note).unwrap_or_else(|| words::audience(note).0),
-                        day(&note.created_at)
-                    );
+                    let source = nexus_desktop_core::agent_memory_import::from_column(note, &day(&note.created_at));
                     let trailing = match mode {
                         None => div()
                             .text_size(px(11.5))
@@ -821,7 +914,8 @@ impl Render for MemoryPage {
             .child(notes)
             .child(div().pt(px(12.)).child(code))
             .children(learned_from);
-        outer.child(side).child(main)
+        let import = self.import_sheet(cx, palette);
+        outer.relative().child(side).child(main).children(import)
     }
 }
 
@@ -902,7 +996,7 @@ impl MemoryPage {
             .gap(px(8.))
             .p(px(14.))
             .rounded(px(12.))
-            .bg(palette.menu)
+            .floating_ground(12.0, palette.menu, true, &palette)
             .border_1()
             .border_color(palette.border)
             .shadow(ui::lift(palette))

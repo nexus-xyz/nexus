@@ -2,7 +2,7 @@
 //! Nexus GPUI checks its feed with these and verifies the bytes with [`crate::verify`].
 //!
 //! The client is the host's: it must not follow redirects, so a credential never leaves the URL it was meant for.
-//! TLS is reqwest's `rustls-no-provider` with ring installed by [`install_tls`].
+//! TLS is reqwest's `rustls-no-provider` with aws-lc-rs installed by [`install_tls`].
 use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, HeaderValue};
@@ -19,13 +19,13 @@ pub const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(10 * 60);
 /// The largest update file accepted, as the cache's limit.
 pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
-/// rustls' ring provider for the process, once, before the first client: reqwest is built with
+/// rustls' aws-lc-rs provider for the process, once, before the first client: reqwest is built with
 /// `rustls-no-provider` (the apps' pin), which has none of its own. The same call as nexus-client's `install_tls`;
 /// whichever runs first wins and the others are no-ops.
 pub fn install_tls() {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 
@@ -49,10 +49,15 @@ fn network(message: &'static str) -> Failure {
     Failure::new("network", message, true)
 }
 
-fn not_found() -> Failure {
+/// The feed answered `status`. The status is in the message, so Settings tells a refused credential (401, 403) from a
+/// missing release (404) or an outage (5xx).
+fn not_found(status: reqwest::StatusCode) -> Failure {
     Failure::new(
         "release_not_found",
-        "The update feed has no release for this channel, or it returned an error. Nexus will check again later.",
+        format!(
+            "The update feed has no release for this channel, or it returned an error (HTTP {}). Nexus will check again later.",
+            status.as_u16()
+        ),
         false,
     )
 }
@@ -78,7 +83,7 @@ pub async fn manifest(
             .await
             .map_err(|_| network("The update service could not be reached. Check your connection or try again. Nexus will retry automatically."))?;
         if !response.status().is_success() {
-            return Err(not_found());
+            return Err(not_found(response.status()));
         }
         let body = response
             .text()
@@ -106,7 +111,7 @@ pub async fn download(
             .await
             .map_err(|_| network("The update service could not be reached. Check your connection or try again. Nexus will retry automatically."))?;
         if !response.status().is_success() {
-            return Err(not_found());
+            return Err(not_found(response.status()));
         }
         let total = response.content_length();
         if total.is_some_and(|total| total > MAX_BYTES) {

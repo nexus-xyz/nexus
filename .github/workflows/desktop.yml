@@ -1,14 +1,13 @@
 # The desktop app (apps/desktop): clippy and tests on Linux, macOS and Windows. Unsigned, no secrets.
-# The logos pending clearance are not in this repository: build.rs builds a generic stand-in for each, and the
-# tests that check a real logo's drawing skip.
+# The tree carries every logo the app embeds, so the tests that check a real logo's drawing run here.
 name: desktop
 
 on:
   pull_request:
-    paths: ["apps/desktop/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml"]
+    paths: ["apps/desktop/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml"]
   push:
     branches: [main]
-    paths: ["apps/desktop/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml"]
+    paths: ["apps/desktop/**", "crates/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml"]
 
 permissions:
   contents: read
@@ -24,11 +23,22 @@ env:
 
 jobs:
   desktop:
+    # Keeps the check names desktop (ubuntu-latest), desktop (macos-latest) and desktop (windows-latest).
+    name: desktop (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          - os: ubuntu-latest
+            # Boat (RUNNER_OPEN_L) for a push to main, or a pull request whose author and whoever started the run are both
+            # in NEXUS_DEV_LOGINS. Everything else, and either variable unset: ubuntu-latest. This picks a machine; it is not a
+            # security boundary.
+            runner: ${{ (github.event_name == 'push' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+          - os: macos-latest
+            runner: macos-latest
+          - os: windows-latest
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -68,7 +78,8 @@ jobs:
       # The one-line installers, against a local fake feed. Each runner tests the script for its own system.
       - name: installer tests
         run: node --test apps/desktop/packaging/install/install.test.mjs
-      # The release's feed script (packaging/feed.py). The updater crate's tests read the same sample manifest.
-      - name: Feed script tests
+      # The release's feed script (packaging/feed.py) and the notice script (packaging/notice.py). The updater crate's
+      # tests read the same sample manifest and the same notice cases.
+      - name: Feed and notice script tests
         if: runner.os == 'Linux'
-        run: python3 -m unittest apps/desktop/packaging/test_feed.py
+        run: python3 -m unittest apps/desktop/packaging/test_feed.py apps/desktop/packaging/test_notice.py

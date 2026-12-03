@@ -187,6 +187,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_threads",
     "wb_code_control",
     "wb_code_control_set",
+    "wb_control_recent",
     "wb_agent_models",
     "wb_project_add",
     "wb_project_clone",
@@ -197,6 +198,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_project_default",
     "wb_project_remove",
     "wb_project_update",
+    "wb_project_links_set",
     "wb_project_setup",
     "wb_session_start_preference",
     "wb_session_start_overrides",
@@ -210,6 +212,8 @@ pub const COMMANDS: &[&str] = &[
     "wb_project_defaults_set",
     "wb_project_claude_trust",
     "wb_project_claude_trust_set",
+    "wb_project_memory_sharing",
+    "wb_project_memory_sharing_set",
     "wb_schedules",
     "wb_schedule_save",
     "wb_schedule_delete",
@@ -420,6 +424,14 @@ struct ProjectUpdateArgs {
     project_id: String,
     pinned: Option<bool>,
     archived: Option<bool>,
+}
+
+/// `wb_project_links_set`'s arguments: a Gateway and organization, its automatic links, and the person's picks.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectLinksSetArgs {
+    gateway: String,
+    links: Vec<crate::project_links::ProjectLink>,
 }
 
 #[derive(Deserialize)]
@@ -850,6 +862,15 @@ impl Api {
                 let choice: Choice = args_of(name, args)?;
                 json(self.set_code_control(choice.enabled).await)
             }
+            "wb_control_recent" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    thread_id: String,
+                }
+                let a: A = args_of(name, args)?;
+                json(Ok(self.control_recent(a.thread_id).await))
+            }
             "wb_agent_models" => json(self.agent_models().await),
             "wb_overview" => json(self.overview().await),
             // The sessions with their live fields, and nothing else: no agent check and no Gateway call, so a window
@@ -887,6 +908,10 @@ impl Api {
             "wb_project_update" => {
                 let a: ProjectUpdateArgs = args_of(name, args)?;
                 json(self.project_update(a.project_id, a.pinned, a.archived).await)
+            }
+            "wb_project_links_set" => {
+                let a: ProjectLinksSetArgs = args_of(name, args)?;
+                json(self.project_links_set(a.gateway, a.links).await)
             }
             "wb_project_setup" => {
                 let a: ProjectArg = args_of(name, args)?;
@@ -927,6 +952,22 @@ impl Api {
                 let a: Args = args_of(name, args)?;
                 let wb = self.wb.clone();
                 json(blocking(move || wb.set_claude_trust(&a.project_id, a.trusted)).await)
+            }
+            "wb_project_memory_sharing" => {
+                let a: ProjectArg = args_of(name, args)?;
+                let wb = self.wb.clone();
+                json(blocking(move || wb.memory_sharing(&a.project_id)).await)
+            }
+            "wb_project_memory_sharing_set" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Args {
+                    project_id: String,
+                    sharing: nexus_agent_memory::Sharing,
+                }
+                let a: Args = args_of(name, args)?;
+                let wb = self.wb.clone();
+                json(blocking(move || wb.set_memory_sharing(&a.project_id, a.sharing)).await)
             }
             "wb_schedules" => json(self.schedules().await),
             "wb_schedule_save" => {
@@ -1513,12 +1554,20 @@ impl Api {
     }
 
     /// Starts the cloud machine's own setup of GitHub's `repo` (`owner/name`), once for the host's life, with its state
-    /// saved in `file` and its GitHub token from `token` ([`cloud_setup`]). nexus-host calls it at boot when
-    /// Gateway's `cloud.json` names a setup. Nothing runs again when the file says it is ready or failed.
-    pub fn begin_cloud_setup(&self, repo: String, file: PathBuf, token: Arc<dyn cloud_setup::TokenSource>) {
+    /// saved in `file` and its GitHub token from `token` ([`cloud_setup`]), and the project's other repositories
+    /// beside it (`siblings`). nexus-host calls it at boot when Gateway's `cloud.json` names a setup. Nothing runs
+    /// again when the file says it is ready or failed.
+    pub fn begin_cloud_setup(
+        &self,
+        repo: String,
+        siblings: Vec<cloud_setup::Sibling>,
+        file: PathBuf,
+        token: Arc<dyn cloud_setup::TokenSource>,
+    ) {
         let Ok(home) = self.machine.home() else {
             return;
         };
+        self.setup.set_siblings(siblings);
         let Some(start) = self.setup.claim(&repo, file, token, &home) else {
             // Ready already (a wake, a restart): the repository is there, so its `.agents/resume` runs.
             self.resume_cloud();
@@ -1526,6 +1575,17 @@ impl Api {
         };
         let api = self.clone();
         tokio::spawn(async move { api.run_cloud_setup(start).await });
+    }
+
+    /// The project's saved setup script, run instead of the primary's `.agents/setup` (a setup check's machine).
+    /// nexus-host sets it before [`Api::begin_cloud_setup`].
+    pub fn set_cloud_setup_script(&self, script: Option<String>) {
+        self.setup.set_script(script);
+    }
+
+    /// The primary's folder, and whether its clone stands, once the machine's setup chose it.
+    pub fn cloud_setup_folder(&self) -> Option<(PathBuf, bool)> {
+        self.setup.folder().map(|folder| (folder, self.setup.kept_clone()))
     }
 
     /// Gives the repository's `.agents/resume` the agent's environment (`env` answers None while the person's
@@ -1571,6 +1631,11 @@ impl Api {
         let (Some(repo), Some(source)) = (self.setup.repo(), self.setup.token_source()) else {
             return;
         };
+        let siblings = self.setup.siblings();
+        let sibling_auths = match start {
+            cloud_setup::Start::SetupAt(_) => Vec::new(),
+            cloud_setup::Start::Clone => cloud_setup::sibling_auths(&siblings).await,
+        };
         let auth = match start {
             cloud_setup::Start::SetupAt(_) => None,
             cloud_setup::Start::Clone => {
@@ -1598,7 +1663,16 @@ impl Api {
                 wb.projects()
                     .is_ok_and(|projects| projects.iter().any(|p| Path::new(&p.path) == theirs))
             };
-            let dest = cloud_setup::run(&setup, &repo, start, &home, &path, auth.as_ref(), &known)?;
+            let dest = cloud_setup::run(
+                &setup,
+                &repo,
+                &sibling_auths,
+                start,
+                &home,
+                &path,
+                auth.as_ref(),
+                &known,
+            )?;
             wb.add_project(&dest)
         })
         .await;
@@ -1606,6 +1680,9 @@ impl Api {
             Ok(project) => {
                 self.setup.ready(project.id);
                 source.done().await;
+                for sibling in &siblings {
+                    sibling.token.done().await;
+                }
                 // The person's credentials may be on the machine already (the app connected during the setup).
                 self.resume_cloud();
             }
@@ -1677,6 +1754,16 @@ impl Api {
     ) -> Result<Project> {
         let wb = self.wb.clone();
         blocking(move || wb.update_project(&project_id, pinned, archived)).await
+    }
+
+    /// Replaces `gateway`'s automatic links to its projects ([`crate::project_links`]); manual ones stay.
+    pub async fn project_links_set(
+        &self,
+        gateway: String,
+        links: Vec<crate::project_links::ProjectLink>,
+    ) -> Result<()> {
+        let wb = self.wb.clone();
+        blocking(move || wb.set_project_links(&gateway, &links)).await
     }
 
     /// The command run in each new worktree of the project before its first turn ([`crate::setup`]), if any.
@@ -2302,6 +2389,15 @@ impl Api {
     pub async fn code_control(&self) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
         blocking(move || wb.code_control()).await
+    }
+
+    /// The device whose command this computer last ran in the session, while that was recent.
+    pub async fn control_recent(&self, thread_id: String) -> Option<crate::session_sync::control::ControlledFrom> {
+        let wb = self.wb.clone();
+        blocking(move || Ok(wb.controlled_from(&thread_id)))
+            .await
+            .ok()
+            .flatten()
     }
 
     pub async fn set_code_control(&self, enabled: bool) -> Result<crate::session_sync::control::Settings> {

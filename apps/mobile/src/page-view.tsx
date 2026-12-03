@@ -1,5 +1,4 @@
 import { consentKey, createBridge, sharedWriteKey, type BridgeReply, type PageComment, type PageFrame, type SiteFrameRoute } from "@nexus/kit";
-import * as WebBrowser from "expo-web-browser";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
@@ -18,6 +17,7 @@ import { useScreenFocused } from "@/screen-focus";
 import { goToCellScript, readSheetSelection, sheetCellScript, type CellRange, type SheetSelection } from "@/sheet-cell";
 import { readSitePinEvent, siteMarkers, sitePinScript, updateSitePins, type SitePinEvent } from "@/site-pins";
 import { font, text, useTheme } from "@/theme";
+import { openWeb } from "@/web-links";
 
 /**
  * A Nexus Page in a WebView, as Nexus UI's sandboxed frame shows it. `load` asks Gateway for the signed
@@ -188,7 +188,8 @@ export function PageView({ load, follow, onDocOutline, docHeading, onSheetSelect
           }
         }
         const go = pageNavigation(frame.url, request.url);
-        if (go === "browser" && request.isTopFrame !== false) void WebBrowser.openBrowserAsync(request.url).catch(() => undefined);
+        // Off the page's origin: Nexus's own pages in Safari, other sites in the in-app browser (`web-links.ts`).
+        if (go === "browser" && request.isTopFrame !== false) void openWeb(request.url);
         return go === "load";
       }}
       onLoadEnd={() => {

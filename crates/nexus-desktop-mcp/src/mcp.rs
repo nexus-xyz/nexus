@@ -45,12 +45,23 @@ pub fn values(vault: &Vault) -> Values {
 /// after each save: the enabled ones, with their values from the keychain. The keychain is read only when an enabled
 /// server has a secret, as at an agent's start.
 pub fn for_service(servers: &[McpServer], vault: &Vault) -> Handed {
-    let saved = if servers.iter().any(|s| s.enabled && !s.secrets.is_empty()) {
-        values(vault)
-    } else {
-        Values::new()
+    nexus_workbench::mcp_servers::handed(servers, &saved_for(servers, vault))
+}
+
+/// The saved values `servers` need: Settings' entry, read only when an enabled Settings server has a secret, and the
+/// plugins' own entry, read only when an enabled plugin has one.
+pub fn saved_for(servers: &[McpServer], vault: &Vault) -> Values {
+    let needs = |plugin: bool| {
+        servers
+            .iter()
+            .any(|s| s.enabled && !s.secrets.is_empty() && s.plugin.is_some() == plugin)
     };
-    nexus_workbench::mcp_servers::handed(servers, &saved)
+    let mut saved = if needs(false) { values(vault) } else { Values::new() };
+    if needs(true) {
+        // A plugin's id is never a Settings server's name (`nexus_desktop_core::plugins::session::servers`).
+        saved.extend(nexus_desktop_core::plugins::session::values(vault));
+    }
+    saved
 }
 
 fn valid_name(name: &str) -> bool {
@@ -171,9 +182,10 @@ pub use nexus_workbench::mcp_bridge::{relay_to_app, route, serve_lines};
 /// which `nexus-host` uses too.
 pub use nexus_workbench::mcp_bridge::gemini_schema;
 
-/// Adds a `View it:` line with the page's viewer link to a page tool's answer, for an agent that forwards no tool answer
-/// to the app (Antigravity: agy 1.5.15's ACP `tool_call_update` for an MCP tool has no content). The app finds the
-/// page only in the agent's reply then, so the model needs a link to print. `ui`: Nexus UI's base URL. The
+/// Adds a `View it:` line with the page's viewer link to a page tool's answer, so the model has a link to give when
+/// the person asks for one. An agent that forwards no tool answer to the app (Antigravity: agy 1.5.15's ACP
+/// `tool_call_update` for an MCP tool has no content) prints it every time: the app finds the page only in the
+/// agent's reply then. `ui`: Nexus UI's base URL. The
 /// `/app?next=/pages/<id>` link opens the page through the person's active organization (`page_links::page_link`).
 pub fn with_view_link(message: &Value, answer: &mut Value, ui: &str) {
     if message["method"] != "tools/call" {
@@ -269,6 +281,7 @@ mod tests {
             url: None,
             secrets: vec!["LINEAR_KEY".into()],
             tool_timeout_sec: None,
+            plugin: None,
         }
     }
 
@@ -281,6 +294,7 @@ mod tests {
             url: Some("https://mcp.example.test/mcp".into()),
             secrets: vec!["Authorization".into()],
             tool_timeout_sec: None,
+            plugin: None,
         }
     }
 
@@ -355,7 +369,7 @@ mod tests {
             args,
             [
                 "-c",
-                r#"mcp_servers.nexus={command="/Applications/Nexus.app/nexus-desktop",args=["--mcp"],env_vars=["NEXUS_MCP_URL","NEXUS_MCP_TOKEN"]}"#
+                r#"mcp_servers.nexus={command="/Applications/Nexus.app/nexus-desktop",args=["--mcp"],env_vars=["NEXUS_MCP_URL","NEXUS_MCP_TOKEN","NEXUS_MEMORY_SHARING"]}"#
             ]
         );
     }
@@ -496,10 +510,9 @@ mod tests {
 
     #[test]
     fn a_relay_to_an_app_that_is_gone_is_a_tool_error() {
-        // A port nothing listens on: bound, then let go.
-        let address = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("address");
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket.bind("127.0.0.1:0".parse().expect("address")).expect("bind");
+        let address = socket.local_addr().expect("bound address");
         let call = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "watch_pull_request"}});
         let answer = relay_to_app(&address, "t", &call);
         assert_eq!(answer["id"], 4);
@@ -558,7 +571,7 @@ mod tests {
         }
         assert_eq!(
             check(&[McpServer {
-                name: "nexus_apps".into(),
+                name: "nexus_desktop".into(),
                 ..local()
             }]),
             Ok(())

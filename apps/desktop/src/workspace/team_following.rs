@@ -10,36 +10,23 @@ use gpui_kit::{
     prelude::*,
     *,
 };
+use nexus_client::team as wire;
 use nexus_desktop_core::presence::{self, Member};
-use serde::Deserialize;
 use serde_json::Value;
 
-/// `GET /v1/threads?scope=following`, as Nexus UI's `followedThreads` asks it.
-pub(super) const PATH: &str = "/v1/threads?scope=following&limit=20";
+/// One followed session ([`wire::FOLLOWING`]): only what its row shows.
+pub(super) type Followed = wire::Followed;
 
-/// One followed session: only what its row shows.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Followed {
-    thread_id: String,
-    person_id: String,
-    agent: Option<String>,
-    status: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct List {
-    threads: Vec<Followed>,
-}
-
-/// The followed sessions in a `/v1/threads` answer; None when it is not one.
+/// The followed sessions in a [`wire::FOLLOWING`] answer; None when it is not one.
 pub(super) fn parse(value: Value) -> Option<Vec<Followed>> {
-    serde_json::from_value::<List>(value).ok().map(|list| list.threads)
+    serde_json::from_value::<wire::Threads<Followed>>(value)
+        .ok()
+        .map(|list| list.threads)
 }
 
-/// Whether `/v1/orgs/settings` says members watch each other's sessions.
+/// Whether the organization's settings ([`wire::ORG_SETTINGS`]) say members watch each other's sessions.
 pub(super) fn sessions_on(settings: &Value) -> bool {
-    settings.get("multiplayerSessions").and_then(Value::as_bool) == Some(true)
+    wire::read::<wire::OrgSettings>(settings).multiplayer_sessions == Some(true)
 }
 
 /// The agent's name, as `agentName` in `synced/model.ts`: a session agent's label (session sync takes Claude Code,
@@ -71,7 +58,7 @@ fn owner<'a>(members: impl Iterator<Item = &'a Member>, person: &str) -> String 
 
 impl Workspace {
     pub(super) fn render_following(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let team = &self.team_presence;
+        let team = &self.org_scope.team_presence;
         if self.team_scope().is_none() || !team.sessions || team.disabled || team.following.is_empty() {
             return None;
         }

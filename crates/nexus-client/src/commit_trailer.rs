@@ -77,7 +77,7 @@ pub fn parameters(existing: Option<&str>, surface: Surface) -> String {
 /// Checked at each launch or workbench commit; an unavailable Gateway does not establish eligibility.
 pub async fn desktop_eligible(client: &crate::Client) -> bool {
     client
-        .get("/v1/tenants/me")
+        .get(crate::account::TENANT)
         .await
         .is_ok_and(|me| desktop_eligible_identity(&me))
 }

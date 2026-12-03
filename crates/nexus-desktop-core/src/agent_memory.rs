@@ -14,12 +14,17 @@ pub const NOTE_KINDS: [&str; 4] = ["people", "preferences", "places", "routines"
 /// Where a note came from, with the memory controls on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Source {
-    /// `conversation`, `told` or `added`.
+    /// `conversation`, `told`, `added` or `imported`.
     pub kind: String,
     pub surface: Option<String>,
     /// The errand whose thread it came from: its id and goal.
     pub errand: Option<(String, String)>,
+    /// An imported note's `from` (`chatgpt`, `file`, …) and the import's id, for its Undo.
+    pub import: Option<(String, String)>,
 }
+
+/// The source kinds this shell reads. A note with another kind keeps its text and loses only its source.
+const SOURCE_KINDS: [&str; 4] = ["conversation", "told", "added", "imported"];
 
 /// One note of `GET /agent/memory`.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,15 +65,19 @@ fn text(value: &Value, key: &str) -> Option<String> {
 pub fn note_of(value: &Value) -> Option<Note> {
     let audience = text(value, "audience").filter(|audience| audience == "dm" || audience == "channel")?;
     let source = value.get("source").and_then(|source| {
-        let kind = text(source, "kind").filter(|kind| matches!(kind.as_str(), "conversation" | "told" | "added"))?;
+        let kind = text(source, "kind").filter(|kind| SOURCE_KINDS.contains(&kind.as_str()))?;
         let errand = source.get("errand").and_then(|errand| {
             let id = text(errand, "id").filter(|id| !id.is_empty())?;
             Some((id, text(errand, "goal")?))
         });
+        let import = (kind == "imported")
+            .then(|| Some((text(source, "from")?, text(source, "import").unwrap_or_default())))
+            .flatten();
         Some(Source {
             kind,
             surface: text(source, "surface"),
             errand,
+            import,
         })
     });
     Some(Note {
@@ -127,6 +136,13 @@ pub fn source_text(note: &Note) -> Option<String> {
     let source = note.source.as_ref()?;
     if source.kind == "added" {
         return Some("You added it".into());
+    }
+    if source.kind == "imported" {
+        let from = source.import.as_ref().map_or("", |(from, _)| from.as_str());
+        return Some(format!(
+            "Imported from {}",
+            crate::agent_memory_import::origin_label(from)
+        ));
     }
     if let Some((_, goal)) = &source.errand {
         return Some(format!("Errand: {goal}"));
@@ -442,6 +458,23 @@ pub fn forgotten_text(one: bool, count: u64, assistant: &str) -> String {
     )
 }
 
+/// The first line of the thread's answer to "what do you remember" (ASSISTANT.md §6 says *memory* and *memory item*,
+/// never *notes*). `enabled`: personal memory is on; `empty`: it holds no item.
+pub fn thread_memory_heading(enabled: bool, empty: bool, assistant: &str) -> String {
+    if !enabled {
+        format!("Memory is off: {assistant} remembers nothing about you.")
+    } else if empty {
+        "Nothing in memory yet. Say “Remember that…” to add an item.".into()
+    } else {
+        "In memory:".into()
+    }
+}
+
+/// The thread's line once memory items are forgotten.
+pub fn thread_forgotten_text(count: u64) -> String {
+    format!("Forgot {count} memory {}.", if count == 1 { "item" } else { "items" })
+}
+
 /// What the view says when a read or a forget fails.
 pub fn memory_problem(status: u16, body: Option<&Value>) -> Problem {
     view_problem(status, body, |detail| {
@@ -532,6 +565,12 @@ fn note_json(note: &Note) -> Value {
         }
         if let Some((id, goal)) = &source.errand {
             kept.insert("errand".into(), json!({ "id": id, "goal": goal }));
+        }
+        if let Some((from, import)) = &source.import {
+            kept.insert("from".into(), json!(from));
+            if !import.is_empty() {
+                kept.insert("import".into(), json!(import));
+            }
         }
         out.insert("source".into(), Value::Object(kept));
     }
@@ -792,5 +831,28 @@ mod tests {
         );
         assert_eq!(forgotten_text(false, 3, "Nexus"), "Nexus forgot 3 notes.");
         assert_eq!(forgotten_text(true, 1, "Ada"), "Ada forgot the note.");
+    }
+
+    /// The thread says *memory* and *memory item*, never *notes* (ASSISTANT.md §6).
+    #[test]
+    fn the_thread_says_memory_not_notes() {
+        assert_eq!(
+            thread_memory_heading(false, true, "Nexus"),
+            "Memory is off: Nexus remembers nothing about you."
+        );
+        assert_eq!(
+            thread_memory_heading(true, true, "Nexus"),
+            "Nothing in memory yet. Say “Remember that…” to add an item."
+        );
+        assert_eq!(thread_memory_heading(true, false, "Nexus"), "In memory:");
+        assert_eq!(thread_forgotten_text(1), "Forgot 1 memory item.");
+        assert_eq!(thread_forgotten_text(3), "Forgot 3 memory items.");
+        for line in [
+            thread_memory_heading(false, true, "Nexus"),
+            thread_memory_heading(true, true, "Nexus"),
+            thread_forgotten_text(2),
+        ] {
+            assert!(!line.contains("note"), "{line}");
+        }
     }
 }

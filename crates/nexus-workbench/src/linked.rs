@@ -8,6 +8,7 @@
 pub mod cross_project;
 pub mod halts;
 pub mod handoff;
+mod list_projects;
 pub mod messages;
 mod reports;
 pub mod results;
@@ -99,8 +100,8 @@ pub(crate) fn reached(limit: Option<u32>, count: usize) -> bool {
     limit.is_some_and(|limit| count >= limit as usize)
 }
 
-/// This computer's subsession settings, as the desktop app's Settings keep them: whether new sessions get subsessions,
-/// and the limits on them. A host that reads no such settings keeps [`Subsessions::default`].
+/// This computer's settings for subsessions and watched command wake-ups.
+/// A host without these settings uses [`Subsessions::default`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Subsessions {
     /// Whether a new session gets the subsession tools when its start does not say: the person's new sessions,
@@ -109,6 +110,8 @@ pub struct Subsessions {
     pub on: bool,
     pub first_start: crate::session_choice::Preference,
     pub limits: Limits,
+    /// The wake-up limit for watched commands in any session on this computer.
+    pub watch_notice_limit: crate::WatchNoticeLimit,
     /// "Enable cross-agent subsessions" turned off: a subsession runs only its parent's agent, on every route
     /// ([`Config::cross_agent_off`](crate::Config::cross_agent_off)). False by default.
     pub cross_agent_off: bool,
@@ -126,6 +129,7 @@ impl Default for Subsessions {
             on: true,
             first_start: crate::session_choice::Preference::Ask,
             limits: Limits::default(),
+            watch_notice_limit: crate::WatchNoticeLimit::default(),
             cross_agent_off: false,
             cross_project_on: true,
             agents: SubsessionAgents::default(),
@@ -395,8 +399,8 @@ impl Workbench {
         )
     }
 
-    /// Applies this computer's subsession settings: the switch to sessions made from now on, the limits as
-    /// [`Workbench::set_orchestration_limits`] does. Sessions already made keep their own switch.
+    /// Applies this computer's subsession settings and watched command wake-up limit.
+    /// Existing sessions keep their own subsession switch.
     pub fn set_subsessions(&self, subsessions: Subsessions) {
         {
             let mut config = self.inner.config.lock().unwrap_or_else(|p| p.into_inner());
@@ -405,6 +409,7 @@ impl Workbench {
             config.subsession_agents = subsessions.agents;
             config.subsessions = subsessions.on;
             config.subsessions_first_start = subsessions.first_start;
+            config.watch_notice_limit = subsessions.watch_notice_limit;
         }
         self.set_orchestration_limits(subsessions.limits);
     }
@@ -1229,12 +1234,32 @@ impl Workbench {
 
     /// Refuses `effort` for a linked session above what its ancestors allow ([`effort_under`]). Back to the model's
     /// default too, under an ancestor with an effort of its own: the default may be higher.
-    pub(crate) fn check_effort(&self, thread_id: &str, effort: Option<Effort>) -> crate::Result<()> {
+    pub(crate) fn check_effort(
+        &self,
+        thread_id: &str,
+        effort: Option<Effort>,
+        changes_model: bool,
+    ) -> crate::Result<()> {
         let record = self.record(thread_id)?;
         let ancestors = self.ancestors(&record)?;
         let agent = record.summary.agent;
-        if self.effort_under_all(agent, effort, &ancestors) == effort {
+        let allowed = self.effort_under_all(agent, effort, &ancestors);
+        if allowed == effort {
             return Ok(());
+        }
+        if effort.is_none()
+            && let Some(top) = allowed
+        {
+            let top = top.as_str();
+            let alternative = if changes_model {
+                format!("pick a model that offers {top} effort or lower")
+            } else {
+                format!("pick {top} effort or lower")
+            };
+            return Err(format!(
+                "This session can't use the model's default level while a session it was started under runs at {top} \
+                 effort. Set the sessions it was started under to Default, or {alternative}."
+            ));
         }
         Err(match self.effort_under_all(agent, Some(Effort::Max), &ancestors) {
             Some(top) => format!(
@@ -1268,13 +1293,32 @@ impl Workbench {
                 // The highest mode its agent offers at or below. An agent with none (OpenCode, which offers only Ask
                 // first, under Plan only) stops, halted, and its next launch refuses to run (`clamp_to_ancestors`).
                 match modes_within(child.summary.agent, mode).last() {
-                    Some(within) => patch.permission_mode = Some(*within),
-                    None => {
-                        if let Err(error) = self.stop(id) {
+                    Some(&within) => {
+                        let agent = harness(child.summary.agent);
+                        // End only this process so its parent can resume it and its children can keep running.
+                        if agent.mode_change_requires_restart(child.summary.permission_mode, within)
+                            && let Some(live) = self.live(id)
+                            && self.stop_live(&live, crate::StopReason::Stop, None).is_some()
+                            && let Err(error) = self.append(
+                                id,
+                                WbEvent::Notice {
+                                    text: format!(
+                                        "A session above this one lowered its permissions, so {} stopped. \
+                                         It runs in {} when it resumes.",
+                                        agent.label(),
+                                        mode_label(within),
+                                    ),
+                                },
+                            )
+                        {
                             eprintln!("nexus-workbench: {id}: {error}");
                         }
-                        continue;
+                        patch.permission_mode = Some(within);
                     }
+                    None => match self.stop(id) {
+                        Ok(()) => continue,
+                        Err(error) => eprintln!("nexus-workbench: {id}: {error}"),
+                    },
                 }
             }
             if effort {
@@ -1453,6 +1497,25 @@ mod tests {
         assert_eq!(effort_across(Codex, Some(Low), None), Some(Low));
     }
 
+    /// Grok's levels are low to xhigh: a ceiling below them is low, and one above them is no ceiling.
+    #[cfg(feature = "grok")]
+    #[test]
+    fn a_grok_subsession_takes_the_nearest_level_it_has() {
+        use Effort::*;
+        use SessionAgent::Grok;
+        for shared in [Low, Medium, High, Xhigh] {
+            assert_eq!(effort_across(Grok, None, Some(shared)), Some(shared));
+            assert_eq!(effort_across(Grok, Some(Xhigh), Some(shared)), Some(shared));
+        }
+        assert_eq!(effort_across(Grok, None, Some(Disabled)), Some(Low));
+        assert_eq!(effort_across(Grok, Some(High), Some(Minimal)), Some(Low));
+        for above in [Max, Ultra] {
+            assert_eq!(effort_across(Grok, None, Some(above)), None);
+            assert_eq!(effort_across(Grok, Some(High), Some(above)), Some(High));
+            assert_eq!(effort_across(Grok, Some(Xhigh), Some(above)), Some(Xhigh));
+        }
+    }
+
     /// Antigravity's levels are low to xhigh: a ceiling below them is low, and one above them is no ceiling.
     #[test]
     fn an_antigravity_subsession_takes_the_nearest_level_it_has() {
@@ -1487,10 +1550,12 @@ mod tests {
         }
         #[cfg(feature = "opencode")]
         {
-            assert_eq!(modes_within(SessionAgent::Opencode, Plan), []);
-            assert_eq!(
-                mode_refusal(SessionAgent::Opencode, Plan, Plan).as_deref(),
-                Some("OpenCode has no permission mode at or below Plan only, so it can't run under this session.")
+            assert_eq!(modes_within(SessionAgent::Opencode, Plan), [Plan]);
+            assert_eq!(modes_within(SessionAgent::Opencode, Auto), [Plan, Default, AcceptEdits]);
+            assert_eq!(mode_refusal(SessionAgent::Opencode, Default, Default), None);
+            assert!(
+                mode_refusal(SessionAgent::Opencode, Auto, BypassPermissions)
+                    .is_some_and(|refusal| refusal.starts_with("OpenCode can't run in Auto."))
             );
         }
         for agent in [

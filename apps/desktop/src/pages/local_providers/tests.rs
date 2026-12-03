@@ -233,12 +233,17 @@ async fn fixture() -> (
     TcpListener,
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (dir, file, keys, saved) = saved_provider(listener.local_addr().unwrap());
+    (dir, file, keys, saved, listener)
+}
+
+fn saved_provider(address: std::net::SocketAddr) -> (tempfile::TempDir, Arc<ProviderSettingsStore>, Arc<Keys>, Saved) {
+    let address = format!("http://{address}/v1");
     let dir = tempfile::tempdir().unwrap();
     let file = Arc::new(ProviderSettingsStore::in_config(dir.path()));
     let id = file.add_server("Test models".into(), &address, vec![], None).unwrap();
     let saved = Saved::from_settings(&file.read().unwrap(), &id).unwrap();
-    (dir, file, Arc::new(Keys::default()), saved, listener)
+    (dir, file, Arc::new(Keys::default()), saved)
 }
 
 #[tokio::test]
@@ -276,8 +281,9 @@ async fn check_uses_the_server_models_list_and_supports_typed_fallback() {
         }
     }
 
-    let (_dir, file, keys, saved, listener) = fixture().await;
-    drop(listener);
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let (_dir, file, keys, saved) = saved_provider(socket.local_addr().unwrap());
     assert!(matches!(
         check_saved(file, keys, saved).await,
         Some(Err(ProviderError::Unreachable { .. }))

@@ -14,14 +14,14 @@ pub async fn codex_web_search(client: &Client, agent: Agent, route: Route) -> bo
     agent == Agent::Codex
         && route == Route::Gateway
         && client
-            .get("/v1/orgs/settings")
+            .get(crate::team::ORG_SETTINGS)
             .await
             .is_ok_and(|settings| crate::agents::search_allowed(&settings))
 }
 
 /// Read the organization's subscription policy. A failed or invalid answer is not a policy denial.
 pub async fn subscriptions_allowed(client: &Client) -> Result<bool, String> {
-    let settings = client.get("/v1/orgs/settings").await.map_err(|error| {
+    let settings = client.get(crate::team::ORG_SETTINGS).await.map_err(|error| {
         let status = match &error {
             Error::Core(core) => format!(" (HTTP {})", core.status),
             _ => String::new(),

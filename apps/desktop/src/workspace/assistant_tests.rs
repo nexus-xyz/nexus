@@ -1,4 +1,4 @@
-//! The Assistant in the window: the kept page, its sidebar row's states, the palette's Hand off and the thread's send
+//! The Assistant in the window: the kept page, its sidebar row's states, the palette's Delegate and the thread's send
 //! states, on the production Workspace with a fixture backend that answers the agent API from the test.
 use super::super::navigation::test_backend::BackendProbe;
 use super::super::search::Target;
@@ -37,7 +37,7 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = account(false);
     workspace.accept_navigation_identity(&account, cx);
-    workspace.account = Some(account);
+    workspace.org_scope.account = Some(account);
     // An agent API, as `NEXUS_AGENTS_API_URL` or the setting gives one.
     workspace.agent = true;
     workspace
@@ -163,14 +163,14 @@ fn the_row_breathes_counts_unread_replies_and_says_needs_you(cx: &mut TestAppCon
     workspace.update(cx, |workspace, cx| {
         let mut other = account(true);
         other.org = "org-b".into();
-        workspace.account = Some(other);
+        workspace.org_scope.account = Some(other);
         workspace.assistant_account(cx);
         assert!(workspace.assistant.kept.is_none());
         assert_eq!(workspace.assistant.row, RowState::default());
     });
 }
 
-/// A21·e: over typed text the palette's first row is Hand off, with ⌘J; choosing it, or Cmd+J in the field, opens
+/// A21·e: over typed text the palette's first row is Delegate, with ⌘J; choosing it, or Cmd+J in the field, opens
 /// the Assistant and sends the text.
 #[gpui_kit::test]
 fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
@@ -182,7 +182,7 @@ fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
         workspace.palette_typed("dinner".into(), cx);
         let rows = workspace.palette_rows(cx);
         assert!(matches!(&rows[0].target, Target::HandOff(text) if text == "dinner"));
-        assert_eq!(rows[0].title.as_ref(), "Hand off “dinner”");
+        assert_eq!(rows[0].title.as_ref(), "Delegate “dinner”");
         assert_eq!(rows[0].keys.as_ref().map(|keys| keys.as_ref()), Some(ASSISTANT_HINT));
         // A scope keeps to its own rows.
         workspace.palette_typed(">dinner".into(), cx);
@@ -194,10 +194,13 @@ fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
         );
         workspace.palette_typed("dinner".into(), cx);
         assert!(workspace.palette_key("enter", false, window, cx));
+    });
+    // The palette's answer reaches the window as an event once the key is done.
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, _| {
         assert!(!workspace.overlay.palette().is_some());
         assert!(matches!(workspace.view, View::Page(PageId::Agent)));
     });
-    cx.run_until_parked();
     assert_eq!(last_ask(&backend).0, r#"{"message":"dinner","stream":true}"#);
     assert_eq!(asks(&backend), 1);
 
@@ -215,20 +218,21 @@ fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
         r#"{"message":"book nopa","stream":true,"conversation":"c1"}"#
     );
 
-    // Without the Assistant there is no Hand off.
+    // Without the Assistant there is no Delegate.
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.agent = false;
+        // The palette reads the window as it opens.
         workspace.open_palette(window, cx);
         workspace.palette_typed("dinner".into(), cx);
-        assert!(workspace.hand_off_text().is_none());
+        assert!(workspace.hand_off_text(cx).is_none());
         assert!(!matches!(workspace.palette_rows(cx).first(), Some(row) if matches!(row.target, Target::HandOff(_))));
     });
 }
 
-/// A1·C: Delivered, then Read once Nexus starts; Not sent when the agent service does not answer, with the offline
-/// line, and the message goes again by itself after a while.
+/// No Read receipts (ASSISTANT.md §2): the message is sent, then started once Nexus starts, with no line under it;
+/// Not sent when the agent service does not answer, with the offline line, and the message goes again by itself.
 #[gpui_kit::test]
-fn the_thread_reads_delivered_read_and_not_sent_and_resends_when_offline(cx: &mut TestAppContext) {
+fn the_thread_shows_not_sent_only_and_resends_when_offline(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
@@ -247,10 +251,7 @@ fn the_thread_reads_delivered_read_and_not_sent_and_resends_when_offline(cx: &mu
         .unbounded_send(sse("started", r#"{"conversation":"c1"}"#))
         .unwrap();
     cx.run_until_parked();
-    assert!(matches!(
-        page.read_with(cx, |page, _| page.sent()),
-        (Some(Sent::Read(_)), false)
-    ));
+    assert_eq!(page.read_with(cx, |page, _| page.sent()), (Some(Sent::Started), false));
     answer(&backend, ANSWER, cx);
 
     // The agent service does not answer: not sent, offline.
@@ -439,11 +440,11 @@ fn the_thread_has_time_lines_keeps_tapbacks_and_opens_the_contact_card(cx: &mut 
     assert!(!row(&workspace, cx).thinking, "the next Esc stops the answer");
 }
 
-/// The Assistant goes by the name the person gave its profile, in the chat and its views.
+/// The name stays Nexus (A17): a name on the person's agent profile is never read or shown.
 /// An email to approve draws its subject, body and signature apart (A7·a), and a written result with a title ends
 /// as its own row with Open (A7·f).
 #[gpui_kit::test]
-fn the_assistant_goes_by_its_name_and_the_card_shows_the_exact_text_in_parts(cx: &mut TestAppContext) {
+fn the_name_stays_nexus_and_the_card_shows_the_exact_text_in_parts(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     *backend.profiles.lock().expect("profiles") = Some(json!({ "data": [
@@ -457,27 +458,21 @@ fn the_assistant_goes_by_its_name_and_the_card_shows_the_exact_text_in_parts(cx:
     });
     cx.run_until_parked();
     assert!(
-        backend
+        !backend
             .reads
             .lock()
             .expect("reads")
             .iter()
             .any(|path| path == "/v1/agents/profiles")
     );
-    let name = workspace.update(cx, |workspace, _| workspace.assistant.name.clone());
-    assert_eq!(name.as_deref(), Some("Ada"));
 
     let page = workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_agent(None, window, cx);
         workspace.assistant.kept.as_ref().expect("kept").page.clone()
     });
     cx.run_until_parked();
-    assert_eq!(page.read_with(cx, |page, _| page.name().clone()), "Ada");
+    assert_eq!(page.read_with(cx, |page, _| page.name().clone()), "Nexus");
     cx.update(|window, cx| window.draw(cx).clear(cx));
-
-    // A name read later reaches the kept chat.
-    workspace.update(cx, |workspace, cx| workspace.set_assistant_name("Cedar".into(), cx));
-    assert_eq!(page.read_with(cx, |page, _| page.name().clone()), "Cedar");
 
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.hand_off("nudge dana about the SOW".into(), window, cx)
@@ -654,6 +649,7 @@ fn the_palette_matches_the_assistants_settings(cx: &mut TestAppContext) {
             assert_eq!(row.target, Target::AssistantView(view));
         }
         workspace.agent = false;
+        workspace.open_palette(window, cx);
         workspace.palette_typed("approvals".into(), cx);
         assert!(
             !workspace
@@ -695,7 +691,7 @@ fn a_switch_lands_on_the_same_assistant_view_and_back_returns(cx: &mut TestAppCo
         assert!(!workspace.land_after_switch(window, cx), "still the old account");
         let mut personal = account(true);
         personal.org = "me".into();
-        workspace.account = Some(personal);
+        workspace.org_scope.account = Some(personal);
         assert!(workspace.land_after_switch(window, cx));
         assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)));
         let (back, view) = workspace.accounts.back_target().expect("a way back");

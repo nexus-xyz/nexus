@@ -1041,6 +1041,10 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "Your inbox: what needs your attention in this organization; mark an item read or done",
             ),
             (
+                "runner <dispatch-script>",
+                "Run your company's own machines from your cloud account: a script you write starts, sleeps and deletes them",
+            ),
+            (
                 "search \"<query>\" [--type T]",
                 "Your chats, people, teams and models: what your role may read (⌘K in Nexus UI)",
             ),
@@ -1170,6 +1174,10 @@ const ENVIRONMENT: &[(&str, &str)] = &[
     #[cfg(feature = "grok")]
     ("NEXUS_GROK_AUTH", "subscription: run nexus grok on your Grok plan"),
     (
+        "NEXUS_RUNNER_TOKEN",
+        "nexus runner: the runner token from your organization's settings (starts with nxr_; required)",
+    ),
+    (
         "NEXUS_RECORDINGS_DIR",
         "Where nexus recordings reads screen recordings (default: Nexus for Mac's folder)",
     ),
@@ -1192,6 +1200,19 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 /// What a flag means, by command (`"team create --level"`), then by name.
 const FLAG_TEXT: &[(&str, &str)] = &[
     ("memory --repo", "Choose the repository whose notes to use"),
+    (
+        "memory list --all",
+        "List every note on this computer, with where it applies",
+    ),
+    ("memory add --repo", "Save the note for this repository"),
+    (
+        "memory move --to",
+        "Use all for Shared, or give a folder in the target repository",
+    ),
+    (
+        "memory copy --to",
+        "Use all for Shared, or give a folder in the target repository",
+    ),
     (
         "memory disable --export",
         "Save a Markdown copy to this path before turning off shared memory",
@@ -1235,13 +1256,18 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     ("devices pair --new", "Forget this computer's key and pair a new one"),
     (
         "devices pair --no-wait",
-        "Show the code and return without waiting for the approval",
+        "Show the code and return without waiting for the approval (under approvals)",
     ),
     (
         "devices pair --approver-code",
         "Confirm the approver without a prompt: the code its own screen shows",
     ),
     ("devices revoke --yes", "Revoke without asking"),
+    (
+        "devices serve --install",
+        "Start it at login from now on, and now: a launchd agent on macOS, a systemd user unit on Linux. Not on Windows",
+    ),
+    ("devices serve --uninstall", "Stop it, and no longer start it at login"),
     (
         "devices org-key --fingerprint",
         "Confirm your org's recovery key without a prompt: the fingerprint computed from your vault",
@@ -1765,6 +1791,15 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     (
         "codex --recording",
         "Start on a screen recording from Nexus for Mac (⌥⇧S): its id, or latest (the default); Codex gets its contact sheet",
+    ),
+    (
+        "runner --name",
+        "The name your organization's settings show for this runner (default: this computer's name)",
+    ),
+    ("runner --concurrency", "Jobs at once (1 to 256, default 8)"),
+    (
+        "runner --url",
+        "Nexus's address (default: NEXUS_GATEWAY, else the one you logged in to)",
     ),
     (
         "recordings frames --from",
@@ -2957,6 +2992,16 @@ pub fn command_catalog(version: &str) -> Value {
             ],
         )
     }));
+    commands.push(command(lit(
+        "runner",
+        "nexus runner <dispatch-script> [--name N] [--concurrency N] [--url U] [--json]",
+        "Run your company's own machines from your cloud account. The runner dials Nexus with NEXUS_RUNNER_TOKEN and waits; for each job (start, sleep or delete a machine) it runs your dispatch script once, with the job in environment variables",
+        &[
+            "NEXUS_RUNNER_TOKEN=nxr_… nexus runner /opt/nexus/dispatch.sh",
+            "NEXUS_RUNNER_TOKEN=nxr_… nexus runner ./dispatch.sh --name aws-production --concurrency 4",
+            "nexus runner help",
+        ],
+    )));
     commands.push(command(Literal {
         after: vec![(
             "subcommands",
@@ -2964,12 +3009,14 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "memory",
-            "nexus memory [status|enable|disable|list|add|edit|forget|import|export]",
-            "Manage the local shared memory that coding agents use across sessions and worktrees",
+            "nexus memory [status|enable|disable|list|add|edit|forget|move|copy|sharing|import|export]",
+            "Manage the local shared memory that coding agents use across sessions, worktrees and projects",
             &[
                 "nexus memory enable",
                 "nexus memory import claude",
-                "nexus memory list --json",
+                "nexus memory list --all --json",
+                "nexus memory sharing repository",
+                "nexus memory sharing off",
             ],
         )
     }));
@@ -2999,9 +3046,17 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "devices",
-            "nexus devices [list|pair|revoke|org-key] [--json]",
-            "Your devices for end-to-end encrypted session sync: pair this computer so its nexus claude and nexus codex sessions show in Nexus UI, and revoke a device",
-            &["nexus devices pair", "nexus devices", "nexus devices revoke dev_…"],
+            "nexus devices [list|pair|revoke|org-key|control|trust|serve|phone|folders] [--json]",
+            "Your devices for end-to-end encrypted session sync. Signing in makes this computer trusted when Gateway trusts every device you sign in on; otherwise pair it. Then its nexus claude and nexus codex sessions show in Nexus UI. Revoke a device here. With serve, your phone starts sessions on this computer without the desktop app",
+            &[
+                "nexus devices pair",
+                "nexus devices",
+                "nexus devices control",
+                "nexus devices trust gateway",
+                "nexus devices folders add ~/code/app",
+                "nexus devices serve --install",
+                "nexus devices revoke dev_…",
+            ],
         )
     }));
     commands.push(command(lit(
@@ -3118,6 +3173,11 @@ mod tests {
         ] {
             assert!(rows.iter().any(|row| row.0 == usage && row.1 == text), "{usage}");
         }
+        #[cfg(feature = "grok")]
+        assert!(
+            rows.iter()
+                .any(|row| row.0 == "grok [args]" && row.1 == "Grok on your Grok plan")
+        );
     }
 
     #[test]

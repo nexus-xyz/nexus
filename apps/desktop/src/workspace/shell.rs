@@ -103,7 +103,7 @@ impl Workspace {
 
     fn tray_place_ready(&self, place: &TrayPlace) -> bool {
         (self.is_local() && !matches!(place, TrayPlace::Session(_)))
-            || place.ready(matches!(self.auth, Auth::SignedIn), self.account.is_some())
+            || place.ready(matches!(self.auth, Auth::SignedIn), self.org_scope.account.is_some())
     }
 
     fn tray_go_now(&mut self, place: TrayPlace, window: &mut Window, cx: &mut Context<Self>) {
@@ -111,7 +111,7 @@ impl Workspace {
         match place {
             TrayPlace::Session(session) => self.open(&session, window, cx),
             TrayPlace::NewChat if self.is_local() => self.start_new_session(window, cx),
-            TrayPlace::NewChat => self.new_chat(window, cx),
+            TrayPlace::NewChat => self.start_new_session(window, cx),
             TrayPlace::Settings => self.open_settings(computer, window, cx),
             TrayPlace::Updates => self.open_settings_field(computer, UPDATES_FIELD, window, cx),
         }

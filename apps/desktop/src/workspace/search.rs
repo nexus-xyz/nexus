@@ -11,28 +11,26 @@
 //! row for each project. A session on this computer runs its
 //! project commands from here ("Run <name>"), and Edit project commands opens Settings › Worktrees.
 //!
-//! With typed text and the Assistant here, the first row hands the text off to Nexus (brand v5 A21·e): "Hand off
+//! With typed text and the Assistant here, the first row hands the text off to Nexus (brand v5 A21·e): "Delegate
 //! “<text>”", with ⌘J (Ctrl+J), which does the same from the field.
 
-use crate::workspace::glass::FloatingGround;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::Input;
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::chat_menu::ChatMenu;
-use super::org_menu::{Org, OrgMenu};
+use super::org_menu::Org;
+use super::palette_view::{PaletteEvent, PaletteSource, SearchPalette};
 use super::session_menu::{MenuPage, SessionMenu};
 use super::side_pane::Command;
 use super::slash;
 use super::{SettingsSection, View, Workspace};
 use crate::code;
 use crate::gateway::SearchHit;
-use crate::motion;
 use crate::pages::PageId;
 use crate::palette::Palette;
 use nexus_workbench::api::UpdateArgs;
@@ -40,19 +38,37 @@ use nexus_workbench::scripts::{self, ProjectScript};
 
 /// Gateway is asked once typing pauses this long (`DEBOUNCE_MS`).
 pub(super) const DEBOUNCE: Duration = Duration::from_millis(120);
-const WIDTH: f32 = 640.;
-const TOP: f32 = 96.;
 /// Rows per group.
-const PER_GROUP: usize = 6;
+pub(super) const PER_GROUP: usize = 6;
+
+/// The open palette and the hold on what it says (dropped with it).
+pub(super) struct PaletteOpen {
+    pub(super) entity: Entity<SearchPalette>,
+    _events: Subscription,
+}
+
+impl PaletteOpen {
+    /// The palette over `source`, with the window listening for what it asks.
+    pub(super) fn new(source: PaletteSource, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        let entity = cx.new(|cx| SearchPalette::new(source, window, cx));
+        let events = cx.subscribe_in(&entity, window, |this, _, event: &PaletteEvent, window, cx| {
+            this.on_palette_event(event.clone(), window, cx)
+        });
+        Self {
+            entity,
+            _events: events,
+        }
+    }
+}
 
 /// A place or an action the palette offers (`sources.ts`'s `PAGES` and `ACTIONS`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Entry {
-    title: &'static str,
-    sub: Option<&'static str>,
-    keywords: &'static str,
-    icon: Lucide,
-    go: Go,
+    pub(super) title: &'static str,
+    pub(super) sub: Option<&'static str>,
+    pub(super) keywords: &'static str,
+    pub(super) icon: Lucide,
+    pub(super) go: Go,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -185,7 +201,7 @@ const PAGES: &[Entry] = &[
     ),
 ];
 
-const ACTIONS: &[Entry] = &[
+pub(super) const ACTIONS: &[Entry] = &[
     entry(
         "New session",
         None,
@@ -217,7 +233,7 @@ const ACTIONS: &[Entry] = &[
 ];
 
 /// The Workbench's commands, as Cursor's panel commands.
-const WORKBENCH: &[Entry] = &[
+pub(super) const WORKBENCH: &[Entry] = &[
     entry(
         "Toggle workbench",
         None,
@@ -276,12 +292,12 @@ const fn entry(title: &'static str, sub: Option<&'static str>, keywords: &'stati
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Target {
     Entry(Entry),
-    /// A Gateway chat, by its index in `sessions`.
-    Chat(usize),
+    /// A Gateway chat, by its id.
+    Chat(String),
     /// A Code session of this computer, by its id.
     Code(String),
-    /// A Gateway result, by its index in `palette_hits`.
-    Hit(usize),
+    /// A Gateway result.
+    Hit(Box<SearchHit>),
     /// An action on the open session, as its menu has it.
     Session(SessionAction),
     /// Another organization.
@@ -303,6 +319,8 @@ pub(super) enum Target {
     NewIn(String),
     /// Add a folder as a project.
     AddProject,
+    /// The New project dialog (`new_project.rs`).
+    NewProject,
     /// Pin (true) or unpin a project, by its id.
     PinProject(String, bool),
     /// A Nexus slash command's control (`slash.rs`).
@@ -342,16 +360,16 @@ pub(super) enum SessionAction {
 /// A row: its group, look and target.
 #[derive(Debug, Clone)]
 pub(super) struct Row {
-    group: SharedString,
-    icon: Lucide,
+    pub(super) group: SharedString,
+    pub(super) icon: Lucide,
     pub(super) title: SharedString,
-    sub: Option<SharedString>,
+    pub(super) sub: Option<SharedString>,
     pub(super) keys: Option<SharedString>,
     pub target: Target,
 }
 
 /// `rows` that match `query`, best first, with the group's best score.
-fn scored(rows: Vec<Row>, query: &str) -> (f32, Vec<Row>) {
+pub(super) fn scored(rows: Vec<Row>, query: &str) -> (f32, Vec<Row>) {
     let mut found: Vec<(f32, Row)> = rows
         .into_iter()
         .filter_map(|row| {
@@ -387,7 +405,7 @@ fn snooze_title(label: &str) -> String {
 
 /// How well `query` matches `text` (`sources.ts`'s scoring, simplified): 1 exact, ~0.9 prefix, ~0.8 word start,
 /// 0.65 inside, 0.5 every word inside, else none.
-fn score(text: &str, query: &str) -> Option<f32> {
+pub(super) fn score(text: &str, query: &str) -> Option<f32> {
     let text = text.to_lowercase();
     if text == query {
         Some(1.)
@@ -408,278 +426,142 @@ fn score(text: &str, query: &str) -> Option<f32> {
 }
 
 impl Workspace {
-    /// The palette's rows, group by group, for the query as typed.
-    pub(super) fn palette_rows(&self, cx: &App) -> Vec<Row> {
-        let raw = self.palette_query.trim().to_lowercase();
+    /// What the palette searches, read now: it gets a copy, so typing in it never reads (or redraws) the window.
+    fn palette_source(&self, cx: &App) -> PaletteSource {
         let now = code::now_ms();
-        // `>` keeps to actions, `/` to pages.
-        let (scope, query) = match raw.chars().next() {
-            Some('>') => (Some('>'), raw[1..].trim().to_string()),
-            Some('/') => (Some('/'), raw[1..].trim().to_string()),
-            Some('?') => (Some('?'), raw[1..].trim().to_string()),
-            Some('@') => (Some('@'), raw[1..].trim().to_string()),
-            _ => (None, raw.clone()),
-        };
-        // The sheets: every shortcut, or every organization, filtered by what follows the sign.
-        if matches!(scope, Some('?' | '@')) {
-            let rows = if scope == Some('?') {
-                shortcut_rows()
-            } else {
-                self.org_rows()
-            };
-            return rows
-                .into_iter()
-                .filter(|row| query.is_empty() || score(&row.title, &query).is_some())
-                .collect();
-        }
-        let entry_row = |group: &str, entry: &Entry, keys: Option<String>| Row {
-            group: group.to_string().into(),
-            icon: entry.icon,
-            title: entry.title.into(),
-            sub: entry.sub.map(Into::into),
-            keys: keys.map(Into::into),
-            target: Target::Entry(*entry),
-        };
-        let toggle_keys = if cfg!(target_os = "macos") { "⌘ B" } else { "Ctrl B" };
-        let new_keys = crate::key_bindings::keystroke("new-session")
-            .map(|keys| crate::shortcut_label::keys(&keys).join(" "))
-            .unwrap_or_default();
-        let keys_of = |entry: &Entry| match entry.go {
-            Go::NewChat if entry.title == "New session" && !new_keys.is_empty() => Some(new_keys.clone()),
-            Go::ToggleSidebar => Some(toggle_keys.to_string()),
-            Go::Workbench(Command::Toggle) => Some(if cfg!(target_os = "macos") {
-                "⌥ ⌘ \\".to_string()
-            } else {
-                "Ctrl Alt \\".to_string()
-            }),
-            Go::Workbench(Command::NewTerminal) => Some("Ctrl Shift `".to_string()),
-            Go::Workbench(Command::Maximize) => Some("Ctrl Shift Enter".to_string()),
-            _ => None,
-        };
-
         // The sessions, chats and Code together, newest first.
         let mut sessions: Vec<(i64, Row)> = Vec::new();
-        if scope.is_none() {
-            for (ix, chat) in self.sessions.iter().enumerate() {
-                let at = chat.at_ms.unwrap_or(0);
+        for chat in &self.sessions {
+            let at = chat.at_ms.unwrap_or(0);
+            sessions.push((
+                at,
+                Row {
+                    group: "Sessions".into(),
+                    icon: Lucide::MessageSquare,
+                    title: chat.title.clone().into(),
+                    sub: None,
+                    keys: chat.at_ms.map(|at| code::age(at, now).into()),
+                    target: Target::Chat(chat.id.clone()),
+                },
+            ));
+        }
+        for project in &self.projects {
+            for session in &project.sessions {
                 sessions.push((
-                    at,
+                    session.updated_at,
                     Row {
                         group: "Sessions".into(),
-                        icon: Lucide::MessageSquare,
-                        title: chat.title.clone().into(),
-                        sub: None,
-                        keys: chat.at_ms.map(|at| code::age(at, now).into()),
-                        target: Target::Chat(ix),
+                        icon: Lucide::Code,
+                        title: session.title.clone().into(),
+                        sub: Some(project.name.clone().into()),
+                        keys: Some(code::age(session.updated_at, now).into()),
+                        target: Target::Code(session.id.clone()),
                     },
                 ));
             }
-            for project in &self.projects {
-                for session in &project.sessions {
-                    sessions.push((
-                        session.updated_at,
-                        Row {
-                            group: "Sessions".into(),
-                            icon: Lucide::Code,
-                            title: session.title.clone().into(),
-                            sub: Some(project.name.clone().into()),
-                            keys: Some(code::age(session.updated_at, now).into()),
-                            target: Target::Code(session.id.clone()),
-                        },
-                    ));
-                }
-            }
         }
-        sessions.sort_by(|a, b| b.0.cmp(&a.0));
-
-        let session_rows = self.session_action_rows();
-        let code_rows = self.code_action_rows(cx);
-        let command_rows = self.project_command_rows(cx);
-        let new_in = self.new_in_rows();
-        let pages: Vec<Entry> = PAGES
-            .iter()
-            .filter(|entry| {
-                self.account_gateway().is_some() || matches!(entry.go, Go::Page("settings/preferences") | Go::NewChat)
-            })
-            .copied()
-            .collect();
-        let pages = pages.as_slice();
-        let mut rows = Vec::new();
-        if query.is_empty() {
-            if scope != Some('/') {
-                let take = if scope == Some('>') { session_rows.len() } else { 3 };
-                rows.extend(session_rows.iter().take(take).cloned());
-            }
-            if scope == Some('/') {
-                rows.extend(pages.iter().map(|entry| entry_row("Go to", entry, None)));
-            } else if scope.is_none() {
-                for go in ["notifications", "library", "docs"] {
-                    if let Some(entry) = pages.iter().find(|entry| entry.go == Go::Page(go)) {
-                        let mut row = entry_row("Go to", entry, None);
-                        if go == "notifications" && self.inbox > 0 {
-                            row.sub = Some(format!("{} unread", self.inbox).into());
-                        }
-                        rows.push(row);
-                    }
-                }
-            }
-            if scope.is_none() {
-                rows.extend(sessions.into_iter().take(2).map(|(_, mut row)| {
-                    row.group = "Recent".into();
-                    row
-                }));
-            }
-            if scope != Some('/') {
-                // New session and Toggle sidebar; the rest (Workbench, Keyboard shortcuts...) are found by typing.
-                let take = if scope == Some('>') { ACTIONS.len() } else { 2 };
-                rows.extend(
-                    ACTIONS
-                        .iter()
-                        .take(take)
-                        .map(|entry| entry_row("Actions", entry, keys_of(entry))),
-                );
-                if scope == Some('>') {
-                    rows.extend(
-                        WORKBENCH
-                            .iter()
-                            .map(|entry| entry_row("Workbench", entry, keys_of(entry))),
-                    );
-                    rows.extend(command_rows);
-                    rows.extend(code_rows);
-                }
-            }
-            return rows;
-        }
-
-        // Each group sorted by its own scores; groups ordered by their best one.
-        let mut groups: Vec<(f32, Vec<Row>)> = Vec::new();
-        let ranked = |entries: &[Entry], group: &str| -> (f32, Vec<Row>) {
-            let mut found: Vec<(f32, Row)> = entries
+        sessions.sort_by_key(|row| std::cmp::Reverse(row.0));
+        PaletteSource {
+            sessions,
+            session_rows: self.session_action_rows(),
+            code_rows: self.code_action_rows(cx),
+            new_project_rows: self.new_project_rows(cx),
+            command_rows: self.project_command_rows(cx),
+            new_in: self.new_in_rows(),
+            pages: PAGES
                 .iter()
-                .filter_map(|entry| {
-                    let best = score(entry.title, &query)
-                        .into_iter()
-                        .chain(score(entry.keywords, &query).map(|value| value * 0.7))
-                        .fold(None, |best: Option<f32>, value| {
-                            Some(best.map_or(value, |best| best.max(value)))
-                        })?;
-                    Some((best, entry_row(group, entry, keys_of(entry))))
+                .filter(|entry| {
+                    self.account_gateway().is_some()
+                        || matches!(entry.go, Go::Page("settings/preferences") | Go::NewChat)
                 })
-                .collect();
-            found.sort_by(|a, b| b.0.total_cmp(&a.0));
-            (
-                found.first().map_or(0., |(best, _)| *best),
-                found.into_iter().take(PER_GROUP).map(|(_, row)| row).collect(),
-            )
-        };
-        if scope != Some('>') {
-            groups.push(ranked(pages, "Go to"));
-            // The Nexus app ranks its settings rows from 0.8 down: under an exact page or action, above the guesses.
-            let settings: Vec<Row> = settings_rows(&query, &self.settings_visibility())
-                .into_iter()
-                .filter(|row| {
-                    self.is_local()
-                        || row.title.as_ref() != "Show when I'm online"
-                        || self.online_preference_available()
-                })
-                .collect();
-            // The Assistant's settings come first in the group when they match (A24·e: "Assistant › Approvals").
-            let (best, assistant) = if self.assistant_available() {
-                assistant_setting_rows(&query)
-            } else {
-                (0., Vec::new())
-            };
-            groups.push((best.max(0.8), assistant.into_iter().chain(settings).collect()));
+                .copied()
+                .collect(),
+            inbox: self.inbox,
+            assistant: self.assistant_available(),
+            online_preference: self.is_local() || self.online_preference_available(),
+            visibility: self.settings_visibility(),
+            searchable: self.account_gateway().is_some(),
         }
-        if scope != Some('/') {
-            let mut found: Vec<(f32, Row)> = session_rows
-                .into_iter()
-                .filter_map(|row| score(&row.title, &query).map(|value| (value, row)))
-                .collect();
-            found.sort_by(|a, b| b.0.total_cmp(&a.0));
-            groups.push((
-                found.first().map_or(0., |(best, _)| *best),
-                found.into_iter().map(|(_, row)| row).collect(),
-            ));
-            groups.push(ranked(ACTIONS, "Actions"));
-            groups.push(ranked(WORKBENCH, "Workbench"));
-            groups.push(scored(command_rows, &query));
-            groups.push(scored(code_rows, &query));
+    }
+
+    pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette_with("", window, cx);
+    }
+
+    /// Opens the palette with `query` already typed (a link, or find's "search all sessions").
+    pub(super) fn open_palette_with(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let source = self.palette_source(cx);
+        let open = PaletteOpen::new(source, window, cx);
+        let entity = open.entity.clone();
+        self.open_overlay(Overlay::Palette(open));
+        if !query.is_empty() {
+            entity.update(cx, |palette, cx| palette.set_query(query, window, cx));
         }
-        if scope.is_none() {
-            groups.push(scored(new_in, &query));
-        }
-        if scope.is_none() {
-            let mut found: Vec<(f32, Row)> = sessions
-                .into_iter()
-                .filter_map(|(_, row)| score(&row.title, &query).map(|value| (value, row)))
-                .collect();
-            found.sort_by(|a, b| b.0.total_cmp(&a.0));
-            let local: Vec<SharedString> = found.iter().map(|(_, row)| row.title.clone()).collect();
-            let best = found.first().map_or(0., |(best, _)| *best);
-            let mut rows: Vec<Row> = found.into_iter().take(PER_GROUP).map(|(_, row)| row).collect();
-            // Gateway's results: its sessions join the local ones; the rest keep their own groups, in its order.
-            let mut others: Vec<(SharedString, Vec<Row>)> = Vec::new();
-            for (ix, hit) in self.palette_hits.iter().enumerate() {
-                let row = hit_row(ix, hit, now);
-                if hit.entity == "session" {
-                    if rows.len() < PER_GROUP && !local.contains(&row.title) {
-                        rows.push(row);
-                    }
-                } else if let Some((_, group)) = others.iter_mut().find(|(label, _)| *label == row.group) {
-                    if group.len() < PER_GROUP {
-                        group.push(row);
-                    }
-                } else {
-                    others.push((row.group.clone(), vec![row]));
+        cx.notify();
+    }
+
+    pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_palette();
+        self.focus_page(window, cx);
+        cx.notify();
+    }
+
+    /// What the palette asked for.
+    pub(super) fn on_palette_event(&mut self, event: PaletteEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            PaletteEvent::Open(target) => self.palette_open_row(target, window, cx),
+            PaletteEvent::Dismiss => self.close_palette(window, cx),
+            PaletteEvent::Search { seq, query } => {
+                if let Some(account) = self.account_gateway() {
+                    account.search(seq, query);
                 }
             }
-            groups.push((if rows.is_empty() { 0. } else { best.max(0.6) }, rows));
-            groups.extend(others.into_iter().map(|(_, rows)| (0.55, rows)));
+            PaletteEvent::NeedOrgs => self.load_orgs(cx),
         }
-        groups.retain(|(_, rows)| !rows.is_empty());
-        groups.sort_by(|a, b| b.0.total_cmp(&a.0));
-        // Hand off comes first, whatever else matches: Enter or Cmd+J sends the text to Nexus.
-        let mut rows: Vec<Row> = self.hand_off_row().into_iter().collect();
-        // Then New errand with the same text (A23·e), with ⇧⌘J.
-        rows.extend(self.new_errand_row());
-        rows.extend(groups.into_iter().flat_map(|(_, rows)| rows));
-        rows
     }
 
-    /// The typed text the Assistant would take: none in a scope (`>`, `/`, `?`, `@`), or without the Assistant here.
-    pub(super) fn hand_off_text(&self) -> Option<String> {
-        let text = self.palette_query.trim();
-        (self.assistant_available() && !text.is_empty() && !text.starts_with(['>', '/', '?', '@']))
-            .then(|| text.to_string())
+    /// Gateway's answer to a palette search: the palette takes it if it is the latest one.
+    pub(super) fn palette_searched(
+        &mut self,
+        seq: u64,
+        results: Result<Vec<SearchHit>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = self.overlay.palette() {
+            open.entity.update(cx, |palette, cx| palette.searched(seq, results, cx));
+        }
     }
 
-    /// The palette's first row over typed text (A21·e): "Hand off “dinner”", with ⌘J.
-    fn hand_off_row(&self) -> Option<Row> {
-        let text = self.hand_off_text()?;
-        Some(Row {
-            group: "Assistant".into(),
-            icon: Lucide::ArrowUpRight,
-            title: format!("Hand off “{text}”").into(),
-            sub: None,
-            keys: Some(super::sidebar::ASSISTANT_HINT.into()),
-            target: Target::HandOff(text),
-        })
+    /// Open a row and close the palette.
+    fn palette_open_row(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        let before = window.focused(cx);
+        self.go_to_target(target, window, cx);
+        // The page opened above is the one that takes the keys, not whatever was showing when the palette closed.
+        // A target that focused a field of its own (Rename, a terminal) keeps it.
+        if window.focused(cx) == before {
+            self.focus_page(window, cx);
+        }
     }
 
-    /// The palette's second row over typed text (A23·e): "New errand “Acme SOW”", with ⇧⌘J.
-    fn new_errand_row(&self) -> Option<Row> {
-        let text = self.hand_off_text()?;
-        Some(Row {
-            group: "Assistant".into(),
-            icon: Lucide::Plus,
-            title: format!("New errand “{text}”").into(),
-            sub: None,
-            keys: Some(super::sidebar::NEW_ERRAND_HINT.into()),
-            target: Target::NewErrand(text),
-        })
+    /// Up, Down, Tab, Enter and Esc while the palette is open; whether the key was the palette's.
+    pub(super) fn palette_key(&mut self, key: &str, shift: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Esc closes at once, as it does for every overlay (`escape_overlay`), not on the next turn of the event loop.
+        if key == "escape" && self.overlay.palette().is_some() {
+            self.close_palette(window, cx);
+            return true;
+        }
+        let Some(open) = self.overlay.palette() else {
+            return false;
+        };
+        open.entity
+            .update(cx, |palette, cx| palette.key(key, shift, window, cx))
     }
 
+    /// The typed text the open palette would hand to the Assistant.
+    pub(super) fn hand_off_text(&self, cx: &App) -> Option<String> {
+        self.overlay.palette()?.entity.read(cx).hand_off_text()
+    }
     /// The open session's menu actions (`session_menu.rs` for a Code session, `chat_menu.rs` for a chat).
     fn session_action_rows(&self) -> Vec<Row> {
         let row = |icon: Lucide, title: &str, action: SessionAction| Row {
@@ -780,7 +662,7 @@ impl Workspace {
                 };
                 let mut rows = Vec::new();
                 if !self.entries.is_empty() {
-                    if self.asking.is_none() {
+                    if self.chat_turns.asking.is_none() {
                         rows.push(chat_row(
                             Lucide::Share,
                             "Share chat",
@@ -823,6 +705,27 @@ impl Workspace {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// New project, from any view, in both modes: the same dialog. Offline in Gateway mode it says why, and the dialog
+    /// it opens keeps Create off. Local mode lists it once signed in, as the "+" menu does.
+    pub(super) fn new_project_rows(&self, cx: &App) -> Vec<Row> {
+        if !self.org_scope.projects_mode.read(cx).mode().gateway() && self.account_gateway().is_none() {
+            return Vec::new();
+        }
+        let sub = if self.projects_offline(cx) {
+            "You're offline. New projects wait until Nexus reconnects.".to_string()
+        } else {
+            format!("Repos and people, in {}", self.org_shown())
+        };
+        vec![Row {
+            group: "Commands".into(),
+            icon: Lucide::FolderPlus,
+            title: "New project".into(),
+            sub: Some(sub.into()),
+            keys: None,
+            target: Target::NewProject,
+        }]
     }
 
     /// The Code actions that are not the open session's: Pin project (the open session's, or the one New session
@@ -947,32 +850,6 @@ impl Workspace {
             .collect()
     }
 
-    /// The organizations the `@` scope lists, as read for it (`org_menu.rs`).
-    fn palette_orgs(&self) -> Option<&OrgMenu> {
-        self.overlay.palette().and_then(Option::as_ref)
-    }
-
-    /// The organizations the switcher lists (`org_menu.rs`), once they are loaded.
-    fn org_rows(&self) -> Vec<Row> {
-        let Some(OrgMenu::Ready(orgs)) = self.palette_orgs() else {
-            return Vec::new();
-        };
-        orgs.iter()
-            .map(|org| Row {
-                group: "Organizations".into(),
-                icon: if org.personal { Lucide::User } else { Lucide::Users },
-                title: org.name.clone().into(),
-                sub: Some(match (org.personal, org.current) {
-                    (_, true) => "Current".into(),
-                    (true, false) => "Personal".into(),
-                    _ => "Switch to this organization".into(),
-                }),
-                keys: None,
-                target: Target::Org(org.clone()),
-            })
-            .collect()
-    }
-
     /// Run one of the open session's actions: the same functions its menu calls.
     fn run_session_action(&mut self, action: SessionAction, window: &mut Window, cx: &mut Context<Self>) {
         match (&self.view, action) {
@@ -1061,33 +938,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Stay open and move to a scope: `?` (shortcuts) or `@` (organizations).
-    fn palette_scope(&mut self, sign: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette_input
-            .update(cx, |state, cx| state.set_value(sign, window, cx));
-        self.palette_typed(sign.to_string(), cx);
-    }
-
-    pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_overlay(Overlay::Palette(None));
-        self.palette_cursor = 0;
-        self.palette_query.clear();
-        self.palette_hits.clear();
-        self.palette_input.update(cx, |state, cx| {
-            state.set_value("", window, cx);
-            state.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    pub(super) fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.overlay.close_palette();
-        self.palette_searching = false;
-        self._palette_debounce = None;
-        self.focus_page(window, cx);
-        cx.notify();
-    }
-
     /// Hand the keyboard to the page now showing. The palette's own field is gone with it, and a page without
     /// a field (Usage, Inbox, Settings) would leave focus on nothing, so Ctrl+K would stay dead until a click.
     pub(super) fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1102,51 +952,13 @@ impl Workspace {
         }
     }
 
-    /// The query changed: match here at once, ask Gateway once typing pauses.
-    pub(super) fn palette_typed(&mut self, query: String, cx: &mut Context<Self>) {
-        self.palette_query = query;
-        self.palette_cursor = 0;
-        self.palette_seq += 1;
-        let seq = self.palette_seq;
-        let query = self.palette_query.trim().to_string();
-        // The organizations are read when their scope opens, and dropped when it closes.
-        if query.starts_with('@') && self.account_gateway().is_some() {
-            if let Some(orgs) = self.overlay.palette_mut()
-                && orgs.is_none()
-            {
-                *orgs = Some(OrgMenu::Loading);
-                self.load_orgs(cx);
-            }
-        } else if let Some(orgs) = self.overlay.palette_mut() {
-            *orgs = None;
-        }
-        if self.account_gateway().is_none() || query.is_empty() || query.starts_with(['>', '/', '?', '@']) {
-            self.palette_hits.clear();
-            self.palette_searching = false;
-            self._palette_debounce = None;
-        } else {
-            self.palette_searching = true;
-            self._palette_debounce = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(DEBOUNCE).await;
-                let _ = this.update(cx, |this, _| {
-                    if this.palette_seq == seq
-                        && let Some(account) = this.account_gateway()
-                    {
-                        account.search(seq, query);
-                    }
-                });
-            }));
-        }
-        cx.notify();
-    }
-
     fn copy_prompt_link(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.view, View::NewCode) {
             return;
         }
-        let text = self.composer.read(cx).value();
+        let text = self.composer.text.read(cx).value();
         if text.trim().is_empty() {
-            self.composer_note = Some("Write the prompt first: the link carries it.".into());
+            self.composer.note = Some("Write the prompt first: the link carries it.".into());
             cx.notify();
             return;
         }
@@ -1164,7 +976,7 @@ impl Workspace {
             self.code_form.model.as_deref(),
         );
         cx.write_to_clipboard(ClipboardItem::new_string(written.link));
-        self.composer_note = Some(if written.cut {
+        self.composer.note = Some(if written.cut {
             format!(
                 "Prompt link copied. It keeps the prompt's first {} characters.",
                 crate::links::MAX_PROMPT
@@ -1176,30 +988,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Open a row and close the palette.
-    pub(super) fn palette_open_row(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        match &target {
-            Target::Entry(entry) if entry.go == Go::Shortcuts => return self.palette_scope("?", window, cx),
-            Target::Entry(entry) if entry.go == Go::Orgs => return self.palette_scope("@", window, cx),
-            Target::Info => return,
-            _ => {}
-        }
-        self.close_palette(window, cx);
-        let before = window.focused(cx);
-        self.go_to_target(target, window, cx);
-        // The page opened above is the one that takes the keys, not whatever was showing when the palette closed.
-        // A target that focused a field of its own (Rename, a terminal) keeps it.
-        if window.focused(cx) == before {
-            self.focus_page(window, cx);
-        }
-    }
-
     fn go_to_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         match target {
             Target::Info => {}
             Target::Session(action) => self.run_session_action(action, window, cx),
             Target::NewIn(project) => self.open_new_code_in(project, window, cx),
             Target::AddProject => self.open_project_dialog(None, window, cx),
+            Target::NewProject => self.open_new_project(window, cx),
             Target::PinProject(project, pinned) => self.update_project(project, Some(pinned), None, cx),
             Target::Slash(action) => self.run_slash_action(action, window, cx),
             Target::RunCommand(id, script) => self.run_project_command(&id, &script, window, cx),
@@ -1233,16 +1028,14 @@ impl Workspace {
                     }
                 }
             },
-            Target::Chat(ix) => {
-                if let Some(chat) = self.sessions.get(ix).cloned() {
+            Target::Chat(id) => {
+                if let Some(chat) = self.sessions.iter().find(|chat| chat.id == id).cloned() {
                     self.open(&chat, window, cx);
                 }
             }
             Target::Code(id) => self.open_code(&id, window, cx),
-            Target::Hit(ix) => {
-                let Some(hit) = self.palette_hits.get(ix).cloned() else {
-                    return;
-                };
+            Target::Hit(hit) => {
+                let hit = *hit;
                 if hit.entity == "session"
                     && let Some(chat) = self.sessions.iter().find(|chat| chat.id == hit.id).cloned()
                 {
@@ -1271,290 +1064,11 @@ impl Workspace {
             }
         }
     }
-
-    /// Up, Down, Tab, Enter and Esc while the palette is open; whether the key was the palette's.
-    pub(super) fn palette_key(&mut self, key: &str, shift: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let rows = self.palette_rows(cx);
-        let count = rows.len();
-        match key {
-            "escape" => self.close_palette(window, cx),
-            "up" if count > 0 => self.palette_cursor = (self.palette_cursor + count - 1) % count,
-            "down" if count > 0 => self.palette_cursor = (self.palette_cursor + 1) % count,
-            "tab" if count > 0 => {
-                // The first row of the next (or previous) group.
-                let starts: Vec<usize> = (0..count)
-                    .filter(|&ix| ix == 0 || rows[ix].group != rows[ix - 1].group)
-                    .collect();
-                let at = starts
-                    .iter()
-                    .rposition(|&start| start <= self.palette_cursor)
-                    .unwrap_or(0);
-                let next = if shift {
-                    (at + starts.len() - 1) % starts.len()
-                } else {
-                    (at + 1) % starts.len()
-                };
-                self.palette_cursor = starts[next];
-            }
-            "enter" => {
-                if let Some(row) = rows.into_iter().nth(self.palette_cursor) {
-                    self.palette_open_row(row.target, window, cx);
-                }
-            }
-            _ => return false,
-        }
-        cx.notify();
-        true
-    }
-
-    pub(super) fn render_palette(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.palette_rows(cx);
-        let query = self.palette_query.trim().to_string();
-        let scope = query.chars().next().filter(|c| matches!(c, '?' | '@'));
-        let mut list = v_flex().px(px(8.)).pb(px(8.));
-        let mut row_elements = Vec::new();
-        for (ix, row) in rows.iter().enumerate() {
-            if ix == 0 || rows[ix - 1].group != row.group {
-                row_elements.push(
-                    div()
-                        .pt(px(12.))
-                        .px(px(10.))
-                        .pb(px(4.))
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .text_color(palette.faint)
-                        .child(row.group.clone())
-                        .into_any_element(),
-                );
-            }
-            // A shortcut row only tells; it is never "the one Enter opens".
-            let selected = ix == self.palette_cursor && !matches!(row.target, Target::Info);
-            let target = row.target.clone();
-            let web = matches!(&row.target, Target::Entry(entry) if opens_web(entry.go));
-            let hand_off = matches!(row.target, Target::HandOff(_));
-            row_elements.push(
-                h_flex()
-                    .id(("palette-row", ix))
-                    .min_h(px(36.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .gap(px(12.))
-                    .rounded(px(6.))
-                    .text_size(px(13.))
-                    .when(!matches!(row.target, Target::Info), |item| item.cursor_pointer())
-                    .when(selected, |item| item.bg(palette.menu_hover))
-                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if this.palette_cursor != ix {
-                            this.palette_cursor = ix;
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| this.palette_open_row(target.clone(), window, cx)))
-                    .child(if hand_off {
-                        // Hand off is Nexus's: its mark, as the sidebar's Assistant row.
-                        svg()
-                            .path(crate::assets::APP_MARK)
-                            .size(px(16.))
-                            .flex_none()
-                            .text_color(if selected { palette.foreground } else { palette.icon })
-                            .into_any_element()
-                    } else {
-                        Icon::new(row.icon)
-                            .size(px(16.))
-                            .text_color(if selected { palette.foreground } else { palette.icon })
-                            .into_any_element()
-                    })
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .gap(px(8.))
-                            .items_baseline()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .max_w(relative(0.7))
-                                    .truncate()
-                                    .child(row.title.clone()),
-                            )
-                            .when_some(row.sub.clone(), |text, sub| {
-                                text.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .truncate()
-                                        .text_size(px(12.))
-                                        .text_color(palette.faint)
-                                        .child(sub),
-                                )
-                            }),
-                    )
-                    // Keys and ages as plain faint text; rows that open the browser end with ↗. Hand off
-                    // shows its keys as caps, as its board does (A21·e).
-                    .when_some(row.keys.clone(), |item, keys| {
-                        if hand_off {
-                            item.child(keycaps(&keys, selected, palette))
-                        } else {
-                            item.child(key_text(keys, palette))
-                        }
-                    })
-                    .when(web, |item| {
-                        item.child(Icon::new(Lucide::ArrowUpRight).size(px(14.)).text_color(palette.faint))
-                    })
-                    .into_any_element(),
-            );
-        }
-        list = list.children(row_elements);
-        if rows.is_empty() {
-            list = list.child(
-                v_flex()
-                    .min_h(px(48.))
-                    .justify_center()
-                    .px(px(12.))
-                    .items_center()
-                    .text_size(px(13.))
-                    .text_color(palette.muted)
-                    .when(self.palette_searching, |empty| empty.child("Searching…"))
-                    .when(
-                        scope == Some('@') && matches!(self.palette_orgs(), Some(OrgMenu::Loading) | None),
-                        |empty| empty.child("Loading your organizations…"),
-                    )
-                    .when(
-                        scope == Some('@') && matches!(self.palette_orgs(), Some(OrgMenu::Failed(_))),
-                        |empty| empty.child("Couldn't load your organizations."),
-                    )
-                    .when(
-                        !self.palette_searching && scope != Some('@')
-                            || scope == Some('@') && matches!(self.palette_orgs(), Some(OrgMenu::Ready(_))),
-                        |empty| empty.child(format!("Nothing matches \u{201c}{query}\u{201d}.")),
-                    ),
-            );
-        }
-        if self.palette_failed {
-            list = list.child(
-                div()
-                    .px(px(10.))
-                    .pt(px(8.))
-                    .text_size(px(12.))
-                    .text_color(palette.faint)
-                    .child("Search is unavailable; showing what's already loaded."),
-            );
-        }
-        let dialog = v_flex()
-            .id("palette")
-            .occlude()
-            .w(px(WIDTH))
-            .max_w(relative(0.94))
-            .max_h(px(640.))
-            .rounded(px(12.))
-            .floating_ground(12., palette.menu, true, &palette)
-            .border_1()
-            .border_color(if palette.dark {
-                palette.border
-            } else {
-                palette.border.opacity(0.8)
-            })
-            .shadow(palette.pop_shadow(palette.border))
-            .overflow_hidden()
-            .text_color(palette.foreground)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                h_flex()
-                    .h(px(52.))
-                    .px(px(20.))
-                    .gap(px(12.))
-                    .child(Icon::new(Lucide::Search).size(px(16.)).text_color(palette.icon))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(14.))
-                            .child(Input::new(&self.palette_input).appearance(false)),
-                    )
-                    .when(self.palette_searching, |head| {
-                        head.child(
-                            Icon::new(Lucide::LoaderCircle)
-                                .size(px(16.))
-                                .text_color(palette.muted)
-                                .with_animation(
-                                    "palette-spinner",
-                                    Animation::new(Duration::from_millis(800))
-                                        .repeat()
-                                        .with_max_fps(crate::motion::LOOP_FPS),
-                                    |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
-                                ),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .id("palette-list")
-                    .flex_1()
-                    .min_h(px(0.))
-                    .max_h(px(520.))
-                    .overflow_y_scroll()
-                    .child(list),
-            )
-            .child(
-                // The list runs under the footer; this keeps its last rows from being cut by a hard edge.
-                div().flex_none().h(px(16.)).mt(px(-16.)).bg(linear_gradient(
-                    180.,
-                    linear_color_stop(palette.menu.opacity(0.), 0.),
-                    linear_color_stop(palette.menu, 1.),
-                )),
-            )
-            .child(
-                // Enter Open, Esc Close, then "? Shortcuts and filters": the sheet lists > / @ and the keys.
-                h_flex()
-                    .h(px(40.))
-                    .flex_none()
-                    .px(px(16.))
-                    .gap(px(16.))
-                    .bg(palette.sidebar)
-                    .text_size(px(12.))
-                    .text_color(palette.muted)
-                    .when(scope != Some('?'), |bar| bar.child(hint("Enter", "Open", palette)))
-                    .child(hint("Esc", "Close", palette))
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .id("palette-shortcuts")
-                            .cursor_pointer()
-                            .hover(|style| style.text_color(palette.foreground))
-                            .on_click(cx.listener(|this, _, window, cx| this.palette_scope("?", window, cx)))
-                            .child(hint("?", "Shortcuts and filters", palette)),
-                    ),
-            );
-        div()
-            .id("palette-overlay")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .occlude()
-            .bg(palette.scrim)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
-            )
-            .child(h_flex().w_full().justify_center().pt(px(TOP)).child(
-                // Opens over 160ms from 98% and clear.
-                dialog.with_animation(
-                    "palette-in",
-                    Animation::new(motion::UI).with_easing(motion::ease_out),
-                    |dialog, delta| dialog.opacity(delta).mt(px(-6. * (1. - delta))),
-                ),
-            ))
-            .with_animation(
-                "palette-scrim-in",
-                Animation::new(motion::UI).with_easing(motion::ease_out),
-                |overlay, delta| overlay.opacity(delta),
-            )
-    }
 }
 
 /// The shortcuts the app really binds (`key_bindings` in `main.rs`, with the keys the person set in Settings ›
 /// Keyboard shortcuts), plus the palette's own keys. A shortcut the person cleared is left out.
-fn shortcut_rows() -> Vec<Row> {
+pub(super) fn shortcut_rows() -> Vec<Row> {
     let mac = cfg!(target_os = "macos");
     let label = |action: &str| match action.rsplit("::").next().unwrap_or(action) {
         "Quit" => Some("Quit"),
@@ -1575,7 +1089,7 @@ fn shortcut_rows() -> Vec<Row> {
         "SideTool3" => Some("Workbench: Browser"),
         "SideTool4" => Some("Workbench: Terminal"),
         "SideTool5" => Some("Workbench: Artifacts"),
-        "SideTool6" => Some("Workbench: Background tasks"),
+        "SideTool6" => Some("Workbench: Overview"),
         // Code's session keys (`session_keys.rs`), with the Nexus app's labels. Mod+1 to Mod+9 fold into one row.
         "JumpSession1" => Some("Jump to the 1st to 9th session in the sidebar"),
         "AddProject" => Some("Add a project (a folder)"),
@@ -1752,7 +1266,7 @@ const ASSISTANT_SETTINGS: &[(&str, &str, PageId)] = &[
 ];
 
 /// The Assistant's settings the query names, as Settings rows, with the best score. Nothing for an empty query.
-fn assistant_setting_rows(query: &str) -> (f32, Vec<Row>) {
+pub(super) fn assistant_setting_rows(query: &str) -> (f32, Vec<Row>) {
     if query.is_empty() {
         return (0., Vec::new());
     }
@@ -1790,16 +1304,20 @@ fn assistant_setting_rows(query: &str) -> (f32, Vec<Row>) {
 
 /// Every setting the query names, best first, as rows (`settingsItems`): the setting's name over its group and page.
 /// Only what this account may open is listed (`Visibility`).
-fn settings_rows(query: &str, visibility: &super::settings_registry::Visibility) -> Vec<Row> {
+pub(super) fn settings_rows(query: &str, visibility: &super::settings_registry::Visibility) -> Vec<Row> {
     super::settings_search::search(query, visibility)
         .into_iter()
         .take(PER_GROUP)
         .map(|hit| {
             let locked = visibility.signed_out && hit.requires_sign_in();
+            // An Assistant view is a place inside Settings, not a field to scroll to.
+            let anchor = hit
+                .anchor
+                .filter(|_| hit.dest != super::settings_registry::Dest::Assistant);
             let target = match hit.section {
-                Some(section) => hit
-                    .anchor
-                    .map_or(Target::Setting(section), |anchor| Target::SettingField(section, anchor)),
+                Some(section) => {
+                    anchor.map_or(Target::Setting(section), |anchor| Target::SettingField(section, anchor))
+                }
                 None if locked => {
                     let section = super::SettingsSection::GatewayLink(hit.dest);
                     hit.anchor
@@ -1833,7 +1351,7 @@ fn settings_rows(query: &str, visibility: &super::settings_registry::Visibility)
         .collect()
 }
 
-fn hit_row(ix: usize, hit: &SearchHit, _now: i64) -> Row {
+pub(super) fn hit_row(hit: &SearchHit) -> Row {
     let icon = match hit.entity.as_str() {
         "session" => Lucide::MessageSquare,
         "artifact" => Lucide::Share2,
@@ -1852,7 +1370,7 @@ fn hit_row(ix: usize, hit: &SearchHit, _now: i64) -> Row {
         title: hit.title.clone().into(),
         sub: hit.subtitle.clone().map(Into::into),
         keys: None,
-        target: Target::Hit(ix),
+        target: Target::Hit(Box::new(hit.clone())),
     }
 }
 
@@ -1862,7 +1380,7 @@ pub(super) fn keycaps(keys: &str, selected: bool, palette: Palette) -> impl Into
         div()
             .min_w(px(20.))
             .h(px(20.))
-            .px(px(5.))
+            .px(px(4.))
             .flex()
             .items_center()
             .justify_center()
@@ -1875,7 +1393,7 @@ pub(super) fn keycaps(keys: &str, selected: bool, palette: Palette) -> impl Into
 }
 
 /// A row's keys or age as plain faint text: "Ctrl Shift S", "4m". No box per key.
-fn key_text(text: SharedString, palette: Palette) -> impl IntoElement {
+pub(super) fn key_text(text: SharedString, palette: Palette) -> impl IntoElement {
     div()
         .flex_none()
         .text_size(px(12.))
@@ -1885,7 +1403,7 @@ fn key_text(text: SharedString, palette: Palette) -> impl IntoElement {
 }
 
 /// A footer hint: the key in faint text, then what it does, 6 apart.
-fn hint(key: &'static str, label: &'static str, palette: Palette) -> impl IntoElement {
+pub(super) fn hint(key: &'static str, label: &'static str, palette: Palette) -> impl IntoElement {
     h_flex()
         .gap(px(6.))
         .child(div().text_color(palette.faint).child(key))
@@ -1893,7 +1411,7 @@ fn hint(key: &'static str, label: &'static str, palette: Palette) -> impl IntoEl
 }
 
 /// Whether an entry opens in the system browser (a Nexus UI page this build doesn't draw), so its row ends with ↗.
-fn opens_web(go: Go) -> bool {
+pub(super) fn opens_web(go: Go) -> bool {
     match go {
         Go::Page("models" | "settings/preferences" | "settings/api-keys" | "library" | "notifications" | "docs") => {
             false
@@ -1934,3 +1452,17 @@ fn focus_for(view: &View) -> PageFocus {
 
 #[cfg(test)]
 mod tests;
+
+/// The open palette, as the tests drive it: type into it and read its rows.
+#[cfg(test)]
+impl Workspace {
+    pub(super) fn palette_typed(&mut self, query: String, cx: &mut Context<Self>) {
+        let open = self.overlay.palette().expect("the palette is open");
+        open.entity.update(cx, |palette, cx| palette.typed(query, cx));
+    }
+
+    pub(super) fn palette_rows(&self, cx: &App) -> Vec<Row> {
+        let open = self.overlay.palette().expect("the palette is open");
+        open.entity.read(cx).rows().to_vec()
+    }
+}

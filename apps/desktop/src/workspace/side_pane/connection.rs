@@ -57,7 +57,7 @@ impl Workspace {
     /// /status: the open session's Connection details in the Workbench, shown and read.
     pub(in crate::workspace) fn show_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else {
-            self.composer_note = Some("Start a session first.".into());
+            self.composer.note = Some("Start a session first.".into());
             cx.notify();
             return;
         };

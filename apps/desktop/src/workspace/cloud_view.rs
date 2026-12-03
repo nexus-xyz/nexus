@@ -17,7 +17,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::code_dock::text_button;
-use super::code_view::{ASLEEP_UNREAD, CodeView, elapsed};
+use super::code_view::{ASLEEP_UNREAD, CodeView};
 use super::new_code::LaunchMenu;
 use super::{SettingsSection, View, Workspace, glyph};
 use crate::cloud::setup_line::{self, Blocker};
@@ -29,6 +29,7 @@ use crate::machines::{CloudView, HistoryRead, NOT_HERE};
 use crate::pages::PageId;
 use crate::pages::ui;
 use crate::palette::Palette;
+use crate::ui::format::elapsed_clock;
 
 /// Why a cloud session cannot start while it has no repository.
 const PICK_FIRST: &str = "Pick a repository first.";
@@ -44,7 +45,7 @@ pub(super) struct CloudUi {
     pub missing: Option<CloudRepo>,
     /// The server `missing` was picked for; None for this computer.
     pub missing_on: Option<String>,
-    repos: Option<Result<Vec<CloudRepo>, SharedString>>,
+    pub(super) repos: Option<Result<Vec<CloudRepo>, SharedString>>,
     search: Entity<InputState>,
     pub query: String,
     /// The project menu's lit row, for Up, Down and Enter from its search (`project_picks`).
@@ -214,12 +215,11 @@ impl Workspace {
     pub(super) fn pick_cloud(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_launch_menu();
         self.cloud_ui.on = true;
-        self.code_form.plain = false;
         // The project picked on this computer goes to the cloud with its repository, or the one that had no copy here.
-        let here = self
-            .code_form
-            .project
-            .as_deref()
+        // No project stays so: only the machine changes.
+        let here = (!self.code_form.plain)
+            .then_some(self.code_form.project.as_deref())
+            .flatten()
             .and_then(|id| self.projects.iter().find(|project| project.id == id))
             .and_then(super::repo_groups::cloud_repo_of);
         self.cloud_ui.missing_on = None;
@@ -232,7 +232,8 @@ impl Workspace {
         }
         // With no repository yet, the project menu opens under its chip, with the GitHub repositories: the next thing
         // to pick.
-        if self.cloud_ui.repo.is_none() {
+        // No project is a choice of its own: it needs no repository.
+        if self.cloud_ui.repo.is_none() && !self.code_form.plain {
             self.toggle_launch_menu(LaunchMenu::Project, window, cx);
         }
         cx.notify();
@@ -309,13 +310,13 @@ impl Workspace {
         };
         self.cloud_ui.repos = None;
         // An answer for the organization before a switch is dropped: the list is the new organization's.
-        let org = self.account.as_ref().map(|account| account.org.clone());
+        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
         on_runtime(
             window,
             cx,
             async move { cloud.repos(None).await },
             move |this, repos, _, _| {
-                if this.account.as_ref().map(|account| account.org.clone()) == org {
+                if this.org_scope.account.as_ref().map(|account| account.org.clone()) == org {
                     this.cloud_ui.repos = Some(repos.map_err(SharedString::from));
                 }
             },
@@ -358,7 +359,8 @@ impl Workspace {
                 Some(words::unavailable_line(account.availability.reason.as_deref()).into())
             }
             Some(Ok(_)) if !self.cloud_missing().is_empty() => Some("Finish setting up Cloud first.".into()),
-            Some(Ok(_)) if self.cloud_ui.repo.is_none() => Some(PICK_FIRST.into()),
+            // No project starts on an empty workspace: only a session in a project needs its repository.
+            Some(Ok(_)) if self.cloud_ui.repo.is_none() && !self.code_form.plain => Some(PICK_FIRST.into()),
             Some(Ok(_)) => None,
         }
     }
@@ -397,6 +399,7 @@ impl Workspace {
     /// computer" in every state, as the setup card has it.
     fn render_cloud_blocked(&self, blocker: &Blocker, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let org = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| account.org_name.clone())
@@ -529,8 +532,8 @@ impl Workspace {
     pub(super) fn pick_repo(&mut self, repo: CloudRepo, window: &mut Window, cx: &mut Context<Self>) {
         self.cloud_ui.repo = Some(repo);
         self.overlay.close_launch_menu();
-        if self.composer_note.as_ref().is_some_and(|note| note == PICK_FIRST) {
-            self.composer_note = None;
+        if self.composer.note.as_ref().is_some_and(|note| note == PICK_FIRST) {
+            self.composer.note = None;
         }
         self.focus_composer(window, cx);
         cx.notify();
@@ -548,12 +551,15 @@ impl Workspace {
             {
                 self.toggle_launch_menu(LaunchMenu::Project, window, cx);
             }
-            self.composer_note = Some(blocker);
+            self.composer.note = Some(blocker);
             cx.notify();
             return false;
         }
-        let Some(repo) = self.cloud_ui.repo.clone() else {
-            return false;
+        // No project: no repository, so nothing is cloned (`cloud::start_session`).
+        let repo = match self.cloud_ui.repo.clone() {
+            _ if self.code_form.plain => String::new(),
+            Some(repo) => repo.url,
+            None => return false,
         };
         // Referenced artifacts go as a block in the text: the agent reads them with the `nexus` CLI.
         let mut attachments = std::mem::take(&mut self.draft);
@@ -575,7 +581,7 @@ impl Workspace {
         };
         let start = CloudStart {
             request_id: uuid::Uuid::new_v4().to_string(),
-            repo: repo.url,
+            repo,
             new: new.clone(),
             waiting: Waiting::default(),
             cloning: Default::default(),
@@ -590,7 +596,7 @@ impl Workspace {
             pending.cloud = Some(start.clone());
         }
         let draft = view.id.clone();
-        self.view = View::Code(view);
+        self.set_view(View::Code(view));
         self.scroll.scroll_to_bottom();
         self.run_cloud_start(draft, start, window, cx);
         true
@@ -661,7 +667,8 @@ impl Workspace {
             return;
         };
         self.cloud_ui.on = true;
-        self.cloud_ui.repo = Some(CloudRepo {
+        self.code_form.plain = kept.repo.trim().is_empty();
+        self.cloud_ui.repo = (!self.code_form.plain).then(|| CloudRepo {
             name: kept.repo.clone(),
             url: kept.repo,
             private: false,
@@ -669,11 +676,12 @@ impl Workspace {
         });
         self.draft.images.extend(kept.attachments.images);
         self.draft.files.extend(kept.attachments.files);
-        let typed = self.composer.read(cx).value().to_string();
+        let typed = self.composer.text.read(cx).value().to_string();
         let text = super::code_view::restored_draft(&typed, &kept.text);
         self.composer
+            .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer_empty = text.trim().is_empty();
+        self.composer.empty = text.trim().is_empty();
     }
 
     /// The open view's cloud session while it starts.
@@ -706,7 +714,7 @@ impl Workspace {
             // `submit_code` stops a full queue before the composer is cleared; this is its backstop.
             Push::Full(message) => {
                 self.draft = message.attachments;
-                self.composer_note = Some(waiting_full_note().into());
+                self.composer.note = Some(waiting_full_note().into());
             }
             Push::Queued => {}
         }
@@ -716,12 +724,13 @@ impl Workspace {
     pub(super) fn take_back_waiting(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let taken = self.starting_cloud().and_then(|start| start.waiting.take_back(id));
         if let Some(message) = taken
-            && self.composer_empty
+            && self.composer.empty
         {
             self.draft = message.attachments;
             self.composer
+                .text
                 .update(cx, |state, cx| state.set_value(message.text.clone(), window, cx));
-            self.composer_empty = message.text.trim().is_empty();
+            self.composer.empty = message.text.trim().is_empty();
         }
         self.focus_composer(window, cx);
         cx.notify();
@@ -778,7 +787,7 @@ impl Workspace {
             && let Some(cloud) = crate::cloud::get()
             && let Err(error) = cloud.wake(&id)
         {
-            self.composer_note = Some(error.into());
+            self.composer.note = Some(error.into());
         }
     }
 
@@ -919,7 +928,7 @@ impl Workspace {
                     .child(div().min_w(px(0.)).truncate().child(text))
                     .children(
                         view.working_since
-                            .map(|since| div().text_color(palette.faint).child(elapsed(since.elapsed()))),
+                            .map(|since| div().text_color(palette.faint).child(elapsed_clock(since.elapsed()))),
                     )
                     .child(div().flex_1())
                     .children(end)
@@ -955,7 +964,7 @@ impl Workspace {
         if let Some(cloud) = crate::cloud::get()
             && let Err(error) = cloud.retry(machine)
         {
-            self.composer_note = Some(error.into());
+            self.composer.note = Some(error.into());
         }
         cx.notify();
     }
@@ -972,7 +981,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(cloud) = crate::cloud::get() else {
-            self.composer_note = Some(NOT_HERE.into());
+            self.composer.note = Some(NOT_HERE.into());
             cx.notify();
             return;
         };
@@ -1010,7 +1019,7 @@ impl Workspace {
                     if open.is_some() || matches!(&this.view, View::Code(open) if open.id == session) {
                         this.open_new_code(window, cx);
                     }
-                    this.composer_note = Some(words::ended_text(&title, end).into());
+                    this.composer.note = Some(words::ended_text(&title, end).into());
                     this.machines_changed(cx);
                 }
                 Ok(crate::cloud::Ended::Unpushed(unpushed)) => {
@@ -1025,7 +1034,7 @@ impl Workspace {
                         End::Archive => "archive",
                         End::Delete => "delete",
                     };
-                    this.composer_note = Some(format!("Couldn\u{2019}t {doing}: {error}").into());
+                    this.composer.note = Some(format!("Couldn\u{2019}t {doing}: {error}").into());
                 }
             },
         );
@@ -1205,7 +1214,7 @@ mod tests {
             workspace.open_new_code(window, cx);
             assert!(workspace.cloud_ui.kept.is_none(), "the kept start is taken");
             assert!(workspace.cloud_ui.on);
-            assert_eq!(workspace.composer.read(cx).value().as_ref(), "first\n\nsecond");
+            assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "first\n\nsecond");
         });
     }
 

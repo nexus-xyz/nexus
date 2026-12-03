@@ -1,5 +1,5 @@
 //! The pull request watch (`nexus_pull_requests::watch`), run by this build while it owns the Code sessions store
-//! (`owner.rs`). A failed check, a review that asks for
+//! (`services/owner.rs`). A failed check, a review that asks for
 //! changes and a new conflict each show a notification (`notify.rs`). With a session's switch on, the agent is told
 //! what to fix.
 //!
@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
-use nexus_desktop_core::notify::Notifier;
+use nexus_desktop_core::notify::{Moment, Notifier};
 use nexus_desktop_core::settings::Settings;
 use nexus_pull_requests::watch::{Changed, PullWatch, Shell, Watches, on_workbench};
 use nexus_workbench::Workbench;
@@ -94,8 +94,12 @@ impl Notifier for GpuiShell {
     }
 
     fn show(&self, machine: Option<&str>, thread_id: &str, title: &str, body: &str) {
+        self.show_as(Moment::PullRequest { taken: false }, machine, thread_id, title, body);
+    }
+
+    fn show_as(&self, moment: Moment, machine: Option<&str>, thread_id: &str, title: &str, body: &str) {
         // A click opens the session's pull request page.
-        crate::notify::show_pull(machine, thread_id, title, body);
+        crate::notify::show_pull(moment, machine, thread_id, title, body);
     }
 }
 

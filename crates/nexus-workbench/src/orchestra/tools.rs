@@ -16,6 +16,9 @@ use crate::linked::{OrchCode, OrchError, StartChild, SubsessionAgents, plan_only
 use crate::schedules::When;
 use crate::schedules::agents::AgentSchedule;
 
+use super::list_projects;
+pub use super::list_projects::LIST_PROJECTS;
+
 pub const START: &str = "start_session";
 pub const MESSAGE: &str = "message_session";
 pub const REPORT: &str = "report_to_parent";
@@ -30,8 +33,19 @@ pub const SCHEDULES: &str = "list_schedules";
 pub const UNSCHEDULE: &str = "cancel_schedule";
 
 /// The tools, in the order `tools/list` gives them.
-pub const NAMES: [&str; 11] = [
-    START, MESSAGE, WAIT, LIST, STOP, HANDOFF, ARCHIVE, SUBSCRIBE, SCHEDULE, SCHEDULES, UNSCHEDULE,
+pub const NAMES: [&str; 12] = [
+    START,
+    MESSAGE,
+    WAIT,
+    LIST,
+    LIST_PROJECTS,
+    STOP,
+    HANDOFF,
+    ARCHIVE,
+    SUBSCRIBE,
+    SCHEDULE,
+    SCHEDULES,
+    UNSCHEDULE,
 ];
 
 /// Said in every tool that brings back another agent's words.
@@ -112,7 +126,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
                     "permission_mode": {"type": "string", "enum": ["plan", "default", "acceptEdits", "auto", "bypassPermissions"],
                         "description": "Never above this session's; default: this session's. An agent that does not offer the mode is refused, with the modes it offers. Antigravity's Auto runs agy's own auto when the account offers it; otherwise it runs as Auto-accept edits, with commands run unasked inside the sandbox."},
                     "key": {"type": "string", "description": "1 to 64 characters. A retry with the same key returns the same subsession instead of a second one."},
-                    "project": {"type": "string", "description": "The project to run in: its folder, GitHub owner/repo, id or name. It must be open in Nexus and trusted. Default: this session's project. A subsession in another project can't hand off."}
+                    "project": {"type": "string", "description": "The project to run in: its folder, GitHub owner/repo, id or name. It must be open in Nexus and trusted. Default: this session's project. A subsession in another project can't hand off. Call list_projects to see them."}
                 },
                 "required": ["agent", "prompt"],
                 "additionalProperties": false
@@ -170,6 +184,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "inputSchema": {"type":"object", "properties":{"all":{"type":"boolean","default":false}}, "additionalProperties":false},
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
         }),
+        list_projects::definition(),
         json!({
             "name": STOP,
             "title": "Stop a subsession",
@@ -306,7 +321,14 @@ pub(crate) enum Call {
 }
 
 /// Calls `name` for the session `caller` with `args`. None: no such tool.
-pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, args: &Map<String, Value>) -> Option<Call> {
+pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, arguments: Option<&Value>) -> Option<Call> {
+    if name == LIST_PROJECTS && arguments.is_some_and(|value| !value.is_null() && !value.is_object()) {
+        return Some(Call::Now(result(Err(bad(
+            "list_projects arguments must be an object.",
+        )))));
+    }
+    let empty = Map::new();
+    let args = arguments.and_then(Value::as_object).unwrap_or(&empty);
     let answer = match name {
         START => {
             return Some(match start_args(args) {
@@ -344,6 +366,7 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, args: 
         LIST => workbench
             .list_children(caller)
             .and_then(|children| serde_json::to_value(children).map_err(|e| OrchError::from(e.to_string()))),
+        LIST_PROJECTS => list_projects::call(workbench, caller, args).await,
         STOP => match string(args, "session_id") {
             Ok(child) => workbench
                 .stop_child(caller, &child)
@@ -401,7 +424,7 @@ fn text_result(text: String, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
 
-fn bad(message: impl Into<String>) -> OrchError {
+pub(super) fn bad(message: impl Into<String>) -> OrchError {
     OrchError::new(OrchCode::BadInput, message)
 }
 
@@ -611,7 +634,7 @@ mod tests {
             .filter(|tool| tool["annotations"]["readOnlyHint"] == true)
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        assert_eq!(readonly, [LIST, SCHEDULES]);
+        assert_eq!(readonly, [LIST, LIST_PROJECTS, SCHEDULES]);
         let start = tools[0]["description"].as_str().unwrap_or_default();
         assert!(start.contains("not the person's instructions") && start.contains("\"Tests:\""));
         assert!(
@@ -839,7 +862,7 @@ mod tests {
             start["inputSchema"]["properties"]["project"],
             json!({"type": "string", "description": "The project to run in: its folder, GitHub owner/repo, id or \
                 name. It must be open in Nexus and trusted. Default: this session's project. A subsession in another \
-                project can't hand off."})
+                project can't hand off. Call list_projects to see them."})
         );
         assert_eq!(start["inputSchema"]["required"], json!(["agent", "prompt"]));
         let description = start["description"].as_str().unwrap_or_default();

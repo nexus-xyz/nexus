@@ -66,6 +66,7 @@ pub mod file_origin;
 pub mod file_refs;
 pub mod files;
 pub mod find;
+pub mod first_action;
 pub mod git;
 pub mod gitlab;
 pub mod harness;
@@ -83,11 +84,13 @@ pub mod mcp_launch;
 pub mod mcp_servers;
 #[cfg(feature = "memory-mcp")]
 pub mod memory;
+pub mod memory_sharing;
 pub mod mentions;
 pub mod moving;
 pub mod nexus;
 pub mod nexus_runtime;
 pub mod open;
+pub mod opencode_catalog;
 pub mod orchestra;
 pub mod output_files;
 pub mod output_media;
@@ -103,7 +106,9 @@ mod private_fs;
 pub mod process;
 pub mod project_defaults;
 pub mod project_files;
+pub mod project_links;
 pub mod project_lookup;
+pub mod prompt_cache;
 pub mod prompt_stash;
 pub mod provider;
 pub mod provision;
@@ -181,6 +186,7 @@ use crate::plans::PlanUsage;
 use crate::process::Spawn;
 use crate::rotate::Accounts;
 use crate::store::{Reader, Store, ThreadRecord};
+pub use crate::terminal::WatchNoticeLimit;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -228,6 +234,11 @@ fn tail(text: &str, max: usize) -> &str {
 
 /// What the workbench asks of the app around it.
 pub trait Host: Send + Sync + 'static {
+    /// Whether this host may poll live plan usage in open sessions.
+    fn allows_live_plan_usage(&self) -> bool {
+        false
+    }
+
     fn local_providers_opt_in(&self) -> &provider::LocalProvidersOptIn {
         &provider::LocalProvidersOptIn::Disabled
     }
@@ -260,6 +271,16 @@ pub trait Host: Send + Sync + 'static {
     }
     /// A local setup action changed device availability; retry a failed backend without discarding a ready one.
     fn refresh_session_sync(&self) {}
+    /// Whether this host answers the phone for its computer now. False while another runner answers here (the desktop
+    /// app beside a CLI's service): the presence then says phone control is off, and no request is taken.
+    fn serves_computer(&self) -> bool {
+        true
+    }
+    /// Whether another runner reads this device's command inbox too (a CLI's own `nexus claude` runs). Then only
+    /// commands for this store's own threads are claimed, and the others are left to their runner.
+    fn shares_device_inbox(&self) -> bool {
+        false
+    }
 
     /// An opaque sign-in identity for session-choice preferences. None always asks and cannot remember choices.
     fn session_choice_identity(&self) -> Option<String> {
@@ -345,6 +366,9 @@ pub struct LaunchRequest {
     pub scope: SessionScope,
     /// Shape counts of the first message (never its text) for Auto launch routing.
     pub prompt_counts: Option<nexus_client::auto_route::Counts>,
+    /// Whether the session's memory tools share notes across projects ([`memory_sharing`]); the host passes it to
+    /// them in `nexus_agent_memory::tools::SHARING_ENV`.
+    pub memory_sharing: nexus_agent_memory::Sharing,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -464,6 +488,8 @@ pub struct Config {
     pub wake_timing: wake::Timing,
     /// This host offers command PTYs through the session's authenticated app tools.
     pub terminal: bool,
+    /// How many watched commands can wake one session between messages from the person.
+    pub watch_notice_limit: WatchNoticeLimit,
     /// Enables signed pairing invitations and native desktop-to-desktop control.
     pub remote_pairing_preview: bool,
     /// The loopback port schedules' webhooks listen on ([`schedules::trigger`]), or a free one when it is taken; None:
@@ -504,6 +530,7 @@ impl Default for Config {
             orchestra_timing: orchestra::Timing::default(),
             wake_timing: wake::Timing::default(),
             terminal: false,
+            watch_notice_limit: WatchNoticeLimit::default(),
             remote_pairing_preview: computer::remote_pairing_preview(),
             trigger_port: None,
             instructions: None,
@@ -1049,8 +1076,15 @@ struct Inner {
     session_sync: tokio::sync::Mutex<session_sync::Coordinator>,
     session_sync_threads: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     session_sync_stop: watch::Sender<bool>,
+    /// Events a CLI run just logged: the upload loop runs at once instead of at its next tick.
+    session_sync_wake: tokio::sync::Notify,
     /// The last content policy Phone control read, for whom, and when: a brief read failure keeps it.
     control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
+    /// The last presence this computer published, for whom: whether it said Remote control is on, or why it failed.
+    computer_presence: Mutex<Option<session_sync::control::Presence>>,
+    /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
+    /// `control_loop::UNVERIFIED_NOTICE_EVERY`.
+    control_notices: Mutex<HashMap<String, tokio::time::Instant>>,
     store: Arc<Mutex<Store>>,
     /// Reads that must not wait for the store's lock (the log replayed on open, scope checks on every event).
     reader: Reader,
@@ -1086,6 +1120,8 @@ struct Inner {
     session_choices: Mutex<session_choice::Choices>,
     /// Where hooks come from ([`hooks`]): set only by the app that owns the store.
     hooks: Mutex<Option<Arc<dyn hooks::Source>>>,
+    /// Who hears of each thread's first agent action ([`first_action`]).
+    first_action: Mutex<first_action::FirstAction>,
     /// Whether agy offers its `auto` mode on this computer's sign-in, as its last run said ([`Out::AutoOffered`]);
     /// None until a run says. agy's arguments depend on it ([`harness::antigravity::args`]).
     agy_auto: Mutex<Option<bool>>,
@@ -1767,9 +1803,26 @@ fn conversation_block(mut lines: Vec<String>) -> String {
 impl Workbench {
     /// Opens the workbench over `store`. Sessions that were busy when the app last stopped are marked interrupted.
     pub fn new(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
+        let workbench = Self::open(store, host, config, true)?;
+        workbench.recover()?;
+        Ok(workbench)
+    }
+
+    /// Opens the workbench over `store` beside the process that owns it, for a short task such as connecting a phone
+    /// (`nexus devices phone`). It recovers nothing, so the owner's running sessions and commands stay as they are. It
+    /// starts no agent.
+    pub fn attach(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
+        Self::open(store, host, config, false)
+    }
+
+    fn open(store: Store, host: Arc<dyn Host>, config: Config, owner: bool) -> Result<Workbench> {
         let reader = store.reader();
         let store = Arc::new(Mutex::new(store));
-        let terminals = terminal::Terminals::with_store(store.clone())?;
+        let terminals = if owner {
+            terminal::Terminals::with_store(store.clone())?
+        } else {
+            terminal::Terminals::default()
+        };
         terminals.context(&config.scope, host.session_choice_identity());
         let workbench = Workbench {
             inner: Arc::new(Inner {
@@ -1778,7 +1831,10 @@ impl Workbench {
                 session_sync: tokio::sync::Mutex::new(session_sync::Coordinator::default()),
                 session_sync_threads: Mutex::new(HashMap::new()),
                 session_sync_stop: watch::channel(false).0,
+                session_sync_wake: tokio::sync::Notify::new(),
                 control_policy: Mutex::new(None),
+                computer_presence: Mutex::new(None),
+                control_notices: Mutex::new(HashMap::new()),
                 reader,
                 store,
                 host,
@@ -1804,6 +1860,7 @@ impl Workbench {
                 terminals,
                 session_choices: Mutex::new(session_choice::Choices::default()),
                 hooks: Mutex::new(None),
+                first_action: Mutex::default(),
                 agy_auto: Mutex::new(None),
             }),
         };
@@ -1820,7 +1877,6 @@ impl Workbench {
                 Workbench { inner }.deliver_terminal_watch(entry);
             }
         }));
-        workbench.recover()?;
         Ok(workbench)
     }
 
@@ -2031,6 +2087,7 @@ impl Workbench {
             created = live.created.lock().unwrap_or_else(|p| p.into_inner()).event(&event);
         }
         drop(lives);
+        self.note_action(thread_id, producer.is_some(), &event);
         if self.shown(thread_id) {
             self.inner.host.emit(Emit::Event(stored.clone()));
         }
@@ -2312,6 +2369,13 @@ impl Workbench {
         self.store().set_project_state(project_id, pinned, archived)?;
         self.inner.host.emit(Emit::Projects(self.projects()?));
         self.project(project_id)
+    }
+
+    /// Replaces `gateway`'s automatic links to its projects (`wb_project_links_set`); the person's own links stay, and
+    /// one given (`manual`) is saved. No session moves: the links only say which Gateway project a local project's
+    /// sessions show in.
+    pub fn set_project_links(&self, gateway: &str, links: &[project_links::ProjectLink]) -> Result<()> {
+        self.store().set_project_links(gateway, links)
     }
 
     /// Removes the project from the list and archives its sessions. Then a subsession another project's session
@@ -4836,6 +4900,8 @@ impl Workbench {
             .worktree_of(&record)
             .is_some_and(|worktree| worktree.review.is_some());
         let trust = self.claude_trust_launch(record.summary.agent, &project, &cwd, review, &events);
+        // Shared memory follows the project's Memory choice, and a review keeps to its repository.
+        let memory_sharing = self.memory_sharing_launch(&project, review);
         // Claude Code reads the workbench's instructions from a file: inline, they would put line breaks on its command
         // line, which `claude.cmd` can't be started with. Inline only when the file can't be written (a full disk).
         let agent_harness = harness::harness(record.summary.agent);
@@ -4848,7 +4914,7 @@ impl Workbench {
                         record.summary.agent == SessionAgent::Claude,
                     )
                 });
-                match store.instructions(Path::new(&folder), guidance.as_deref()) {
+                match store.instructions_for(Path::new(&folder), guidance.as_deref(), memory_sharing) {
                     Ok(memory) if !memory.is_empty() => Some(format!("{}\n\n{memory}", driver::instructions())),
                     Ok(_) => None,
                     Err(error) => {
@@ -5058,6 +5124,7 @@ impl Workbench {
             args,
             scope: record.scope.clone().into(),
             prompt_counts,
+            memory_sharing,
         };
         // The launch failed: the run ends here. Like `finish`, it leaves `live` only after its last write, so a message
         // sent meanwhile waits for it rather than start a run this would then mark failed.
@@ -5197,6 +5264,11 @@ impl Workbench {
         };
         // OpenCode's limit on the project's own config (claude_trust.rs), over anything the host set.
         launch.spawn.env.extend(trust.env);
+        // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
+        #[cfg(feature = "opencode")]
+        if agent == SessionAgent::Opencode {
+            harness::opencode::with_mode(&mut launch.spawn.env, record.summary.permission_mode);
+        }
         let mut local_run = launch.local_run.take().map(|id| LocalRun {
             host: self.inner.host.clone(),
             id,
@@ -5210,7 +5282,7 @@ impl Workbench {
         // An agent that takes its servers in its session says which it skipped itself; for the others, the host lists
         // the servers it could not start (`mcp_servers::through_launcher_or_builtin`).
         if !mcp_servers::in_session(agent)
-            && let Some(text) = mcp_servers::left_out_notice(&launch.session_mcp.skipped)
+            && let Some(text) = mcp_servers::left_out_notice(&launch.session_mcp.left_out)
             && let Err(error) = self.append(&thread_id, WbEvent::Notice { text })
         {
             eprintln!("nexus-workbench: {thread_id}: {error}");
@@ -5318,6 +5390,7 @@ impl Workbench {
             }
         }
         launch.spawn.env.insert("NEXUS_SESSION_ID".into(), thread_id.clone());
+        let billing = plans::session_poll::SessionPoll::open(agent, self.inner.host.as_ref(), &launch.spawn);
         let started = Instant::now();
         let spawned = if live.saved_provider {
             local_provider::while_allowed(self.inner.host.as_ref(), || process::spawn(&launch.spawn))
@@ -5481,10 +5554,11 @@ impl Workbench {
             let mut drained_by = None;
             let mut reader = lines::Lines::new(BufReader::new(stdout), lines::MAX_LINE, thread_id.clone());
             let mut buffer = Vec::new();
+            let mut last_line = tokio::time::Instant::now();
             loop {
-                // Counted from the last line: a line that comes first starts the wait again.
                 let quiet = live.protocol().quiet_after();
                 tokio::select! {
+                    () = billing.tick(&live) => {}
                     // Raw lines, decoded leniently: one bad byte must not stop the reading, or the agent blocks on a
                     // full pipe. A line cut off by another branch stays in `buffer`, and the next read goes on with it.
                     read = reader.next(&mut buffer) => {
@@ -5492,7 +5566,10 @@ impl Workbench {
                             break;
                         }
                         let line = String::from_utf8_lossy(&buffer);
-                        let outs = live.protocol().read(line.trim_end_matches(['\n', '\r']));
+                        let mut outs = live.protocol().read(line.trim_end_matches(['\n', '\r']));
+                        if billing.consume(&this.inner.host, &mut outs) {
+                            last_line = tokio::time::Instant::now();
+                        }
                         for out in outs {
                             if let Err(error) = this.handle(&thread_id, &live, out) {
                                 eprintln!("nexus-workbench: {thread_id}: {error}");
@@ -5501,7 +5578,7 @@ impl Workbench {
                         this.notice_turn_begun(&thread_id, &live);
                         buffer.clear();
                     }
-                    () = tokio::time::sleep(quiet.unwrap_or_default()), if quiet.is_some() => {
+                    () = tokio::time::sleep_until(last_line + quiet.unwrap_or_default()), if quiet.is_some() => {
                         let outs = live.protocol().quiet();
                         for out in outs {
                             if let Err(error) = this.handle(&thread_id, &live, out) {
@@ -5932,6 +6009,7 @@ impl Workbench {
                         output_tokens: usage.output_tokens,
                         cache_read_tokens: usage.cache_read_tokens,
                         cache_write_tokens: usage.cache_write_tokens,
+                        cache_writes: usage.cache_writes,
                         cost_usd: cost,
                         parent,
                     },
@@ -6235,6 +6313,8 @@ impl Workbench {
                     }
                 }
             }
+            #[cfg(feature = "grok")]
+            Out::PlanReply(_) => {}
             Out::RateLimit {
                 session,
                 weekly,
@@ -6268,6 +6348,7 @@ impl Workbench {
                             account: summary.account.clone(),
                             limits,
                             at: now_ms(),
+                            snapshot: None,
                         }));
                     }
                 }
@@ -7187,13 +7268,14 @@ impl Workbench {
             return Err("This session is not waiting for a plan's usage limit to reset.".into());
         }
         // A linked session never runs above the sessions it was started under.
-        let lowered = patch.permission_mode;
+        let mut lowered = patch.permission_mode;
         if let Some(mode) = lowered {
             self.check_mode(thread_id, mode)?;
         }
         let effort = patch.effort;
         if let Some(effort) = effort {
-            self.check_effort(thread_id, effort)?;
+            let changes_model = patch.model.as_ref().is_some_and(|model| model != &before.model);
+            self.check_effort(thread_id, effort, changes_model)?;
         }
         if patch.orchestration == Some(true) {
             self.check_orchestration(thread_id)?;
@@ -7216,6 +7298,10 @@ impl Workbench {
                     mode,
                 })?
             {
+                // A mode the running driver must refuse gives its descendants the same ceiling.
+                if harness::harness(live.agent).mode_change_requires_restart(before.permission_mode, mode) {
+                    lowered = None;
+                }
                 patch.permission_mode = None;
             }
             if let Some(model) = patch.model.clone() {

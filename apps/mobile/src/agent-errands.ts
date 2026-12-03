@@ -10,6 +10,12 @@ import { AGENT_ERRAND_PROJECT_MAX, errandName, type AgentErrand, type AgentErran
 /** The build shows errands with `EXPO_PUBLIC_NEXUS_AGENT_ERRANDS=on`. */
 export const errandsOn = (flag: string | undefined) => flag?.trim().toLowerCase() === "on";
 
+/**
+ * Whether this build shows errands. Off, no screen, card or link opens one, and a link to an errand route opens the
+ * Assistant (App Review 5.6: a store build has no feature that only a link or the server reaches).
+ */
+export const ERRANDS_ON = errandsOn(process.env.EXPO_PUBLIC_NEXUS_AGENT_ERRANDS);
+
 /** The strip on top of the chat: nothing yet, nothing to show (off, failed, or no open errand), or its errands. */
 export type Strip = { kind: "unknown" } | { kind: "hidden" } | { kind: "on"; errands: AgentErrand[] };
 

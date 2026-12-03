@@ -9,6 +9,7 @@ import { CUT, entriesOf, phoneProblem, UNREACHABLE, type Entry } from "@/agent-c
 import { offersHistory } from "@/agent-conversations";
 import { errandsOn } from "@/agent-errands";
 import { AgentFirstOpen, Tile } from "@/agent-first-open";
+import { AnswerSheet, type AnswerMenuTarget } from "@/answer-sheet";
 import type { DecideWrite, EditWrite } from "@/approval-card";
 import { agreeTo, providerName, providersFor } from "@/ai-consent";
 import { markSeen, setStreaming } from "@/assistant-activity";
@@ -21,7 +22,6 @@ import { chime } from "@/assistant-sounds";
 import { layoutThread, timesOf } from "@/assistant-texting";
 import { greetingOf, nextQueued, QUEUED, receiptAfter, receiptAfterFailure, receiptLine, SENDING, type Receipt } from "@/assistant-thread";
 import { useAuth, useCore, useStored } from "@/auth";
-import { haloOf } from "@/composer-halo";
 import { ComposerSend, composerControls } from "@/composer-controls";
 import { LINE, linesOf, MAX_LINES } from "@/composer-text";
 import { ConsentSheet, keptConsent } from "@/consent-sheet";
@@ -45,10 +45,12 @@ import { font, text, useTheme, type Theme } from "@/theme";
 import { swapIn } from "@/thinking";
 import { useErrandStates } from "@/thread-cards";
 import { BAR_HEIGHT, SidebarButton, TopBar } from "@/top-bar";
+import { useToast } from "@/toast";
 import { useReachable } from "@/use-reachable";
 import { spokenReply, UNANSWERED } from "@/voice";
 import { useVoiceMode, voiceAvailable, VoiceModeView } from "@/voice-mode";
 import { useAssistantName } from "@/use-assistant-name";
+import { markSettingsSheet } from "@/settings-sheet";
 import { withExisting } from "@/share-inbox";
 import { useSharedHandoff } from "@/use-share-inbox";
 
@@ -91,7 +93,7 @@ const ERRANDS = errandsOn(process.env.EXPO_PUBLIC_NEXUS_AGENT_ERRANDS);
  * first (`greetingOf`), with See what I can do under it.
  *
  * It is a page of the drawer, beside Chat, not a sheet, and works as Chat does: the sidebar button and a
- * glass bar over the feed, the floating glass composer and its halo, Send and Stop in one circle, haptics on send and
+ * glass bar over the feed, the floating glass composer in the desktop's frame, Send and Stop in one circle, haptics on send and
  * on the answer, and a feed that follows the answer only while you read at its end.
  */
 export default function YourAgent() {
@@ -102,7 +104,7 @@ export default function YourAgent() {
   if (!agent) {
     return (
       <View style={[styles.screen, { paddingTop: insets.top + BAR_HEIGHT }]}>
-        <Blank title="Nexus is not available here" body="This build of the app is not connected to the agent service. Use @nexus in Slack, or the Assistant in Nexus UI." />
+        <Blank title="Nexus is not available here" body="This build of the app is not connected to the agent service. Use the Assistant in Nexus UI for now." />
         <AgentBar theme={theme} />
       </View>
     );
@@ -182,6 +184,8 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
   const fresh = useRef(new Set<string>());
   // The bar's menu opens below its ⋯ and is drawn in the page (`assistant-menu-view.tsx`).
   const [menu, setMenu] = useState(false);
+  const [answerMenu, setAnswerMenu] = useState<AnswerMenuTarget | null>(null);
+  const toast = useToast();
   const menuAnchor = useRef<ComponentRef<typeof View>>(null);
   const page = useRef<ComponentRef<typeof View>>(null);
   const answering = useRef<AbortController | null>(null);
@@ -628,6 +632,8 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
               <Fragment key={entry.id}>
                 {day}
                 <NexusTurn
+                  id={entry.id}
+                  onMore={setAnswerMenu}
                   messages={entry.messages}
                   name={name}
                   line={!entry.readBack}
@@ -650,7 +656,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
             <View style={[styles.problem, { backgroundColor: theme.card, borderColor: theme.border }]} accessibilityRole="alert">
               <Text style={[styles.problemTitle, { color: theme.danger }]}>{problem.title}</Text>
               <Text style={[styles.quiet, { color: theme.muted }]}>{problem.detail}</Text>
-              {problem.signIn ? <Pill label="Open Account" theme={theme} onPress={() => router.push("/settings")} /> : null}
+              {problem.signIn ? <Pill label="Open Account" theme={theme} onPress={() => { markSettingsSheet(); router.push("/settings"); }} /> : null}
             </View>
           ) : null}
           {status ? <Text style={[styles.status, { color: theme.tertiary }]}>{status}</Text> : null}
@@ -668,7 +674,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
         <View style={styles.dock} pointerEvents="box-none" onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
           <Composer
             theme={theme}
-            halo={haloOf({ busy, chat: conversation ?? null, sent: entries.length })}
+           
             focused={focused}
             box={lines > 1}
           >
@@ -738,6 +744,13 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
           question?.answer(allow);
           setQuestion(null);
         }}
+      />
+      {/* An answer's menu, as in Chat: Copy, Share and Report (App Review 1.2). */}
+      <AnswerSheet
+        answer={answerMenu}
+        onClose={() => setAnswerMenu(null)}
+        onCopied={() => toast({ text: "Copied", icon: "copy" })}
+        onReported={() => toast({ text: "Reported. Thanks for telling us.", icon: "flag" })}
       />
     </ScreenKeyboardAvoidingView>
   );

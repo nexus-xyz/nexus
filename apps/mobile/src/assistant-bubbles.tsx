@@ -1,8 +1,9 @@
 import type { AgentErrand, AgentMessage } from "@nexus/kit";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Reanimated, { useReducedMotion, withSpring, type EntryAnimationsValues } from "react-native-reanimated";
 import { AgentReply } from "@/agent-reply";
+import type { AnswerMenuTarget } from "@/answer-sheet";
 import type { DecideWrite, EditWrite } from "@/approval-card";
 import { OFFLINE_LINE } from "@/assistant-thread";
 import { Icon } from "@/icon";
@@ -132,9 +133,12 @@ export function NexusSide({ fresh = false, children }: { fresh?: boolean; childr
 
 /**
  * A reply of Nexus's: each answer as prose with the line under it (the model and who paid), each card as a card.
- * `line: false` for a reply read back. `decide`: how an approval card approves or declines its write (A9).
+ * `line: false` for a reply read back. `decide`: how an approval card approves or declines its write (A9). `onMore`:
+ * each answer gets a More button that opens the answer's menu with Copy, Share and Report (App Review 1.2), as in Chat.
+ * `id` names the turn, so each answer's menu target has its own id.
  */
 export function NexusTurn({
+  id,
   messages,
   name,
   line,
@@ -145,7 +149,10 @@ export function NexusTurn({
   replies,
   onReply,
   errandNow,
+  onMore,
 }: {
+  id?: string;
+  onMore?: (answer: AnswerMenuTarget) => void;
   messages: AgentMessage[];
   name: (model: string) => string;
   line: boolean;
@@ -161,7 +168,21 @@ export function NexusTurn({
   return (
     <NexusSide fresh={fresh}>
       {messages.map((message, i) => (
-        <AgentReply key={i} message={message} name={name} theme={theme} line={line} decide={decide} edit={edit} errandNow={errandNow} />
+        <Fragment key={i}>
+          <AgentReply message={message} name={name} theme={theme} line={line} decide={decide} edit={edit} errandNow={errandNow} />
+          {onMore && message.kind === "answer" && message.text.trim() ? (
+            <Pressable
+              style={styles.more}
+              onPress={() => onMore({ id: `${id ?? "turn"}:${i}`, content: message.text, model: message.model })}
+              accessibilityRole="button"
+              accessibilityLabel="More"
+              accessibilityHint="Copy, share or report this answer"
+              hitSlop={10}
+            >
+              <Icon name="more" size={16} color={theme.tertiary} />
+            </Pressable>
+          ) : null}
+        </Fragment>
       ))}
       {replies?.length && onReply ? (
         <View style={styles.replies}>
@@ -236,6 +257,8 @@ const styles = StyleSheet.create({
   nexus: { alignSelf: "stretch" },
   answer: { marginBottom: 20, paddingHorizontal: 4 },
   replies: { marginTop: -12, marginBottom: 20, paddingHorizontal: 4 },
+  // Under the answer's line, at the start, as Chat's More: a 44 pt target with hitSlop.
+  more: { alignSelf: "flex-start", marginTop: -8, marginBottom: 12, paddingHorizontal: 4, paddingVertical: 6 },
   line: { fontSize: 12, lineHeight: 16, fontFamily: font.regular, paddingRight: 4 },
   meta: { ...text.xs, fontFamily: mono, marginTop: 6 },
   offline: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, marginBottom: 14, paddingHorizontal: 16 },

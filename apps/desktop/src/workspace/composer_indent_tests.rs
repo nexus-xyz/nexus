@@ -53,12 +53,12 @@ fn press(
     cx: &mut VisualTestContext,
 ) -> (bool, String, Range<usize>) {
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.composer.update(cx, |state, cx| {
+        workspace.composer.text.update(cx, |state, cx| {
             state.set_value(text, window, cx);
             state.set_selected_range(selection, cx);
         });
         let taken = workspace.indent_list_item(outdent, window, cx);
-        let composer = workspace.composer.read(cx);
+        let composer = workspace.composer.text.read(cx);
         (taken, composer.value().to_string(), composer.selected_range())
     })
 }
@@ -150,14 +150,14 @@ fn the_tab_and_shift_tab_keys_nest_and_lift_a_bare_marker(cx: &mut TestAppContex
     let (workspace, cx) = fixture(code_view, cx);
     workspace.update_in(cx, |workspace, window, cx| {
         window.activate_window();
-        workspace.composer.update(cx, |state, cx| {
+        workspace.composer.text.update(cx, |state, cx| {
             state.set_value("- first\n-", window, cx);
             state.focus(window, cx);
             state.set_selected_range(9..9, cx);
         });
     });
     let text = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
-        workspace.update(cx, |workspace, cx| workspace.composer.read(cx).value().to_string())
+        workspace.update(cx, |workspace, cx| workspace.composer.text.read(cx).value().to_string())
     };
     press_key("tab", cx);
     assert_eq!(text(&workspace, cx), "- first\n  -");
@@ -172,7 +172,7 @@ fn tab_on_a_new_line_lands_at_the_depth_of_the_line_above(cx: &mut TestAppContex
     let (workspace, cx) = fixture(code_view, cx);
     workspace.update_in(cx, |workspace, window, cx| {
         window.activate_window();
-        workspace.composer.update(cx, |state, cx| {
+        workspace.composer.text.update(cx, |state, cx| {
             state.set_value("- a\n    - b\n", window, cx);
             state.focus(window, cx);
             state.set_selected_range(12..12, cx);
@@ -180,7 +180,7 @@ fn tab_on_a_new_line_lands_at_the_depth_of_the_line_above(cx: &mut TestAppContex
     });
     let state = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
         workspace.update(cx, |workspace, cx| {
-            let composer = workspace.composer.read(cx);
+            let composer = workspace.composer.text.read(cx);
             (composer.value().to_string(), composer.cursor())
         })
     };

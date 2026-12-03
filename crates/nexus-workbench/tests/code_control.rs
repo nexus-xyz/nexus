@@ -3,13 +3,13 @@
 mod support;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 use nexus_workbench::event::{Decision, TurnStatus, WbEvent};
-use nexus_workbench::session_sync::control::{Action, Command};
+use nexus_workbench::session_sync::control::{Action, Command, Inbox, Refusal, Refused};
 use nexus_workbench::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, Policy};
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, NewThread, NewWorktree, Result, Workbench};
@@ -30,6 +30,10 @@ struct Mailbox {
     /// The next claim lands but its answer is lost. Gateway then no longer lists the command.
     lose_claim: AtomicBool,
     claims: AtomicUsize,
+    /// Commands addressed here that the backend refused to open.
+    refused: Mutex<Vec<Refused>>,
+    /// Gateway's clock minus this computer's.
+    offset: AtomicI64,
 }
 
 struct Key;
@@ -58,7 +62,21 @@ impl Mailbox {
             entered: tokio::sync::Notify::new(),
             lose_claim: AtomicBool::new(false),
             claims: AtomicUsize::new(0),
+            refused: Mutex::default(),
+            offset: AtomicI64::new(0),
         })
+    }
+    /// A command the backend refused: `verified` when the person's own device signed it.
+    fn refuse(&self, thread: &str, reason: Refusal, verified: bool) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        self.refused.lock().expect("refused").push(Refused {
+            id: id.clone(),
+            thread_id: thread.into(),
+            expires_at: nexus_workbench::now_ms() + 60_000,
+            reason,
+            verified,
+        });
+        id
     }
     fn push(&self, thread: &str, action: Action) -> String {
         self.push_sent(thread, action, None)
@@ -124,6 +142,16 @@ impl Backend for Mailbox {
             Ok(commands)
         })
     }
+    fn control_inbox(&self) -> BoxFuture<'_, Result<Inbox>> {
+        Box::pin(async move {
+            let commands = self.control_commands().await?;
+            let refused = self.refused.lock().expect("refused").clone();
+            Ok(Inbox { commands, refused })
+        })
+    }
+    fn control_now(&self) -> i64 {
+        nexus_workbench::now_ms() + self.offset.load(Ordering::SeqCst)
+    }
     // Deliberately lies on replay: the local receipt must still prevent duplicate side effects.
     // With `lose_claim`, Gateway claims it for this computer and stops listing it, but the answer never arrives.
     // A repeat claim then answers as held, which `claim_control` reads as claimed.
@@ -146,6 +174,12 @@ impl Backend for Mailbox {
     fn control_finish(&self, _: &str, id: &str, completed: bool) -> BoxFuture<'_, Result<()>> {
         self.results.lock().expect("results").insert(id.into(), completed);
         Box::pin(async { Ok(()) })
+    }
+    fn controllers(&self) -> Vec<String> {
+        vec!["dev_phone".into()]
+    }
+    fn device_name(&self, device_id: &str) -> Option<String> {
+        (device_id == "dev_phone").then(|| "Test iPhone".into())
     }
 }
 
@@ -376,12 +410,14 @@ async fn paired_device_actions_reach_an_idle_agent_approvals_and_stop_once_even_
     let _ = std::fs::remove_dir_all(s.root);
 }
 
-/// The phone's notices: each names its action, never what was sent.
+/// The phone's notices: each names its action, or why it didn't run, never what was sent.
 fn notices(events: &[nexus_workbench::event::StoredEvent]) -> Vec<String> {
     events
         .iter()
         .filter_map(|event| match &event.event {
-            WbEvent::Notice { text } if text.starts_with("Your phone") => Some(text.clone()),
+            WbEvent::Notice { text } if text.starts_with("Your phone") || text.starts_with("A phone command") => {
+                Some(text.clone())
+            }
             _ => None,
         })
         .collect()
@@ -484,16 +520,66 @@ async fn every_claimed_command_gets_a_result_and_stop_on_an_idle_session_succeed
         "an action the runner never runs"
     );
     assert_eq!(result(&backend, &unknown), Some(false), "an approval already answered");
+    let events = s.workbench.events(&thread, 0).expect("events");
     assert_eq!(
-        s.workbench.events(&thread, 0).expect("events").len(),
-        before,
-        "a rejected command leaves no notice"
+        notices(&events[before..]),
+        [
+            "Your phone's command didn't run. This computer doesn't know that action.",
+            "Your phone's command didn't run. The session couldn't apply it.",
+        ],
+        "each rejection says why, in fixed words; a thread gone from here has no session to say it in"
     );
     backend.commands.lock().expect("commands").clear();
     // The turn ended before the phone's Stop arrived: nothing to stop is no failure.
     let idle = backend.push(&sync, Action::Stop);
     s.workbench.control_sessions_once().await;
     assert_eq!(result(&backend, &idle), Some(true));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A command that ran here names its verified sender: the session says which device controlled it, and Settings when
+/// that device was last used here. A rejected command changes neither.
+#[tokio::test]
+async fn a_command_that_ran_names_the_device_that_sent_it() {
+    let s = setup("phone-control-who", bounded());
+    let backend = Mailbox::new();
+    let (thread, sync) = controlled(&s, &backend).await;
+    assert_eq!(s.workbench.controlled_from(&thread), None, "nothing sent yet");
+    let rejected = backend.push(
+        &sync,
+        Action::Approve {
+            request_id: "perm-1".into(),
+            decision: Decision::Expired,
+            message: None,
+            answers: None,
+        },
+    );
+    s.workbench.control_sessions_once().await;
+    assert_eq!(result(&backend, &rejected), Some(false));
+    assert_eq!(
+        s.workbench.controlled_from(&thread),
+        None,
+        "a rejected command controlled nothing"
+    );
+    let unused = s.workbench.code_control().expect("settings");
+    assert_eq!(unused.controllers.len(), 1);
+    assert_eq!(unused.controllers[0].last_used, None);
+    backend.commands.lock().expect("commands").clear();
+    let before = nexus_workbench::now_ms();
+    let stop = backend.push(&sync, Action::Stop);
+    s.workbench.control_sessions_once().await;
+    assert_eq!(result(&backend, &stop), Some(true));
+    let from = s.workbench.controlled_from(&thread).expect("controlled from the phone");
+    assert_eq!(from.device_id, "dev_phone");
+    assert_eq!(from.name.as_deref(), Some("Test iPhone"));
+    assert!(from.at >= before);
+    assert_eq!(
+        from.line(from.at + 2 * 60_000).as_deref(),
+        Some("Controlled from Test iPhone · 2 min ago")
+    );
+    let settings = s.workbench.code_control().expect("settings");
+    assert_eq!(settings.controllers[0].last_used, Some(from.at));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
@@ -526,8 +612,18 @@ async fn waited_messages_run_once_in_order_and_a_late_stop_or_answer_is_rejected
         users(&events).into_iter().map(|(text, _)| text).collect::<Vec<_>>(),
         ["Hello", "first", "second"]
     );
-    let waited = notices(&events);
-    assert_eq!(waited.len(), 2, "{waited:?}");
+    let all = notices(&events);
+    let waited: Vec<_> = all
+        .iter()
+        .filter(|notice| notice.starts_with("Your phone's message"))
+        .collect();
+    assert_eq!(waited.len(), 2, "{all:?}");
+    let late = "Your phone's command didn't run. It was too old when it arrived.";
+    assert_eq!(
+        all.iter().filter(|notice| *notice == late).count(),
+        2,
+        "the late Stop and answer say why: {all:?}"
+    );
     for notice in &waited {
         assert!(
             notice.starts_with("Your phone's message from ")
@@ -616,7 +712,118 @@ async fn a_command_read_before_phone_control_is_turned_off_is_rejected_not_run()
         .expect("turn off while the read is out");
     pass.await.expect("pass ends");
     assert_eq!(result(&backend, &send), Some(false));
-    assert_eq!(s.workbench.events(&thread, 0).expect("events").len(), before);
+    let events = s.workbench.events(&thread, 0).expect("events");
+    assert!(users(&events).iter().all(|(text, _)| text != "must not arrive"));
+    assert_eq!(
+        notices(&events[before..]),
+        ["Your phone's command didn't run. Remote control is off on this computer."]
+    );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A command this computer refuses before it opens is claimed and rejected at once, so the phone does not wait for it
+/// to expire. Nothing runs, Gateway learns only `rejected`, and the session says why.
+#[tokio::test]
+async fn a_refused_command_is_claimed_rejected_and_the_session_says_why() {
+    let s = setup("phone-control-refused", bounded());
+    let backend = Mailbox::new();
+    let (thread, sync) = controlled(&s, &backend).await;
+    let before = s.workbench.events(&thread, 0).expect("events").len();
+    let invalid = backend.refuse(&sync, Refusal::InvalidAction, true);
+    let gone = backend.refuse(&uuid::Uuid::new_v4().to_string(), Refusal::WrongVersion, true);
+    let expired = Refused {
+        id: uuid::Uuid::new_v4().to_string(),
+        thread_id: sync.clone(),
+        expires_at: nexus_workbench::now_ms() - 1,
+        reason: Refusal::Expired,
+        verified: true,
+    };
+    backend.refused.lock().expect("refused").push(expired.clone());
+    s.workbench.control_sessions_once().await;
+    assert_eq!(result(&backend, &invalid), Some(false), "claimed, then rejected");
+    assert_eq!(
+        result(&backend, &gone),
+        Some(false),
+        "a thread gone from here is still rejected"
+    );
+    assert_eq!(
+        result(&backend, &expired.id),
+        None,
+        "Gateway refuses an expired claim: it is left to expire"
+    );
+    assert_eq!(backend.claims.load(Ordering::SeqCst), 2);
+    let events = s.workbench.events(&thread, 0).expect("events");
+    assert_eq!(
+        notices(&events[before..]),
+        ["Your phone's command didn't run. This computer doesn't know that action."]
+    );
+    assert_eq!(users(&events).len(), 1, "nothing ran");
+    // Gateway lists it again: the receipt keeps it to one rejection and one notice.
+    s.workbench.control_sessions_once().await;
+    assert_eq!(
+        notices(&s.workbench.events(&thread, 0).expect("events")[before..]).len(),
+        1
+    );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A hostile Gateway can list commands no trusted device signed. Each is rejected, but its notice comes at most once
+/// per thread in ten minutes. A command the person's device signed always says why.
+#[tokio::test]
+async fn notices_for_an_unverified_sender_come_at_most_once_per_thread_in_ten_minutes() {
+    let s = setup("phone-control-refused-limit", bounded());
+    let backend = Mailbox::new();
+    let (thread, sync) = controlled(&s, &backend).await;
+    let before = s.workbench.events(&thread, 0).expect("events").len();
+    let first = backend.refuse(&sync, Refusal::UnknownSender, false);
+    let second = backend.refuse(&sync, Refusal::BadSignature, false);
+    let third = backend.refuse(&sync, Refusal::UnknownSender, false);
+    let signed = backend.refuse(&sync, Refusal::ClockOff, true);
+    s.workbench.control_sessions_once().await;
+    for id in [&first, &second, &third, &signed] {
+        assert_eq!(result(&backend, id), Some(false));
+    }
+    assert_eq!(
+        notices(&s.workbench.events(&thread, 0).expect("events")[before..]),
+        [
+            "A phone command didn't run. This computer doesn't trust the device that sent it.",
+            "Your phone's command didn't run. The phone's clock and this computer's are too far apart.",
+        ]
+    );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// Command expiry is judged by Gateway's clock: a computer whose own clock runs five minutes fast still runs a
+/// command Gateway still holds.
+#[tokio::test]
+async fn a_command_is_judged_by_gateways_clock() {
+    let s = setup("phone-control-clock", bounded());
+    let backend = Mailbox::new();
+    let (thread, sync) = controlled(&s, &backend).await;
+    let offset = -5 * 60_000;
+    backend.offset.store(offset, Ordering::SeqCst);
+    let id = backend.push(
+        &sync,
+        Action::Send {
+            text: "by Gateway's clock".into(),
+        },
+    );
+    for command in backend.commands.lock().expect("commands").iter_mut() {
+        command.expires_at = nexus_workbench::now_ms() + offset + 60_000;
+    }
+    s.workbench.control_sessions_once().await;
+    assert_eq!(
+        result(&backend, &id),
+        Some(true),
+        "expired by this computer's clock, alive by Gateway's"
+    );
+    wait_for(&s.workbench, &thread, |events| {
+        users(events).iter().any(|(text, _)| text == "by Gateway's clock")
+    })
+    .await;
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }

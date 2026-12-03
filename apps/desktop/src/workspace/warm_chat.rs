@@ -1,4 +1,13 @@
 //! Dispatch identity protects both cold and warm chat reads across navigation and local turns.
+/// How the open chat's messages load: whether they still are, the read that brings them, and the chats kept built.
+#[derive(Default)]
+pub(super) struct ChatOpening {
+    /// The open chat's messages are still on their way; the transcript shows its loading state.
+    pub(super) loading: bool,
+    pub(super) read: WarmChatRead,
+    /// Chats left keep their built messages, and the sidebar's are read ahead (`kept_chats.rs`).
+    pub(super) kept: super::kept_chats::KeptChats,
+}
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Apply {
     Ignore,

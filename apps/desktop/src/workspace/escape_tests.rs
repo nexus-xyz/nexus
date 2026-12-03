@@ -41,25 +41,25 @@ fn esc_closes_an_open_menu_before_it_stops_the_answer(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         // An answer is streaming.
-        workspace.asking = Some(7);
+        workspace.chat_turns.asking = Some(7);
         // The sidebar's project menu (… or a right click on the project).
         workspace.open_overlay(Overlay::ProjectMenu("project".into()));
         workspace.on_keystroke(&escape(), window, cx);
         assert_eq!(workspace.overlay.project_menu(), None, "Esc closes the project menu");
-        assert_eq!(workspace.asking, Some(7), "and the answer goes on");
+        assert_eq!(workspace.chat_turns.asking, Some(7), "and the answer goes on");
         // The chat's team chip menu.
         workspace.open_overlay(Overlay::TeamMenu);
         workspace.on_keystroke(&escape(), window, cx);
         assert!(!workspace.overlay.team_menu());
-        assert_eq!(workspace.asking, Some(7));
+        assert_eq!(workspace.chat_turns.asking, Some(7));
         // The composer's "+" menu: Esc reaches the workspace before the composer's own key handler.
         workspace.open_overlay(Overlay::AttachMenu);
         workspace.on_keystroke(&escape(), window, cx);
         assert!(!workspace.overlay.attach_menu());
-        assert_eq!(workspace.asking, Some(7));
+        assert_eq!(workspace.chat_turns.asking, Some(7));
         // With nothing open, Esc stops the answer.
         workspace.on_keystroke(&escape(), window, cx);
-        assert_eq!(workspace.asking, None);
+        assert_eq!(workspace.chat_turns.asking, None);
     });
 }
 
@@ -69,17 +69,10 @@ fn a_pick_whose_session_is_gone_does_not_take_the_esc(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         // A session was picked (Ctrl-click, Cmd on a Mac), then deleted, or the organization changed: no bar shows.
         assert!(workspace.pick_click("gone", gpui_kit::Modifiers::secondary_key(cx), cx));
-        assert!(
-            workspace
-                .render_bulk_bar(
-                    crate::palette::Palette::for_choice(workspace.theme, window.appearance()),
-                    cx
-                )
-                .is_none()
-        );
-        workspace.asking = Some(7);
+        assert_eq!(workspace.picked_count(workspace.sidebar.state(cx)), 0, "no bar shows");
+        workspace.chat_turns.asking = Some(7);
         workspace.on_keystroke(&escape(), window, cx);
-        assert_eq!(workspace.asking, None, "Esc stops the answer the first time");
+        assert_eq!(workspace.chat_turns.asking, None, "Esc stops the answer the first time");
     });
 }
 
@@ -109,19 +102,29 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
         }),
         Overlay::LaunchMenu(LaunchMenu::Machine),
         Overlay::LinkPopup(LinkPopup::sample(window, cx)),
-        Overlay::ModelMenu,
         Overlay::AttachMenu,
         Overlay::MicMenu,
         Overlay::TeamMenu,
         Overlay::AddGroupMenu,
+        Overlay::LocalHeadMenu,
         Overlay::StashMenu,
         Overlay::UsageMeter,
         Overlay::TeamSharing,
         Overlay::CodeTop(TopPanel::Meter("session".into())),
-        Overlay::Palette(None),
+        Overlay::Palette(crate::workspace::search::PaletteOpen::new(
+            crate::workspace::palette_view::PaletteSource::default(),
+            window,
+            cx,
+        )),
         Overlay::ImageViewer(ImageViewer::sample()),
-        Overlay::Feedback,
+        Overlay::Feedback(crate::workspace::feedback_dialog::FeedbackOpen::sample(window, cx)),
         Overlay::AssistantMenu,
+        Overlay::ConversationList,
+        Overlay::CardMenu(crate::workspace::page_card_menu::CardMenu {
+            card: "card".into(),
+            page_id: "pag_1".into(),
+            copied: false,
+        }),
     ];
     let mut kinds: Vec<usize> = every.iter().map(kind).collect();
     kinds.sort();
@@ -130,7 +133,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
     every
 }
 
-const KINDS: usize = 22;
+const KINDS: usize = 24;
 
 fn kind(overlay: &Overlay) -> usize {
     match overlay {
@@ -143,19 +146,21 @@ fn kind(overlay: &Overlay) -> usize {
         Overlay::RowMenu(_) => 6,
         Overlay::LaunchMenu(_) => 7,
         Overlay::LinkPopup(_) => 8,
-        Overlay::ModelMenu => 9,
-        Overlay::AttachMenu => 10,
-        Overlay::MicMenu => 11,
-        Overlay::TeamMenu => 12,
-        Overlay::AddGroupMenu => 13,
-        Overlay::StashMenu => 14,
-        Overlay::UsageMeter => 15,
-        Overlay::CodeTop(_) => 16,
-        Overlay::Palette(_) => 17,
-        Overlay::ImageViewer(_) => 18,
-        Overlay::Feedback => 19,
-        Overlay::AssistantMenu => 20,
-        Overlay::TeamSharing => 21,
+        Overlay::AttachMenu => 9,
+        Overlay::MicMenu => 10,
+        Overlay::TeamMenu => 11,
+        Overlay::AddGroupMenu => 12,
+        Overlay::StashMenu => 13,
+        Overlay::UsageMeter => 14,
+        Overlay::CodeTop(_) => 15,
+        Overlay::Palette(_) => 16,
+        Overlay::ImageViewer(_) => 17,
+        Overlay::Feedback(_) => 18,
+        Overlay::AssistantMenu => 19,
+        Overlay::TeamSharing => 20,
+        Overlay::ConversationList => 21,
+        Overlay::CardMenu(_) => 22,
+        Overlay::LocalHeadMenu => 23,
     }
 }
 
@@ -165,14 +170,21 @@ fn esc_closes_every_overlay_before_it_stops_the_answer(cx: &mut TestAppContext) 
     workspace.update_in(cx, |workspace, window, cx| {
         for overlay in every_overlay(window, cx) {
             let which = kind(&overlay);
-            workspace.asking = Some(7);
+            workspace.chat_turns.asking = Some(7);
             workspace.open_overlay(overlay);
             workspace.on_keystroke(&escape(), window, cx);
             assert!(workspace.overlay.is_none(), "Esc closes overlay kind {which}");
-            assert_eq!(workspace.asking, Some(7), "and the answer goes on (kind {which})");
+            assert_eq!(
+                workspace.chat_turns.asking,
+                Some(7),
+                "and the answer goes on (kind {which})"
+            );
         }
         workspace.on_keystroke(&escape(), window, cx);
-        assert_eq!(workspace.asking, None, "with nothing open, Esc stops the answer");
+        assert_eq!(
+            workspace.chat_turns.asking, None,
+            "with nothing open, Esc stops the answer"
+        );
     });
 }
 
@@ -201,7 +213,7 @@ fn opening_an_overlay_closes_the_one_before_it(cx: &mut TestAppContext) {
         assert!(workspace.overlay.palette().is_some());
         // Send Feedback… replaces the palette.
         workspace.open_feedback(window, cx);
-        assert!(workspace.overlay.feedback());
+        assert!(workspace.overlay.feedback().is_some());
         assert!(workspace.overlay.palette().is_none());
     });
 }
@@ -234,14 +246,39 @@ fn a_typed_pull_request_form_outlives_a_popup_opened_over_it(cx: &mut TestAppCon
         assert!(workspace.overlay.is_none(), "Esc closes the link menu");
         assert!(workspace.pr_form.is_some(), "and leaves the form");
         // With no overlay over it, Esc closes the form, as before.
-        workspace.asking = Some(7);
+        workspace.chat_turns.asking = Some(7);
         workspace.on_keystroke(&escape(), window, cx);
         assert!(workspace.pr_form.is_none(), "then Esc closes the form");
-        assert_eq!(workspace.asking, Some(7), "and the answer goes on");
+        assert_eq!(workspace.chat_turns.asking, Some(7), "and the answer goes on");
         // Another top bar panel replaces the form, as one panel replaced another before.
         workspace.open_pr_form("session", window, cx);
         assert!(workspace.pr_form.is_some());
         workspace.open_overlay(Overlay::CodeTop(TopPanel::Meter("session".into())));
         assert!(workspace.pr_form.is_none(), "the meter's card replaces the form");
     });
+}
+
+/// Typing in the palette and moving its cursor redraw the palette, not the window (`palette_view.rs`).
+#[gpui_kit::test]
+fn typing_in_the_palette_does_not_redraw_the_workspace(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_palette(window, cx));
+    cx.run_until_parked();
+    let redraws = Rc::new(Cell::new(0));
+    let counted = redraws.clone();
+    let _watch = cx.update(|_, cx| cx.observe(&workspace, move |_, _| counted.set(counted.get() + 1)));
+    let palette = workspace.read_with(cx, |workspace, _| workspace.overlay.palette().unwrap().entity.clone());
+    let palette_redraws = Rc::new(Cell::new(0));
+    let counted = palette_redraws.clone();
+    let _watch_palette = cx.update(|_, cx| cx.observe(&palette, move |_, _| counted.set(counted.get() + 1)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.palette_typed("new".into(), cx);
+        assert!(workspace.palette_key("down", false, window, cx));
+        assert!(workspace.palette_key("up", false, window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(redraws.get(), 0, "the window stayed as it was");
+    assert!(palette_redraws.get() > 0, "the palette drew again");
 }

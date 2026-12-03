@@ -7,15 +7,36 @@
 //! and toasts on Windows. A click comes back as `on_system_notification_response` on every platform, and opens the
 //! session ([`clicked`]).
 //!
-//! A notification is shown unless "Your sessions" is off (Settings, Notifications, On this computer; `sessionNotifications` in
-//! the Nexus app's `settings.json`, on by default), or the person is looking at that session: a focused window with
-//! the session on screen ([`viewing`]). Each window reports what it shows; only the focused one counts.
+//! Its title says which session it is: a local session's name (else its title) and project, read from the store
+//! ([`headline`]); a remote one's as `machines.rs` names it, with its computer.
+//!
+//! A notification is shown when the person's rules allow it (Settings › Notifications, `nexus_desktop_core::
+//! notify_rules`: "Sessions", each moment's switch, servers, a pause, muted sessions), and the person is not looking at
+//! that session: a focused window with the session on screen ([`viewing`]). Each window reports what it shows; only
+//! the focused one counts.
+//!
+//! A finished turn, an error and a pull request change offer "Mute" ([`MUTE`]): the session's later moments stay quiet
+//! but for the ones that need the person. A pull request change the agent was not sent offers "Send to the agent"
+//! ([`SEND`]).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-pub use nexus_desktop_core::notify::{AgentNames, Notifier, message, screen_key, wanted};
+pub use nexus_desktop_core::notify::{
+    AgentNames, Moment, Notifier, body, context, message, moment_of, screen_key, title, wanted,
+};
+pub use nexus_desktop_core::notify_buttons::{ALLOW, Buttons, buttons};
+use nexus_desktop_core::notify_rules;
+use nexus_desktop_core::settings::Settings;
+use nexus_workbench::event::ThreadSummary;
+#[cfg(test)]
+use nexus_workbench::event::WbEvent;
+
+/// The button that mutes the session's later moments, but for the ones that need the person.
+pub const MUTE: &str = "mute";
+/// The button that sends a pull request change to the session's agent, as the pull request card's "Send to agent".
+pub const SEND: &str = "send";
 
 /// What one window shows now, as its workspace last drew it.
 #[derive(Default)]
@@ -40,6 +61,8 @@ pub struct Shown {
     pub tag: String,
     pub title: String,
     pub body: String,
+    /// Its buttons, as (id, label): a response names the one pressed.
+    pub actions: Vec<(&'static str, &'static str)>,
 }
 
 /// What a clicked notification opens: a session, or its pull request page for a pull request change.
@@ -47,6 +70,10 @@ pub struct Shown {
 pub struct Opens {
     pub thread_id: String,
     pub pull: bool,
+    /// The approval its "Allow once" button ([`ALLOW`]) answers; None without that button.
+    pub allows: Option<String>,
+    /// The session's name as the notification said it: what Settings lists when "Mute" ([`MUTE`]) mutes it.
+    pub title: String,
 }
 
 struct State {
@@ -103,7 +130,8 @@ pub fn nexus_clicked(tag: &str) -> Option<Option<String>> {
 }
 
 /// One of the organization's notifications (`path_notices.rs`), as the Nexus app's `show_opening`: shown whatever has
-/// the focus. The loop checks its own switch ("Your organization"); "Your sessions" does not mute it.
+/// the focus, when its group is on for this computer and no pause holds. The loop checks the old all-groups switch
+/// itself; "Sessions" does not mute it.
 pub fn nexus(notice: nexus_desktop_core::path_notices::Notice) {
     if let Some(state) = STATE.get() {
         state.nexus(notice);
@@ -111,29 +139,43 @@ pub fn nexus(notice: nexus_desktop_core::path_notices::Notice) {
 }
 
 /// The Assistant's notification: an answer or an approval waits (`kind`), shown only
-/// while no app window has the focus and the notifications setting is on. It never carries the reply's words. Its
-/// title names the Assistant as the person named it (`assistant`).
+/// while no app window has the focus, its switch is on and no pause holds. It never carries the reply's words. Its
+/// title names the Assistant (`assistant`, always Nexus: A13, A17).
 pub fn agent(kind: &str, conversation: Option<String>, assistant: &str) {
     if let Some(state) = STATE.get() {
         state.agent(kind, conversation, assistant);
     }
 }
 
-/// Whether sessions show notifications: the Nexus app's setting (Settings, Notifications). On by default.
-pub fn setting() -> bool {
-    crate::desktop_settings::load().session_notifications.unwrap_or(true)
+/// Settings' "Send a test": one notification, whatever the rules say, so the person sees how this computer shows them.
+pub fn test() {
+    if let Some(state) = STATE.get()
+        && let Some(tag) = state.tag("test")
+    {
+        let _ = state.out.unbounded_send(Shown {
+            tag,
+            title: "Nexus".into(),
+            body: "Notifications from Nexus reach this computer.".into(),
+            actions: Vec::new(),
+        });
+    }
 }
 
-/// [`setting`], read at each notification.
+/// The person's settings, read at each notification so a change applies at once.
 #[cfg(not(test))]
-fn enabled() -> bool {
-    setting()
+fn settings() -> Settings {
+    crate::desktop_settings::load()
 }
 
 /// Tests do not read the person's own settings.
 #[cfg(test)]
-fn enabled() -> bool {
-    true
+fn settings() -> Settings {
+    Settings::default()
+}
+
+/// Now, in Unix milliseconds: what a pause's end is compared with.
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
 /// GPUI's [`Notifier`], over the window's state and the UI thread's queue.
@@ -146,16 +188,81 @@ impl Notifier for GpuiNotifier {
     }
 
     fn show(&self, machine: Option<&str>, thread_id: &str, title: &str, body: &str) {
+        self.show_as(Moment::NeedsYou, machine, thread_id, title, body);
+    }
+
+    fn show_as(&self, moment: Moment, machine: Option<&str>, thread_id: &str, title: &str, body: &str) {
         if let Some(state) = STATE.get() {
-            state.show(machine, thread_id, title, body, false);
+            let title = headline(machine, thread_id, title);
+            state.show(moment, machine, thread_id, &title, body, false, Buttons::default());
         }
     }
 }
 
-/// A pull request change (`pr_watch.rs`): a click opens the session's pull request page.
-pub fn show_pull(machine: Option<&str>, thread_id: &str, title: &str, body: &str) {
+/// A session's moment (`notify::message`), with its event's buttons ([`buttons`]): an approval's or a question's.
+pub fn show_moment(moment: Moment, machine: Option<&str>, thread_id: &str, title: &str, body: &str, buttons: Buttons) {
     if let Some(state) = STATE.get() {
-        state.show(machine, thread_id, title, body, true);
+        let title = headline(machine, thread_id, title);
+        state.show(moment, machine, thread_id, &title, body, false, buttons);
+    }
+}
+
+/// A pull request change (`pr_watch.rs`): a click opens the session's pull request page.
+pub fn show_pull(moment: Moment, machine: Option<&str>, thread_id: &str, title: &str, body: &str) {
+    if let Some(state) = STATE.get() {
+        let title = headline(machine, thread_id, title);
+        state.show(moment, machine, thread_id, &title, body, true, Buttons::default());
+    }
+}
+
+/// "Mute" on the notification tagged `tag`: its session's later moments stay quiet, but for the ones that need the
+/// person. Settings › Notifications lists it, with Unmute.
+pub fn mute(tag: &str) -> Result<(), String> {
+    let opens = clicked(tag).ok_or("That notification is gone.")?;
+    crate::desktop_settings::update(|settings| {
+        settings
+            .notification_rules
+            .mute(&opens.thread_id, &opens.title, now_ms());
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+/// The buttons a session's notification offers, by its moment: an approval's own (`buttons`), "Mute" for a moment
+/// muting quiets, and "Send to the agent" for a pull request change the agent was not sent.
+fn with_moment_buttons(moment: Moment, mut buttons: Buttons) -> Buttons {
+    match moment {
+        Moment::NeedsYou => {}
+        Moment::PullRequest { taken: false } => buttons.shown.extend([(SEND, "Send to the agent"), (MUTE, "Mute")]),
+        Moment::Finished | Moment::Error | Moment::PullRequest { taken: true } => buttons.shown.push((MUTE, "Mute")),
+    }
+    buttons
+}
+
+/// A session of this computer as its store holds it, and its project's name. None when the store has no such session.
+fn local_session(thread_id: &str) -> Option<(ThreadSummary, Option<String>)> {
+    let store = crate::local_store::open_in(&crate::paths::data_dir()?).ok()??;
+    let session = store.thread(thread_id).ok()??.summary;
+    let project = store
+        .project(&session.project_id)
+        .ok()
+        .flatten()
+        .map(|project| project.name);
+    Some((session, project))
+}
+
+/// The title of a session's notification: its name (else its title, else `title`) and its project. A remote
+/// session's caller names it itself (`machines.rs`), from what its server pushed.
+fn headline(machine: Option<&str>, thread_id: &str, fallback: &str) -> String {
+    if machine.is_some() {
+        return match fallback.trim() {
+            "" => nexus_desktop_core::notify::UNTITLED.to_string(),
+            named => named.to_string(),
+        };
+    }
+    match local_session(thread_id) {
+        Some((session, project)) => title(Some(&session), fallback, project.as_deref(), None),
+        None => title(None, fallback, None, None),
     }
 }
 
@@ -202,6 +309,9 @@ impl State {
     }
 
     fn nexus(&self, notice: nexus_desktop_core::path_notices::Notice) {
+        if !notify_rules::organization_allowed(&settings(), notice.group.as_deref(), now_ms()) {
+            return;
+        }
         let Some(tag) = self.tag("nexus") else { return };
         if let Ok(mut opens) = self.nexus_opens.lock() {
             opens.insert(tag.clone(), notice.opens);
@@ -210,6 +320,7 @@ impl State {
             tag,
             title: notice.title,
             body: notice.body,
+            actions: Vec::new(),
         });
     }
 
@@ -234,7 +345,7 @@ impl State {
             Ok(windows) => looking(&windows).0,
             Err(_) => return,
         };
-        if !enabled() || focused {
+        if focused || !notify_rules::assistant_allowed(&settings(), now_ms()) {
             return;
         }
         let Some(tag) = self.tag("agent") else { return };
@@ -245,22 +356,30 @@ impl State {
             tag,
             title,
             body: body.into(),
+            actions: Vec::new(),
         });
     }
 
-    fn show(&self, machine: Option<&str>, thread_id: &str, title: &str, body: &str, pull: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn show(
+        &self,
+        moment: Moment,
+        machine: Option<&str>,
+        thread_id: &str,
+        title: &str,
+        body: &str,
+        pull: bool,
+        buttons: Buttons,
+    ) {
         let (focused, on_screen) = match self.seen.lock() {
             Ok(windows) => looking(&windows),
             Err(_) => return,
         };
-        if !wanted(
-            enabled(),
-            focused,
-            on_screen.as_deref(),
-            &screen_key(machine, thread_id),
-        ) {
+        let allowed = notify_rules::allowed(&settings(), moment, machine.is_some(), thread_id, now_ms());
+        if !wanted(allowed, focused, on_screen.as_deref(), &screen_key(machine, thread_id)) {
             return;
         }
+        let buttons = with_moment_buttons(moment, buttons);
         let Some(tag) = self.tag("session") else { return };
         // A server's session opens by its id too: ids are unique across machines.
         if let Ok(mut opens) = self.opens.lock() {
@@ -269,6 +388,8 @@ impl State {
                 Opens {
                     thread_id: thread_id.to_string(),
                     pull,
+                    allows: buttons.allows,
+                    title: title.to_string(),
                 },
             );
         }
@@ -276,6 +397,7 @@ impl State {
             tag,
             title: title.to_string(),
             body: body.to_string(),
+            actions: buttons.shown,
         });
     }
 }
@@ -298,22 +420,75 @@ mod tests {
         state.viewing(2, false, Some("t-2"));
         assert!(state.looking_at("t-1"));
         assert!(!state.looking_at("t-2"));
-        state.show(None, "t-1", "Fix the tests", "Finished", false);
-        state.show(None, "t-2", "Write the docs", "Needs your approval", false);
+        state.show(
+            Moment::Finished,
+            None,
+            "t-1",
+            "Fix the tests",
+            "Finished",
+            false,
+            Buttons::default(),
+        );
+        let ls = WbEvent::Approval {
+            request_id: "r-7".into(),
+            tool_use_id: None,
+            tool: "Bash".into(),
+            input: serde_json::json!({ "command": "ls" }),
+            description: None,
+            suggestions: vec![],
+            parent: None,
+        };
+        state.show(
+            Moment::NeedsYou,
+            None,
+            "t-2",
+            "Write the docs",
+            "Wants to run: ls",
+            false,
+            buttons(&ls),
+        );
         let first = shown.try_recv().expect("t-2 is shown");
         assert_eq!(first.title, "Write the docs");
+        assert_eq!(
+            first.actions,
+            vec![(ALLOW, "Allow once"), ("open", "Open")],
+            "no Mute: muting never quiets a moment that needs the person"
+        );
         assert_eq!(
             state.clicked(&first.tag),
             Some(Opens {
                 thread_id: "t-2".into(),
-                pull: false
-            })
+                pull: false,
+                allows: Some("r-7".into()),
+                title: "Write the docs".into(),
+            }),
+            "its Allow once answers that request"
         );
-        // A pull request change opens the session's pull request page.
-        state.show(None, "t-2", "Write the docs", "A check failed", true);
+        // A pull request change opens the session's pull request page, and offers to send it to the agent.
+        state.show(
+            Moment::PullRequest { taken: false },
+            None,
+            "t-2",
+            "Write the docs",
+            "A check failed",
+            true,
+            Buttons::default(),
+        );
         let pull = shown.try_recv().expect("shown");
         assert_eq!(state.clicked(&pull.tag).map(|opens| opens.pull), Some(true));
+        assert_eq!(pull.actions, vec![(SEND, "Send to the agent"), (MUTE, "Mute")]);
         assert!(shown.try_recv().is_err(), "t-1 was on screen");
+        // The agent was sent it: the default level stays quiet.
+        state.show(
+            Moment::PullRequest { taken: true },
+            None,
+            "t-2",
+            "Write the docs",
+            "A check failed. Sent to the agent.",
+            true,
+            Buttons::default(),
+        );
+        assert!(shown.try_recv().is_err(), "the agent has it");
         // The window lost the focus: the session on screen is notified too.
         state.viewing(1, false, Some("t-1"));
         assert!(!state.looking_at("t-1"));
@@ -322,8 +497,17 @@ mod tests {
         assert!(state.looking_at("t-2"));
         state.closed(2);
         assert!(!state.looking_at("t-2"));
-        state.show(Some("box"), "t-1", "Fix the tests", "Finished", false);
+        state.show(
+            Moment::Finished,
+            Some("box"),
+            "t-1",
+            "Fix the tests",
+            "Finished",
+            false,
+            Buttons::default(),
+        );
         let remote = shown.try_recv().expect("shown");
+        assert_eq!(remote.actions, vec![(MUTE, "Mute")], "a finished turn can be muted");
         assert_eq!(
             state.clicked(&remote.tag).map(|opens| opens.thread_id),
             Some("t-1".into()),
@@ -355,6 +539,8 @@ mod tests {
             title: "Payment failed".into(),
             body: "Update the card.".into(),
             opens: Some("/app?next=%2Fbilling".into()),
+            kind: "payment_failed".into(),
+            group: Some("usage_and_billing".into()),
         });
         let nexus = shown.try_recv().expect("shown");
         assert_eq!(

@@ -5,7 +5,8 @@
 //! A check reads the server over SSH ([`Probe`]). Checking again keeps the last answer on screen, dimmed, with when it
 //! was read: the list never turns into placeholders, so it does not jump.
 
-use std::time::{Duration, Instant};
+use crate::ui::format::ago_words;
+use std::time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
@@ -81,7 +82,7 @@ impl ServersPage {
             .pb(px(12.))
             .child(self.details_head(server, status, last, reading, palette, cx));
         if let Status::Unreachable { error, .. } = status {
-            column = column.child(connection_item(server, error, palette, cx));
+            column = column.child(connection_item(self, server, error, palette, cx));
         }
         column = column.child(self.nexus_item(server, status, last.map(|(check, _)| check), stale, palette, cx));
         if let Some((check, _)) = last {
@@ -90,7 +91,10 @@ impl ServersPage {
                 let setup = nexus_workbench::event::SessionAgent::parse(&agent.agent)
                     .and_then(|session| crate::agents::ui(session).server_setup(&server.ssh));
                 if let Some(setup) = setup {
-                    column = column.child(dimmed(agent_item(agent, &server.name, &setup, palette, cx), stale));
+                    column = column.child(dimmed(
+                        agent_item(self, agent, &server.name, &setup, palette, cx),
+                        stale,
+                    ));
                 }
             }
             if let Some(starts) = check.starts_on_boot {
@@ -273,10 +277,19 @@ impl ServersPage {
                         ui::button("server-approval-page", "Open approval page", palette)
                             .on_click(move |_, _, cx| crate::external_link::open(&link, cx)),
                     )
-                    .child(ui::button("server-copy-code", "Copy code", palette).on_click({
+                    .child({
                         let code = code.clone();
-                        move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.clone()))
-                    }))
+                        let copied = self.copied("server-copy-code");
+                        copy_button("server-copy-code", "Copy code", copied, palette)
+                            .h(px(ui::CONTROL_HEIGHT))
+                            .px(px(12.))
+                            .text_size(px(13.))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.copy("server-copy-code".into(), code.clone(), cx)
+                                }),
+                            )
+                    })
                     .child(
                         ui::ghost_button("server-sign-in-cancel", "Cancel", palette)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_sign_in(cx))),
@@ -306,13 +319,20 @@ impl ServersPage {
 }
 
 /// While the server is offline: what ssh said, and the command to try it in a terminal.
-fn connection_item(server: &MachineSetting, error: &str, palette: Palette, cx: &mut Context<ServersPage>) -> Div {
+fn connection_item(
+    page: &ServersPage,
+    server: &MachineSetting,
+    error: &str,
+    palette: Palette,
+    cx: &mut Context<ServersPage>,
+) -> Div {
     let (_, raw) = crate::machine_view::plain_reason(error);
     let body = v_flex()
         .child(sub("ssh said:", palette))
         .child(raw_text(raw, palette))
         .child(sub("Check that this works in a terminal:", palette).pt(px(6.)))
         .child(command(
+            page,
             &format!("ssh-{}", server.id),
             &format!("ssh {}", server.ssh),
             palette,
@@ -323,6 +343,7 @@ fn connection_item(server: &MachineSetting, error: &str, palette: Palette, cx: &
 
 /// Claude Code or Codex on the server: installed and how it is signed in, or the command to install it there.
 fn agent_item(
+    page: &ServersPage,
     agent: &LocalAgent,
     server: &str,
     setup: &crate::agents::ServerSetup,
@@ -340,6 +361,7 @@ fn agent_item(
                 palette,
             ))
             .child(command(
+                page,
                 &format!("install-{}", agent.agent),
                 &setup.install,
                 palette,
@@ -370,6 +392,7 @@ fn agent_item(
         ))
         .when(agent.login != Some(Login::Plan), |body| {
             body.child(sub(setup.how, palette).pt(px(6.))).child(command(
+                page,
                 &format!("login-{}", agent.agent),
                 &setup.login,
                 palette,
@@ -436,9 +459,17 @@ fn dimmed(row: Div, dim: bool) -> Div {
     row.when(dim, |row| row.opacity(STALE))
 }
 
-/// A command to run in a terminal, in a code well with Copy.
-pub(super) fn command(id: &str, text: &str, palette: Palette, _cx: &mut Context<ServersPage>) -> Div {
-    let copied = text.to_string();
+/// A command to run in a terminal, in a code well with Copy. Copy answers "Copied" for a moment (`ServersPage::copy`).
+pub(super) fn command(
+    page: &ServersPage,
+    id: &str,
+    text: &str,
+    palette: Palette,
+    cx: &mut Context<ServersPage>,
+) -> Div {
+    let key = format!("copy-{id}");
+    let copied = page.copied(&key);
+    let text_copy = text.to_string();
     h_flex()
         .mt(px(6.))
         .gap(px(8.))
@@ -460,12 +491,30 @@ pub(super) fn command(id: &str, text: &str, palette: Palette, _cx: &mut Context<
                 .child(text.to_string()),
         )
         .child(
-            ui::button(SharedString::from(format!("copy-{id}")), "Copy", palette)
-                .h(px(24.))
-                .px(px(8.))
-                .text_size(px(12.))
-                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))),
+            copy_button(&key, "Copy", copied, palette)
+                .on_click(cx.listener(move |this, _, _, cx| this.copy(key.clone(), text_copy.clone(), cx))),
         )
+}
+
+/// A small Copy button that reads "Copied", with a check, while `copied`.
+pub(super) fn copy_button(key: &str, label: &'static str, copied: bool, palette: Palette) -> Stateful<Div> {
+    ui::focusable(h_flex().id(SharedString::from(key.to_string())), palette)
+        .flex_none()
+        .h(px(24.))
+        .px(px(8.))
+        .gap(px(4.))
+        .justify_center()
+        .rounded(px(crate::tokens::radius::CONTROL))
+        .bg(if palette.dark { palette.selected } else { palette.hover })
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(palette.foreground)
+        .cursor_pointer()
+        .hover(|style| style.bg(ui::thumb(palette)))
+        .when(copied, |button| {
+            button.child(ui::icon(Lucide::Check, Palette::success()).size(px(12.)))
+        })
+        .child(if copied { "Copied" } else { label })
 }
 
 /// The details' first line at rest: "Nexus host 0.11.0 · Linux x86_64 · checked 2 min ago".
@@ -477,7 +526,7 @@ fn summary(status: &Status, last: Option<&(ServerCheck, Instant)>) -> String {
         _ => None,
     };
     let system = last.map(|(check, _)| format!("{} {}", check.os, check.arch));
-    let when = last.map(|(_, at)| format!("checked {}", ago(at.elapsed())));
+    let when = last.map(|(_, at)| format!("checked {}", ago_words(at.elapsed())));
     let parts: Vec<String> = [host, system, when].into_iter().flatten().collect();
     if parts.is_empty() {
         "Not checked yet".into()
@@ -486,27 +535,10 @@ fn summary(status: &Status, last: Option<&(ServerCheck, Instant)>) -> String {
     }
 }
 
-/// "just now", "4 min ago", "2 h ago".
-fn ago(elapsed: Duration) -> String {
-    let secs = elapsed.as_secs();
-    match secs {
-        0..60 => "just now".into(),
-        60..3600 => format!("{} min ago", secs / 60),
-        _ => format!("{} h ago", secs / 3600),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-
-    #[test]
-    fn says_how_long_ago_a_check_ran() {
-        assert_eq!(ago(Duration::from_secs(5)), "just now");
-        assert_eq!(ago(Duration::from_secs(150)), "2 min ago");
-        assert_eq!(ago(Duration::from_secs(7300)), "2 h ago");
-    }
 
     #[test]
     fn the_summary_names_what_it_knows() {

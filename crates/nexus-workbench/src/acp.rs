@@ -14,6 +14,17 @@ use crate::driver::{Out, Protocol, Say, Start, cap};
 use crate::event::{Effort, Image, PermissionMode, PermissionSuggestion, Usage, WbEvent};
 use crate::mcp_servers::SessionMcp;
 
+#[cfg(feature = "grok")]
+mod plan_poll;
+
+/// The ACP capabilities Nexus sends when it initializes without client filesystem or terminal services.
+pub(crate) fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+    })
+}
+
 /// Compatibility export for the original launch-argument helper.
 pub use crate::harness::legacy_acp_args as args;
 
@@ -23,17 +34,39 @@ pub struct Profile {
     pub sign_in: Option<Cow<'static, str>>,
     /// When set, refuse to open if the agent advertises any competing sign-in method.
     pub subscription_auth: Option<SubscriptionAuth>,
+    /// Parse a billing reply if this harness offers plan usage over ACP.
+    #[cfg(feature = "grok")]
+    pub plan_usage: Option<PlanUsageParser>,
     pub sign_in_help: Cow<'static, str>,
-    pub meta: fn() -> Value,
+    /// The provider id a Gateway launch locks the agent to (OpenCode's `nexus`). A sign-in error on a model under it is
+    /// Gateway's refusal, not the agent's missing login, so the agent's own sign-in help would mislead.
+    pub gateway_provider: Option<&'static str>,
+    pub meta: fn(PermissionMode, SessionOpen) -> Value,
     pub modes: Option<ModeMapping>,
     pub auto: Option<AutoMode>,
     /// Whether mode evidence updates the workbench's launch settings.
     pub reports_auto_offered: bool,
     pub levels: Option<ThinkingLevels>,
     pub tool_presentation: Option<ToolPresentation>,
+    /// Identifies the agent's MCP calls and unwraps their arguments.
+    pub mcp_tool_name: Option<McpToolName>,
+    /// Reads tool results the agent wraps in a vendor-specific envelope.
+    pub mcp_tool_output: Option<McpToolOutput>,
+    /// Delay title-only calls until the agent supplies their kind or arguments.
+    pub wait_for_tool_kind: bool,
     /// A quiet period ends a turn the agent started without a prompt request.
     pub own_turn_quiet: Duration,
 }
+
+/// The opening request whose metadata the harness supplies.
+#[derive(Clone, Copy)]
+pub enum SessionOpen {
+    New,
+    Load,
+}
+
+#[cfg(feature = "grok")]
+type PlanUsageParser = fn(&Value, i64) -> Option<crate::plans::PlanUsage>;
 
 /// Methods a personal subscription session may advertise at initialization.
 pub struct SubscriptionAuth {
@@ -42,7 +75,7 @@ pub struct SubscriptionAuth {
 }
 
 impl SubscriptionAuth {
-    fn accepts(&self, advertised: &Value) -> bool {
+    pub(crate) fn accepts(&self, advertised: &Value) -> bool {
         let Some(methods) = advertised.as_array() else {
             return false;
         };
@@ -68,6 +101,11 @@ pub struct ModeMapping {
     /// Selects a native mode using any available Auto evidence.
     /// Returning the original mode after a refusal means there is no fallback.
     pub requested: fn(PermissionMode, Option<bool>) -> Option<&'static str>,
+    /// Whether a change from the mode the agent started in to this one needs a new start, because the agent reads that
+    /// part of a mode only as it starts (OpenCode's permission rules). Such a change is refused while the agent runs.
+    pub at_start: fn(PermissionMode, PermissionMode) -> bool,
+    /// Notice for an opening setting the agent cannot confirm.
+    pub opening_notice: fn(PermissionMode) -> Option<&'static str>,
 }
 
 pub struct AutoMode {
@@ -95,25 +133,25 @@ pub struct ThinkingLevels {
     pub unsupported: Cow<'static, str>,
 }
 
-/// agy names a tool of a session's MCP server `mcp_<server>_<tool>` (agy 1.5.15: `mcp_nexus_createPage`); the app reads
-/// Claude Code's `mcp__<server>__<tool>` (page links, browser routing, the tool rows). The longest launched server
-/// name that fits decides where the server ends, so `nexus_browser` wins over `nexus`. None for any other tool,
-/// including those of servers the agent configured itself.
-fn mcp_tool_name(name: &str, servers: &[String]) -> Option<String> {
-    let rest = name.strip_prefix("mcp_")?;
-    servers
-        .iter()
-        .filter_map(|server| Some((server, rest.strip_prefix(server.as_str())?.strip_prefix('_')?)))
-        .filter(|(_, tool)| !tool.is_empty())
-        .max_by_key(|(server, _)| server.len())
-        .map(|(server, tool)| format!("mcp__{server}__{tool}"))
+/// Resolves an ACP update using the names of the MCP servers Nexus launched for the session.
+type McpToolName = for<'a> fn(&'a Value, &[String]) -> Option<McpTool<'a>>;
+/// Extracts the MCP result text from the agent's protocol payload.
+type McpToolOutput = fn(&Value) -> Option<&str>;
+
+/// A tool's workbench name and the arguments passed to the MCP server.
+pub struct McpTool<'a> {
+    pub name: String,
+    pub input: Option<Cow<'a, Value>>,
 }
 
 /// JSON-RPC's code for a method the client does not offer.
 const NO_SUCH_METHOD: i64 = -32601;
 
+/// JSON-RPC's code for a parameter the method does not accept (`Invalid params`).
+const INVALID_PARAMS: i64 = -32602;
+
 /// ACP's code for a request that needs the person signed in (`auth_required`).
-const AUTH_REQUIRED: i64 = -32000;
+pub(crate) const AUTH_REQUIRED: i64 = -32000;
 
 /// What one of the client's requests was, for its answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,10 +161,6 @@ enum Asked {
     /// `session/new` or `session/load`.
     Open,
     Prompt,
-    /// A request from the workbench: its answer is an [`Out::Ack`].
-    Ack(String),
-    /// A setting applied as the conversation opens: only a refusal is said.
-    Setting(&'static str),
     /// A mode request, with the native `acp_mode` and the sequence number for its answer.
     /// `request` is None for the opening mode.
     Mode {
@@ -139,6 +173,10 @@ enum Asked {
     Model {
         request: Option<String>,
         model: String,
+    },
+    /// A thinking level: the workbench's request, or none as the session opens.
+    Level {
+        request: Option<String>,
     },
 }
 
@@ -158,6 +196,12 @@ struct Call {
     title: String,
     /// The agent's own name for the tool (`write_file`).
     name: String,
+    /// The qualified MCP name in Tool and Approval events.
+    /// Readers use it for logs, rows and folds, approval notices, linked results, context attribution, page cards
+    /// and browser routing.
+    mcp_name: Option<String>,
+    /// The server's arguments without the agent's wrapper.
+    mcp_input: Option<Value>,
     path: Option<String>,
     raw_input: Value,
     content: Vec<Value>,
@@ -181,6 +225,8 @@ pub struct Driver {
     /// A revert took the session back: the agent keeps the reverted turns, which is said once the conversation opens.
     reverted: bool,
     mode: PermissionMode,
+    /// The mode the agent started in ([`ModeMapping::at_start`]).
+    started_mode: PermissionMode,
     /// Whether the agent offers its `auto` mode: false once the session's answer lists modes without it, or the agent refused it.
     /// None while not known: a session's answer that lists no modes.
     auto_offered: Option<bool>,
@@ -194,6 +240,8 @@ pub struct Driver {
     model: Option<String>,
     /// The model to ask for as the conversation opens.
     wanted_model: Option<String>,
+    /// The values of the agent's `model` option, as the conversation opened ([`Driver::model_value`]).
+    model_values: Vec<String>,
     required_launch_model: bool,
     effort: Option<Effort>,
     /// What "Default" is, for a change back to it: the agent's first model (the picker's Default row names it), and the
@@ -224,6 +272,8 @@ pub struct Driver {
     /// Tool calls the agent started and has not ended.
     open_calls: HashSet<String>,
     next_rpc: u64,
+    #[cfg(feature = "grok")]
+    plan_poll: plan_poll::Poll,
     asked: HashMap<u64, Asked>,
     asking: HashMap<String, Asking>,
     calls: HashMap<String, Call>,
@@ -255,11 +305,13 @@ impl Driver {
             rewind_required: start.resume && start.rewind_required,
             reverted: start.resume && start.rewind.is_some() && !start.rewind_required,
             mode: start.mode,
+            started_mode: start.mode,
             auto_offered: None,
             modes_sent: 0,
             in_force: (0, PermissionMode::Default),
             model: None,
             wanted_model: start.model.map(String::from),
+            model_values: Vec::new(),
             required_launch_model: false,
             effort: start.effort,
             default_model: None,
@@ -278,6 +330,8 @@ impl Driver {
             own_turn: false,
             open_calls: HashSet::new(),
             next_rpc: 0,
+            #[cfg(feature = "grok")]
+            plan_poll: plan_poll::Poll::default(),
             asked: HashMap::new(),
             asking: HashMap::new(),
             calls: HashMap::new(),
@@ -315,36 +369,37 @@ impl Driver {
 
     /// A load takes the servers again: an ACP agent starts a conversation's servers each time it opens it.
     fn open_session(&mut self) -> Out {
-        let meta = (self.profile.meta)();
         let servers = &self.mcp.servers;
         if self.resume {
             self.loading = true;
+            let meta = (self.profile.meta)(self.started_mode, SessionOpen::Load);
             let params = json!({ "sessionId": self.native_id, "cwd": self.cwd, "mcpServers": servers, "_meta": meta });
             self.request(Asked::Open, "session/load", params)
         } else {
+            let meta = (self.profile.meta)(self.started_mode, SessionOpen::New);
             let params = json!({ "cwd": self.cwd, "mcpServers": servers, "_meta": meta });
             self.request(Asked::Open, "session/new", params)
         }
     }
 
-    /// Said once, as a new conversation opens: the remote servers in Settings that this agent cannot take.
-    fn skipped_notice(&self) -> Option<Out> {
-        let skipped = &self.mcp.skipped;
-        if self.resume || skipped.is_empty() {
-            return None;
+    /// Report skipped servers when the conversation first opens.
+    fn skipped_notices(&self) -> Vec<Out> {
+        if self.resume {
+            return Vec::new();
         }
-        let names = skipped.join(", ");
-        let them = if skipped.len() == 1 {
-            "this server"
-        } else {
-            "these servers"
-        };
-        Some(Out::Event(WbEvent::Notice {
-            text: format!(
-                "{} takes only local MCP servers, so it can't use {them} from Settings: {names}.",
-                self.profile.name
-            ),
-        }))
+        let remote = (!self.mcp.remote.is_empty()).then(|| {
+            format!(
+                "{} sessions in Nexus take only local MCP servers. Skipped: {}. \
+                 To use one, add it in Settings as a Local command.",
+                self.profile.name,
+                self.mcp.remote.join(", ")
+            )
+        });
+        remote
+            .into_iter()
+            .chain(crate::mcp_servers::left_out_notice(&self.mcp.left_out))
+            .map(|text| Out::Event(WbEvent::Notice { text }))
+            .collect()
     }
 
     /// The modes a session's answer offers: ACP's `modes.availableModes`, and the agent's `mode` config option. None when it
@@ -369,6 +424,19 @@ impl Driver {
         match (modes, options) {
             (None, None) => None,
             (modes, options) => Some(modes.into_iter().chain(options).flatten().collect()),
+        }
+    }
+
+    /// A session's model as the agent's `model` option lists it. OpenCode on Gateway lists Gateway's models under its
+    /// `nexus` provider (`nexus/zai/glm-5.3`), while the session keeps Gateway's id (`zai/glm-5.3`). Any other id, and
+    /// any id before the conversation opens, stays as it is.
+    fn model_value(&self, model: &str) -> String {
+        let listed = |value: &str| self.model_values.iter().any(|listed| listed == value);
+        let gateway = format!("nexus/{model}");
+        if !listed(model) && listed(&gateway) {
+            gateway
+        } else {
+            model.to_string()
         }
     }
 
@@ -406,7 +474,9 @@ impl Driver {
     }
 
     /// A thinking level waits for the model change, so the new model supplies its valid levels.
-    fn set_level(&mut self, asked: Asked, level: &str) -> Vec<Out> {
+    /// `request` is none as the conversation opens, and the workbench's request when the level changes.
+    fn set_level(&mut self, request: Option<String>, level: &str) -> Vec<Out> {
+        let asked = Asked::Level { request };
         if self.changing_model() {
             self.held_levels.push((asked, level.to_string()));
             return Vec::new();
@@ -461,10 +531,21 @@ impl Driver {
                 .map(String::from)
         };
         self.model = current("model");
+        let model_options = option("model").and_then(|option| option.get("options"));
+        self.model_values = model_options
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|choice| choice.get("value").and_then(Value::as_str).map(String::from))
+            .collect();
         self.default_model = option("model")
             .and_then(|option| option.pointer("/options/0/value"))
             .and_then(Value::as_str)
             .map(String::from);
+        // A loaded conversation can already have a model selected.
+        if !self.resume && model_options.is_none_or(|options| options.as_array().is_some_and(Vec::is_empty)) {
+            self.default_model = self.model.clone();
+        }
         // A loaded conversation keeps its own level, which is not the default.
         if !self.resume
             && let Some(levels) = &self.profile.levels
@@ -507,11 +588,12 @@ impl Driver {
             version: self.version.clone(),
         }];
         out.extend(offered);
-        out.extend(self.skipped_notice());
+        out.extend(self.skipped_notices());
         let mut settings = Vec::new();
         if let Some(model) = self
             .wanted_model
             .take()
+            .map(|model| self.model_value(&model))
             .filter(|model| self.model.as_ref() != Some(model))
         {
             let asked = Asked::Model {
@@ -522,13 +604,14 @@ impl Driver {
         }
         if let Some(modes) = self.profile.modes
             && ((modes.accepts_unreported_opening && observed.is_none())
+                || (modes.confirm_opening && self.in_force.1 != self.mode)
                 || (modes.requested)(self.mode, self.auto_offered) != (modes.native)(self.in_force.1))
         {
             settings.extend(self.set_mode(self.mode, None));
         }
         if let Some(effort) = self.effort {
             match self.thought_level(effort) {
-                Some(level) => settings.extend(self.set_level(Asked::Setting("thinking level"), level)),
+                Some(level) => settings.extend(self.set_level(None, level)),
                 None => out.push(Out::Event(WbEvent::Notice {
                     text: format!("{} This session uses its default.", self.unsupported_level()),
                 })),
@@ -636,6 +719,10 @@ impl Driver {
             interrupted,
             context_window: self.context_window,
         });
+        #[cfg(feature = "grok")]
+        if self.profile.plan_usage.is_some() {
+            self.plan_poll.turn_ended(tokio::time::Instant::now());
+        }
         out
     }
 
@@ -695,8 +782,16 @@ impl Driver {
         self.prompted = None;
         // The prompt's answer ends the turn the agent may have run before it too: it streamed into this one.
         self.own_turn = false;
-        self.open_calls.clear();
         out.extend(self.end_text());
+        for id in self.open_calls.drain() {
+            if self.profile.wait_for_tool_kind
+                && let Some(call) = self.calls.get_mut(&id)
+                && !call.shown
+                && call.kind.is_empty()
+            {
+                out.push(Self::show_tool(&self.profile, id, call));
+            }
+        }
         if let Some(usage) = result.and_then(|result| result.get("usage")) {
             let tokens = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
             out.push(Out::Call {
@@ -706,6 +801,8 @@ impl Driver {
                     output_tokens: tokens("outputTokens"),
                     cache_read_tokens: tokens("cachedReadTokens"),
                     cache_write_tokens: tokens("cachedWriteTokens"),
+                    // ACP reports no cache lifetime: these sessions show no warm-cache timer.
+                    cache_writes: None,
                 },
                 parent: None,
             });
@@ -740,6 +837,10 @@ impl Driver {
             let (text, images) = self.waiting.remove(0);
             out.extend(self.prompt(text, images));
         }
+        #[cfg(feature = "grok")]
+        if self.profile.plan_usage.is_some() {
+            self.plan_poll.turn_ended(tokio::time::Instant::now());
+        }
         out
     }
 
@@ -750,6 +851,27 @@ impl Driver {
 
     fn auto_mode(&self, id: &str) -> Option<&AutoMode> {
         self.profile.auto.as_ref().filter(|auto| auto.id == id)
+    }
+
+    #[cfg(feature = "grok")]
+    fn billing_answer(&mut self, id: u64, message: &Value) -> Out {
+        use crate::plans::grok::{BillingReply, auth_required, signed_out};
+        let missing = message.pointer("/error/code").and_then(Value::as_i64) == Some(NO_SUCH_METHOD);
+        let reply = if !self.plan_poll.answer(id, tokio::time::Instant::now(), missing) {
+            None
+        } else if missing {
+            Some(BillingReply::Missing(self.version.clone()))
+        } else if auth_required(message) {
+            Some(BillingReply::Usage(signed_out()))
+        } else {
+            self.profile
+                .plan_usage
+                .zip(message.get("result"))
+                .filter(|_| message.get("error").is_none())
+                .and_then(|(parse, result)| parse(result, crate::now_ms()))
+                .map(BillingReply::Usage)
+        };
+        Out::PlanReply(reply)
     }
 
     fn answered(&mut self, id: u64, message: &Value) -> Vec<Out> {
@@ -767,6 +889,14 @@ impl Driver {
         let result = message.get("result").cloned().unwrap_or(Value::Null);
         match (asked, error) {
             (Asked::Initialize, None) => {
+                #[cfg(feature = "grok")]
+                if self.profile.plan_usage.is_some() && crate::plans::grok::auth_required(message) {
+                    let mut out = vec![Out::PlanReply(Some(crate::plans::grok::BillingReply::Usage(
+                        crate::plans::grok::signed_out(),
+                    )))];
+                    out.extend(Driver::fail(self.profile.sign_in_help.to_string()));
+                    return out;
+                }
                 if let Some(auth) = &self.profile.subscription_auth {
                     if !auth.accepts(&result["authMethods"]) {
                         return Driver::fail(format!(
@@ -785,6 +915,14 @@ impl Driver {
                 vec![self.open_session()]
             }
             (Asked::Initialize, Some(error)) => {
+                #[cfg(feature = "grok")]
+                if self.profile.plan_usage.is_some() && crate::plans::grok::auth_required(message) {
+                    let mut out = vec![Out::PlanReply(Some(crate::plans::grok::BillingReply::Usage(
+                        crate::plans::grok::signed_out(),
+                    )))];
+                    out.extend(Driver::fail(self.profile.sign_in_help.to_string()));
+                    return out;
+                }
                 Driver::fail(format!("{} did not start its protocol: {error}", self.profile.name))
             }
             (Asked::Authenticate, None) => vec![self.open_session()],
@@ -797,7 +935,18 @@ impl Driver {
                 let params = json!({ "methodId": self.profile.sign_in.as_deref() });
                 vec![self.request(Asked::Authenticate, "authenticate", params)]
             }
-            (Asked::Open, Some(error)) if signed_out => Driver::fail(self.sign_in(&error)),
+            (Asked::Open, Some(error)) if signed_out => {
+                let out = Driver::fail(self.sign_in(&error));
+                #[cfg(feature = "grok")]
+                if self.profile.plan_usage.is_some() {
+                    return std::iter::once(Out::PlanReply(Some(crate::plans::grok::BillingReply::Usage(
+                        crate::plans::grok::signed_out(),
+                    ))))
+                    .chain(out)
+                    .collect();
+                }
+                out
+            }
             (Asked::Open, Some(error)) => {
                 self.loading = false;
                 let what = if self.resume { "reopen" } else { "start" };
@@ -808,7 +957,6 @@ impl Driver {
             }
             (Asked::Prompt, Some(error)) if signed_out => self.end_turn(Some(&result), Some(self.sign_in(&error))),
             (Asked::Prompt, error) => self.end_turn(Some(&result), error),
-            (Asked::Ack(request_id), error) => vec![Out::Ack { request_id, error }],
             (Asked::Model { request, model }, error) => {
                 let mut out = Vec::new();
                 match (request, error) {
@@ -862,7 +1010,10 @@ impl Driver {
                     {
                         return self.refuse_opening_mode("The agent confirmed a different mode.");
                     }
-                    if self.reported_opening_mode.is_some_and(|reported| reported != mode) {
+                    if let Some(reported) = self.reported_opening_mode
+                        && reported != mode
+                        && self.profile.modes.and_then(|modes| (modes.native)(reported)) != Some(acp_mode)
+                    {
                         return self.refuse_opening_mode("The agent reported a different mode.");
                     }
                 }
@@ -896,6 +1047,13 @@ impl Driver {
                             out.push(Out::Event(WbEvent::Notice {
                                 text: auto.policy_notice.to_string(),
                             }));
+                        }
+                        if opening
+                            && latest
+                            && !self.resume
+                            && let Some(text) = self.profile.modes.and_then(|modes| (modes.opening_notice)(mode))
+                        {
+                            out.push(Out::Event(WbEvent::Notice { text: text.into() }));
                         }
                     }
                     // Retry an unknown Auto mode with the profile's fallback if this is still the latest request.
@@ -937,24 +1095,68 @@ impl Driver {
                 }
                 out
             }
-            (Asked::Setting(_), None) => self.settled(),
-            (Asked::Setting(what), Some(error)) => {
-                let mut out = vec![Out::Event(WbEvent::Notice {
-                    text: format!("{} did not take this session's {what}: {error}", self.profile.name),
-                })];
-                out.extend(self.settled());
-                out
+            (Asked::Level { request }, error) => {
+                // Only a rejected parameter is "this level is not one the model lists". Any other
+                // error, including auth and an older CLI, keeps its own message.
+                let invalid = code == Some(INVALID_PARAMS);
+                let error = if invalid {
+                    error.map(|_| self.unsupported_level().to_string())
+                } else {
+                    error
+                };
+                match request {
+                    Some(request_id) => vec![Out::Ack { request_id, error }],
+                    None => {
+                        let mut out = Vec::new();
+                        if let Some(error) = error {
+                            let suffix = if invalid { " This session uses its default." } else { "" };
+                            out.push(Out::Event(WbEvent::Notice {
+                                text: format!(
+                                    "{} did not take this session's thinking level: {error}{suffix}",
+                                    self.profile.name
+                                ),
+                            }));
+                        }
+                        out.extend(self.settled());
+                        out
+                    }
+                }
             }
         }
     }
 
     fn sign_in(&self, error: &str) -> String {
-        let Profile { name, sign_in_help, .. } = &self.profile;
+        let Profile {
+            name,
+            sign_in_help,
+            gateway_provider,
+            ..
+        } = &self.profile;
+        let model = self.model.as_deref().or(self.wanted_model.as_deref());
+        if let Some((provider, model)) = gateway_provider.zip(model)
+            && let Some(model) = model.strip_prefix(provider).and_then(|rest| rest.strip_prefix('/'))
+        {
+            return format!(
+                "Nexus refused {name}'s call to {model} ({error}). Your organization may have no key for this model's \
+                 provider. Pick another model, or ask an admin to add the key."
+            );
+        }
         format!("{name} is not signed in ({error}). {sign_in_help}, then send again.")
     }
 
-    /// What the call shows as: a known tool name where the kind says enough, else the agent's own name and input.
+    /// Shell calls use the command, and MCP calls use their qualified name and arguments.
     fn shown_as(call: &Call, profile: &Profile) -> (String, Value) {
+        if call.kind == "execute" {
+            let command = ["command", "Command", "CommandLine"]
+                .iter()
+                .find_map(|key| call.raw_input.get(*key).and_then(Value::as_str))
+                .unwrap_or(&call.title);
+            return ("Bash".into(), json!({ "command": command }));
+        }
+        if let Some(name) = &call.mcp_name {
+            let input = call.mcp_input.as_ref().unwrap_or(&call.raw_input);
+            return (name.clone(), input.clone());
+        }
         let diff = call
             .content
             .iter()
@@ -986,13 +1188,6 @@ impl Driver {
                     ),
                 }
             }
-            "execute" => {
-                let command = ["command", "Command", "CommandLine"]
-                    .iter()
-                    .find_map(|key| call.raw_input.get(*key).and_then(Value::as_str))
-                    .unwrap_or(&call.title);
-                ("Bash".into(), json!({ "command": command }))
-            }
             _ => {
                 let name = [&call.name, &call.title]
                     .into_iter()
@@ -1004,6 +1199,17 @@ impl Driver {
         }
     }
 
+    fn show_tool(profile: &Profile, id: String, call: &mut Call) -> Out {
+        call.shown = true;
+        let (name, input) = Self::shown_as(call, profile);
+        Out::Event(WbEvent::Tool {
+            id,
+            name,
+            input,
+            parent: None,
+        })
+    }
+
     /// Takes in one tool call update; shows the call once enough is known, and its result once it ends.
     fn tool(&mut self, update: &Value, asked: bool) -> Vec<Out> {
         let Some(id) = update.get("toolCallId").and_then(Value::as_str).map(String::from) else {
@@ -1011,7 +1217,10 @@ impl Driver {
         };
         let mut out = self.end_text();
         let text = |key: &str| update.get(key).and_then(Value::as_str).map(String::from);
-        let name = text("name").map(|name| mcp_tool_name(&name, &self.mcp.names()).unwrap_or(name));
+        let mcp_tool = self
+            .profile
+            .mcp_tool_name
+            .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
         if let Some(kind) = text("kind") {
             call.kind = kind;
@@ -1019,8 +1228,14 @@ impl Driver {
         if let Some(title) = text("title") {
             call.title = title;
         }
-        if let Some(name) = name {
+        if let Some(name) = text("name") {
             call.name = name;
+        }
+        if let Some(tool) = mcp_tool
+            && call.mcp_name.get_or_insert_with(|| tool.name.clone()) == &tool.name
+            && let Some(input) = tool.input
+        {
+            call.mcp_input = Some(input.into_owned());
         }
         if let Some(status) = text("status") {
             call.status = status;
@@ -1052,19 +1267,21 @@ impl Driver {
             self.open_calls.insert(id.clone());
         }
         let call = self.calls.entry(id.clone()).or_default();
-        let waits = matches!(call.kind.as_str(), "edit" | "delete" | "move") && call.content.is_empty();
+        let waits_for_kind = self.profile.wait_for_tool_kind
+            && call.kind.is_empty()
+            && call.name.is_empty()
+            && call.mcp_name.is_none()
+            && call.raw_input.is_null();
+        let waits_for_diff = call.mcp_name.is_none()
+            && matches!(call.kind.as_str(), "edit" | "delete" | "move")
+            && call.content.is_empty();
+        let waits = waits_for_kind || waits_for_diff;
         if !call.shown && (!waits || ended || asked) {
-            call.shown = true;
-            let (name, input) = Driver::shown_as(call, &self.profile);
-            out.push(Out::Event(WbEvent::Tool {
-                id: id.clone(),
-                name,
-                input,
-                parent: None,
-            }));
+            out.push(Self::show_tool(&self.profile, id.clone(), call));
         }
         if ended && !call.ended {
             call.ended = true;
+            let mcp_output = self.profile.mcp_tool_output.and_then(|format| format(&call.raw_output));
             let mut output: Vec<String> = call
                 .content
                 .iter()
@@ -1072,7 +1289,7 @@ impl Driver {
                 .filter_map(|entry| entry.pointer("/content/text").and_then(Value::as_str))
                 .map(String::from)
                 .collect();
-            if output.is_empty() {
+            if mcp_output.is_none() && output.is_empty() {
                 if let Some(formatted) = self
                     .profile
                     .tool_presentation
@@ -1089,7 +1306,7 @@ impl Driver {
                     }
                 }
             }
-            let (output, truncated) = cap(output.join("\n"));
+            let (output, truncated) = cap(mcp_output.map_or_else(|| output.join("\n"), String::from));
             out.push(Out::Event(WbEvent::ToolResult {
                 id,
                 output,
@@ -1190,7 +1407,10 @@ impl Driver {
             let Some(reported) = (modes.observed)(update.get("currentModeId").and_then(Value::as_str)) else {
                 return self.refuse_opening_mode("The agent reported an unsupported mode.");
             };
-            if !self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. })) && reported != self.mode {
+            if !self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. }))
+                && reported != self.mode
+                && (modes.native)(reported) != (modes.requested)(self.mode, self.auto_offered)
+            {
                 return self.refuse_opening_mode("The agent changed to a different mode.");
             }
             self.reported_opening_mode = Some(reported);
@@ -1303,11 +1523,48 @@ impl Protocol for Driver {
         if let Some(reason) = self.refused.take() {
             return Driver::fail(reason);
         }
-        let params = json!({
-            "protocolVersion": 1,
-            "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
-        });
-        vec![self.request(Asked::Initialize, "initialize", params)]
+        vec![self.request(Asked::Initialize, "initialize", initialize_params())]
+    }
+
+    #[cfg(feature = "grok")]
+    fn plan_poll_at(&self) -> Option<tokio::time::Instant> {
+        self.profile.plan_usage?;
+        self.session.as_ref()?;
+        if self.settling != 0
+            || self.opening_mode_failed
+            || (self.confirming_opening_mode()
+                && (self.in_force.1 != self.mode
+                    || self.asked.values().any(|asked| matches!(asked, Asked::Mode { .. }))))
+        {
+            return None;
+        }
+        self.plan_poll.due(tokio::time::Instant::now())
+    }
+
+    #[cfg(feature = "grok")]
+    fn poll_plan(&mut self) -> Vec<Out> {
+        let now = tokio::time::Instant::now();
+        self.plan_poll.expire(now);
+        if self
+            .plan_poll_at()
+            .is_some_and(|due| due <= tokio::time::Instant::now())
+        {
+            self.next_rpc += 1;
+            self.plan_poll.send(self.next_rpc, now);
+            return vec![Out::Reply(
+                json!({
+                    "jsonrpc":"2.0", "id": format!("nexus-billing-{}", self.next_rpc),
+                    "method":crate::plans::grok::METHOD, "params":{}
+                })
+                .to_string(),
+            )];
+        }
+        Vec::new()
+    }
+
+    #[cfg(feature = "grok")]
+    fn plan_version(&self) -> Option<&str> {
+        self.version.as_deref()
     }
 
     fn say(&mut self, say: Say) -> Vec<Out> {
@@ -1391,6 +1648,12 @@ impl Protocol for Driver {
                             error: Some(format!("{} does not offer this permission mode.", self.profile.name)),
                         }];
                     }
+                    Some(modes) if (modes.at_start)(self.started_mode, mode) => {
+                        return vec![Out::Ack {
+                            request_id: request,
+                            error: Some(crate::harness::mode_restart_notice(&self.profile.name)),
+                        }];
+                    }
                     Some(_) => {}
                 }
                 self.mode = mode;
@@ -1422,6 +1685,7 @@ impl Protocol for Driver {
                 request,
                 model: Some(model),
             } => {
+                let model = self.model_value(&model);
                 let asked = Asked::Model {
                     request: Some(request.clone()),
                     model: model.clone(),
@@ -1438,7 +1702,7 @@ impl Protocol for Driver {
             Say::Effort { request, effort: None } => {
                 self.effort = None;
                 match self.default_level.clone().filter(|_| self.session.is_some()) {
-                    Some(level) => self.set_level(Asked::Ack(request), &level),
+                    Some(level) => self.set_level(Some(request), &level),
                     None => ack(request),
                 }
             }
@@ -1451,7 +1715,7 @@ impl Protocol for Driver {
                 Some(level) => {
                     self.effort = Some(effort);
                     match self.session {
-                        Some(_) => self.set_level(Asked::Ack(request), level),
+                        Some(_) => self.set_level(Some(request), level),
                         // Asked for as the conversation opens.
                         None => ack(request),
                     }
@@ -1497,6 +1761,16 @@ impl Protocol for Driver {
             return Vec::new();
         };
         let method = message.get("method").and_then(Value::as_str);
+        #[cfg(feature = "grok")]
+        if method.is_none()
+            && let Some(id) = message
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| id.strip_prefix("nexus-billing-"))
+                .and_then(|id| id.parse().ok())
+        {
+            return vec![self.billing_answer(id, &message)];
+        }
         let rpc = message.get("id").cloned();
         match (method, rpc) {
             // the agent's own request: an approval, or something this client does not offer.

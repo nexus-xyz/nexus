@@ -62,7 +62,7 @@ impl Workspace {
                 );
             }
             if let Some(error) = failed {
-                this.composer_note = Some(error.into());
+                this.composer.note = Some(error.into());
             }
         });
     }

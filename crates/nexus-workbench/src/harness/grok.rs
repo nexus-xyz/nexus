@@ -1,4 +1,5 @@
 //! Grok sessions use the shared ACP protocol on the person's Grok plan.
+//! The reasoning level is Grok's `reasoning_effort` option. The session sets it as it opens, and again when it changes.
 
 use std::borrow::Cow;
 use std::time::Duration;
@@ -10,20 +11,46 @@ use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
     PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
 };
-use crate::acp::{Driver, ModeMapping, Profile};
+use crate::acp::{Driver, ModeMapping, Profile, SessionOpen, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
-use crate::mcp_servers::{McpServer, Values};
+use crate::mcp_servers::{McpServer, Values, session_servers};
+
+#[path = "grok_mcp.rs"]
+mod mcp;
+
+#[cfg(all(test, feature = "grok"))]
+#[path = "grok_tests.rs"]
+mod tests;
+
+pub(crate) const AUTH: crate::acp::SubscriptionAuth = crate::acp::SubscriptionAuth {
+    required: "grok.com",
+    optional: &["cached_token"],
+};
+
+pub(crate) fn stdio_args() -> Vec<String> {
+    vec!["agent".into(), "--no-leader".into(), "stdio".into()]
+}
 
 pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("Grok"),
     sign_in: None,
-    subscription_auth: Some(crate::acp::SubscriptionAuth {
-        required: "grok.com",
-        optional: &["cached_token"],
-    }),
+    subscription_auth: Some(AUTH),
+    #[cfg(feature = "grok")]
+    plan_usage: Some(crate::plans::grok::from_acp),
     sign_in_help: Cow::Borrowed("Run `grok login` in a terminal"),
-    meta: || json!({}),
+    gateway_provider: None,
+    meta: |mode, open| {
+        let mut meta = json!({});
+        // Grok 1.0.100 keeps the session/new rules in its system prompt and reuses them on session/load.
+        if let SessionOpen::New = open {
+            meta["rules"] = json!(mcp::instructions(Grok.instructions().text()));
+        }
+        if let Some((key, enabled)) = auto_setting(mode) {
+            meta[key] = json!(enabled);
+        }
+        meta
+    },
     modes: Some(ModeMapping {
         native: mode_id,
         observed: |id| match id {
@@ -32,27 +59,51 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
             _ => None,
         },
         requested: |mode, _| mode_id(mode),
+        at_start: mode_requires_restart,
+        opening_notice: |mode| {
+            auto_setting(mode).map(|_| {
+                "Grok's Auto-review decides which commands run without asking. If Auto-review is off, Grok asks first. \
+                 To enable it, set `enabled = true` under `[auto_mode]` in `~/.grok/config.toml`."
+            })
+        },
         confirm_opening: true,
         accepts_unreported_opening: true,
     }),
     auto: None,
     reports_auto_offered: false,
-    levels: None,
+    levels: Some(ThinkingLevels {
+        option: "reasoning_effort",
+        value: nexus_local_agents::grok::reasoning_effort,
+        unsupported: Cow::Borrowed("Grok thinks at low, medium, high or extra high, as its model lists them."),
+    }),
     tool_presentation: None,
+    mcp_tool_name: Some(mcp::tool_name),
+    mcp_tool_output: Some(mcp::tool_output),
+    wait_for_tool_kind: true,
     own_turn_quiet: Duration::from_secs(30),
 };
 
+/// Auto uses Grok's base `ask` mode. Confirming `ask` leaves the opening Auto-review setting in effect.
 fn mode_id(mode: PermissionMode) -> Option<&'static str> {
     match mode {
-        PermissionMode::Default => Some("ask"),
+        PermissionMode::Default | PermissionMode::Auto => Some("ask"),
         PermissionMode::Plan => Some("plan"),
         _ => None,
     }
 }
 
+/// Grok reads this flag when it opens a session. Changing the base mode cannot turn Auto-review on or off.
+fn auto_setting(mode: PermissionMode) -> Option<(&'static str, bool)> {
+    (mode == PermissionMode::Auto).then_some(("autoMode", true))
+}
+
+fn mode_requires_restart(started: PermissionMode, mode: PermissionMode) -> bool {
+    auto_setting(started) != auto_setting(mode)
+}
+
 impl Harness for Grok {
     fn args(&self, _start: &Start, _run: &RunFacts) -> Vec<String> {
-        vec!["agent".into(), "--no-leader".into(), "stdio".into()]
+        stdio_args()
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
@@ -77,7 +128,7 @@ impl Harness for Grok {
             live_rename: false,
             reads_account: false,
             discovers_skills: false,
-            effort_selection: false,
+            effort_selection: true,
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: true,
@@ -99,13 +150,21 @@ impl Harness for Grok {
         }
     }
 
+    /// Grok's levels run from low to xhigh ([`nexus_local_agents::grok::reasoning_effort`]). A ceiling below them
+    /// (`none` or `minimal`) becomes low. One above them (`max` or `ultra`) is no ceiling: every level Grok has is
+    /// under it, so the child's own level stays, and a child on the model's default stays on the default.
     fn child_effort(&self, effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
-        effort_under(effort, ceiling)
+        match ceiling {
+            Some(Effort::Disabled | Effort::Minimal) => effort_under(effort, Some(Effort::Low)),
+            Some(Effort::Max | Effort::Ultra) => effort,
+            ceiling => effort_under(effort, ceiling),
+        }
     }
 
-    /// Grok uses its own reasoning default.
+    /// Offered when the model's own list is unknown: low, medium and high, the levels every listed Grok model takes.
+    /// Only some models take xhigh.
     fn usual_efforts(&self) -> &'static [Effort] {
-        &[]
+        &[Effort::Low, Effort::Medium, Effort::High]
     }
 
     fn label(&self) -> &'static str {
@@ -137,19 +196,67 @@ impl Harness for Grok {
     }
 
     fn mode_settings(&self, mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
-        ModeSettings(mode_id(mode).map(|id| ("modeId", id.to_owned())).into_iter().collect())
+        ModeSettings(
+            mode_id(mode)
+                .map(|id| ("modeId", id.to_owned()))
+                .into_iter()
+                .chain(auto_setting(mode).map(|(key, value)| (key, value.to_string())))
+                .collect(),
+        )
     }
 
     fn offered_modes(&self) -> &'static [PermissionMode] {
-        &[PermissionMode::Default, PermissionMode::Plan]
+        &[PermissionMode::Default, PermissionMode::Plan, PermissionMode::Auto]
     }
 
     fn default_mode(&self) -> PermissionMode {
         PermissionMode::Default
     }
 
-    fn read_plan(&self, _probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {
-        None
+    fn mode_change_requires_restart(&self, current: PermissionMode, next: PermissionMode) -> bool {
+        mode_requires_restart(current, next)
+    }
+
+    fn reads_plan_usage(&self) -> bool {
+        cfg!(feature = "grok")
+    }
+
+    fn reads_plan_on_demand(&self) -> bool {
+        true
+    }
+
+    fn uses_plan_limits_for_launch(&self) -> bool {
+        false
+    }
+
+    fn plan_reading_updates_login(&self) -> bool {
+        false
+    }
+
+    fn plan_reading_matches_email(&self) -> bool {
+        false
+    }
+
+    fn reports_plan_snapshots(&self) -> bool {
+        true
+    }
+
+    fn offers_local_plan(&self) -> bool {
+        true
+    }
+
+    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
+        #[cfg(feature = "grok")]
+        match depth {
+            PlanDepth::Limits => Some(Box::pin(crate::plans::grok::read_live(probe))),
+            PlanDepth::CachedOnly => Some(Box::pin(crate::plans::grok::read(probe.env))),
+            PlanDepth::TierOnly => None,
+        }
+        #[cfg(not(feature = "grok"))]
+        {
+            let _ = (probe, depth);
+            None
+        }
     }
 
     fn plan_tier(&self, _name: &str) -> Option<&'static str> {
@@ -164,8 +271,8 @@ impl Harness for Grok {
         false
     }
 
-    fn mcp_servers(&self, _servers: &[McpServer], _values: &Values) -> McpDelivery {
-        McpDelivery::NotOffered
+    fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
+        McpDelivery::Session(session_servers(servers, values))
     }
 
     fn mcp_launcher(
@@ -186,7 +293,7 @@ impl Harness for Grok {
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::OwnPrompt
+        Instructions::SessionTools(super::ToolNames::ServerQualified)
     }
 
     fn accounts(&self) -> Option<AccountFolders> {

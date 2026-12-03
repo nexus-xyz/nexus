@@ -77,8 +77,7 @@ pub fn writable(id: &str, own: Option<&[Skill]>, library: Option<&[LibrarySkill]
 }
 
 pub fn path(id: &str) -> String {
-    let encoded: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
-    format!("/v1/skills/{encoded}")
+    nexus_client::skills::skill(id)
 }
 
 pub fn validate(text: &str, initial: &str) -> Result<(), String> {

@@ -37,7 +37,7 @@ page-short-links = []
 # The providers an organization may bring a key for (`nexus keys`), and the agent routes (`agent_routes.rs`).
 # `nexus chat --image`: the files as base64 (the workspace's pin, which nexus-client already builds).
 base64.workspace = true
-nexus-client = { workspace = true, features = ["blocking", "mcp"] }
+nexus-client = { workspace = true, features = ["blocking", "mcp", "runner"] }
 serde.workspace = true
 serde_json.workspace = true
 reqwest = { workspace = true, features = ["blocking", "rustls-no-provider"] }
@@ -71,6 +71,9 @@ nix.workspace = true
 # `nexus codex` with phone control speaks to Codex's app-server: a WebSocket on a Unix socket (src/codex_remote.rs).
 futures.workspace = true
 tokio-tungstenite.workspace = true
+# `nexus claude` with phone control runs Claude Code's TUI in a terminal the CLI owns (src/claude_remote/pty.rs), with
+# nexus-workbench's version.
+portable-pty = "=0.9.0"
 
 [dev-dependencies]
 axum.workspace = true

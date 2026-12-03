@@ -103,9 +103,7 @@ fn a_panic_names_its_crate_never_its_path() {
         "nexus-workbench"
     );
     assert_eq!(
-        panic_component(Some(
-            "/home/someone/src/nexus-apps/crates/nexus-client/src/client.rs:1:1"
-        )),
+        panic_component(Some("/home/someone/src/nexus/crates/nexus-client/src/client.rs:1:1")),
         "nexus-client"
     );
     assert_eq!(panic_component(Some("src/workspace/mod.rs:1:1")), "app");

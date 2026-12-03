@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Draw the neutral stand-ins for Nexus's app icon and splash, which the open-source repo leaves out (B2).
+"""Draw neutral stand-ins over Nexus's app icon and splash, for a fork, which must replace Nexus's marks (TRADEMARKS.md).
 
     python3 -I assets/make_stand_ins.py
 
 Writes the nine images app.json names beside this file, byte-stable, standard library only, no logo and no
 trademark: a white ring on a grey tile, as desktop's `assets/held/make_app_icon.py` draws. Each file keeps the size
 and the color type of Nexus's own, so a build that uses the stand-ins behaves as one with the real icons.
-A store release copies Nexus's icons over these (the private `nexus-brand` repository, .github/workflows/mobile-release.yml)
-and refuses to build when any file still is a stand-in.
+Nexus's own store releases copy Nexus's icons from the private `nexus-brand` repository (.github/workflows/mobile-release.yml).
 """
 
 import math

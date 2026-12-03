@@ -2,7 +2,7 @@ import type { E2eDevice } from "./api";
 import { CLOCK_SKEW_MS, controlNow, recordClockOffset } from "./code-control-clock";
 import type { CodeAction, CodeCommandCancel, CodeCommandEnvelope, CodeControl, CodeControlLease } from "./code-control-types";
 import { b64u, type DeviceKey, fromB64u, lockContentKey, sealEvent, sign } from "./e2e";
-import { DeviceTrustError, deviceTrustStore, type DeviceTrustMode, type DeviceTrustStore, trustedDevices } from "./device-trust";
+import { type DeviceTrust, DeviceTrustError, deviceTrustStore, type DeviceTrustMode, type DeviceTrustStore, trustedDevices } from "./device-trust";
 import { holderKind, thisDevice } from "./pairing";
 import type { SessionEvent } from "./session-share";
 
@@ -59,9 +59,22 @@ export function controlWaitable(control: CodeControl | undefined, now = controlN
 export type DeviceReader = { deviceId: string; holder: DeviceKey; trust?: DeviceTrustMode };
 
 /**
+ * Why {@link trustedRunner} refused. `phone`: this phone is not a trusted device. `chain`: its approval does not verify.
+ * `unconfirmed`: the person has not confirmed this phone's approver here, so it trusts no other device yet.
+ * `runner`: the computer is not in this phone's trust.
+ */
+export class RunnerTrustError extends Error {
+  constructor(readonly kind: "phone" | "chain" | "unconfirmed" | "runner", message: string) {
+    super(message);
+    this.name = "RunnerTrustError";
+  }
+}
+
+/**
  * The runner, when this phone trusts it (`device-trust.ts`): a chain of approvals from this phone or from a device it
  * verified before, followed from approver to approved only. A root Gateway made up, or a device it approved, is refused.
  * With `reader.trust` `gateway`, a runner Gateway lists as a trusted device, and this phone has not seen revoked, is it.
+ * Rejects with {@link RunnerTrustError}, or the store's error.
  */
 export async function trustedRunner(
   devices: E2eDevice[],
@@ -70,16 +83,23 @@ export async function trustedRunner(
   store: DeviceTrustStore = deviceTrustStore(),
 ): Promise<E2eDevice> {
   const self = thisDevice(devices, reader.holder);
-  if (!self || self.id !== reader.deviceId || self.state !== "trusted" || holderKind(self) !== "device") throw new Error("Pair this phone with a trusted computer before controlling sessions.");
-  let trusted: Set<string>;
+  if (!self || self.id !== reader.deviceId || self.state !== "trusted" || holderKind(self) !== "device") throw new RunnerTrustError("phone", "Pair this phone with a trusted computer before controlling sessions.");
+  let trust: DeviceTrust;
   try {
-    ({ trusted } = await trustedDevices(devices, { deviceId: reader.deviceId, encryptionKey: reader.holder.encryptionKey, signingKey: reader.holder.signingKey, holder: reader.holder, ...(reader.trust ? { trust: reader.trust } : {}) }, store));
+    trust = await trustedDevices(devices, { deviceId: reader.deviceId, encryptionKey: reader.holder.encryptionKey, signingKey: reader.holder.signingKey, holder: reader.holder, ...(reader.trust ? { trust: reader.trust } : {}) }, store);
   } catch (error) {
-    if (error instanceof DeviceTrustError) throw new Error("This phone's approval does not verify. Pair it again with a new device key.");
+    if (error instanceof DeviceTrustError) throw new RunnerTrustError("chain", "This phone's approval does not verify. Pair it again with a new device key.");
     throw error;
   }
   const runner = devices.find((device) => device.id === runnerDeviceId);
-  if (!runner || runner.state !== "trusted" || holderKind(runner) !== "device" || !runner.signingKey || !trusted.has(runner.id)) throw new Error("This computer is not one of this phone's trusted devices. Pair them again.");
+  if (!runner || runner.state !== "trusted" || holderKind(runner) !== "device" || !runner.signingKey || !trust.trusted.has(runner.id)) {
+    // A listed approver not confirmed here: this phone trusts only itself until the person confirms it.
+    const approver = devices.find((device) => device.id === trust.me.approvedBy);
+    if (reader.trust !== "gateway" && approver?.state === "trusted" && !trust.revoked.has(approver.id) && !trust.trusted.has(approver.id)) {
+      throw new RunnerTrustError("unconfirmed", "This computer is not trusted yet. Confirm the device that approved this phone.");
+    }
+    throw new RunnerTrustError("runner", "This computer is not one of this phone's trusted devices. Pair them again.");
+  }
   return runner;
 }
 

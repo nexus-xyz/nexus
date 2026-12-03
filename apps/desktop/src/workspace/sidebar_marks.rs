@@ -185,7 +185,7 @@ pub(super) fn still(id: &str, status: Status, palette: Palette) -> Option<AnyEle
 
 /// The spinner's size: it turns inside a 12px track (`sidebar::status_mark`).
 const SPINNER: f32 = 13.;
-const SPINNER_TURN: Duration = Duration::from_millis(900);
+pub(in crate::workspace) const SPINNER_TURN: Duration = Duration::from_millis(900);
 const SLOW_SPINNER_TURN: Duration = Duration::from_secs(3);
 /// The least opacity of an active mark's pulse under Reduce motion (1 is its full light).
 const ACTIVITY_PULSE_LOW: f32 = 0.62;

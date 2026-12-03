@@ -3,6 +3,7 @@
 //! turns, linked sessions and wake-ups. Settings › Keep awake chooses which count and for how long ([`gate`]). An
 //! unknown service state never declares work finished.
 
+use crate::ui::format::duration_hours_minutes;
 use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicUsize, Ordering},
@@ -138,20 +139,9 @@ pub(crate) fn describe(kept: &Kept, now: i64) -> String {
     };
     let left = kept
         .ends_at
-        .map(|ends| format!(" · {} left", duration((ends - now).max(0))))
+        .map(|ends| format!(" · {} left", duration_hours_minutes((ends - now).max(0))))
         .unwrap_or_default();
     format!("{what}{session}{left}")
-}
-
-/// "1 h 54 min", "9 min", "under a minute".
-fn duration(ms: i64) -> String {
-    let minutes = ms / 60_000;
-    match (minutes / 60, minutes % 60) {
-        (0, 0) => "under a minute".into(),
-        (0, m) => format!("{m} min"),
-        (h, 0) => format!("{h} h"),
-        (h, m) => format!("{h} h {m} min"),
-    }
 }
 
 pub fn runner(engine: Engine) {
@@ -308,7 +298,7 @@ fn run(rx: mpsc::Receiver<Command>, mut choices: Choices) {
         status.kept = shown;
         status.sessions = choices.sessions.clone();
         if let Err(error) = result {
-            eprintln!("keep awake: {error}");
+            log::warn!("keep awake: {error}");
             status.error = Some(error);
         } else if controller.guard.is_some() || !enabled || busy == Some(false) {
             status.error = None;

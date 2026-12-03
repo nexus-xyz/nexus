@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { referralOffer, joinedLine, keyExpiry, keyLine, referralLink, referredEmail } from "./account";
+import { referralOffer, joinedLine, keyExpiry, keyLine, keysByPerson, referralLink, referredEmail } from "./account";
 
 const NOW = Date.parse("2026-11-05T12:00:00Z");
 
 describe("a key's expiry", () => {
-  it("says never, a count of days inside a month, then the date", () => {
-    expect(keyExpiry(undefined, NOW)).toBe("Never");
-    expect(keyExpiry("2026-11-11T12:00:00Z", NOW)).toBe("in 6 days");
-    expect(keyExpiry("2026-11-06T06:00:00Z", NOW)).toBe("tomorrow");
-    expect(keyExpiry("2027-02-01T12:00:00", NOW)).toBe("1 Feb 2027");
+  it("says never, a count of days inside a month, then the date, each as an expiry", () => {
+    expect(keyExpiry(undefined, NOW)).toBe("Never expires");
+    expect(keyExpiry("2026-11-11T12:00:00Z", NOW)).toBe("Expires in 6 days");
+    expect(keyExpiry("2026-11-06T06:00:00Z", NOW)).toBe("Expires tomorrow");
+    expect(keyExpiry("2027-02-01T12:00:00", NOW)).toBe("Expires 1 Feb 2027");
   });
 
   it("says when it expired, with the year only when it is another", () => {
@@ -17,7 +17,28 @@ describe("a key's expiry", () => {
   });
 
   it("leads with the key's start", () => {
-    expect(keyLine("nx_8f2k", undefined, NOW)).toBe("nx_8f2k… · Never");
+    expect(keyLine("nx_8f2k", undefined, NOW)).toBe("nx_8f2k… · Never expires");
+  });
+});
+
+describe("everyone's keys", () => {
+  const people = [
+    { userId: "u_zoe", name: "Zoe" },
+    { userId: "u_ana", email: "ana@acme.test" },
+    { userId: "u_me", name: "Me" },
+  ];
+
+  it("groups by person, yours first as You, then the others by name", () => {
+    const keys = [{ id: "1", userId: "u_zoe" }, { id: "2", userId: "u_me" }, { id: "3", userId: "u_ana" }, { id: "4", userId: "u_zoe" }];
+    expect(keysByPerson(keys, people, "u_me").map((g) => [g.title, g.mine, g.keys.map((k) => k.id)])).toEqual([
+      ["You", true, ["2"]],
+      ["ana@acme.test", false, ["3"]],
+      ["Zoe", false, ["1", "4"]],
+    ]);
+  });
+
+  it("names someone it does not know Another member, never their id", () => {
+    expect(keysByPerson([{ userId: "u_gone" }], people, "u_me")[0]?.title).toBe("Another member");
   });
 });
 
@@ -47,12 +68,21 @@ describe("referral program state", () => {
     expect(offer.link).toBeUndefined();
     expect(offer.body).toContain("history");
   });
-  it("shows progress, the Gateway's amount and the personal-account condition", () => {
+  it("shows progress and the Gateway's amount, with no purchase condition (App Review 3.1.1)", () => {
     const offer = referralOffer(list, "https://nexus.test");
     expect(offer.progress).toBe("9 of 10 lifetime rewards");
-    expect(offer.body).toBe("Get $1 of promotional credit when a person who joined through your link buys at least $10 of Nexus credits in their personal account.");
+    expect(offer.body).toBe("Get $1 of promotional credit when a person who joined through your link qualifies.");
+    expect(offer.body).not.toMatch(/buy|purchase|credits in/i);
     expect(referralOffer({code:"staff",rewardsGranted:12,rewardsActive:true,rewardUsdDecimal:"1.000000"}, "https://nexus.test").progress).toBe("12 rewarded referrals");
     expect(offer.link).toBe("https://nexus.test/r/invite");
+  });
+  it("on iOS, keeps the link and leaves out every reward (App Review 3.1.1 and 5.6.3)", () => {
+    const ios = referralOffer(list, "https://nexus.test", false);
+    expect(ios).toMatchObject({ title: "Invite people to Nexus", link: "https://nexus.test/r/invite" });
+    expect(ios.progress).toBeUndefined();
+    expect(`${ios.title} ${ios.body}`).not.toMatch(/\$|credit|reward|buy|purchase/i);
+    const paused = referralOffer({ ...list, enabled: false }, "https://nexus.test", false);
+    expect(`${paused.title} ${paused.body}`).not.toMatch(/reward|credit/i);
   });
   it("promises no money while Nexus pays no reward", () => {
     for (const quiet of [{...list,rewardsActive:false}, {...list,rewardUsdDecimal:"0.000000"}, {code:"old",rewardProgress:list.rewardProgress}]) {

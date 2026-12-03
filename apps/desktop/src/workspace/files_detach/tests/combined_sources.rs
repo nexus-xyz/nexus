@@ -47,7 +47,7 @@ fn accept_source(
             workspace.update(cx, |workspace, cx| {
                 workspace.accept_navigation_identity(account, cx);
                 workspace.gateway_account_authority = Some(proof.clone());
-                workspace.account = Some(account.clone());
+                workspace.org_scope.account = Some(account.clone());
                 install_source(workspace, &source.source(), rpc);
                 workspace.files_fixture_runs = None;
                 workspace.browser_detach_runs = None;
@@ -95,7 +95,11 @@ fn equal_ids_in_different_stores_return_files_and_browser_to_two_distinct_pendin
     isolate_navigation(&browser_workspace, cx);
     let (account, proof) = browser_workspace.read_with(cx, |workspace, _| {
         (
-            workspace.account.clone().expect("actual accepted same Account"),
+            workspace
+                .org_scope
+                .account
+                .clone()
+                .expect("actual accepted same Account"),
             workspace
                 .gateway_account_authority
                 .clone()
@@ -152,7 +156,7 @@ fn equal_ids_in_different_stores_return_files_and_browser_to_two_distinct_pendin
     let (b_window, b) = made.borrow()[1].clone();
     assert_ne!(a_window.window_id(), b_window.window_id());
     a.read_with(cx, |workspace, _| {
-        assert!(workspace.account.is_none() && workspace.code.is_none());
+        assert!(workspace.org_scope.account.is_none() && workspace.code.is_none());
         assert!(
             workspace
                 .files_return
@@ -162,7 +166,7 @@ fn equal_ids_in_different_stores_return_files_and_browser_to_two_distinct_pendin
         assert!(workspace.browser_return.is_none());
     });
     b.read_with(cx, |workspace, _| {
-        assert!(workspace.account.is_none() && workspace.code.is_none());
+        assert!(workspace.org_scope.account.is_none() && workspace.code.is_none());
         assert!(
             workspace
                 .browser_return
@@ -200,7 +204,7 @@ fn equal_ids_in_different_stores_return_files_and_browser_to_two_distinct_pendin
         workspace.fixture_session_browser(THREAD).is_none()
     }));
     assert!(
-        b.read_with(&mut b_visual, |workspace, _| workspace.account.is_none()
+        b.read_with(&mut b_visual, |workspace, _| workspace.org_scope.account.is_none()
             && workspace.browser_return.is_some()),
         "source A readiness cannot adopt source B's Browser"
     );

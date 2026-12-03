@@ -26,15 +26,25 @@ pub fn saved_values() -> Values {
         .unwrap_or_default()
 }
 
-/// The servers' secrets, from the Nexus app's keychain entry; read only when an enabled server has one.
+/// The servers' secrets: Settings' from the Nexus app's keychain entry, a plugin's from the plugins' own. Each entry is
+/// read only when an enabled server that keeps its values there has a secret.
 pub fn values(servers: &[McpServer]) -> Values {
-    if !servers
-        .iter()
-        .any(|server| server.enabled && !server.secrets.is_empty())
-    {
-        return Values::new();
+    nexus_desktop_mcp::mcp::saved_for(servers, &crate::keychain::vault())
+}
+
+/// What Code sessions start with: Settings' servers, then the approved, enabled plugins (plugin API v0, only with
+/// `NEXUS_DESKTOP_PLUGINS=1`).
+pub fn session_servers(settings: &nexus_desktop_core::settings::Settings) -> Vec<McpServer> {
+    let mut servers = settings.mcp_servers.clone();
+    if let Some(config) = nexus_desktop_core::settings::config_dir() {
+        let plugins = nexus_desktop_core::plugins::dir(&config);
+        servers.extend(nexus_desktop_core::plugins::session::servers(
+            &plugins,
+            &settings.plugins,
+            &settings.mcp_servers,
+        ));
     }
-    saved_values()
+    servers
 }
 
 /// Settings' `servers` as the background service takes them, in the sign-in and after each save: the enabled ones, with
@@ -98,8 +108,7 @@ pub fn serve() -> Option<i32> {
     let relay = app_socket().map(|(address, token)| move |message: &Value| relay_to_app(&address, &token, message));
     let relay = relay.as_ref().map(|relay| relay as &dyn Fn(&Value) -> Value);
     let mut tools = nexus_client::mcp::tools();
-    // Started for Antigravity: its Gemini models take one type per property, or refuse the whole request; and it
-    // forwards no tool answer to the app, so a page answer carries the viewer link for the model to print.
+    // Started for Antigravity: its Gemini models take one type per property, or refuse the whole request.
     let antigravity = std::env::var(CLIENT_VAR).is_ok_and(|client| client == ANTIGRAVITY_CLIENT);
     if antigravity {
         for tool in &mut tools {
@@ -119,9 +128,8 @@ pub fn serve() -> Option<i32> {
         &mut |line| println!("{line}"),
         &|message| {
             let mut answer = nexus_client::mcp::handle_with(&tools, &local, version, message, &send)?;
-            if antigravity {
-                nexus_desktop_mcp::mcp::with_view_link(message, &mut answer, &ui);
-            }
+            // Every agent's page answer carries the viewer link, so the model has one to give when asked.
+            nexus_desktop_mcp::mcp::with_view_link(message, &mut answer, &ui);
             Some(answer)
         },
         relay,
@@ -145,6 +153,7 @@ mod tests {
             url: None,
             secrets: secrets.iter().map(|s| s.to_string()).collect(),
             tool_timeout_sec: None,
+            plugin: None,
         }
     }
 

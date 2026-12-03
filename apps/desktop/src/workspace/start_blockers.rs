@@ -157,6 +157,7 @@ impl Workspace {
         let plan_only = super::new_code::plan_only(agent);
         let local_only = nexus_workbench::harness::harness(agent).session_features().local_only;
         let organization = self
+            .org_scope
             .account
             .as_ref()
             .map_or("your organization", |account| account.org_name.as_str());
@@ -635,7 +636,7 @@ impl Workspace {
             }
             Fix::Retry(machine) => {
                 if let Err(error) = crate::machines::get().reconnect(&machine) {
-                    self.composer_note = Some(error.into());
+                    self.composer.note = Some(error.into());
                 }
             }
             Fix::Here => self.run_on(None, window, cx),
@@ -650,7 +651,7 @@ impl Workspace {
             }
             Fix::Copy(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                self.composer_note = Some("Copied".into());
+                self.composer.note = Some("Copied".into());
             }
             Fix::OtherAccount => {
                 self.open_settings(super::SettingsSection::Page(crate::pages::PageId::Agents), window, cx);
@@ -667,7 +668,7 @@ impl Workspace {
                                 this.probe_plans(cx);
                                 this.recheck_readiness(cx);
                             }
-                            Err(error) => this.composer_note = Some(error.into()),
+                            Err(error) => this.composer.note = Some(error.into()),
                         }
                         cx.notify();
                     });
@@ -772,7 +773,7 @@ mod tests {
             assert!(!workspace.code_form.api_once);
             assert_eq!(workspace.code_form.effective_via(), Via::Subscription);
             // Leaving the organization drops the old sign-in's preview.
-            workspace.leave_org();
+            workspace.leave_org(cx);
             assert!(workspace.auto_route.answer.is_none());
 
             // "Auto · any agent" still asking which agent runs: the send waits for the answer.
@@ -839,8 +840,9 @@ mod tests {
             workspace.readiness.local = Some(Ok(vec![local.clone()]));
             workspace
                 .composer
+                .text
                 .update(cx, |input, cx| input.set_value("keep this draft", window, cx));
-            workspace.composer_empty = false;
+            workspace.composer.empty = false;
 
             let items = workspace.start_blocker_items();
             assert_eq!(items.len(), 1);
@@ -852,10 +854,10 @@ mod tests {
             assert!(!workspace.composer_send_enabled());
             workspace.submit_code("keep this draft".into(), false, window, cx);
             assert_eq!(
-                workspace.composer_note.as_deref(),
+                workspace.composer.note.as_deref(),
                 Some("Resolve the session setup item above before sending.")
             );
-            assert_eq!(workspace.composer.read(cx).value().as_ref(), "keep this draft");
+            assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "keep this draft");
 
             // A lost login: it names its account and offers its sign-in again, not another account.
             workspace.readiness.lost_claude = Some("ana@acme.dev".into());
@@ -985,9 +987,9 @@ mod tests {
             assert!(workspace.render_plans_off(palette, cx).is_some());
             assert!(!workspace.composer_send_enabled());
             // A send pressed now is held, with no note, until plans are on and the plan is picked.
-            workspace.composer_note = None;
+            workspace.composer.note = None;
             workspace.submit_code("keep this draft".into(), false, window, cx);
-            assert_eq!(workspace.composer_note, None);
+            assert_eq!(workspace.composer.note, None);
             assert!(crate::setup::state::waiting(&"plans:off:send".into(), cx));
             assert!(crate::setup::state::waiting(&crate::setup::plans_off::key(), cx));
             // Without a held send, plans on only picks the plan: the composer keeps its text, unsent.
@@ -1002,7 +1004,7 @@ mod tests {
                     .is_some_and(|access| access.subscriptions)
             );
             assert!(!workspace.plans_off_stops_start());
-            assert_eq!(workspace.composer.read(cx).value().as_ref(), "keep this draft");
+            assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "keep this draft");
             assert!(workspace.code_form.starting.is_none(), "nothing was sent");
             workspace.code_form.access = Some(AgentAccess {
                 subscriptions: false,

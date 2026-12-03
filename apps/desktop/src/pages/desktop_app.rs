@@ -68,7 +68,7 @@ fn home() -> Option<PathBuf> {
 }
 
 /// A path with the home folder as `~`.
-pub(super) fn tilde(path: &str) -> String {
+pub(crate) fn tilde(path: &str) -> String {
     match home().and_then(|home| home.to_str().map(String::from)) {
         Some(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
         _ => path.to_string(),
@@ -1092,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn saves_the_nexus_apps_app_choices() {
+    fn saves_the_nexus_desktop_app_choices() {
         let file = crate::desktop_settings::TempFile::new("app");
         for choice in [Choice::MenuBarOnly, Choice::KeepAgentsRunning, Choice::KeepAwake] {
             for on in [true, false] {
