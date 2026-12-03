@@ -29,12 +29,13 @@ pub(super) enum Cloud {
 }
 
 impl Cloud {
-    /// The parts for `account` in `mode`: none without an account, whose organization they belong to.
+    /// The parts for `account` in `mode`: none without an account, whose organization they belong to, except in
+    /// Gateway mode before the account is read (offline): its saved projects' parts.
     pub(super) fn of(account: Option<&Account>, mode: Mode) -> Option<Self> {
-        let account = account?;
         if mode.gateway() {
             return Some(Cloud::Available);
         }
+        let account = account?;
         let org = if account.org_name.is_empty() {
             &account.org
         } else {
@@ -77,9 +78,12 @@ const MENU_PARTS: [Part; 3] = [
     },
 ];
 
-/// A project's menu: Members, Setup and Secrets, after a divider; greyed with the line in Local mode.
-pub(super) fn cloud_parts(cloud: Option<Cloud>, palette: Palette) -> Option<AnyElement> {
-    let off = cloud?.unavailable();
+/// A project's menu: Members, Setup and Secrets, after a divider; greyed with the line in Local mode, and with the
+/// reason while `offline` in Gateway mode (`models/gateway_projects.rs`).
+pub(super) fn cloud_parts(cloud: Option<Cloud>, offline: bool, palette: Palette) -> Option<AnyElement> {
+    let off = cloud?
+        .unavailable()
+        .or_else(|| offline.then(|| super::gateway_rows::OFFLINE_REASON.into()));
     let rows = MENU_PARTS.iter().map(|part| {
         let row = if off.is_some() {
             unavailable(super::sidebar::menu_row_still(part.id, part.icon, part.label, palette))

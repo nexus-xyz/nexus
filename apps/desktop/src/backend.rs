@@ -161,6 +161,12 @@ pub trait Backend: Send + Sync {
         self.request_typed(Verb::Get, nexus_client::projects::LIST.into(), None)
     }
 
+    /// The answer to `path` this account last read, and when (ms since 1970), from the saved reads (`warm_cache.rs`).
+    /// None with nothing saved, with local caching off, or for another account: its key names the account.
+    fn saved(&self, _path: &str) -> Option<(Value, i64)> {
+        None
+    }
+
     /// A read that can show the scoped saved answer before it refreshes.
     fn query(&self, path: String) -> Query {
         self.request(Verb::Get, path, None).into()
@@ -383,6 +389,9 @@ impl Backend for Gateway {
     }
     fn query(&self, path: String) -> Query {
         Gateway::query(self, path)
+    }
+    fn saved(&self, path: &str) -> Option<(Value, i64)> {
+        Gateway::saved(self, path)
     }
     fn request(&self, verb: Verb, path: String, body: Option<Value>) -> Request {
         Box::pin(Gateway::request(self, verb, path, body))

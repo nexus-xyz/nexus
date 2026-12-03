@@ -170,6 +170,30 @@ _version: 2
 "Archive project":
   es: "Archivar proyecto"
   pt-BR: "Arquivar projeto"
+"Hide on this computer":
+  es: "Ocultar en esta computadora"
+  pt-BR: "Ocultar neste computador"
+"Show in the sidebar":
+  es: "Mostrar en la barra lateral"
+  pt-BR: "Mostrar na barra lateral"
+"Rename":
+  es: "Cambiar nombre"
+  pt-BR: "Renomear"
+"On this computer":
+  es: "En esta computadora"
+  pt-BR: "Neste computador"
+"local":
+  es: "local"
+  pt-BR: "local"
+"Couldn't load cloud sessions.":
+  es: "No se pudieron cargar las sesiones en la nube."
+  pt-BR: "Não foi possível carregar as sessões na nuvem."
+"New session in {project}, on this computer":
+  es: "Nueva sesión en {project}, en esta computadora"
+  pt-BR: "Nova sessão em {project}, neste computador"
+"New session in {project}, in the cloud":
+  es: "Nueva sesión en {project}, en la nube"
+  pt-BR: "Nova sessão em {project}, na nuvem"
 "Trust project":
   es: "Confiar en el proyecto"
   pt-BR: "Confiar no projeto"

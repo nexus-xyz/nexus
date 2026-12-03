@@ -106,6 +106,7 @@ mod private_fs;
 pub mod process;
 pub mod project_defaults;
 pub mod project_files;
+pub mod project_links;
 pub mod project_lookup;
 pub mod prompt_cache;
 pub mod prompt_stash;
@@ -2361,6 +2362,12 @@ impl Workbench {
         self.store().set_project_state(project_id, pinned, archived)?;
         self.inner.host.emit(Emit::Projects(self.projects()?));
         self.project(project_id)
+    }
+
+    /// Replaces `gateway`'s automatic links to its projects (`wb_project_links_set`); the person's own links stay. No
+    /// session moves: the links only say which Gateway project a local project's sessions show in.
+    pub fn set_project_links(&self, gateway: &str, links: &[project_links::ProjectLink]) -> Result<()> {
+        self.store().set_project_links(gateway, links)
     }
 
     /// Removes the project from the list and archives its sessions. Then a subsession another project's session

@@ -22,6 +22,8 @@ pub(super) struct BackendFixture {
     pub marker: Mutex<Option<String>>,
     pub pending: Mutex<Vec<Pending>>,
     pub streams: Mutex<Vec<futures::channel::mpsc::UnboundedSender<crate::gateway::team_sessions::News>>>,
+    /// Saved reads (`Backend::saved`), by marker then path: another account's are never answered.
+    pub saved: Mutex<std::collections::HashMap<(String, String), (Value, i64)>>,
 }
 impl BackendFixture {
     pub fn new() -> Arc<Self> {
@@ -29,7 +31,17 @@ impl BackendFixture {
             marker: Mutex::new(Some("account-a".into())),
             pending: Mutex::default(),
             streams: Mutex::default(),
+            saved: Mutex::default(),
         })
+    }
+    /// Save `value` as the current account's answer to `path`, read at `at` (ms since 1970).
+    #[allow(dead_code)]
+    pub fn save(&self, path: &str, value: Value, at: i64) {
+        let marker = self.marker().unwrap_or_default();
+        self.saved
+            .lock()
+            .unwrap()
+            .insert((marker, path.to_string()), (value, at));
     }
     pub fn take(&self, path: &str) -> Pending {
         let mut pending = self.pending.lock().unwrap();
@@ -58,6 +70,10 @@ impl Backend for BackendFixture {
 
     fn url(&self) -> &str {
         "https://gateway.example.test"
+    }
+    fn saved(&self, path: &str) -> Option<(Value, i64)> {
+        let marker = self.marker()?;
+        self.saved.lock().unwrap().get(&(marker, path.to_string())).cloned()
     }
     fn marker(&self) -> Option<String> {
         self.marker.lock().unwrap().clone()

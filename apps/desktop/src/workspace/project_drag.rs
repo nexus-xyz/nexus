@@ -230,8 +230,13 @@ impl Workspace {
             }))
             .on_drop(sb.on(move |sb, _: &ProjectDrag, _, cx| {
                 if let Some(order) = sb.project_drag.dropped(&dropped) {
-                    // Keeping the order is the window's (`on_sidebar_event`).
-                    cx.emit(SidebarEvent::ReorderProjects(order));
+                    // Keeping the order is the window's (`on_sidebar_event`). Gateway projects keep an order of their
+                    // own, so Local mode's stays as it was.
+                    cx.emit(if dropped.key.starts_with(super::gateway_groups::GATEWAY_KEY) {
+                        SidebarEvent::ReorderGatewayProjects(order)
+                    } else {
+                        SidebarEvent::ReorderProjects(order)
+                    });
                 }
                 cx.notify();
             }));

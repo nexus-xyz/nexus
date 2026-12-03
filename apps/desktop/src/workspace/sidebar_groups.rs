@@ -104,6 +104,93 @@ impl Workspace {
         }
     }
 
+    /// Pin or unpin Gateway project `id` on this computer (`gateway_groups.rs`).
+    pub(super) fn pin_gateway_project(&mut self, id: &str, pinned: bool, cx: &mut Context<Self>) {
+        self.overlay.close_project_menu();
+        self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors());
+        self.groups.groups.set_gateway_pin(id, pinned);
+        self.save_groups();
+        cx.notify();
+    }
+
+    /// Hide Gateway project `id` on this computer: it waits under "Archived", and its folders' sessions show under "On
+    /// this computer" meanwhile. Show brings it back.
+    pub(super) fn hide_gateway_project(&mut self, id: &str, hidden: bool, cx: &mut Context<Self>) {
+        self.overlay.close_project_menu();
+        self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors());
+        self.groups.groups.set_gateway_hidden(id, hidden);
+        self.save_groups();
+        cx.notify();
+    }
+
+    /// A Gateway project's menu (`gateway_rows::project_actions`), with its rows' listeners.
+    pub(super) fn render_gateway_menu(
+        &self,
+        lead: &code::CodeProject,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let id = super::gateway_groups::gateway_id(&lead.id)
+            .unwrap_or_default()
+            .to_string();
+        let (pin_id, pinned) = (id.clone(), lead.pinned);
+        let (rename_lead, name) = (lead.id.clone(), lead.name.clone());
+        let actions = super::gateway_rows::MenuActions {
+            pin: Box::new(
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.pin_gateway_project(&pin_id, !pinned, cx)),
+            ),
+            hide: Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| this.hide_gateway_project(&id, true, cx))),
+            rename: Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.begin_project_rename(&rename_lead, &name, window, cx)
+            })),
+            close: Box::new(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.overlay.close_project_menu();
+                cx.notify();
+            })),
+        };
+        let offline = self.projects_offline(cx);
+        let cloud = super::projects_mode::cloud_parts(self.project_cloud(cx), offline, palette);
+        super::gateway_rows::project_actions(lead, offline, cloud, actions, palette)
+    }
+
+    /// Edit Gateway project `lead`'s name in its row (`gateway_rows::name`): Enter saves it, a click away or Escape keeps
+    /// the old one.
+    pub(super) fn begin_project_rename(&mut self, lead: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_project_menu();
+        self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors());
+        if self.projects_offline(cx) {
+            return;
+        }
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(name.to_string(), window, cx);
+            state
+        });
+        let subscription = cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                let name = state.read(cx).value().to_string();
+                if let Some(renaming) = this.org_scope.project_ui.renaming.take()
+                    && let Some(id) = super::gateway_groups::gateway_id(&renaming.id)
+                {
+                    this.rename_gateway_project(id, name, cx);
+                }
+                cx.notify();
+            }
+            InputEvent::Blur => {
+                this.org_scope.project_ui.renaming = None;
+                cx.notify();
+            }
+            _ => {}
+        });
+        input.update(cx, |state, cx| state.focus(window, cx));
+        self.org_scope.project_ui.renaming = Some(super::gateway_rows::ProjectRenaming {
+            id: lead.to_string(),
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
     /// The chat's project, when the project is still there. A chat in an archived or removed Code project is in Recent.
     pub(super) fn chat_project(&self, chat: &str) -> Option<Home> {
         match self.groups.groups.home_of(chat)? {

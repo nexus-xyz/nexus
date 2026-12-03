@@ -197,6 +197,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_project_default",
     "wb_project_remove",
     "wb_project_update",
+    "wb_project_links_set",
     "wb_project_setup",
     "wb_session_start_preference",
     "wb_session_start_overrides",
@@ -422,6 +423,14 @@ struct ProjectUpdateArgs {
     project_id: String,
     pinned: Option<bool>,
     archived: Option<bool>,
+}
+
+/// `wb_project_links_set`'s arguments: a Gateway and organization, and its automatic links.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectLinksSetArgs {
+    gateway: String,
+    links: Vec<crate::project_links::ProjectLink>,
 }
 
 #[derive(Deserialize)]
@@ -889,6 +898,10 @@ impl Api {
             "wb_project_update" => {
                 let a: ProjectUpdateArgs = args_of(name, args)?;
                 json(self.project_update(a.project_id, a.pinned, a.archived).await)
+            }
+            "wb_project_links_set" => {
+                let a: ProjectLinksSetArgs = args_of(name, args)?;
+                json(self.project_links_set(a.gateway, a.links).await)
             }
             "wb_project_setup" => {
                 let a: ProjectArg = args_of(name, args)?;
@@ -1731,6 +1744,16 @@ impl Api {
     ) -> Result<Project> {
         let wb = self.wb.clone();
         blocking(move || wb.update_project(&project_id, pinned, archived)).await
+    }
+
+    /// Replaces `gateway`'s automatic links to its projects ([`crate::project_links`]); manual ones stay.
+    pub async fn project_links_set(
+        &self,
+        gateway: String,
+        links: Vec<crate::project_links::ProjectLink>,
+    ) -> Result<()> {
+        let wb = self.wb.clone();
+        blocking(move || wb.set_project_links(&gateway, &links)).await
     }
 
     /// The command run in each new worktree of the project before its first turn ([`crate::setup`]), if any.

@@ -982,6 +982,13 @@ impl Gateway {
         async move { read.await.answer }
     }
 
+    /// This account's saved answer to `path` and when it was saved (`Backend::saved`). Another account's key differs,
+    /// so it never reads one.
+    pub fn saved(&self, path: &str) -> Option<(Value, i64)> {
+        let client = self.inner.client.lock().expect("client lock").clone();
+        self.inner.cache.get_saved(&crate::warm_cache::key(&client, path)?)
+    }
+
     /// The saved value arrives independently of the refresh; stale accounts never update a live page.
     pub fn query(&self, path: String) -> crate::backend::Query {
         let (client, expected) = {
@@ -1606,6 +1613,8 @@ impl Gateway {
         }
         if signed_out {
             self.inner.cache.wipe();
+            // The projects snapshots (`project_store.rs`) are saved reads too.
+            crate::project_store::wipe_snapshots();
         }
         // Page addresses belong to the signed-in organization.
         if changed {
@@ -2897,6 +2906,66 @@ mod tests {
             assert!(request.contains("authorization: bearer tok\r\n"), "{request}");
             assert!(request.contains("idempotency-key: "), "{request}");
         }
+    }
+
+    /// A project rename (`project_store.rs`) the Gateway could not take at once is sent again with the same
+    /// idempotency key, so the Gateway applies it once.
+    #[test]
+    fn a_retried_project_rename_keeps_its_idempotency_key() {
+        use std::io::{Read, Write};
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut keys = Vec::new();
+            for answer in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                while !String::from_utf8_lossy(&request).ends_with('}') {
+                    let read = stream.read(&mut buffer).unwrap();
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let text = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                let line = format!("patch {} http/1.1\r\n", nexus_client::projects::one("web"));
+                assert!(text.starts_with(&line), "{text}");
+                keys.push(
+                    text.lines()
+                        .find_map(|line| line.strip_prefix("idempotency-key: "))
+                        .map(str::to_string),
+                );
+                let (status, body) = if answer == 0 {
+                    (
+                        "503 Service Unavailable",
+                        r#"{"error":{"code":"busy","message":"busy"}}"#,
+                    )
+                } else {
+                    ("200 OK", r#"{"id":"web","name":"Web"}"#)
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            keys
+        });
+        let (gateway, _events) = super::Gateway::at(runtime.handle().clone(), &url);
+        gateway.set_token(Some("tok".into()));
+        let answer = runtime.block_on(gateway.request_typed(
+            super::Verb::Patch,
+            nexus_client::projects::one("web"),
+            Some(serde_json::json!({"name": "Web"})),
+        ));
+        assert_eq!(answer.unwrap()["name"], "Web");
+        let keys = server.join().unwrap();
+        assert!(keys[0].is_some(), "the write carries a key");
+        assert_eq!(keys[0], keys[1], "the retry sends the same key");
     }
 
     /// Every window shares the sign-in: a sign-out reaches each open window, and a closed window's side drops out.

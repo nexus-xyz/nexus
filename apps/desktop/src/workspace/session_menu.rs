@@ -312,12 +312,19 @@ impl Workspace {
         // carries no age and no state word: the hover card says both.
         let cloud = self.cloud_machine_running(&session.id);
         let machine_state = cloud.and_then(|machine| super::sidebar_machines::machine_state_mark(machine, palette));
+        // In a Gateway project's group, cloud is the default: a cloud session shows no cloud, and a session on this
+        // computer is tagged "local" (P-154).
+        let gateway_here = self
+            .gateway_view(cx)
+            .and_then(|gateway| gateway.session_here(&session.id));
         let picked = sb.filter.picked.has(&session.id);
         let mark_slot = if picked {
             super::sidebar::picked_mark(palette)
         } else {
             super::sidebar::state_slot(match cloud {
-                Some(_) if mark == crate::code::Status::Idle => Some(super::sidebar_machines::cloud_glyph(palette)),
+                Some(_) if mark == crate::code::Status::Idle && gateway_here.is_none() => {
+                    Some(super::sidebar_machines::cloud_glyph(palette))
+                }
                 _ => super::sidebar::row_mark(mark).map(|mark| super::sidebar::status_mark(&session.id, mark, palette)),
             })
         };
@@ -352,6 +359,9 @@ impl Workspace {
                 )
             })
             .children(pull_icon_of(&session.id, palette))
+            .when(gateway_here == Some(true), |tail| {
+                tail.child(super::gateway_rows::local_tag(palette))
+            })
             .children(machine_state)
             .child(state);
         let row = thread_row_marked(

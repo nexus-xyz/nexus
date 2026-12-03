@@ -1813,6 +1813,14 @@ impl CodeRunner {
         });
     }
 
+    /// Replace `gateway`'s automatic links to its projects (`project_store.rs` makes them by git remote).
+    pub fn set_project_links(&self, gateway: String, links: Vec<nexus_workbench::project_links::ProjectLink>) {
+        self.run(move |api| async move {
+            api.project_links_set(gateway, links).await?;
+            Ok(None)
+        });
+    }
+
     /// Make a session and send its first message, for draft view `draft`: its answer names that view.
     pub fn create(&self, draft: String, mut new: NewSession) {
         // Over the service, a new worktree's branch takes the person's prefix.

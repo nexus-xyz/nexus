@@ -42,6 +42,8 @@ mod code_media;
 mod code_pages;
 mod code_recovery;
 mod gateway_chat;
+mod gateway_groups;
+mod gateway_rows;
 mod kept_chats;
 mod launch_motion;
 mod live_chat;
@@ -49,6 +51,7 @@ mod missing_dialog;
 mod permission_queue;
 mod project_dialog;
 mod project_drag;
+mod project_ui;
 mod projects_mode;
 mod setup_fix;
 mod share_ui;
@@ -903,9 +906,9 @@ impl Workspace {
                 apply_kit_theme(Palette::is_dark(this.theme, window.appearance()), window, cx);
                 cx.notify();
             }),
-            // Projects on or off (`models/projects_mode.rs`): its parts redraw with the mode.
-            cx.observe(&projects_mode, |_, _, cx| cx.notify()),
         ];
+        // Projects on or off, and the Gateway's projects (`models/projects_mode.rs`, `org_scope.rs`).
+        subscriptions.extend(Self::follow_projects(&projects_mode, cx));
         // A window that opens without the focus starts with a still caret.
         crate::motion::caret_follows_focus(window, cx);
         // Esc and Tab are read before any keybinding: the composer binds both for itself, and bindings run before
@@ -1536,6 +1539,8 @@ impl Workspace {
                 {
                     self.open_code_store(&org, window, cx);
                 }
+                // The projects of the account this sign-in was last in, before (or, offline, without) its account read.
+                self.projects_signed_in(cx);
             }
             Event::Account(account) => {
                 let authority = self.pending_account_authority.take();
@@ -2094,6 +2099,7 @@ impl Workspace {
         self.clear_navigation();
         self.settings.shell.positions.clear();
         self.leave_org(cx);
+        // The mode and the Gateway's projects (`models/projects_mode.rs`).
         self.org_scope.projects_mode.update(cx, |mode, _| mode.forget());
         self.diff_comments.clear();
         self.replies.clear();
@@ -2553,6 +2559,8 @@ impl Workspace {
                 this.code_refresh = None;
                 this.code_overview_loaded = true;
                 this.projects = projects;
+                // A folder added or a remote changed: its link to a Gateway project follows (`org_scope.rs`).
+                this.link_project_folders(cx);
                 this.code_error = local_error.map(Into::into);
                 // A project can be selected after this read started. Let the queued read validate that selection.
                 if !this.code_refresh_again {

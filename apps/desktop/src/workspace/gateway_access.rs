@@ -15,6 +15,25 @@ use serde_json::Value;
 
 use super::{Auth, Workspace};
 
+/// The projects model's calls (`models/gateway_projects.rs`) go through the account's guards.
+impl crate::models::gateway_projects::ProjectsGateway for AccountGateway {
+    fn list(&self) -> DetailedRequest {
+        self.projects_probe()
+    }
+
+    fn rename(&self, id: &str, name: &str) -> DetailedRequest {
+        self.request_typed(
+            Verb::Patch,
+            nexus_client::projects::one(id),
+            Some(serde_json::json!({ "name": name })),
+        )
+    }
+
+    fn saved_list(&self) -> Option<(Value, i64)> {
+        self.saved(nexus_client::projects::LIST)
+    }
+}
+
 /// The active backend. A connected URL exists even before the person signs in.
 pub(crate) struct GatewayAccess {
     backend: Arc<dyn Backend>,
@@ -195,6 +214,11 @@ impl AccountGateway {
     pub(crate) fn query(&self, path: String) -> Query {
         self.dispatch(|gate| gate.query(path))
             .unwrap_or_else(|| account_changed().into())
+    }
+
+    /// This account's saved answer to `path`, and when it was saved (`Backend::saved`).
+    pub(crate) fn saved(&self, path: &str) -> Option<(Value, i64)> {
+        self.dispatch(|gate| gate.saved(path)).flatten()
     }
 
     pub(crate) fn skill_query(&self) -> Query {

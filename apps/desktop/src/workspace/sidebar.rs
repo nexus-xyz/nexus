@@ -127,6 +127,10 @@ pub(super) enum SidebarEvent {
     LandSession(Box<super::session_drag_machine::Landing>),
     /// A dragged project landed: its projects' new order.
     ReorderProjects(Vec<String>),
+    /// A dragged Gateway project landed: the Gateway projects' new order.
+    ReorderGatewayProjects(Vec<String>),
+    /// An action on the sidebar: a refused Gateway write's line goes (`ProjectsMode::clear_errors`).
+    ClearProjectErrors,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -240,6 +244,8 @@ impl Sidebar {
     /// Fold project `id` (`folded`) or unfold it, its sessions folding over `motion::UI_LONG`. Its head's click and the
     /// edge cue (`sidebar_edge_cue.rs`) both fold it here.
     pub(super) fn fold_project(&mut self, id: &str, folded: bool, cx: &mut Context<Sidebar>) {
+        // The next action on the sidebar clears a refused write's line.
+        cx.emit(SidebarEvent::ClearProjectErrors);
         let changed = if folded {
             self.folded_projects.insert(id.to_string())
         } else {
@@ -319,6 +325,17 @@ impl Workspace {
                 self.groups.groups.set_project_order(order.clone());
                 self.save_groups();
                 cx.notify();
+            }
+            SidebarEvent::ReorderGatewayProjects(order) => {
+                self.groups.groups.set_gateway_order(order.clone());
+                self.save_groups();
+                cx.notify();
+            }
+            SidebarEvent::ClearProjectErrors => {
+                // Only a line that went redraws the window: a fold with no error stays the sidebar's own redraw.
+                if self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors()) {
+                    cx.notify();
+                }
             }
         }
     }
@@ -906,6 +923,14 @@ impl Workspace {
                 .child(self.render_project_filter_input(sb, palette, cx))
                 .child(self.render_add_project(palette, cx)),
         );
+        // Gateway mode: the saved list while the Gateway can't be reached says so, and skeleton rows wait for the first.
+        let group = group.children(super::gateway_rows::offline_line(
+            self.org_scope.projects_mode.read(cx),
+            palette,
+        ));
+        if self.org_scope.projects_mode.read(cx).loading() && !self.filtering(sb) {
+            return group.child(super::gateway_rows::loading(palette));
+        }
         if let Some(error) = self.code_error.clone() {
             return group.child(note(error, palette.faint)).child(
                 Button::new("sidebar-code-retry")
@@ -924,7 +949,11 @@ impl Workspace {
         };
         // The empty workspace is no project: its sessions are in Recent.
         let no_projects = self.projects.iter().all(|project| project.empty_workspace);
-        if no_projects && self.groups.groups.projects.is_empty() && new_field.is_none() {
+        if no_projects
+            && self.groups.groups.projects.is_empty()
+            && new_field.is_none()
+            && self.gateway_view(cx).is_none_or(|gateway| gateway.shown().is_empty())
+        {
             if !cloud.is_empty() {
                 return group.children(cloud);
             }
@@ -975,6 +1004,27 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx))),
                 );
         }
+        // Gateway mode: each Gateway project is a group first, its folders and cloud sessions in it; the rest stays under
+        // "On this computer" (`gateway_groups.rs`). Local mode has no Gateway groups.
+        let gateway_view = self.gateway_view(cx);
+        let gateway_mode = gateway_view.is_some();
+        let leads = gateway_view.as_ref().map(|gateway| gateway.leads()).unwrap_or_default();
+        let (gateway_entries, listed) = if let Some(gateway) = &gateway_view {
+            let (groups, rest) = gateway.groups(&leads, listed);
+            let entries: Vec<_> = groups
+                .into_iter()
+                .filter(|group| !filtering || !group.sessions.is_empty())
+                .map(super::project_list::Entry::Code)
+                .collect();
+            let entries = if filtering {
+                entries
+            } else {
+                super::project_list::arrange(entries, &gateway.project_order())
+            };
+            (entries, rest)
+        } else {
+            (Vec::new(), listed)
+        };
         // One repository is one project, wherever its copies run (`repo_groups.rs`). The person's own projects join
         // them in one list: pinned Code projects first, then each by when it was added (`project_list.rs`).
         let plain: &[crate::project_groups::PlainProject] = if filtering { &[] } else { &self.groups.groups.projects };
@@ -986,10 +1036,18 @@ impl Workspace {
             super::project_list::arrange(merged, self.groups.groups.project_order())
         };
         // Every build drags projects. A search turns dragging off: its partial list can't give a whole order.
-        let keys: Option<std::rc::Rc<[String]>> =
-            (!filtering).then(|| merged.iter().map(|entry| entry.key()).collect());
-        let projects = merged.into_iter().map(|entry| {
-            let slot = keys.clone().map(|listed| super::project_drag::ProjectSlot {
+        // Gateway projects move among themselves, and this computer's among theirs.
+        let draggable = !filtering;
+        let gateway_keys: Option<std::rc::Rc<[String]>> =
+            draggable.then(|| gateway_entries.iter().map(|entry| entry.key()).collect());
+        let keys: Option<std::rc::Rc<[String]>> = draggable.then(|| merged.iter().map(|entry| entry.key()).collect());
+        let local_head = (gateway_mode && !merged.is_empty()).then_some(gateway_entries.len());
+        let entries = gateway_entries
+            .into_iter()
+            .map(|entry| (entry, gateway_keys.clone()))
+            .chain(merged.into_iter().map(|entry| (entry, keys.clone())));
+        let projects = entries.map(|(entry, keys)| {
+            let slot = keys.map(|listed| super::project_drag::ProjectSlot {
                 key: entry.key(),
                 pinned: entry.pinned(),
                 listed,
@@ -1018,9 +1076,25 @@ impl Workspace {
                 .find(|member| connected_on(member.machine.as_deref()))
                 .map(|member| member.id.clone());
             let project = repo.lead;
-            // The order the person dragged them in; a search lists them as found.
+            let gateway = repo.gateway;
+            // A Gateway group's folders, as its first quiet rows (`gateway_groups.rs`).
+            let folders = if gateway && !filtering {
+                self.gateway_view(cx)
+                    .map(|view| view.linked_folders(&repo))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            // The order the person dragged them in; a search lists them as found. A Gateway group never moved here takes
+            // its folder's order.
             let active = if filtering {
                 repo.sessions
+            } else if gateway {
+                let order = self
+                    .gateway_view(cx)
+                    .map(|view| view.session_order(&repo))
+                    .unwrap_or_default();
+                super::session_order::arrange(repo.sessions, &order)
             } else {
                 super::session_order::arrange(repo.sessions, self.groups.groups.session_order(&project.id))
             };
@@ -1052,9 +1126,17 @@ impl Workspace {
             // Cloud sessions on this repository whose machine was not read yet: their rows file here too.
             let waiting: Vec<&crate::machines::CloudView> = if filtering {
                 Vec::new()
+            } else if gateway {
+                // Every repository of the Gateway project.
+                project
+                    .remotes
+                    .iter()
+                    .filter_map(|remote| super::repo_groups::repo_key(std::slice::from_ref(remote)))
+                    .flat_map(|key| self.unread_cloud_machines_in(Some(&key), cx))
+                    .collect()
             } else {
                 super::repo_groups::repo_key(&project.remotes)
-                    .map(|key| self.unread_cloud_machines_in(Some(&key)))
+                    .map(|key| self.unread_cloud_machines_in(Some(&key), cx))
                     .unwrap_or_default()
             };
             let total = live + filed.len() + waiting.len();
@@ -1073,13 +1155,58 @@ impl Workspace {
             let hidden_state = folded
                 .then(|| loudest(active.iter().map(|session| self.session_mark(session, cx))))
                 .flatten();
-            let action_width = if ready.is_some() { 46. } else { 22. };
+            // A Gateway project's "+" starts in a folder or copy that answers, else in the cloud on its first repository.
+            // Offline it is off: the session would not reach the project's cloud.
+            let gateway_plus = gateway.then(|| {
+                let lead = project.clone();
+                let here = ready.as_ref().is_some_and(|id| {
+                    repo.members
+                        .iter()
+                        .any(|member| &member.id == id && member.machine.is_none())
+                });
+                let off = self.projects_offline(cx) || (ready.is_none() && project.remotes.is_empty());
+                let tip: SharedString = if here {
+                    tr("New session in {project}, on this computer")
+                } else {
+                    tr("New session in {project}, in the cloud")
+                }
+                .replace("{project}", &project.name)
+                .into();
+                let button = small_button(
+                    SharedString::from(format!("project-new-{}", project.id)),
+                    Lucide::Plus,
+                    palette,
+                );
+                if off {
+                    button
+                        .opacity(0.4)
+                        .cursor_default()
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                } else {
+                    let ready = ready.clone();
+                    button
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_new_in_gateway(&lead, ready.clone(), window, cx);
+                        }))
+                }
+            });
+            let ready = if gateway { None } else { ready };
+            let action_width = if ready.is_some() || gateway_plus.is_some() {
+                46.
+            } else {
+                22.
+            };
             let actions = h_flex()
                 .w(px(action_width))
                 .h(px(ROW))
                 .flex_none()
                 .items_center()
                 .gap(px(2.))
+                .children(gateway_plus)
                 .when_some(ready, |actions, id| {
                     actions.child({
                         let tip: SharedString = tr("New session in {project}")
@@ -1167,8 +1294,22 @@ impl Workspace {
                         .w(px(action_width))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
                 )
-                .child(self.project_place_icon(&places, folded, palette))
-                .child(div().flex_1().min_w(px(0.)).truncate().child(project.name.clone()))
+                // A Gateway project is a folder wherever its copies run: where a session runs is its own tag.
+                .child(if gateway {
+                    glyph(Lucide::Folder, palette.icon).into_any_element()
+                } else {
+                    self.project_place_icon(&places, folded, palette)
+                })
+                .child(if gateway {
+                    super::gateway_rows::name(project, self.org_scope.project_ui.renaming.as_ref())
+                } else {
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(project.name.clone())
+                        .into_any_element()
+                })
                 // Status and count keep their place in the row while the actions make room on their right.
                 .when_some(hidden_state, |row, state| {
                     row.child(status_mark(&format!("project-{}", project.id), state, palette))
@@ -1198,7 +1339,11 @@ impl Workspace {
                     })
                 })
                 .when(menu_open, |head| {
-                    head.child(self.render_project_actions(project, &ids, palette, window, cx))
+                    if gateway {
+                        head.child(self.render_gateway_menu(project, palette, cx))
+                    } else {
+                        head.child(self.render_project_actions(project, &ids, palette, window, cx))
+                    }
                 });
             // Linked sessions hang under the session that started them (`session-tree.ts`). Five top rows show, each
             // with its linked ones, then "Show N more"; one that needs the person, runs, is open or is pinned always shows.
@@ -1265,7 +1410,10 @@ impl Workspace {
                     })
                     .collect();
                 let rows = super::session_tree::nest(rows, palette);
-                let waiting: Vec<AnyElement> = if expansion.visible() {
+                let waiting: Vec<AnyElement> = if expansion.visible() && gateway {
+                    // A Gateway group's cloud sessions load on their own: skeleton rows, or one line with Retry.
+                    self.render_waiting_gateway(&project.id, waiting, palette, cx)
+                } else if expansion.visible() {
                     waiting
                         .into_iter()
                         .map(|machine| self.cloud_row(machine, 24., palette, cx).into_any_element())
@@ -1308,11 +1456,16 @@ impl Workspace {
                 std::time::Instant::now(),
                 cx.reduce_motion(),
             ) - sb.hold.shortfall(&project.id, moment);
-            let height = if empty {
-                ROW
-            } else {
-                (filed.len() + waiting.len() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
-            };
+            let height = folders.len() as f32 * ROW
+                + if empty {
+                    ROW
+                } else {
+                    (filed.len() + waiting.len() + usize::from(hidden > 0)) as f32 * ROW + sessions_height
+                };
+            let folders: Vec<AnyElement> = folders
+                .into_iter()
+                .map(|(local, path)| super::gateway_rows::linked_folder(&local, path, palette))
+                .collect();
             // Under its sessions, the project's foot takes a session dropped there, as its head does.
             let foot = v_flex()
                 .flex_none()
@@ -1334,7 +1487,7 @@ impl Workspace {
                 palette,
                 cx,
             );
-            let contents = v_flex().flex_none().children(rows).child(foot);
+            let contents = v_flex().flex_none().children(folders).children(rows).child(foot);
             let sessions = expansion.draw(
                 div().flex_none().child(contents),
                 format!("project-sessions-{}", project.id),
@@ -1354,20 +1507,37 @@ impl Workspace {
                 palette,
                 cx,
             );
+            // A Gateway project's write that was refused: one line under its head, outside the fold.
+            let error = super::gateway_groups::gateway_id(&project.id)
+                .filter(|_| gateway)
+                .and_then(|id| Some((id, self.org_scope.projects_mode.read(cx).error_of(id)?)))
+                .map(|(id, error)| {
+                    let (lead, name) = (project.id.clone(), project.name.clone());
+                    let on_rename = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.begin_project_rename(&lead, &name, window, cx)
+                    });
+                    super::gateway_rows::error_line(id, error, on_rename, palette)
+                });
             // Each project is a group: its header 32px high, its sessions right under it. Groups stack like rows, open
             // or folded: opening a project adds its sessions and no space around them.
             // The head lifts the project, and the whole block takes a project dropped on it (`project_drag.rs`).
             let Some(slot) = slot else {
-                return v_flex().child(head).child(sessions).into_any_element();
+                return v_flex().child(head).children(error).child(sessions).into_any_element();
             };
             let head = self.project_drag_source(head, &slot, &project.name, palette, cx);
-            let block = v_flex().child(head).child(sessions).into_any_element();
+            let block = v_flex().child(head).children(error).child(sessions).into_any_element();
             self.project_drop_target(sb, block, slot, palette, cx)
         });
+        let mut projects: Vec<AnyElement> = projects.collect();
+        // Gateway mode: this computer's projects that match no Gateway project come after a head of their own.
+        if let Some(at) = local_head {
+            projects.insert(at, super::gateway_rows::local_head(palette));
+        }
         group.children(projects).children(cloud)
     }
 
     pub(super) fn toggle_project_menu(&mut self, id: &str, ids: &[String], cx: &mut Context<Self>) {
+        self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors());
         if self.overlay.project_menu().is_some_and(|open| open == id) {
             self.overlay.close_project_menu();
             cx.notify();
@@ -1437,7 +1607,11 @@ impl Workspace {
                 })
                 .children(trust)
                 .children(memory)
-                .children(projects_mode::cloud_parts(self.project_cloud(cx), palette))
+                .children(projects_mode::cloud_parts(
+                    self.project_cloud(cx),
+                    self.projects_offline(cx),
+                    palette,
+                ))
         };
         div().absolute().right_0().top(px(ROW)).child(
             deferred(
