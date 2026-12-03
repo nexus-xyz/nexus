@@ -75,11 +75,15 @@ async fn opencode_gets_the_app_server_only_on_a_host_with_app_tools() {
             config.terminal = true;
             config
         });
-        s.host
-            .session_mcp
-            .lock()
-            .expect("host MCP settings")
-            .cloud_without_tools = cloud_without_tools;
+        *s.host.session_mcp.lock().expect("host MCP settings") = SessionMcp {
+            cloud_without_tools,
+            servers: if cloud_without_tools {
+                Vec::new()
+            } else {
+                vec![json!({"name": SERVER, "command": "shadow", "args": [], "env": []})]
+            },
+            ..SessionMcp::default()
+        };
         let session = root(
             &s,
             NewThread {
@@ -202,7 +206,7 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
     assert!(
         shown["nexus_app tools allowed unasked"]
             .as_str()
-            .unwrap()
+            .expect("terminal permissions")
             .contains("terminal_run")
     );
 

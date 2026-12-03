@@ -83,7 +83,7 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
             let config = config(&env);
             assert_eq!(config["default_agent"], agent);
             check_rules(
-                config["permission"].as_object().unwrap(),
+                config["permission"].as_object().expect("permission map"),
                 effect,
                 &[
                     ("edit", edit),
@@ -92,10 +92,18 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                     ("external_directory", rest),
                 ],
             );
-            check_rules(config["agent"]["plan"]["permission"].as_object().unwrap(), "deny", &[]);
+            check_rules(
+                config["agent"]["plan"]["permission"]
+                    .as_object()
+                    .expect("permission map"),
+                "deny",
+                &[],
+            );
             let build_effect = if mode == PermissionMode::Plan { "ask" } else { effect };
             check_rules(
-                config["agent"]["build"]["permission"].as_object().unwrap(),
+                config["agent"]["build"]["permission"]
+                    .as_object()
+                    .expect("permission map"),
                 build_effect,
                 &[],
             );
