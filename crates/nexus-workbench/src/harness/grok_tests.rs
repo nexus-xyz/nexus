@@ -3,6 +3,16 @@ use crate::event::SessionAgent;
 use crate::mcp_servers::{self, APP_ADDRESS_VAR, APP_TOKEN_VAR, BROWSER, BROWSER_TOKEN_VAR, BUILTIN, TOKEN_VAR};
 
 #[test]
+fn the_profile_says_what_grok_accepts_and_offers_a_level() {
+    let levels = ACP_PROFILE.levels.expect("levels");
+    assert_eq!(
+        levels.unsupported,
+        "Grok thinks at low, medium, high or extra high, as its model lists them."
+    );
+    assert!(nexus_agents::Grok.session_features().effort_selection);
+}
+
+#[test]
 fn grok_delivers_local_servers_through_the_session_launcher() {
     let db = McpServer {
         name: "db".into(),

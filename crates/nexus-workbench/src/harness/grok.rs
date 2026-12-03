@@ -1,4 +1,5 @@
 //! Grok sessions use the shared ACP protocol on the person's Grok plan.
+//! The reasoning level is Grok's `reasoning_effort` option. The session sets it as it opens, and again when it changes.
 
 use std::borrow::Cow;
 use std::time::Duration;
@@ -10,7 +11,7 @@ use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
     PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
 };
-use crate::acp::{Driver, ModeMapping, Profile, SessionOpen};
+use crate::acp::{Driver, ModeMapping, Profile, SessionOpen, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{McpServer, Values, session_servers};
@@ -70,7 +71,11 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     }),
     auto: None,
     reports_auto_offered: false,
-    levels: None,
+    levels: Some(ThinkingLevels {
+        option: "reasoning_effort",
+        value: nexus_local_agents::grok::reasoning_effort,
+        unsupported: Cow::Borrowed("Grok thinks at low, medium, high or extra high, as its model lists them."),
+    }),
     tool_presentation: None,
     mcp_tool_name: Some(mcp::tool_name),
     mcp_tool_output: Some(mcp::tool_output),
@@ -123,7 +128,7 @@ impl Harness for Grok {
             live_rename: false,
             reads_account: false,
             discovers_skills: false,
-            effort_selection: false,
+            effort_selection: true,
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: true,
@@ -145,13 +150,21 @@ impl Harness for Grok {
         }
     }
 
+    /// Grok's levels run from low to xhigh ([`nexus_local_agents::grok::reasoning_effort`]). A ceiling below them
+    /// (`none` or `minimal`) becomes low. One above them (`max` or `ultra`) is no ceiling: every level Grok has is
+    /// under it, so the child's own level stays, and a child on the model's default stays on the default.
     fn child_effort(&self, effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
-        effort_under(effort, ceiling)
+        match ceiling {
+            Some(Effort::Disabled | Effort::Minimal) => effort_under(effort, Some(Effort::Low)),
+            Some(Effort::Max | Effort::Ultra) => effort,
+            ceiling => effort_under(effort, ceiling),
+        }
     }
 
-    /// Grok uses its own reasoning default.
+    /// Offered when the model's own list is unknown: low, medium and high, the levels every listed Grok model takes.
+    /// Only some models take xhigh.
     fn usual_efforts(&self) -> &'static [Effort] {
-        &[]
+        &[Effort::Low, Effort::Medium, Effort::High]
     }
 
     fn label(&self) -> &'static str {
