@@ -230,6 +230,41 @@ async fn lowering_a_lead_takes_a_subsession_to_the_highest_mode_its_agent_offers
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+#[cfg(feature = "opencode")]
+#[tokio::test]
+async fn an_opencode_subsession_refused_in_auto_lists_modes_under_its_lead() {
+    use nexus_workbench::event::PermissionMode;
+    let s = setup("agents-opencode-no-auto", Limits::default());
+    let lead = root(
+        &s,
+        NewThread {
+            permission_mode: PermissionMode::Auto,
+            ..new_root(&s.project, "Plan the release")
+        },
+    )
+    .await;
+    let refused = s
+        .workbench
+        .start_child(
+            &lead.id,
+            nexus_workbench::StartChild {
+                permission_mode: Some(PermissionMode::Auto),
+                ..child(SessionAgent::Opencode, "Review it")
+            },
+        )
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("an OpenCode subsession ran in Auto"));
+    assert_eq!(refused.code, OrchCode::BadInput);
+    assert_eq!(
+        refused.message,
+        "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
+         The modes it offers here: permission_mode plan or default or acceptEdits."
+    );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// A lead lowered to Plan only takes its OpenCode subsession to Plan only, OpenCode's `plan` agent: it never runs above
 /// its lead.
 #[cfg(feature = "opencode")]

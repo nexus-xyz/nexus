@@ -175,6 +175,10 @@ impl Harness for Cursor {
         ModeSettings(mode_id(mode).map(|id| ("modeId", id.to_owned())).into_iter().collect())
     }
 
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        Some("Cursor has no Auto mode.")
+    }
+
     fn offered_modes(&self) -> &'static [PermissionMode] {
         &[PermissionMode::AcceptEdits, PermissionMode::Plan]
     }

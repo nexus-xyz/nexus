@@ -298,6 +298,10 @@ impl Harness for Opencode {
         ModeSettings(settings)
     }
 
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        Some("OpenCode has no Auto mode: it has no reviewer that decides which actions run.")
+    }
+
     fn offered_modes(&self) -> &'static [PermissionMode] {
         &MODES
     }

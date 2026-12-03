@@ -225,6 +225,11 @@ fn every_agent_has_a_supported_default_mode() {
             _ => &EVERY_MODE,
         };
         assert_eq!(harness.offered_modes(), expected, "{agent:?}");
+        assert_eq!(
+            harness.no_auto_reason().is_none(),
+            expected.contains(&PermissionMode::Auto),
+            "{agent:?}"
+        );
         assert!(expected.contains(&harness.default_mode()), "{agent:?}");
     }
 }

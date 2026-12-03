@@ -310,6 +310,10 @@ impl Harness for Antigravity {
         ModeSettings(settings)
     }
 
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        None
+    }
+
     fn offered_modes(&self) -> &'static [PermissionMode] {
         &EVERY_MODE
     }

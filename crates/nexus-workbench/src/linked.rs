@@ -350,24 +350,31 @@ fn modes_within(agent: SessionAgent, ceiling: PermissionMode) -> Vec<PermissionM
 /// Why a session of `agent` can't run in `mode` under an ancestor at `ceiling`: the agent does not offer `mode`, and
 /// running it in the agent's own default could be looser. None when it offers `mode`.
 pub(crate) fn mode_refusal(agent: SessionAgent, mode: PermissionMode, ceiling: PermissionMode) -> Option<String> {
-    if harness(agent).offered_modes().contains(&mode) {
+    let behavior = harness(agent);
+    if behavior.offered_modes().contains(&mode) {
         return None;
     }
-    let label = harness(agent).label();
+    let label = behavior.label();
+    let no_auto_reason = (mode == PermissionMode::Auto)
+        .then(|| behavior.no_auto_reason())
+        .flatten();
     let within = modes_within(agent, ceiling);
-    Some(if within.is_empty() {
-        format!(
+    if within.is_empty() {
+        let refusal = format!(
             "{label} has no permission mode at or below {}, so it can't run under this session.",
             mode_label(ceiling)
-        )
-    } else {
-        let names: Vec<&str> = within.iter().map(|mode| mode.as_str()).collect();
-        format!(
-            "{label} can't run in {}. The modes it offers here: permission_mode {}.",
-            mode_label(mode),
-            names.join(" or ")
-        )
-    })
+        );
+        return Some(match no_auto_reason {
+            Some(reason) => format!("{reason} {refusal}"),
+            None => refusal,
+        });
+    }
+    let reason = no_auto_reason.map_or_else(|| format!("{label} can't run in {}.", mode_label(mode)), str::to_owned);
+    let names: Vec<&str> = within.iter().map(|mode| mode.as_str()).collect();
+    Some(format!(
+        "{reason} The modes it offers here: permission_mode {}.",
+        names.join(" or ")
+    ))
 }
 
 /// Why another agent than `caller`'s is refused when the person turned off "Enable cross-agent subsessions": the
@@ -1565,9 +1572,12 @@ mod tests {
             assert_eq!(modes_within(SessionAgent::Opencode, Plan), [Plan]);
             assert_eq!(modes_within(SessionAgent::Opencode, Auto), [Plan, Default, AcceptEdits]);
             assert_eq!(mode_refusal(SessionAgent::Opencode, Default, Default), None);
-            assert!(
-                mode_refusal(SessionAgent::Opencode, Auto, BypassPermissions)
-                    .is_some_and(|refusal| refusal.starts_with("OpenCode can't run in Auto."))
+            assert_eq!(
+                mode_refusal(SessionAgent::Opencode, Auto, BypassPermissions).as_deref(),
+                Some(
+                    "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
+                     The modes it offers here: permission_mode plan or default or acceptEdits or bypassPermissions."
+                )
             );
         }
         for agent in [
