@@ -8,7 +8,7 @@ pub enum UnknownModel<'a> {
     Ambiguous(Vec<&'a str>),
 }
 
-/// Prefer exact IDs, then match whole words or segments of the ID or name.
+/// Prefer exact IDs and names, including names that differ only in punctuation or spacing, then match whole segments.
 /// Return the matching IDs for an ambiguous name, or all IDs when none match.
 pub fn resolve<'a>(models: &'a [Model], name: &str) -> Result<&'a str, UnknownModel<'a>> {
     if let Some(model) = models.iter().find(|model| model.id == name) {
@@ -28,12 +28,33 @@ pub fn resolve<'a>(models: &'a [Model], name: &str) -> Result<&'a str, UnknownMo
         [_, _, ..] => return Err(UnknownModel::Ambiguous(exact)),
         [] => {}
     }
+    let compact = letters_and_digits(&name);
+    if !compact.is_empty() {
+        let exact = matching_ids(models, |model| {
+            let id = model.id.rsplit('/').next().unwrap_or(&model.id);
+            letters_and_digits(&model.id) == compact
+                || letters_and_digits(id) == compact
+                || letters_and_digits(&model.name) == compact
+        });
+        match exact.as_slice() {
+            [id] => return Ok(id),
+            [_, _, ..] => return Err(UnknownModel::Ambiguous(exact)),
+            [] => {}
+        }
+    }
     let matches = matching_ids(models, |model| segment(&model.id, &name) || segment(&model.name, &name));
     match matches.as_slice() {
         [id] => Ok(id),
         [] => Err(UnknownModel::NoMatch(matching_ids(models, |_| true))),
         [_, _, ..] => Err(UnknownModel::Ambiguous(matches)),
     }
+}
+
+fn letters_and_digits(text: &str) -> String {
+    text.chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 fn matching_ids(models: &[Model], matches: impl Fn(&Model) -> bool) -> Vec<&str> {
@@ -109,5 +130,25 @@ mod tests {
         let mut opus = model("opus", "Opus");
         opus.resolved_id = Some("claude-opus-4-6".into());
         assert_eq!(resolve(&[opus], "claude-opus-4-6"), Ok("claude-opus-4-6"));
+    }
+
+    #[test]
+    fn exact_model_names_match_across_providers_before_short_names() {
+        let ids = [
+            "opencode-go/kimi-k3",
+            "opencode-go/kimi-k3.1-pro",
+            "opencode/kimi-k3",
+            "opencode/kimi-k3.1-pro",
+        ];
+        let models = ids.map(|id| model(id, id));
+        assert_eq!(
+            resolve(&models, "Kimi K3.1Pro"),
+            Err(UnknownModel::Ambiguous(vec![ids[1], ids[3]]))
+        );
+        assert_eq!(
+            resolve(&models, "kimi k3"),
+            Err(UnknownModel::Ambiguous(vec![ids[0], ids[2]]))
+        );
+        assert_eq!(resolve(&models, "kimi"), Err(UnknownModel::Ambiguous(ids.to_vec())));
     }
 }
