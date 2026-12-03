@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashSet;
 
+mod removal;
 mod view;
 
 const PEERS_POLL: Duration = Duration::from_secs(12);
@@ -135,6 +136,7 @@ pub(super) struct Work {
     request_running: bool,
     session_task: Option<Task<()>>,
     message: Option<String>,
+    removal: removal::Removal,
 }
 
 impl Work {
@@ -148,6 +150,7 @@ impl Work {
             request_running: false,
             session_task: None,
             message: None,
+            removal: removal::Removal::default(),
         }
     }
 
@@ -159,6 +162,7 @@ impl Work {
         self.request_running = false;
         self.session_task = None;
         self.message = None;
+        self.removal = removal::Removal::default();
     }
 
     fn project(&self) -> Option<&ProjectChoice> {
