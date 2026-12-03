@@ -6,6 +6,8 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -316,6 +318,7 @@ pub struct Driver {
     context_window: Option<u64>,
     /// The MCP servers the host launched with ([`Protocol::session_mcp`]), sent as the conversation opens.
     mcp: SessionMcp,
+    app_http_capability: Option<Arc<AtomicBool>>,
 }
 
 impl Driver {
@@ -372,6 +375,7 @@ impl Driver {
             started: None,
             context_window: None,
             mcp: SessionMcp::default(),
+            app_http_capability: None,
         }
     }
 
@@ -916,6 +920,9 @@ impl Driver {
                 if self.mcp.app_servers.session_tools.is_some()
                     && !crate::harness::opencode_launch::advertises_http(&result)
                 {
+                    if let Some(supported) = &self.app_http_capability {
+                        supported.store(false, Ordering::Relaxed);
+                    }
                     return Driver::fail(crate::harness::opencode_launch::HTTP_UNAVAILABLE.into());
                 }
                 vec![self.open_session()]
@@ -1555,6 +1562,10 @@ impl Protocol for Driver {
 
     fn session_mcp(&mut self, mcp: SessionMcp) {
         self.mcp = mcp;
+    }
+
+    fn app_http_capability(&mut self, supported: Arc<AtomicBool>) {
+        self.app_http_capability = Some(supported);
     }
 
     fn open(&mut self) -> Vec<Out> {

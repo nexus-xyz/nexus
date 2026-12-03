@@ -354,10 +354,11 @@ impl Workbench {
                 notice("OpenCode can use Nexus's subsession and terminal tools after you rename nexus_app in your OpenCode config.".into());
                 return;
             }
-            if !opencode_launch::supports_http(spawn).await {
+            let Some(supported) = opencode_launch::supports_http(spawn).await else {
                 notice(opencode_launch::HTTP_UNAVAILABLE.into());
                 return;
-            }
+            };
+            live.protocol().app_http_capability(supported);
         }
         let port = match self.orchestra().await {
             Ok(port) => port,

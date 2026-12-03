@@ -147,6 +147,9 @@ async fn opencode_keeps_bash_when_it_cannot_use_nexus_app() {
             match name {
                 "no-http" => {
                     env.insert("FAKE_AGY_NO_HTTP".into(), "1".into());
+                    let program = s.root.join(format!("fake-opencode{}", std::env::consts::EXE_SUFFIX));
+                    std::fs::copy(env!("CARGO_BIN_EXE_fake-agy"), &program).expect("separate OpenCode install");
+                    *s.host.opencode_program.lock().expect("OpenCode fixture") = Some(program);
                 }
                 "user-conflict" => {
                     std::fs::create_dir_all(user.join("opencode")).expect("user config folder");

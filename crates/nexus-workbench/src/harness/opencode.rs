@@ -28,8 +28,7 @@ use crate::mcp_servers::{InheritedEnv, McpServer, Values, session_servers};
 use super::opencode_mcp;
 
 /// The variable OpenCode reads extra config from, over the person's own files.
-#[cfg(feature = "opencode")]
-const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
+pub(super) const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
 
 const MODES: [PermissionMode; 4] = [
     PermissionMode::Default,

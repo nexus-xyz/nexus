@@ -50,6 +50,8 @@ pub struct TestHost {
     pub process_ends: Mutex<Vec<ProcessEnd>>,
     /// The program Nexus's agent starts as, instead of `fake-nexus`: the real CLI (`tests/nexus_runtime.rs`).
     pub nexus: Mutex<Option<PathBuf>>,
+    #[cfg(feature = "opencode")]
+    pub opencode_program: Mutex<Option<PathBuf>>,
     /// Antigravity's Sandbox switch, as Settings would answer it.
     pub antigravity_sandbox: AtomicBool,
     pub opencode_allow_mcp_reads: AtomicBool,
@@ -117,6 +119,16 @@ impl Host for TestHost {
         ) {
             (SessionAgent::Nexus, Some(nexus)) => nexus,
             _ => PathBuf::from(program),
+        };
+        #[cfg(feature = "opencode")]
+        let program = if request.agent == SessionAgent::Opencode {
+            self.opencode_program
+                .lock()
+                .expect("OpenCode fixture")
+                .clone()
+                .unwrap_or(program)
+        } else {
+            program
         };
         let session_mcp = self.session_mcp.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(async move {

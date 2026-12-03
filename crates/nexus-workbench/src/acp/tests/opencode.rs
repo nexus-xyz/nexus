@@ -2,6 +2,35 @@ use super::*;
 
 const UNSUPPORTED: &str = "OpenCode takes only the reasoning levels its model lists.";
 
+#[test]
+fn a_live_initialize_can_revoke_cached_http_support() {
+    let mut driver = Driver::new(&start(), crate::harness::opencode::ACP_PROFILE);
+    let supported = Arc::new(AtomicBool::new(true));
+    driver.app_http_capability(supported.clone());
+    driver.session_mcp(SessionMcp {
+        app_servers: crate::mcp_servers::AppServers {
+            session_tools: Some(crate::orchestra::Toolsets {
+                terminal: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let init = sent(&driver.open())[0]["id"].clone();
+    let out = driver.read(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": init,
+            "result": {"agentCapabilities": {"mcpCapabilities": {"http": false}}}
+        })
+        .to_string(),
+    );
+    assert!(!supported.load(Ordering::Relaxed));
+    assert!(sent(&out).is_empty());
+    assert!(out.contains(&Out::Close));
+}
+
 /// A refused `effort` option, at open and live, says what OpenCode accepts. The RPC message and its `data` stay off
 /// the notice and the ack.
 #[test]
