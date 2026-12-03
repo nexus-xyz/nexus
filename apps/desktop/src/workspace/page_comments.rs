@@ -136,6 +136,12 @@ impl PageCommentsRail {
         }
     }
 
+    /// Whether the rail's field has the keys.
+    #[cfg(test)]
+    pub(crate) fn field_focused(&self, window: &Window, cx: &App) -> bool {
+        self.field.focus_handle(cx).is_focused(window)
+    }
+
     /// Whether the header shows the Comments button.
     pub(crate) fn available(&self) -> bool {
         !matches!(self.load, Load::Hidden)
@@ -757,7 +763,11 @@ impl PageCommentsRail {
             .border_1()
             .border_color(palette.border)
             .children(anchor)
-            .child(Textarea::new(&self.field).appearance(false))
+            .child(
+                div()
+                    .debug_selector(|| "page-comments-field".into())
+                    .child(Textarea::new(&self.field).appearance(false)),
+            )
             .child(
                 h_flex()
                     .gap(px(8.))
@@ -782,6 +792,7 @@ impl PageCommentsRail {
                             },
                             palette,
                         )
+                        .debug_selector(|| "page-comment-send".into())
                         .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     ),
             )

@@ -324,6 +324,15 @@
         description: "The team (slug) this call's spend goes to; you must be in it. Default: your default team."
         schema:
           type: string
+      - name: x-nexus-assistant-proof
+        in: header
+        required: false
+        description: >-
+          The agents service's platform secret, sent only by the Assistant beside the person's own credential or an
+          agent link. With the Gateway's a server setting on, a matching proof makes the call a Nexus feature, so Nexus
+          usage may pay it; a wrong one leaves it raw access. It adds no identity. Off, it is ignored.
+        schema:
+          type: string
       - $ref: ../components/common.yaml#/parameters/IdempotencyKey
     x-nexus-permission: models.use
     x-idempotency: optional

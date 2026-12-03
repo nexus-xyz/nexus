@@ -5,7 +5,7 @@ import { spokenAgo } from "@/ago";
 import { useCore, useStored } from "@/auth";
 import { TextInput } from "@/controls";
 import { forgetTitle } from "@/code-reader";
-import type { TitleState } from "@/code-sessions";
+import { confirmLabel, UNCONFIRMED_TEXT, type TitleState } from "@/code-sessions";
 import type { CloudListRow } from "@/cloud-sessions";
 import { drawerEntries, loudest, projectComputer, rowState, stateWord, type DrawerEntry, type DrawerGrouping, type EntryGroup } from "@/drawer-groups";
 import { EMPTY_DRAWER_ORGANIZATION, moveDrawerSession, organizeDrawerSessions, type DrawerOrganization } from "@/drawer-organization";
@@ -45,6 +45,8 @@ export function DrawerSessions({
   onDragLock,
   titles: recentTitles,
   error,
+  unconfirmed,
+  onConfirm,
   loading,
   more,
   onRefresh,
@@ -67,6 +69,9 @@ export function DrawerSessions({
   onDragLock: (locked: boolean) => void;
   titles: Record<string, TitleState>;
   error?: string;
+  /** This phone's approver is not confirmed here, so its sessions stay locked: the approver's name, or "" when unnamed. */
+  unconfirmed?: string;
+  onConfirm?: () => void;
   loading: boolean;
   onRefresh: () => void;
   /** The history holds more than it loaded. */
@@ -355,6 +360,12 @@ export function DrawerSessions({
       {groups.projects.length && grouping === "folder" ? <NavSection>Projects</NavSection> : null}
       {groups.projects.map(project)}
       {groups.recent.length && grouping === "folder" ? <NavSection>Recents</NavSection> : null}
+      {unconfirmed !== undefined && onConfirm ? (
+        <>
+          <Text style={[styles.note, { color: theme.muted }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>{UNCONFIRMED_TEXT}</Text>
+          <NavRow leading={<NavIcon name="keys" />} label={confirmLabel(unconfirmed)} onPress={onConfirm} />
+        </>
+      ) : null}
       {error ? (
         <>
           <Text style={[styles.note, { color: theme.muted }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE} accessibilityLiveRegion="polite">{error}</Text>

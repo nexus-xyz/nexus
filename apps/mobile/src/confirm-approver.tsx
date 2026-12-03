@@ -15,13 +15,19 @@ export function ApproverConfirmation({ ready, onConfirmed }: { ready: Extract<Re
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const pending = useRef<object | undefined>(undefined);
+  const confirmedNow = useRef(onConfirmed);
+  confirmedNow.current = onConfirmed;
   const self = thisDevice(ready.devices, ready.reader.holder);
   const identity = { deviceId: ready.reader.deviceId, ...ready.reader.holder, holder: ready.reader.holder };
   useEffect(() => {
     let live = true;
     setBusy(false);
     trustedDevices(ready.devices, identity).then((trust) => {
-      if (live) setConfirmed(!trust.me.approvedBy || trust.trusted.has(trust.me.approvedBy));
+      if (!live) return;
+      const done = !trust.me.approvedBy || trust.trusted.has(trust.me.approvedBy);
+      setConfirmed(done);
+      // Confirmed already (earlier, or on another screen): the flow that asked goes on, instead of waiting here.
+      if (done) confirmedNow.current?.();
     }, (failure: unknown) => { if (live) setError(failure instanceof Error ? failure.message : String(failure)); });
     return () => {
       live = false;

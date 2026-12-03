@@ -14,13 +14,22 @@ use super::super::{Workspace, glyph};
 use crate::code::{AgentRow, Block, Mark, NARROW_BELOW, group_split, group_summary, more_line};
 use crate::palette::Palette;
 
-/// A mark of the canon's: a quarter arc for running, a filled dot for needs you, an open circle for queued, a check
+/// A mark of the canon's: a turning arc for running, a filled dot for needs you, an open circle for queued, a check
 /// for done, a square for stopped, a red cross for failed. Only the cross wears a colour of its own.
 pub(in crate::workspace) fn mark_view(mark: Mark, palette: Palette) -> AnyElement {
     let ring = |color: Hsla| div().size(px(10.)).rounded_full().border(px(1.5)).border_color(color);
     let frame = div().size(px(16.)).flex_none().flex().items_center().justify_center();
     match mark {
-        Mark::Running => glyph(Lucide::LoaderCircle, palette.text_2()).into_any_element(),
+        // It turns as the sidebar's running mark does, on the app-wide clock, so every running row turns together.
+        Mark::Running => glyph(Lucide::LoaderCircle, palette.text_2())
+            .with_animation(
+                "agent-running-mark",
+                Animation::new(super::super::sidebar_marks::SPINNER_TURN)
+                    .repeat_synced()
+                    .with_max_fps(crate::motion::LOOP_FPS),
+                |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
+            )
+            .into_any_element(),
         Mark::Needs => frame
             .child(div().size(px(8.)).rounded_full().bg(palette.status_waiting))
             .into_any_element(),
