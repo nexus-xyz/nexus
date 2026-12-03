@@ -1114,19 +1114,42 @@ impl Workspace {
             let id = session.id.clone();
             let values = session.picker_values();
             let agent = session.agent;
-            let effort = match (&model, effort.unwrap_or(values.effort)) {
-                (Some(model), Some(selected)) => Some(effort::effort_after_model_change(
+            let requested = effort.unwrap_or(values.effort);
+            let next = match &model {
+                Some(model) => effort::effort_after_model_change(
                     agent,
                     &self.agent_catalog(agent),
                     model.as_deref(),
-                    Some(selected),
-                )),
-                (None, _) | (Some(_), None) => effort,
+                    requested,
+                    session.parent.as_ref().and(values.effort),
+                ),
+                None => requested,
             };
-            let pair = (model.is_some() || effort.is_some())
-                .then(|| (model.clone().unwrap_or(values.model), effort.unwrap_or(values.effort)));
-            self.remember_session_pick(agent, pair, mode);
-            runs.update(id, model, effort, mode);
+            let pair = (model.is_some() || effort.is_some()).then(|| (model.clone().unwrap_or(values.model), next));
+            let effort = if model.is_some() {
+                (next != values.effort).then_some(next)
+            } else {
+                effort
+            };
+            let org = self.session_pick_org();
+            let answer = runs.update(id, model, effort, mode);
+            cx.spawn(async move |this, cx| {
+                let answer = answer
+                    .await
+                    .unwrap_or_else(|_| Err("The settings update answer was lost.".into()));
+                if let Err(error) = this.update(cx, |this, cx| {
+                    match answer {
+                        Ok(_) if org == this.session_pick_org() => this.remember_session_pick(org, agent, pair, mode),
+                        Ok(_) => {}
+                        Err(error) => this.composer_note = Some(crate::machine_view::plain_error(&error).into()),
+                    }
+                    this.refresh_code(cx);
+                    cx.notify();
+                }) {
+                    log::debug!("Could not show the session settings update: {error}");
+                }
+            })
+            .detach();
         }
         if let Some(dock) = self.dock_mut() {
             dock.menu = None;

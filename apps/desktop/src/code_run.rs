@@ -1677,28 +1677,6 @@ impl CodeRunner {
         self.run(move |api| async move { api.queue_steer(thread_id, seq).await.map(|()| None) });
     }
 
-    /// Change the session's model, effort or permission mode (`wb_thread_update`). None leaves one as it is;
-    /// `Some(None)` sets the model or effort back to the default. A running agent takes the change at its next step.
-    pub fn update(
-        &self,
-        thread_id: String,
-        model: Option<Option<String>>,
-        effort: Option<Option<Effort>>,
-        mode: Option<PermissionMode>,
-    ) {
-        self.run(move |api| async move {
-            api.thread_update(UpdateArgs {
-                thread_id,
-                model: model.map(Option::unwrap_or_default),
-                effort: effort.map(|effort| effort.map(|effort| effort.as_str().to_string()).unwrap_or_default()),
-                permission_mode: mode.map(|mode| mode.as_str().to_string()),
-                ..UpdateArgs::default()
-            })
-            .await
-            .map(|_| None)
-        });
-    }
-
     /// Change what the session's menu changes (`wb_thread_update`): its title, pin, archive, snooze or "Keep in
     /// list". Fill in only the fields that change.
     pub fn update_session(&self, args: UpdateArgs) {

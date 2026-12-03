@@ -9,6 +9,7 @@ use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use nexus_workbench::event::{Effort, SessionAgent};
+use nexus_workbench::picker_values::Values;
 
 /// The composer menu that is open: the model's, or reasoning and permissions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -80,9 +81,9 @@ impl SideChat {
             return;
         }
         self.settings = Some(section);
-        self.model_input.update(cx, |input, cx| {
-            input.set_value(self.summary.model.clone().unwrap_or_default(), window, cx)
-        });
+        let model = self.picker_values().model.unwrap_or_default();
+        self.model_input
+            .update(cx, |input, cx| input.set_value(model, window, cx));
         // Focus stays in the side chat, so Esc closes the menu.
         match section {
             Section::Model => self.model_input.focus_handle(cx).focus(window, cx),
@@ -209,20 +210,32 @@ impl SideChat {
     /// The reasoning levels the side thread's model takes: its own when the agent reported them, else the agent's usual
     /// ones (`Harness::usual_efforts`).
     pub(super) fn efforts(&self) -> Vec<(Effort, &'static str)> {
-        effort::options(self.summary.agent, &self.models, self.summary.model.as_deref())
+        effort::options(self.summary.agent, &self.models, self.picker_values().model.as_deref())
+    }
+
+    fn picker_values(&self) -> Values {
+        Values::with_pending(
+            self.summary.model.as_deref(),
+            self.summary.effort,
+            self.summary.permission_mode,
+            self.summary.pending.as_ref(),
+        )
     }
 
     pub(super) fn pick_model(&mut self, model: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let effort = self.summary.effort.map(|selected| {
-            effort::effort_after_model_change(
-                self.summary.agent,
-                &self.models,
-                (!model.is_empty()).then_some(model),
-                Some(selected),
-            )
-            .map_or("", Effort::as_str)
-        });
-        self.update_thread(json!({"model":model,"effort":effort}), window, cx);
+        let current = self.picker_values().effort;
+        let next = effort::effort_after_model_change(
+            self.summary.agent,
+            &self.models,
+            (!model.is_empty()).then_some(model),
+            current,
+            self.summary.parent_thread_id.as_ref().and(current),
+        );
+        let mut args = json!({"model":model});
+        if next != current {
+            args["effort"] = json!(next.map_or("", Effort::as_str));
+        }
+        self.update_thread(args, window, cx);
     }
 
     fn update_thread(&mut self, args: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -246,7 +259,8 @@ impl SideChat {
 
     /// The model menu: Default, the agent's models, and a model by its identifier.
     pub(super) fn render_model_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let selected = self.summary.model.as_deref();
+        let values = self.picker_values();
+        let selected = values.model.as_deref();
         self.side_menu("side-model-menu", 280., p, cx)
             .child(menu_label("Model", p))
             .child(
@@ -305,26 +319,22 @@ impl SideChat {
     /// Reasoning and permissions, as the session's effort menu.
     pub(super) fn render_effort_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let efforts = self.efforts();
+        let current = self.picker_values().effort;
         let mut menu = self.side_menu("side-effort-menu", 300., p, cx);
         if !efforts.is_empty() {
             menu = menu
                 .child(menu_label("Reasoning", p))
                 .child(
-                    menu_row(
-                        "side-effort-default",
-                        "Default".into(),
-                        None,
-                        self.summary.effort.is_none(),
-                        p,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.update_thread(json!({"effort":""}), window, cx))),
+                    menu_row("side-effort-default", "Default".into(), None, current.is_none(), p).on_click(
+                        cx.listener(|this, _, window, cx| this.update_thread(json!({"effort":""}), window, cx)),
+                    ),
                 )
                 .children(efforts.into_iter().map(|(effort, label)| {
                     menu_row(
                         SharedString::from(format!("side-effort-{}", effort.as_str())),
                         label.into(),
                         None,
-                        self.summary.effort == Some(effort),
+                        current == Some(effort),
                         p,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {

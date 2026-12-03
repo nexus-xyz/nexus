@@ -23,9 +23,7 @@ use nexus_workbench::harness::EVERY_MODE;
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 use serde_json::{Value, json};
 
-use super::code_dock::{
-    EFFORTS, MODES, effort::effort_after_model_change, menu_box, menu_label, menu_row, permission_copy,
-};
+use super::code_dock::{EFFORTS, MODES, effort, menu_box, menu_label, menu_row, permission_copy};
 use super::menu_side::Side;
 use super::model_menu::{bottom_fade, maker_mark};
 use super::place_links::{LinkNote, MissingRepo};
@@ -715,22 +713,32 @@ fn project_pick(pick: Option<&str>, projects: &[crate::code::CodeProject]) -> Op
 }
 
 impl Workspace {
+    pub(super) fn session_pick_org(&self) -> Option<String> {
+        self.org_scope
+            .account
+            .as_ref()
+            .map(|account| account.org.clone())
+            .or_else(|| crate::desktop_settings::load().org)
+    }
+
     /// Keep open-session picks in this organization's defaults, even when New session has not opened yet.
     pub(super) fn remember_session_pick(
         &mut self,
+        org: Option<String>,
         agent: SessionAgent,
         pair: Option<(Option<String>, Option<Effort>)>,
         mode: Option<PermissionMode>,
     ) {
-        let org = self
-            .org_scope
-            .account
-            .as_ref()
-            .map(|account| account.org.clone())
-            .or_else(|| crate::desktop_settings::load().org);
         if let Some(org) = org {
-            self.code_form.restore(&org);
-            self.code_form.remember_session_pick(agent, pair, mode);
+            if matches!(self.view, View::NewCode) {
+                // A reply can arrive after the person starts another session draft.
+                let mut defaults = CodeForm::default();
+                defaults.restore(&org);
+                defaults.remember_session_pick(agent, pair, mode);
+            } else {
+                self.code_form.restore(&org);
+                self.code_form.remember_session_pick(agent, pair, mode);
+            }
         }
     }
 
@@ -955,8 +963,14 @@ impl Workspace {
             self.code_form.take_agent(agent);
         }
         if let Some(model) = link.model {
+            self.code_form.effort = effort::effort_after_model_change(
+                self.code_form.agent,
+                &self.agent_catalog(self.code_form.agent),
+                Some(&model),
+                self.code_form.effort,
+                None,
+            );
             self.code_form.model = Some(model);
-            self.code_form.effort = None;
         }
         let prompt = link.prompt;
         // The link's project has its own draft: that is the one the link's prompt meets.
@@ -3206,7 +3220,7 @@ impl Workspace {
         if !efforts.is_empty() {
             let current = match (&values, picked) {
                 (Some(values), true) => values.effort,
-                (Some(_), false) => self.panel_session_model(&row).1.flatten(),
+                (Some(values), false) => self.panel_session_effort(&row, values.effort),
                 (None, _) => self.launch_row_effort(&row),
             };
             let buttons = std::iter::once((None, "Default"))
@@ -3349,9 +3363,9 @@ impl Workspace {
     /// A Speed pick in an open session's model panel. Fast mode belongs to a model that has it, so on a row that is not
     /// the session's model it moves the session there too, as Reasoning does. The panel stays open.
     fn pick_panel_fast(&mut self, row: &LaunchRow, on: bool, cx: &mut Context<Self>) {
-        let (model, effort) = self.panel_session_model(row);
+        let model = self.panel_session_model(row);
         if model.is_some() {
-            self.update_session(model, effort, None, cx);
+            self.update_session(model, None, None, cx);
         }
         self.set_session_fast(on, cx);
         if let View::Code(view) = &mut self.view {
@@ -3365,7 +3379,7 @@ impl Workspace {
     /// the pane follows the pointer, which can cross other rows on its way there.
     pub(super) fn panel_session_update(&self, row: &LaunchRow, pick: PanelPick) -> SessionUpdate {
         match pick {
-            PanelPick::Effort(effort) => (self.panel_session_model(row).0, Some(effort), None),
+            PanelPick::Effort(effort) => (self.panel_session_model(row), Some(effort), None),
             PanelPick::Mode(mode) => (None, None, Some(mode)),
         }
     }
@@ -3378,24 +3392,30 @@ impl Workspace {
         } else {
             form.saved_pair(row.agent).1
         };
-        effort_after_model_change(row.agent, &self.agent_catalog(row.agent), row.model.as_deref(), effort)
+        effort::effort_after_model_change(
+            row.agent,
+            &self.agent_catalog(row.agent),
+            row.model.as_deref(),
+            effort,
+            None,
+        )
     }
 
-    /// The model and effort an open session's panel control sends with its own value: nothing when the highlighted
-    /// row is the session's model, else that row's model and supported effort.
-    pub(super) fn panel_session_model(&self, row: &LaunchRow) -> (Option<Option<String>>, Option<Option<Effort>>) {
-        let Some((agent, current)) = self.session_pick() else {
-            return (None, None);
-        };
-        if agent != row.agent {
-            return (None, None);
-        }
-        if self.launch_row_picked(row, Some(&(agent, current.clone()))) {
-            return (None, None);
-        }
-        let effort = self.code_session().and_then(|session| session.picker_values().effort);
-        let effort = effort_after_model_change(agent, &self.agent_catalog(agent), row.model.as_deref(), effort);
-        (Some(row.model.clone()), Some(effort))
+    /// The model change needed to apply a panel control to its row.
+    fn panel_session_model(&self, row: &LaunchRow) -> Option<Option<String>> {
+        let pick = self.session_pick()?;
+        (row.agent == pick.0 && !self.launch_row_picked(row, Some(&pick))).then(|| row.model.clone())
+    }
+
+    fn panel_session_effort(&self, row: &LaunchRow, current: Option<Effort>) -> Option<Effort> {
+        let linked_limit = self.code_session()?.parent.as_ref().and(current);
+        effort::effort_after_model_change(
+            row.agent,
+            &self.agent_catalog(row.agent),
+            row.model.as_deref(),
+            current,
+            linked_limit,
+        )
     }
 
     /// A reasoning or permissions pick in an open session's panel: the session takes it and the panel stays open.
@@ -3413,7 +3433,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The picked model's efforts; none for the default model, whose effort is the agent's own.
+    /// The levels available on the picked model.
     pub(super) fn form_efforts(&self) -> Vec<(Effort, &'static str)> {
         self.row_efforts(self.code_form.agent, self.code_form.model.as_deref())
     }
@@ -3421,24 +3441,7 @@ impl Workspace {
     /// A model's efforts: what its agent reports for it (for Default, what Default runs), else the agent's known
     /// levels.
     pub(super) fn row_efforts(&self, agent: SessionAgent, model: Option<&str>) -> Vec<(Effort, &'static str)> {
-        let catalog = self.agent_catalog(agent);
-        let reported = match model {
-            Some(id) => catalog.iter().find(|entry| entry.id == id),
-            // Default takes what its model does (the Nexus app's chip reads "· Default", not the permission mode).
-            None => catalog.iter().find(|entry| crate::code::is_default_entry(entry)),
-        }
-        .map(|entry| entry.efforts.clone())
-        .unwrap_or_else(|| {
-            super::code_dock::effort::options(agent, &catalog, model)
-                .into_iter()
-                .map(|(effort, _)| effort)
-                .collect()
-        });
-        EFFORTS
-            .iter()
-            .copied()
-            .filter(|(effort, _)| reported.contains(effort))
-            .collect()
+        effort::options(agent, &self.agent_catalog(agent), model)
     }
 
     /// The latest sessions, the picked project's first, under the where line: "Pick up where you left off". Plain rows,

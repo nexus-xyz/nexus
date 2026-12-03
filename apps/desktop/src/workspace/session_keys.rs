@@ -264,7 +264,7 @@ impl Workspace {
     }
 
     /// Mod+Shift+M: the next of the default and the newest model of each family, for the session or the new one.
-    fn on_cycle_model(&mut self, _: &CycleModel, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_cycle_model(&mut self, _: &CycleModel, window: &mut Window, cx: &mut Context<Self>) {
         if !self.take_code_key(window, cx) {
             return;
         }

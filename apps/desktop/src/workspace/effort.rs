@@ -9,13 +9,19 @@ use super::{EFFORTS, raw_id};
 /// Codex has no Default entry, and the composer names its first model.
 fn entry<'a>(models: &'a [Model], selected: Option<&str>) -> Option<&'a Model> {
     match selected {
-        Some(id) => models.iter().find(|model| {
-            raw_id(&model.id) == raw_id(id)
-                || model
-                    .resolved_id
-                    .as_deref()
-                    .is_some_and(|resolved| raw_id(resolved) == raw_id(id))
-        }),
+        Some(id) => models
+            .iter()
+            .find(|model| model.id == id)
+            .or_else(|| models.iter().find(|model| model.resolved_id.as_deref() == Some(id)))
+            .or_else(|| models.iter().find(|model| raw_id(&model.id) == raw_id(id)))
+            .or_else(|| {
+                models.iter().find(|model| {
+                    model
+                        .resolved_id
+                        .as_deref()
+                        .is_some_and(|resolved| raw_id(resolved) == raw_id(id))
+                })
+            }),
         None => models
             .iter()
             .find(|model| crate::code::is_default_entry(model))
@@ -45,7 +51,7 @@ pub(in crate::workspace) fn options(
     models: &[Model],
     selected: Option<&str>,
 ) -> Vec<(Effort, &'static str)> {
-    if !harness(agent).session_features().effort_selection {
+    if selected == Some(super::super::code_picker::AUTO) || !harness(agent).session_features().effort_selection {
         return Vec::new();
     }
     let model = entry(models, selected);
@@ -64,8 +70,20 @@ pub(in crate::workspace) fn effort_after_model_change(
     models: &[Model],
     model: Option<&str>,
     effort: Option<Effort>,
+    linked_limit: Option<Effort>,
 ) -> Option<Effort> {
-    effort.filter(|picked| options(agent, models, model).iter().any(|(level, _)| level == picked))
+    let picked = effort?;
+    let options = options(agent, models, model);
+    if options.iter().any(|(level, _)| *level == picked) {
+        return Some(picked);
+    }
+    // A linked session can keep a known lower level when its ancestors restrict Default.
+    let limit = linked_limit?.min(picked);
+    options
+        .into_iter()
+        .map(|(level, _)| level)
+        .filter(|level| *level <= limit)
+        .max()
 }
 
 #[cfg(test)]

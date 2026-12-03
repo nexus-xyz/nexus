@@ -487,24 +487,24 @@ impl Runs {
         }
     }
 
-    /// Change the session's model, effort or permission mode, as [`CodeRunner::update`].
+    /// A missing field keeps its value. `Some(None)` restores the default model or effort.
     pub fn update(
         &self,
         thread_id: String,
         model: Option<Option<String>>,
         effort: Option<Option<Effort>>,
         mode: Option<PermissionMode>,
-    ) {
-        match self {
-            Runs::Here(runner) => runner.update(thread_id, model, effort, mode),
-            Runs::There(_) => self.update_session(UpdateArgs {
+    ) -> oneshot::Receiver<Result<Value, String>> {
+        self.call(
+            "wb_thread_update",
+            json!(UpdateArgs {
                 thread_id,
                 model: model.map(Option::unwrap_or_default),
                 effort: effort.map(|effort| effort.map(|effort| effort.as_str().to_string()).unwrap_or_default()),
                 permission_mode: mode.map(|mode| mode.as_str().to_string()),
                 ..UpdateArgs::default()
             }),
-        }
+        )
     }
 
     pub fn update_session(&self, args: UpdateArgs) {

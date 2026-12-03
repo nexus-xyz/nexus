@@ -11,6 +11,9 @@ use nexus_workbench::{
 };
 use std::sync::Arc;
 
+#[path = "model_picker_update_tests.rs"]
+mod updates;
+
 fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let gateway = crate::gateway::Gateway::for_view_test(crate::code_run::runtime());
@@ -297,7 +300,6 @@ fn an_existing_code_session_offers_both_agents_without_applying_an_unconfirmed_s
             agent(SessionAgent::Claude, &["opus", "sonnet"]),
             agent(SessionAgent::Codex, &["gpt-5", "gpt-6"]),
         ];
-        workspace.code_agents[0].models.as_mut().unwrap()[0].efforts = vec![Effort::Low];
         let thread = serde_json::from_value(serde_json::json!({
             "id": "picker-session", "projectId": "local-project", "title": "Fixture", "agent": "claude",
             "model": "sonnet", "permissionMode": "default", "effort": "high", "via": "nexus",
@@ -601,16 +603,12 @@ fn permissions_keep_an_open_sessions_model_and_reasoning_moves_it(cx: &mut TestA
             agent: SessionAgent::Claude,
             model: Some("sonnet".into()),
         };
-        assert_eq!(workspace.panel_session_model(&sonnet), (None, None));
-        // The highlighted model offers Low, so it cannot keep High.
+        assert_eq!(workspace.panel_session_model(&sonnet), None);
         let opus = LaunchRow {
             agent: SessionAgent::Claude,
             model: Some("opus".into()),
         };
-        assert_eq!(
-            workspace.panel_session_model(&opus),
-            (Some(Some("opus".into())), Some(None))
-        );
+        assert_eq!(workspace.panel_session_model(&opus), Some(Some("opus".into())));
         // Permissions on it: the mode is the session's, so it goes alone and the model stays.
         assert_eq!(
             workspace.panel_session_update(&opus, PanelPick::Mode(PermissionMode::Plan)),
@@ -669,57 +667,6 @@ fn reasoning_for_an_unpicked_row_shows_what_picking_it_keeps(cx: &mut TestAppCon
             workspace.code_form.saved_pair(SessionAgent::Codex),
             (Some("plain".into()), None)
         );
-    });
-}
-
-#[gpui_kit::test]
-fn dock_model_picks_save_the_effort_and_send_a_reset_when_needed(cx: &mut TestAppContext) {
-    use nexus_workbench::api::UpdateArgs;
-    use serde_json::{Value, json};
-    use std::sync::Mutex;
-
-    const ID: &str = "effort-dock-thread";
-    const ORG: &str = "effort-dock-org";
-    let _agents = crate::code_run::fixture_agents(Vec::new());
-    let (workspace, cx) = fixture(cx);
-    let updates = Arc::new(Mutex::new(Vec::<UpdateArgs>::new()));
-    let captured = updates.clone();
-    let transport = crate::workspace::runs::Runs::deferred(
-        "effort-dock-fixture",
-        Arc::new(move |name, args| {
-            if name == "wb_thread_update" {
-                captured.lock().unwrap().push(serde_json::from_value(args).unwrap());
-            }
-            let (send, receive) = futures::channel::oneshot::channel();
-            drop(send.send(Ok(Value::Null)));
-            receive
-        }),
-    );
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.run_fixtures.insert(ID.into(), transport);
-        workspace.org_scope.account = crate::gateway::Account::from_json(&json!({"tenant":{"id":ORG},"role":"admin"}));
-        workspace.code_agents = vec![codex_effort_catalog()];
-        for (level, sent, saved) in [("xhigh", "", Value::Null), ("high", "high", json!("high"))] {
-            let thread = serde_json::from_value(json!({
-                "id": ID, "projectId": "local-project", "title": "Fixture", "agent": "codex",
-                "model": "wide", "permissionMode": "default", "effort": level, "via": "nexus",
-                "status": "running", "costUsd": 0.0, "nexusSessions": [], "contextTokens": null,
-                "contextWindow": null, "createdAt": 0, "updatedAt": 1, "archived": false,
-            }))
-            .unwrap();
-            workspace.archived_code = vec![crate::code::CodeSession::of(thread)];
-            let mut view = crate::workspace::code_view::CodeView::new(ID.into(), window, cx);
-            view.dock.menu = Some(crate::workspace::code_dock::Menu::Model);
-            workspace.view = View::Code(view);
-
-            workspace.update_session(Some(Some("narrow".into())), None, None, cx);
-
-            let update = updates.lock().unwrap().pop().expect("the dock sent an update");
-            assert_eq!(update.model.as_deref(), Some("narrow"));
-            assert_eq!(update.effort.as_deref(), Some(sent));
-            let defaults = crate::paths::new_session_defaults(ORG);
-            assert_eq!(defaults["models"]["codex"], json!({"model":"narrow", "effort":saved}));
-        }
     });
 }
 
