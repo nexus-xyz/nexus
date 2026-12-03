@@ -85,6 +85,17 @@ pub trait Backend: Send + Sync {
     fn device_trust(&self) -> DeviceTrust {
         DeviceTrust::Approvals
     }
+    /// How many times a directory read found a trusted device this backend had not seen, its first read included. 0
+    /// before any read. When it changes, the engine gives that device every synced thread's keys at once
+    /// ([`Backend::lacking_copies`]), not a few idle threads at a time.
+    fn holders_gained(&self) -> u64 {
+        0
+    }
+    /// Of `threads` (synced ids), the ones whose stored keys a trusted device lacks, by this computer's own records of
+    /// whom it gave each epoch to. Local: no network.
+    fn lacking_copies(&self, _threads: &[String]) -> Vec<String> {
+        Vec::new()
+    }
     /// Advertise the computer's local opt-in. Legacy backends never receive remote commands.
     fn supports_control(&self) -> bool {
         false

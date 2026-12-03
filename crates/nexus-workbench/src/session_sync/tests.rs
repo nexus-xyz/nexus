@@ -57,6 +57,9 @@ struct FakeBackend {
     inbox: Mutex<Vec<super::control::Command>>,
     refused: Mutex<Vec<super::control::Refused>>,
     claims: Mutex<Vec<String>>,
+    /// `holders_gained`, and the synced threads whose keys a trusted device lacks.
+    gained: AtomicU64,
+    lacking: Mutex<Vec<String>>,
 }
 impl FakeBackend {
     fn new(user: &str) -> Arc<Self> {
@@ -86,6 +89,8 @@ impl FakeBackend {
             inbox: Mutex::new(Vec::new()),
             refused: Mutex::new(Vec::new()),
             claims: Mutex::new(Vec::new()),
+            gained: AtomicU64::new(0),
+            lacking: Mutex::new(Vec::new()),
         })
     }
     async fn delay(&self) {
@@ -135,6 +140,17 @@ impl Backend for FakeBackend {
     }
     fn identity(&self) -> &Identity {
         &self.identity
+    }
+    fn holders_gained(&self) -> u64 {
+        self.gained.load(Ordering::SeqCst)
+    }
+    fn lacking_copies(&self, threads: &[String]) -> Vec<String> {
+        let lacking = self.lacking.lock().expect("lacking");
+        threads
+            .iter()
+            .filter(|thread| lacking.contains(thread))
+            .cloned()
+            .collect()
     }
     fn allow_local_cache(&self) -> bool {
         self.allowed.load(Ordering::SeqCst)
@@ -623,6 +639,44 @@ async fn encrypted_copy_opens_on_a_separate_test_reader_without_plaintext_leaks(
     assert!(f.wb.sync_sessions_once().await.failures.is_empty());
     assert_eq!(f.backend.attempts().len(), 1);
 }
+#[tokio::test]
+async fn a_device_that_joins_gets_every_idle_threads_keys_at_once() {
+    let f = Fixture::new();
+    let ids: Vec<String> = (0..20).map(|n| format!("idle-{n}")).collect();
+    for id in &ids {
+        f.thread(id);
+        f.event(id, "history");
+    }
+    while f.wb.sync_sessions_once().await.confirmed_events > 0 {}
+    assert!(ids.iter().all(|id| f.target(id).confirmed == 1));
+    let uploads = f.backend.attempts().len();
+    let keyed = f.backend.key_calls.load(Ordering::SeqCst);
+    // A pass with no new holder gives no keys: the idle wave waits 30 seconds after a thread's last attempt.
+    assert!(f.wb.sync_sessions_once().await.failures.is_empty());
+    assert_eq!(f.backend.key_calls.load(Ordering::SeqCst), keyed);
+
+    // A phone joins. Every thread but one lacks its copies.
+    *f.backend.lacking.lock().expect("lacking") = ids[1..].iter().map(|id| f.target(id).sync_id).collect();
+    f.backend.gained.fetch_add(1, Ordering::SeqCst);
+    let report = f.wb.sync_sessions_once().await;
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert_eq!(
+        f.backend.key_calls.load(Ordering::SeqCst),
+        keyed + MAX_THREADS,
+        "a whole pass of threads"
+    );
+    assert!(f.wb.sync_sessions_once().await.failures.is_empty());
+    assert_eq!(
+        f.backend.key_calls.load(Ordering::SeqCst),
+        keyed + ids.len() - 1,
+        "the rest at the next pass, and not the thread that lacked nothing"
+    );
+    assert_eq!(f.backend.attempts().len(), uploads, "no synthetic event");
+    // Each thread's keys are given once for one new holder.
+    assert!(f.wb.sync_sessions_once().await.failures.is_empty());
+    assert_eq!(f.backend.key_calls.load(Ordering::SeqCst), keyed + ids.len() - 1);
+}
+
 #[tokio::test]
 async fn offline_retry_reuses_durable_ciphertext_across_restart() {
     let f = Fixture::new();

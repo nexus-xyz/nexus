@@ -112,6 +112,14 @@ The words are fixed and never carry an agent's or an error's text.
 A command whose sender did not verify may come from Gateway alone, so its notice comes at most once per thread in 10 minutes.
 A thread gone from this computer, or bound to another account, gets no notice.
 
+A device that joins the trusted holders gets every synced thread's keys at once, all epochs, without an upload.
+The backend counts each directory read that finds a holder it had not seen, its first read included
+(`Backend::holders_gained`). When the count changes, the next pass lists the encrypted, confirmed threads, the most
+recently updated first, and keeps the ones whose stored keys a holder lacks by this computer's own records
+(`Backend::lacking_copies`, no network). Each pass then takes as many of them as it has room for, and `key` gives the
+missing copies. A phone approved here reads the directory at once, so its sessions unlock within a pass.
+The idle wave, two threads every 15 seconds, stays the backstop.
+
 Approving a phone through a connection code turns Remote control on, in the same transaction as the invitation
 (`control_approved_in`). It records the phone's grant and scopes nothing: every trusted device the switch allowed before
 still may. A later off by the person stays off. `nexus devices phone` turns the CLI's Phone control on the same way.
