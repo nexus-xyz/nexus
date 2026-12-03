@@ -113,6 +113,67 @@ fn another_error_on_a_thinking_level_keeps_the_message() {
 }
 
 #[test]
+fn opencode_plan_switches_require_a_restart_if_the_global_rules_change() {
+    use crate::harness::opencode::ACP_PROFILE;
+    use PermissionMode::{AcceptEdits, BypassPermissions, Default, Plan};
+    use nexus_agents::Opencode;
+
+    for (started, next, live_mode_id) in [
+        (AcceptEdits, Plan, None),
+        (BypassPermissions, Plan, None),
+        (Default, Plan, Some("plan")),
+        (Plan, Default, Some("build")),
+    ] {
+        assert_eq!(
+            Opencode.mode_change_requires_restart(started, next),
+            live_mode_id.is_none(),
+            "{started:?} to {next:?}"
+        );
+
+        let mut driver = Driver::new(
+            &Start {
+                mode: started,
+                ..start()
+            },
+            ACP_PROFILE,
+        );
+        let init = sent(&driver.open())[0]["id"].clone();
+        let open = driver.read(&json!({"jsonrpc":"2.0","id":init,"result":{"protocolVersion":1}}).to_string());
+        let id = sent(&open)[0]["id"].clone();
+        let current = if started == Plan { "plan" } else { "build" };
+        driver.read(
+            &json!({
+                "jsonrpc":"2.0","id":id,"result":{
+                    "sessionId":"session-1","configOptions":[{"id":"mode","currentValue":current,"options":[
+                        {"value":"build","name":"Build"},{"value":"plan","name":"Plan"}
+                    ]}]
+                }
+            })
+            .to_string(),
+        );
+        let out = driver.say(Say::Mode {
+            request: "change".into(),
+            mode: next,
+        });
+        if let Some(mode_id) = live_mode_id {
+            assert_eq!(methods(&out), ["session/set_mode"]);
+            assert_eq!(sent(&out)[0]["params"]["modeId"], mode_id);
+        } else {
+            assert_eq!(
+                out,
+                [Out::Ack {
+                    request_id: "change".into(),
+                    error: Some(
+                        "OpenCode takes this permission mode only as it starts. Stop the session, then pick it.".into()
+                    ),
+                }],
+                "{started:?} to {next:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
     let mcp = crate::mcp_servers::SessionMcp {
         servers: vec![json!({"name":"nexus","command":"/app","args":["--mcp-launch=nexus"],"env":[]})],

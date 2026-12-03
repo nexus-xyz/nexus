@@ -63,5 +63,6 @@ Nexus tools include shared memory locally.
 Ask first and Accept edits ask before Settings tools, unless your OpenCode config allows them.
 They ask before browser tools that do more than read. They also ask before Nexus tools that change data or spend model budget.
 Plan only blocks those tools. Full access allows them.
-OpenCode can switch live into Plan only.
+OpenCode can switch live between Ask first and Plan only.
+Restart the session to switch from Accept edits or Full access to Plan only.
 OpenCode sessions on cloud machines have no Nexus tools.
