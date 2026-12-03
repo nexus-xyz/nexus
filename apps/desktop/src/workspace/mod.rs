@@ -911,7 +911,7 @@ impl Workspace {
         subscriptions.push(cx.observe_global::<drafts::ComposerDrafts>(|_, cx| cx.notify()));
         subscriptions.push(cx.observe_global::<stash::PromptStash>(|_, cx| cx.notify()));
         // A notify on the Workspace is what makes `render` bring its derived state up to date (`render_sync.rs`).
-        subscriptions.push(cx.observe_self(|this, _| this.render_sync.changed()));
+        let render_sync_observer = cx.observe_self(|this, _| this.render_sync.changed());
         let notices = notice_host::NoticeHost::mount(&mut subscriptions, panel, window, cx);
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
@@ -1273,7 +1273,7 @@ impl Workspace {
             scroll: ScrollHandle::new(),
             chat_list: transcript::ChatList::new(),
             find: Default::default(),
-            render_sync: render_sync::RenderSync::new(),
+            render_sync: render_sync::RenderSync::new().observed_by(render_sync_observer),
             chat_column: Default::default(),
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,

@@ -7,12 +7,19 @@
 //! `observe_self`), and when the window draws every view again (`Window::is_refreshing`: focus, size, activation, a
 //! drag's end, a setting that calls `refresh_windows`). The few that also follow state outside the Workspace, which
 //! changes without notifying it, still run on every frame; `render` says which.
+//!
+//! The observation is held here, not with the Workspace's other subscriptions, so a test that clears those still draws
+//! as the app does.
+
+use gpui_kit::Subscription;
 
 pub(super) struct RenderSync {
     /// The Workspace was notified since its last frame.
     changed: bool,
     /// The Workbench's open and maximized at the last frame: when they change, the transcript's width does.
     pub(super) side_layout: (bool, bool),
+    /// The Workspace's `observe_self` that calls `changed`.
+    _observer: Option<Subscription>,
 }
 
 impl RenderSync {
@@ -21,7 +28,14 @@ impl RenderSync {
         RenderSync {
             changed: true,
             side_layout: (false, false),
+            _observer: None,
         }
+    }
+
+    /// Holds the observation that calls `changed`, for as long as the Workspace lives.
+    pub(super) fn observed_by(mut self, observer: Subscription) -> Self {
+        self._observer = Some(observer);
+        self
     }
 
     /// The Workspace was notified.
