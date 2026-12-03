@@ -111,3 +111,165 @@ fn another_error_on_a_thinking_level_keeps_the_message() {
         }]
     );
 }
+
+#[test]
+fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
+    let mcp = crate::mcp_servers::SessionMcp {
+        servers: vec![json!({"name":"nexus","command":"/app","args":["--mcp-launch=nexus"],"env":[]})],
+        left_out: vec!["nexus_browser".into()],
+        ..Default::default()
+    };
+    let mut driver = Driver::new(&start(), crate::harness::opencode::ACP_PROFILE);
+    driver.session_mcp(mcp.clone());
+    let init = sent(&driver.open())[0]["id"].clone();
+    let update = |driver: &mut Driver, update: Value| {
+        driver.read(
+            &json!({
+                "jsonrpc":"2.0", "method":"session/update", "params":{"sessionId":"session-1","update":update}
+            })
+            .to_string(),
+        )
+    };
+    let open = sent(
+        &driver.read(
+            &json!({
+                "jsonrpc":"2.0","id":init,"result":{
+                    "protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true,"sse":false}}
+                }
+            })
+            .to_string(),
+        ),
+    );
+    assert_eq!(open[0]["method"], "session/new");
+    assert_eq!(open[0]["params"]["mcpServers"], json!(mcp.servers));
+    let out = driver.read(
+        &json!({
+            "jsonrpc":"2.0","id":open[0]["id"],"result":{
+                "sessionId":"session-1","configOptions":[{"id":"mode","currentValue":"build","options":[
+                    {"value":"build","name":"Build"},{"value":"plan","name":"Plan"}
+                ]}]
+            }
+        })
+        .to_string(),
+    );
+    assert!(
+        out.iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Notice { text }) if text.contains("nexus_browser")))
+    );
+
+    let pending = update(
+        &mut driver,
+        json!({
+            "sessionUpdate":"tool_call","toolCallId":"mcp-call","title":"execute","kind":"other","status":"pending","rawInput":{}
+        }),
+    );
+    assert!(
+        !pending
+            .iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Tool { .. })))
+    );
+    let input = json!({"code":"await tools.nexus.remember({text: \"hello\"}); return await tools.nexus.recall({query: \"hello\"});"});
+    let running = update(
+        &mut driver,
+        json!({
+            "sessionUpdate":"tool_call_update","toolCallId":"mcp-call","status":"in_progress","rawInput":input
+        }),
+    );
+    assert!(running.iter().any(
+        |event| matches!(event, Out::Event(WbEvent::Tool { name, input: args, .. })
+        if name == "mcp__nexus__remember" && args == &input)
+    ));
+
+    let approval = driver.read(
+        &json!({
+            "jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{
+                "sessionId":"session-1","toolCall":{
+                    "toolCallId":"mcp-call","name":"execute","title":"execute","kind":"other","rawInput":input
+                },
+                "options":[
+                    {"optionId":"once","kind":"allow_once","name":"Allow once"},
+                    {"optionId":"always","kind":"allow_always","name":"Allow always"},
+                    {"optionId":"reject","kind":"reject_once","name":"Reject"}
+                ]
+            }
+        })
+        .to_string(),
+    );
+    assert!(approval.iter().any(
+        |event| matches!(event, Out::Event(WbEvent::Approval { tool, input: args, .. })
+        if tool == "mcp__nexus__remember" && args == &input)
+    ));
+
+    let raw = json!({"metadata":{"toolCalls":[
+        {"tool":"nexus.remember","status":"completed","input":{"text":"hello"}},
+        {"tool":"nexus.recall","status":"completed","input":{"query":"hello"}}
+    ],"truncated":false}});
+    let done = update(
+        &mut driver,
+        json!({
+            "sessionUpdate":"tool_call_update","toolCallId":"mcp-call","status":"completed","rawOutput":raw,
+            "content":[{"type":"content","content":{"type":"text","text":"saved: hello"}}]
+        }),
+    );
+    assert!(
+        !done
+            .iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Tool { .. })))
+    );
+    assert!(done.iter().any(
+        |event| matches!(event, Out::Event(WbEvent::ToolResult { output, is_error:false, .. })
+        if output == "saved: hello")
+    ));
+
+    let indirect = update(
+        &mut driver,
+        json!({
+            "sessionUpdate":"tool_call","toolCallId":"metadata-only","title":"execute","kind":"other","status":"in_progress",
+            "rawInput":{"code":"const { remember } = tools.nexus; return await remember({text: 'hello'});"}
+        }),
+    );
+    assert!(
+        !indirect
+            .iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Tool { .. })))
+    );
+    let completed_only = update(
+        &mut driver,
+        json!({
+            "sessionUpdate":"tool_call_update","toolCallId":"metadata-only","status":"completed","rawOutput":raw
+        }),
+    );
+    assert!(
+        completed_only
+            .iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Tool { name, input, .. })
+        if name == "mcp__nexus__remember" && input == &json!({"text":"hello"})))
+    );
+
+    let external = update(
+        &mut driver,
+        json!({
+            "sessionUpdate":"tool_call","toolCallId":"external","title":"execute","kind":"other","status":"in_progress",
+            "rawInput":{"code":"return await tools.nexus_browser.browser_read({});"}
+        }),
+    );
+    assert!(
+        external
+            .iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Tool { name, .. }) if name == "execute"))
+    );
+
+    let shell = update(
+        &mut driver,
+        json!({
+            "sessionUpdate":"tool_call","toolCallId":"shell","name":"shell","title":"echo shell-ok","kind":"execute",
+            "rawInput":{"command":"echo shell-ok","cwd":"/work"}
+        }),
+    );
+    assert!(
+        shell
+            .iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Tool { name, input, .. })
+        if name == "Bash" && input["command"] == "echo shell-ok"))
+    );
+}

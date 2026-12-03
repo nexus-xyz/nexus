@@ -18,20 +18,16 @@ use serde_json::{Value, json};
 use crate::mcp::Gateway;
 use crate::{Error, Method};
 
-const DEFINITION: &str = include_str!("mcp-ask.json");
+use crate::mcp_catalog::ask_definition;
 
 pub use crate::mcp_catalog::ASK_TOOL_NAME as NAME;
 
 /// The model a question runs on when the caller names none.
 pub const MODEL_AUTO: &str = "nexus/auto";
 
-fn definition() -> Value {
-    serde_json::from_str(DEFINITION).expect("mcp-ask.json")
-}
-
 /// The tool as `tools/list` gives it.
 pub fn listed() -> Value {
-    let definition = definition();
+    let definition = ask_definition();
     json!({
         "name": definition["name"],
         "description": definition["description"],
@@ -67,14 +63,14 @@ fn refused(error: Error, grant: &str) -> Value {
         Error::Core(error) if error.status == 404 && error.code.as_deref() == Some("wiki_off") => failed(json!({
             "status": 404,
             "code": "wiki_off",
-            "message": definition()["wikiOff"],
+            "message": ask_definition()["wikiOff"],
             "detail": error.message,
         })),
         Error::Core(error) if error.status == 403 && error.code.as_deref() == Some("role_required") => failed(json!({
             "status": 403,
             "code": "role_required",
             "grant": grant,
-            "message": definition()["grants"][grant],
+            "message": ask_definition()["grants"][grant],
             "detail": error.message,
         })),
         Error::Core(error) => failed(json!({ "status": error.status, "code": error.code, "message": error.message })),
@@ -103,7 +99,7 @@ fn from_model(question: &str, model: Option<String>, send: &Gateway<'_>) -> Valu
     let body = json!({
         "model": model.unwrap_or_else(|| MODEL_AUTO.into()),
         "messages": [
-            { "role": "system", "content": definition()["system"] },
+            { "role": "system", "content": ask_definition()["system"] },
             { "role": "user", "content": question },
         ],
     });
@@ -331,7 +327,7 @@ mod tests {
                 .all(|p| p == "/v1/chat/completions" || p == "/v1/chat/ask")
         );
         assert!(
-            definition()["system"]
+            ask_definition()["system"]
                 .as_str()
                 .expect("system")
                 .contains("human surface")
@@ -364,7 +360,10 @@ mod tests {
                 "{message}"
             );
         }
-        let chat_ask = definition()["grants"]["chat.ask"].as_str().expect("text").to_string();
+        let chat_ask = ask_definition()["grants"]["chat.ask"]
+            .as_str()
+            .expect("text")
+            .to_string();
         assert!(chat_ask.contains("POST /v1/agent-links"), "{chat_ask}");
     }
 

@@ -773,6 +773,7 @@ impl Host for HeadlessHost {
                     &gateway,
                     &token,
                     request.memory_sharing,
+                    &fence_env,
                 );
                 args.splice(0..0, launched.args);
                 env.extend(launched.env);
@@ -785,6 +786,7 @@ impl Host for HeadlessHost {
                 args.splice(0..0, launched.args);
                 env.extend(launched.env);
                 app_names = launched.names;
+                session_mcp = launched.session;
             }
             // An agent that takes its servers in its session gets only the launched ones: not `mcp.json`'s, and not
             // the remote servers it skipped.

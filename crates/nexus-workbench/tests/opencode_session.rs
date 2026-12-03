@@ -91,10 +91,9 @@ async fn settled(workbench: &nexus_workbench::Workbench, id: &str) -> nexus_work
     panic!("the change never settled");
 }
 
-/// Plan only starts OpenCode on its `plan` agent with Ask first's rules. A running session switches between Plan
-/// and Ask first live, but not to a mode with other rules, which OpenCode reads only as it starts.
+/// OpenCode reads the mode's write rules at launch.
 #[tokio::test]
-async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
+async fn opencode_starts_with_the_selected_modes_rules() {
     let s = setup("opencode-modes", Default::default());
     let session = s
         .workbench
@@ -111,10 +110,8 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
     wait_for(&s.workbench, &session.id, |events| turn_ends(events).len() == 1).await;
     let config = &opencode_configs(&s)[0];
     assert_eq!(config["default_agent"], "plan");
-    assert_eq!(
-        config["permission"],
-        serde_json::json!({"edit": "ask", "bash": "ask", "webfetch": "ask", "external_directory": "ask"})
-    );
+    assert_eq!(config["permission"]["nexus_*"], "deny");
+    assert_eq!(config["permission"]["nexus_recall"], "allow");
     assert_eq!(modes_taken(&s), ["plan"]);
 
     let patch = |mode| nexus_workbench::ThreadPatch {
@@ -131,9 +128,9 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
     s.workbench
         .update(&session.id, patch(PermissionMode::Default))
         .unwrap_or_else(|e| panic!("{e}"));
-    let switched = settled(&s.workbench, &session.id).await;
-    assert_eq!(switched.permission_mode, PermissionMode::Default);
-    assert_eq!(modes_taken(&s), ["plan", "build"]);
+    let refused = settled(&s.workbench, &session.id).await;
+    assert_eq!(refused.permission_mode, PermissionMode::Plan);
+    assert_eq!(modes_taken(&s), ["plan"]);
 
     // Stopped, the session takes any mode, and its next start sends that mode's rules.
     s.workbench.stop(&session.id).unwrap_or_else(|e| panic!("{e}"));
@@ -149,6 +146,7 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
     let config = &opencode_configs(&s)[1];
     assert_eq!(config["default_agent"], "build");
     assert_eq!(config["permission"]["bash"], "allow");
+    assert_eq!(config["permission"]["nexus_*"], "allow");
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

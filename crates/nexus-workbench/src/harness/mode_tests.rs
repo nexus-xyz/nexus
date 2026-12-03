@@ -108,24 +108,29 @@ fn every_agents_mode_settings() {
                 settings(expected)
             );
         }
-        // OpenCode: its `permission` rules (edit, bash, webfetch, external_directory) and `default_agent`
-        // (harness/opencode.rs `rules`, `agent_of`). It does not offer Auto.
         #[cfg(feature = "opencode")]
-        for (mode, [edit, rest], agent) in [
-            (M::Default, ["ask", "ask"], "build"),
-            (M::AcceptEdits, ["allow", "ask"], "build"),
-            (M::Plan, ["ask", "ask"], "plan"),
-            (M::BypassPermissions, ["allow", "allow"], "build"),
+        for (mode, [edit, rest, mcp], agent) in [
+            (M::Default, ["ask", "ask", "ask"], "build"),
+            (M::AcceptEdits, ["allow", "ask", "ask"], "build"),
+            (M::Plan, ["ask", "ask", "deny"], "plan"),
+            (M::BypassPermissions, ["allow", "allow", "allow"], "build"),
         ] {
+            let mut expected = settings(&[
+                ("edit", edit),
+                ("bash", rest),
+                ("webfetch", rest),
+                ("external_directory", rest),
+                ("nexus_*", mcp),
+            ]);
+            expected.0.extend(
+                super::opencode_mcp::read_only_actions()
+                    .iter()
+                    .map(|tool| (tool.as_str(), "allow".into())),
+            );
+            expected.0.push(("default_agent", agent.into()));
             assert_eq!(
                 harness(SessionAgent::Opencode).mode_settings(mode, &run),
-                settings(&[
-                    ("edit", edit),
-                    ("bash", rest),
-                    ("webfetch", rest),
-                    ("external_directory", rest),
-                    ("default_agent", agent),
-                ]),
+                expected,
                 "{mode:?} {case}"
             );
         }

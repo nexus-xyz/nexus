@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(parsed["enabled_providers"], json!(["nexus"]));
         assert_eq!(parsed["share"], json!("disabled"));
         assert_eq!(parsed["autoupdate"], json!(false));
-        // No MCP server: one added here must also get the session's fence.
+        // Session servers and their fence reach the launcher through ACP.
         assert!(parsed.get("mcp").is_none(), "{parsed}");
         assert_eq!(parsed["model"], json!("nexus/deepseek/deepseek-v4.1-flash-1017"));
         assert_eq!(

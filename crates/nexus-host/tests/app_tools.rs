@@ -77,6 +77,7 @@ fn the_launcher_starts_claudes_server_without_credentials() {
         "https://gw",
         "nx_tok",
         Default::default(),
+        &[],
     );
     let value = |name: &str| {
         launched

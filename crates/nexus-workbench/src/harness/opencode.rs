@@ -1,10 +1,8 @@
 //! OpenCode sessions use the shared ACP protocol with OpenCode's provider configuration.
 //!
 //! The picker's controls map to what OpenCode's ACP server offers. The model is its `model` option. The reasoning level
-//! is its `effort` option, whose levels are the picked model's variants. Plan only is its `plan` agent, which
-//! `session/set_mode` switches to at any time. The other modes are permission rules that OpenCode reads only as it
-//! starts ([`with_mode`]), so a running session goes back from Plan only to the mode it started in, and changes to
-//! another only by starting again.
+//! is its `effort` option, whose levels are the picked model's variants. Plan only uses its `plan` agent.
+//! OpenCode reads each mode's permission rules at start ([`with_mode`]).
 
 use std::borrow::Cow;
 #[cfg(feature = "opencode")]
@@ -23,7 +21,9 @@ use super::{
 use crate::acp::{Driver, ModeMapping, Profile, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
-use crate::mcp_servers::{McpServer, Values};
+use crate::mcp_servers::{McpServer, Values, session_servers};
+
+use super::opencode_mcp;
 
 /// The variable OpenCode reads extra config from, over the person's own files.
 #[cfg(feature = "opencode")]
@@ -55,8 +55,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         requested: |mode, _| agent_of(mode),
         confirm_opening: false,
         accepts_unreported_opening: false,
-        // Plan only always switches live: its agent changes nothing, whatever rules the session started with.
-        at_start: |started, mode| mode != PermissionMode::Plan && rules(started) != rules(mode),
+        at_start: mode_requires_restart,
         opening_notice: |_| None,
     }),
     auto: None,
@@ -70,9 +69,10 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         unsupported: Cow::Borrowed("OpenCode takes only the reasoning levels its model lists."),
     }),
     tool_presentation: None,
-    mcp_tool_name: None,
-    mcp_tool_output: None,
+    mcp_tool_name: Some(opencode_mcp::tool_name),
+    mcp_tool_output: Some(opencode_mcp::tool_output),
     wait_for_tool_kind: false,
+    wait_for_tool_input: Some(opencode_mcp::wait_for_code),
     own_turn_quiet: Duration::from_secs(30),
 };
 
@@ -85,27 +85,37 @@ fn agent_of(mode: PermissionMode) -> Option<&'static str> {
     }
 }
 
-/// OpenCode's `permission` rules for a mode: what it asks before. Plan only keeps Ask first's rules, since its agent
-/// changes nothing. OpenCode asks before `.env` files whatever these say.
-fn rules(mode: PermissionMode) -> [(&'static str, &'static str); 4] {
-    let (edit, rest) = match mode {
-        PermissionMode::Default | PermissionMode::Plan | PermissionMode::Auto => ("ask", "ask"),
-        PermissionMode::AcceptEdits => ("allow", "ask"),
-        PermissionMode::BypassPermissions => ("allow", "allow"),
+/// OpenCode applies the last matching rule. Append read-only exceptions after the Nexus wildcard.
+fn rules(mode: PermissionMode) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let (edit, rest, mcp) = match mode {
+        PermissionMode::Default | PermissionMode::Auto => ("ask", "ask", "ask"),
+        PermissionMode::AcceptEdits => ("allow", "ask", "ask"),
+        PermissionMode::Plan => ("ask", "ask", "deny"),
+        PermissionMode::BypassPermissions => ("allow", "allow", "allow"),
     };
     [
         ("edit", edit),
         ("bash", rest),
         ("webfetch", rest),
         ("external_directory", rest),
+        ("nexus_*", mcp),
     ]
+    .into_iter()
+    .chain(
+        opencode_mcp::read_only_actions()
+            .iter()
+            .map(|tool| (tool.as_str(), "allow")),
+    )
+}
+
+fn mode_requires_restart(current: PermissionMode, next: PermissionMode) -> bool {
+    rules(current).ne(rules(next))
 }
 
 /// The config `mode` adds for OpenCode: its permission rules and the agent it opens on.
 #[cfg(feature = "opencode")]
 fn mode_config(mode: PermissionMode) -> Map<String, Value> {
     let permission: Map<String, Value> = rules(mode)
-        .into_iter()
         .map(|(tool, effect)| (tool.to_owned(), Value::String(effect.to_owned())))
         .collect();
     let mut config = Map::new();
@@ -219,10 +229,8 @@ impl Harness for Opencode {
     }
 
     fn mode_settings(&self, mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
-        let mut settings: Vec<(&'static str, String)> = rules(mode)
-            .into_iter()
-            .map(|(tool, effect)| (tool, effect.to_owned()))
-            .collect();
+        let mut settings: Vec<(&'static str, String)> =
+            rules(mode).map(|(tool, effect)| (tool, effect.to_owned())).collect();
         if let Some(agent) = agent_of(mode) {
             settings.push(("default_agent", agent.to_owned()));
         }
@@ -235,6 +243,10 @@ impl Harness for Opencode {
 
     fn default_mode(&self) -> PermissionMode {
         PermissionMode::Default
+    }
+
+    fn mode_change_requires_restart(&self, current: PermissionMode, next: PermissionMode) -> bool {
+        mode_requires_restart(current, next)
     }
 
     fn reads_plan_usage(&self) -> bool {
@@ -281,8 +293,8 @@ impl Harness for Opencode {
         false
     }
 
-    fn mcp_servers(&self, _servers: &[McpServer], _values: &Values) -> McpDelivery {
-        McpDelivery::NotOffered
+    fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
+        McpDelivery::Session(session_servers(servers, values))
     }
 
     fn mcp_launcher(
@@ -324,95 +336,5 @@ impl Harness for Opencode {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(feature = "opencode")]
-    fn config(env: &HashMap<String, String>) -> Value {
-        serde_json::from_str(env.get(CONFIG_VAR).expect("config")).expect("json")
-    }
-
-    #[cfg(feature = "opencode")]
-    #[test]
-    fn each_mode_sends_its_permission_rules_and_agent() {
-        let mut env = HashMap::new();
-        with_mode(&mut env, PermissionMode::Default);
-        assert_eq!(
-            config(&env),
-            json!({
-                "permission": {"edit": "ask", "bash": "ask", "webfetch": "ask", "external_directory": "ask"},
-                "default_agent": "build",
-            })
-        );
-        with_mode(&mut env, PermissionMode::AcceptEdits);
-        assert_eq!(config(&env)["permission"]["edit"], "allow");
-        assert_eq!(config(&env)["permission"]["bash"], "ask");
-        with_mode(&mut env, PermissionMode::BypassPermissions);
-        assert_eq!(
-            config(&env)["permission"],
-            json!({"edit": "allow", "bash": "allow", "webfetch": "allow", "external_directory": "allow"})
-        );
-        with_mode(&mut env, PermissionMode::Plan);
-        assert_eq!(config(&env)["default_agent"], "plan");
-        assert_eq!(config(&env)["permission"]["edit"], "ask");
-    }
-
-    #[cfg(feature = "opencode")]
-    #[test]
-    fn the_mode_keeps_the_gateway_provider_already_in_the_config() {
-        let gateway = json!({"enabled_providers": ["nexus"], "model": "nexus/zai/glm-5.3", "provider": {"nexus": {}}});
-        let mut env = HashMap::from([(CONFIG_VAR.to_string(), gateway.to_string())]);
-        with_mode(&mut env, PermissionMode::AcceptEdits);
-        let config = config(&env);
-        assert_eq!(config["enabled_providers"], json!(["nexus"]));
-        assert_eq!(config["model"], "nexus/zai/glm-5.3");
-        assert_eq!(config["permission"]["edit"], "allow");
-        // A config that is not a JSON object is replaced, not merged.
-        let mut env = HashMap::from([(CONFIG_VAR.to_string(), "not json".to_string())]);
-        with_mode(&mut env, PermissionMode::Default);
-        assert_eq!(config_keys(&env), ["default_agent", "permission"]);
-    }
-
-    #[cfg(feature = "opencode")]
-    fn config_keys(env: &HashMap<String, String>) -> Vec<String> {
-        let mut keys: Vec<String> = config(env).as_object().expect("object").keys().cloned().collect();
-        keys.sort();
-        keys
-    }
-
-    #[test]
-    fn plan_switches_live_and_the_rule_modes_need_a_new_start() {
-        let modes = ACP_PROFILE.modes.expect("modes");
-        assert_eq!((modes.requested)(PermissionMode::Plan, None), Some("plan"));
-        assert_eq!((modes.requested)(PermissionMode::AcceptEdits, None), Some("build"));
-        assert_eq!((modes.requested)(PermissionMode::Auto, None), None);
-        assert!(!(modes.at_start)(PermissionMode::Default, PermissionMode::Plan));
-        assert!(!(modes.at_start)(PermissionMode::Plan, PermissionMode::Default));
-        assert!(!(modes.at_start)(PermissionMode::AcceptEdits, PermissionMode::Plan));
-        assert!(!(modes.at_start)(
-            PermissionMode::BypassPermissions,
-            PermissionMode::Plan
-        ));
-        // Back from Plan only, the session runs the rules it started with: only its own mode is live.
-        assert!(!(modes.at_start)(
-            PermissionMode::AcceptEdits,
-            PermissionMode::AcceptEdits
-        ));
-        assert!((modes.at_start)(PermissionMode::AcceptEdits, PermissionMode::Default));
-        assert!((modes.at_start)(PermissionMode::Default, PermissionMode::AcceptEdits));
-        assert!((modes.at_start)(
-            PermissionMode::AcceptEdits,
-            PermissionMode::BypassPermissions
-        ));
-    }
-
-    #[test]
-    fn reasoning_levels_are_opencodes_variant_ids() {
-        let levels = ACP_PROFILE.levels.expect("levels");
-        assert_eq!(levels.option, "effort");
-        assert_eq!((levels.value)(Effort::Disabled), Some("none"));
-        assert_eq!((levels.value)(Effort::Xhigh), Some("xhigh"));
-        assert_eq!((levels.value)(Effort::Max), Some("max"));
-        assert_eq!((levels.value)(Effort::Ultra), None);
-    }
-}
+#[path = "opencode_tests.rs"]
+mod tests;

@@ -118,6 +118,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         value: thought_level,
         unsupported: Cow::Borrowed("Antigravity thinks at low, medium, high or extra high."),
     }),
+    wait_for_tool_input: None,
     own_turn_quiet: OWN_TURN_QUIET,
     tool_presentation: None,
     mcp_tool_name: Some(mcp_tool_name),

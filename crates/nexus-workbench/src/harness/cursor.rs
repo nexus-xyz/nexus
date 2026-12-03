@@ -47,6 +47,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         edit_text,
         output: tool_output,
     }),
+    wait_for_tool_input: None,
     own_turn_quiet: Duration::from_secs(30),
 };
 

@@ -32,7 +32,8 @@ Report once when the agent cannot confirm the mode.
 - The built-in agent uses [`approval_level`](../../crates/nexus-workbench/src/harness/nexus.rs).
 - Cursor uses [`mode_id`](../../crates/nexus-workbench/src/harness/cursor.rs).
 - Grok uses [`mode_id` and `auto_setting`](../../crates/nexus-workbench/src/harness/grok.rs) to start Auto-review in `ask` mode.
-- OpenCode maps modes with [`mode_settings`](../../crates/nexus-workbench/src/harness/opencode.rs).
+- OpenCode sets [permission rules](../../crates/nexus-workbench/src/harness/opencode.rs) at start.
+  It puts read-only Nexus tool rules after the wildcard that controls writes.
 
 Read the per-agent settings through `Harness::mode_settings`.
 Check the results against `every_agents_mode_settings` in [the mode tests](../../crates/nexus-workbench/src/harness/mode_tests.rs).

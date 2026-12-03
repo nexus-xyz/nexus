@@ -54,6 +54,8 @@ pub struct Profile {
     pub mcp_tool_output: Option<McpToolOutput>,
     /// Delay title-only calls until the agent supplies their kind or arguments.
     pub wait_for_tool_kind: bool,
+    /// Delay a wrapper tool until the agent supplies its arguments.
+    pub wait_for_tool_input: Option<fn(&str, &str, &Value) -> bool>,
     /// A quiet period ends a turn the agent started without a prompt request.
     pub own_turn_quiet: Duration,
 }
@@ -136,7 +138,15 @@ pub struct ThinkingLevels {
 /// Resolves an ACP update using the names of the MCP servers Nexus launched for the session.
 type McpToolName = for<'a> fn(&'a Value, &[String]) -> Option<McpTool<'a>>;
 /// Extracts the MCP result text from the agent's protocol payload.
-type McpToolOutput = fn(&Value) -> Option<&str>;
+type McpToolOutput = for<'a> fn(&'a Value, &'a [Value]) -> Option<&'a str>;
+
+pub(crate) fn tool_content_text(entry: &Value) -> Option<&str> {
+    if entry["type"] == "content" {
+        entry.pointer("/content/text")?.as_str()
+    } else {
+        None
+    }
+}
 
 /// A tool's workbench name and the arguments passed to the MCP server.
 pub struct McpTool<'a> {
@@ -784,10 +794,13 @@ impl Driver {
         self.own_turn = false;
         out.extend(self.end_text());
         for id in self.open_calls.drain() {
-            if self.profile.wait_for_tool_kind
-                && let Some(call) = self.calls.get_mut(&id)
+            if let Some(call) = self.calls.get_mut(&id)
                 && !call.shown
-                && call.kind.is_empty()
+                && ((self.profile.wait_for_tool_kind && call.kind.is_empty())
+                    || self
+                        .profile
+                        .wait_for_tool_input
+                        .is_some_and(|wait| wait(&call.name, &call.title, &call.raw_input)))
             {
                 out.push(Self::show_tool(&self.profile, id, call));
             }
@@ -1275,18 +1288,25 @@ impl Driver {
         let waits_for_diff = call.mcp_name.is_none()
             && matches!(call.kind.as_str(), "edit" | "delete" | "move")
             && call.content.is_empty();
-        let waits = waits_for_kind || waits_for_diff;
+        let waits_for_input = call.mcp_name.is_none()
+            && self
+                .profile
+                .wait_for_tool_input
+                .is_some_and(|wait| wait(&call.name, &call.title, &call.raw_input));
+        let waits = waits_for_kind || waits_for_diff || waits_for_input;
         if !call.shown && (!waits || ended || asked) {
             out.push(Self::show_tool(&self.profile, id.clone(), call));
         }
         if ended && !call.ended {
             call.ended = true;
-            let mcp_output = self.profile.mcp_tool_output.and_then(|format| format(&call.raw_output));
+            let mcp_output = self
+                .profile
+                .mcp_tool_output
+                .and_then(|format| format(&call.raw_output, &call.content));
             let mut output: Vec<String> = call
                 .content
                 .iter()
-                .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("content"))
-                .filter_map(|entry| entry.pointer("/content/text").and_then(Value::as_str))
+                .filter_map(tool_content_text)
                 .map(String::from)
                 .collect();
             if mcp_output.is_none() && output.is_empty() {

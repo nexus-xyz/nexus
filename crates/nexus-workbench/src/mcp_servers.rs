@@ -79,7 +79,7 @@ pub fn launch(agent: SessionAgent, servers: &[McpServer], values: &Values) -> (V
     }
 }
 
-/// Whether the agent takes its MCP servers in its session protocol (Antigravity: ACP's `session/new`).
+/// Whether the agent takes its MCP servers in its session protocol (ACP's `session/new`).
 pub fn in_session(agent: SessionAgent) -> bool {
     matches!(harness(agent).mcp_servers(&[], &Values::new()), McpDelivery::Session(_))
 }
@@ -592,6 +592,15 @@ pub fn builtin(servers: &[McpServer], program: &str, gateway: &str, token: &str)
     };
     let values = BTreeMap::from([(URL_VAR.into(), gateway.into()), (TOKEN_VAR.into(), token.into())]);
     Some((server, Values::from([(BUILTIN.into(), values)])))
+}
+
+/// Adds the native session's fence to the built-in server so it can fence connector writes.
+pub fn with_fence(server: &mut McpServer, values: &mut Values, fence: &[(String, String)]) {
+    let own = values.entry(server.name.clone()).or_default();
+    for (name, value) in fence {
+        server.secrets.push(name.clone());
+        own.insert(name.clone(), value.clone());
+    }
 }
 
 /// Gives the built-in server the session's pull request tools and `request_secret`: the app's socket and the run's credential for it, through the agent's environment as its
