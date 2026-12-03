@@ -564,16 +564,22 @@
     tags:
       - Models
     operationId: listProviders
-    summary: >-
-      The providers the Gateway calls, from the catalog: each one's id, name, country, whether an organization may bring
-      its own key (`byok`), whether the Gateway calls it (`status`), how many listed models it hosts, its `rates` (what
-      a model on it costs beyond its input and output prices), the host of its API (`apiHost`) and what the Gateway
-      calls it for (`serving`). Send the key as `Authorization: Bearer <key>` or `x-api-key: <key>`. **With a key**:
-      each BYOK provider also carries `key`, the state of the organization's own key: `none` (none stored, or disabled),
-      `valid` or `rejected`. It never returns the key or any part of it; `listProviderKeys` shows the last four
-      characters. **Without a key**: the same list for everyone, with no `key` field; limited per address with the
-      public model catalog, and cacheable (`Cache-Control: public`, `Vary: Authorization, X-Api-Key,
-      X-Nexus-Ui-Secret`). A wrong key is a 401, as on every route.
+    summary: List providers, their rates, and their model API funding policies.
+    description: >-
+      Send credentials with Authorization or x-api-key. Incorrect credentials return 401. Authenticated responses show
+      the organization's key status for BYOK providers and the caller's selected key status for model API providers. The
+      response excludes all key material. listProviderKeys shows the last four characters. Anonymous responses omit both
+      key states. They use Cache-Control: public, max-age=300 and Vary: Authorization, X-Api-Key, X-Nexus-Ui-Secret.
+    parameters:
+      - name: x-nexus-team
+        in: header
+        required: false
+        description: >-
+          The team slug for the caller's key lookup. Omit it to use the caller's default team. The endpoint ignores the
+          team query parameter. An unknown team or a team the caller does not belong to suppresses all caller_key
+          fields.
+        schema:
+          type: string
     security:
       - bearer: []
       - apiKeyHeader: []
