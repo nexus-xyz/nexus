@@ -4806,6 +4806,7 @@ mod tests {
             model: Some("gpt-5-codex".into()),
             mode: None,
             workspace: Some(WorksIn::Worktree),
+            runs_on: None,
         });
         assert_eq!(form.agent, SessionAgent::Codex);
         // The project's model, on the model's own default effort.
@@ -4865,6 +4866,7 @@ mod tests {
             model: Some("gpt-5".into()),
             mode: Some(PermissionMode::AcceptEdits),
             workspace: Some(WorksIn::Worktree),
+            runs_on: None,
         });
         form.remember();
         assert_eq!(form.remembered["agent"], "claude");
