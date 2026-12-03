@@ -1338,8 +1338,7 @@ impl Workspace {
             workspace.onboarding_at_launch();
         }
         // For trying the Artifacts tab on any address: `NEXUS_WEB_URL=https://... nexus-desktop-gpui`.
-        if let Ok(url) = std::env::var("NEXUS_WEB_URL")
-            && !url.is_empty()
+        if let Some(url) = crate::services::config::web_url()
             && !panel
             && workspace.account_gateway().is_some()
         {
@@ -1634,7 +1633,7 @@ impl Workspace {
                 // `setup[/plan|/project]` for Set up Nexus at a step, or `agent?c=<id>` for the Assistant on a
                 // conversation. Read once.
                 let restored_primary = self.restore_primary_terminals(window, cx);
-                let page = launch.then(|| std::env::var("NEXUS_OPEN_PAGE").ok()).flatten();
+                let page = launch.then(crate::services::config::open_page).flatten();
                 match page {
                     Some(path) if path == "code/new" => self.open_new_code(window, cx),
                     // `code/<session id>`: a Code session's transcript.
@@ -3049,7 +3048,7 @@ impl Workspace {
             runner.shutdown();
         }
         std::process::Command::new(exe)
-            .env("NEXUS_RESTARTED", "1")
+            .env(crate::services::config::RESTARTED, "1")
             .spawn()
             .map_err(|error| format!("Couldn't start Nexus again: {error}."))?;
         cx.quit();
