@@ -30,7 +30,7 @@ const PUBKEY: Option<&str> = option_env!("NEXUS_UPDATER_PUBKEY");
 
 /// The stable feed's keys, for a build of another channel that also reads stable. Stable and internal builds carry them
 /// as [`PUBKEY`] too.
-const STABLE_PUBKEY: Option<&str> = option_env!("NEXUS_UPDATER_STABLE_PUBKEY");
+const STABLE_PUBKEY: Option<&str> = crate::services::config::UPDATER_STABLE_PUBKEY;
 
 /// The keys that check `feed`'s files in a build of channel `build`, which carries `own` (its own channel's keys) and
 /// `stable` (the stable feed's keys). Stable and internal builds carry the stable key file as their own keys, and the
