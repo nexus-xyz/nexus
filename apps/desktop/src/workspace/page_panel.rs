@@ -23,6 +23,7 @@ use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::glass::FloatingGround;
 use super::page_canvas::{self, Ask, Kind, Message};
 use super::page_comment_anchors::Anchor;
 use super::page_comments::{self as comments_rail, PageCommentsRail, RailEvent};
@@ -999,6 +1000,8 @@ impl Workspace {
                 )
                 .into_any_element();
         }
+        // The drawer floats over the page: it takes the mouse, so a click in its field does not also reach the page and
+        // give the page the keys, and it has the floating ground, so the page does not read through it.
         div()
             .relative()
             .flex_1()
@@ -1008,14 +1011,17 @@ impl Workspace {
             .child(page)
             .child(
                 div()
+                    .debug_selector(|| "page-comments-drawer".into())
                     .absolute()
                     .top_0()
                     .bottom_0()
                     .right_0()
                     .w(px(comments_rail::DRAWER_WIDTH.min(pane_width)))
+                    .occlude()
+                    .floating_ground(0., palette.menu, false, &palette)
                     .border_l_1()
                     .border_color(palette.border)
-                    .shadow_lg()
+                    .shadow(palette.pop_drop())
                     .child(rail.clone()),
             )
             .into_any_element()
@@ -1056,11 +1062,16 @@ impl Workspace {
                     .is_some_and(|(rail, _)| rail.read(cx).available());
                 // Under the selection's end, as the design's selection menu: the page's pixels are the view's.
                 let comment = panel.selection.as_ref().filter(|_| commentable).map(|(_, (x, y))| {
-                    div().absolute().left(px((x - 40.).max(8.))).top(px(y + 6.)).child(
-                        ui::primary_button("page-selection-comment", "Comment", palette)
-                            .shadow_md()
-                            .on_click(cx.listener(|this, _, window, cx| this.comment_on_selection(window, cx))),
-                    )
+                    div()
+                        .absolute()
+                        .left(px((x - 40.).max(8.)))
+                        .top(px(y + 6.))
+                        .occlude()
+                        .child(
+                            ui::primary_button("page-selection-comment", "Comment", palette)
+                                .shadow_md()
+                                .on_click(cx.listener(|this, _, window, cx| this.comment_on_selection(window, cx))),
+                        )
                 });
                 div()
                     .relative()
@@ -1197,3 +1208,7 @@ mod load_tests {
 #[cfg(test)]
 #[path = "page_retry_tests.rs"]
 mod retry_tests;
+
+#[cfg(test)]
+#[path = "page_comments_e2e_tests.rs"]
+mod comments_e2e_tests;
