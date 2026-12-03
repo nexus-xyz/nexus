@@ -212,15 +212,30 @@ _version: 2
 "Untrusted {saved} of {total} copies.":
   es: "Se revocó la confianza en {saved} de {total} copias."
   pt-BR: "A confiança foi revogada em {saved} de {total} cópias."
-"Memory: Shared":
-  es: "Memoria: compartida"
-  pt-BR: "Memória: compartilhada"
-"Memory: This repository only":
-  es: "Memoria: solo este repositorio"
-  pt-BR: "Memória: só este repositório"
-"Memory: Off":
-  es: "Memoria: desactivada"
-  pt-BR: "Memória: desativada"
+"Memory":
+  es: "Memoria"
+  pt-BR: "Memória"
+"Shared":
+  es: "Compartida"
+  pt-BR: "Compartilhada"
+"This repository only":
+  es: "Solo este repositorio"
+  pt-BR: "Só este repositório"
+"This repo":
+  es: "Este repo"
+  pt-BR: "Este repo"
+"Mixed":
+  es: "Mixta"
+  pt-BR: "Mista"
+"Agents don't use shared memory.":
+  es: "Los agentes no usan la memoria compartida."
+  pt-BR: "Os agentes não usam a memória compartilhada."
+"Agents save and read only this repository's notes.":
+  es: "Los agentes guardan y leen solo las notas de este repositorio."
+  pt-BR: "Os agentes salvam e leem só as notas deste repositório."
+"Agents save and read notes across all your projects.":
+  es: "Los agentes guardan y leen notas de todos tus proyectos."
+  pt-BR: "Os agentes salvam e leem notas de todos os seus projetos."
 "Move existing notes in Settings › This computer › Shared memory.":
   es: "Mueve las notas existentes en Configuración › Esta computadora › Memoria compartida."
   pt-BR: "Mova as notas existentes em Configurações › Este computador › Memória compartilhada."
