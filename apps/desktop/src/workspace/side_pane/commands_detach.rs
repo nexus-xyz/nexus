@@ -213,9 +213,9 @@ impl Workspace {
         project: &str,
         runs: super::super::runs::Runs,
     ) {
-        self.run_fixtures.insert(session.into(), runs.clone());
-        self.run_fixtures.insert(other.into(), runs.clone());
-        self.run_fixtures.insert(project.into(), runs.clone());
+        self.code_state.run_fixtures.insert(session.into(), runs.clone());
+        self.code_state.run_fixtures.insert(other.into(), runs.clone());
+        self.code_state.run_fixtures.insert(project.into(), runs.clone());
         self.files_fixture_runs = Some(runs.clone());
         self.browser_detach_runs = Some(runs.clone());
         self.side.side_chat_fixture_runs = Some(runs);

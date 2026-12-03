@@ -108,8 +108,7 @@ pub fn serve() -> Option<i32> {
     let relay = app_socket().map(|(address, token)| move |message: &Value| relay_to_app(&address, &token, message));
     let relay = relay.as_ref().map(|relay| relay as &dyn Fn(&Value) -> Value);
     let mut tools = nexus_client::mcp::tools();
-    // Started for Antigravity: its Gemini models take one type per property, or refuse the whole request; and it
-    // forwards no tool answer to the app, so a page answer carries the viewer link for the model to print.
+    // Started for Antigravity: its Gemini models take one type per property, or refuse the whole request.
     let antigravity = std::env::var(CLIENT_VAR).is_ok_and(|client| client == ANTIGRAVITY_CLIENT);
     if antigravity {
         for tool in &mut tools {
@@ -129,9 +128,8 @@ pub fn serve() -> Option<i32> {
         &mut |line| println!("{line}"),
         &|message| {
             let mut answer = nexus_client::mcp::handle_with(&tools, &local, version, message, &send)?;
-            if antigravity {
-                nexus_desktop_mcp::mcp::with_view_link(message, &mut answer, &ui);
-            }
+            // Every agent's page answer carries the viewer link, so the model has one to give when asked.
+            nexus_desktop_mcp::mcp::with_view_link(message, &mut answer, &ui);
             Some(answer)
         },
         relay,

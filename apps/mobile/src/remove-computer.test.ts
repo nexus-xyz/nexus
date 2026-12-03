@@ -1,9 +1,9 @@
-import type { CoreClient, E2eDevice, RevokeDeviceRequest } from "@nexus/kit";
+import { CoreError, type CoreClient, type E2eDevice, type RevokeDeviceRequest } from "@nexus/kit";
 import { b64u, fromB64u, generateDeviceKey, revocationMessage, verify, type DeviceKey } from "@nexus/kit/e2e";
 import { beforeEach, expect, it, vi } from "vitest";
 import { removeText } from "./computer-status";
 
-// Remove on Computers: the phone revokes the computer's device with its own key, and never itself.
+// Remove and revoke on Computers: the phone revokes the computer's device with its own key, and never itself.
 
 const phone = vi.hoisted(() => ({ value: undefined as unknown }));
 vi.mock("react-native", () => ({ AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) } }));
@@ -14,7 +14,7 @@ vi.mock("./computer-journal", () => ({ computerJournal: vi.fn() }));
 vi.mock("./computer-session", () => ({ computerSession: vi.fn() }));
 vi.mock("./pending-approvals", () => ({ pendingApprovals: async () => [] }));
 
-const { phoneApprover, removeComputer } = await import("./computers");
+const { listRemovalAvailable, phoneApprover, removeComputer, removeFromList } = await import("./computers");
 
 const row = (id: string, key: DeviceKey, state: E2eDevice["state"] = "trusted"): E2eDevice => ({
   id, name: id, kind: "device", state, encryptionKey: b64u(key.encryptionKey), signingKey: b64u(key.signingKey),
@@ -49,6 +49,36 @@ it("never revokes this phone, an unknown device, or one revoked already", async 
   await expect(removeComputer(core, "https://gateway.test", "dev_gone")).rejects.toThrow("not one of your devices");
   await removeComputer(core, "https://gateway.test", "dev_old");
   expect(sent).toHaveLength(0);
+});
+
+// Remove from list: Gateway takes an offline computer off the list, and its device stays.
+
+const listing = (answer: () => Promise<unknown>) => {
+  const removed: string[] = [];
+  const client = { removeComputerFromList: async (id: string) => { removed.push(id); return answer(); } } as unknown as CoreClient;
+  return { client, removed };
+};
+
+it("removes an offline computer from the list and revokes nothing", async () => {
+  const { client, removed } = listing(async () => ({}));
+  expect(await removeFromList(client, "https://a.test", "c1")).toBe("removed");
+  expect(removed).toEqual(["c1"]);
+  expect(sent).toHaveLength(0);
+  expect(listRemovalAvailable("https://a.test")).toBe(true);
+});
+
+it("counts a computer gone already as removed, and says when it is online", async () => {
+  expect(await removeFromList(listing(async () => { throw new CoreError(404, "no such computer", "computer_not_found"); }).client, "https://b.test", "c1")).toBe("removed");
+  expect(await removeFromList(listing(async () => { throw new CoreError(409, "the computer is online", "computer_online"); }).client, "https://b.test", "c1")).toBe("online");
+  expect(listRemovalAvailable("https://b.test")).toBe(true);
+  await expect(removeFromList(listing(async () => { throw new CoreError(500, "boom"); }).client, "https://b.test", "c1")).rejects.toThrow("boom");
+});
+
+it("hides Remove from list for a Gateway without the route, and only for that one", async () => {
+  expect(await removeFromList(listing(async () => { throw new CoreError(404, "Not found", "not_found"); }).client, "https://old.test", "c1")).toBe("unsupported");
+  expect(listRemovalAvailable("https://old.test")).toBe(false);
+  expect(listRemovalAvailable("https://new.test")).toBe(true);
+  expect(listRemovalAvailable(undefined)).toBe(false);
 });
 
 it("says what Remove does before it does it", () => {

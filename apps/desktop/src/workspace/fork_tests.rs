@@ -112,7 +112,7 @@ fn fixture<'a>(cx: &'a mut TestAppContext, rpc: &Rpc) -> (Entity<Workspace>, &'a
             added_at: 0,
             empty_workspace: false,
         }];
-        workspace.run_fixtures.insert(ID.into(), runs);
+        workspace.code_state.run_fixtures.insert(ID.into(), runs);
     });
     (workspace, cx)
 }

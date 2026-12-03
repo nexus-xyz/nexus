@@ -43,7 +43,7 @@ fn allow_once_answers_the_request_where_the_session_runs(cx: &mut TestAppContext
         workspace.code = None;
         workspace.runner = None;
         workspace.auth = Auth::SignedIn;
-        workspace.run_fixtures.insert("t-1".into(), runs);
+        workspace.code_state.run_fixtures.insert("t-1".into(), runs);
         workspace
     });
     cx.run_until_parked();

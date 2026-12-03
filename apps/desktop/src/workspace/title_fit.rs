@@ -231,7 +231,7 @@ impl Workspace {
         } else {
             text_width(window, &title, 13., None, FontWeight::MEDIUM) + TITLE_CHROME
         };
-        let fit = &mut self.title_fit;
+        let fit = &mut self.code_state.title_fit;
         // The parts that never collapse: the right side as drawn, less what the collapsing parts took in that frame.
         let fixed = (fit.facts.get() - fit.drawn).max(0.);
         let room = facts_room(fit.row.get(), title, tags.then(|| fit.tags.get())) - fixed;
