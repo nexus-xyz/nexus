@@ -337,8 +337,18 @@ With `dry_run` on, which is the default, the run is the rehearsal: no tag, no se
 rehearsal runs on any branch. A release runs only on `main`.
 
 A version is released once, so raise `VERSION` for the next one. The run refuses a version whose tag is at another
-commit, or whose tag has a GitHub release, which the last job of a release makes. When a release fails, run the
-workflow again on `main` with `dry_run` off, at the same commit. Or use "Re-run failed jobs" on the failed run.
+commit, or whose tag has a GitHub release, which the last job of a release makes.
+
+When a release fails:
+
+1. Use "Re-run failed jobs" on the failed run. It repeats only the failed jobs, at the same commit, with no new tag.
+2. If the run stopped on a missing secret or variable, it made no tag. Set it, then start a new release.
+3. A new run at the same commit also releases, while `main` is still at that commit. It uploads to Play and builds on
+   EAS again, even when only the GitHub release failed. So re-run first.
+4. Once `main` has moved on, a new run refuses the version, and the ruleset keeps its tag. Re-run the failed jobs, or
+   raise `VERSION` and release the next version.
+
+Releases and rehearsals queue apart. A rehearsal never replaces a pending release.
 
 No run starts on a tag push. The `mobile-release` environment takes only the branch `main` and has no reviewer. So
 a release always runs `main`'s copy of the workflow, and a changed copy at a tag never reads the signing keys.
