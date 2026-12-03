@@ -58,7 +58,10 @@ impl Workbench {
         if let Some(refusal) = mode_refusal(agent, mode, summary.permission_mode) {
             return Err(OrchError::new(OrchCode::BadInput, refusal));
         }
-        if let Some(model) = self.resolve_linked_model(agent, request.model.as_deref()).await? {
+        if let Some(model) = self
+            .resolve_linked_model(agent, request.model.as_deref(), crate::orchestra::tools::SCHEDULE)
+            .await?
+        {
             request.model = Some(model);
         }
         let input = ScheduleInput {

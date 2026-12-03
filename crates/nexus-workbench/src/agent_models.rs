@@ -27,6 +27,7 @@ impl Workbench {
         &self,
         agent: SessionAgent,
         model: Option<&str>,
+        tool: &str,
     ) -> Result<Option<String>, OrchError> {
         let (Some(name), Some(cache), Some(coding)) = (model, &self.inner.agent_models, agent.coding()) else {
             return Ok(None);
@@ -48,27 +49,58 @@ impl Workbench {
             Ok(id) => Ok(Some(id.into())),
             Err(UnknownModel::NoMatch(_)) if !complete => Ok(None),
             Err(error) => {
+                let label = harness(agent).label();
                 let (problem, ids) = match error {
-                    UnknownModel::NoMatch(ids) => (format!("No model named {name:?}."), ids),
-                    UnknownModel::Ambiguous(ids) => (format!("Choose a model ID for {name:?}."), ids),
+                    UnknownModel::NoMatch(ids) => (format!("{label} has no model named {name:?}."), ids),
+                    UnknownModel::Ambiguous(ids) => (format!("{name:?} matches several {label} models."), ids),
                 };
-                Err(model_refusal(harness(agent).label(), &problem, ids))
+                Err(model_refusal(agent, tool, &problem, ids))
             }
         }
     }
 }
 
-fn model_refusal(label: &str, problem: &str, ids: Vec<&str>) -> OrchError {
+fn model_refusal(agent: SessionAgent, tool: &str, problem: &str, ids: Vec<&str>) -> OrchError {
+    use std::fmt::Write as _;
+
     const MAX_SHOWN: usize = 10;
-    let shown = ids.len().min(MAX_SHOWN);
-    let choices = ids[..shown].join(", ");
-    let more = ids.len() - shown;
-    let message = if more == 0 {
-        format!("{problem} {label} offers {choices}.")
-    } else {
-        format!("{problem} {label} offers {choices}, and {more} more.")
-    };
+    let mut message = problem.to_string();
+    if let Some((first, others)) = ids.split_first() {
+        let _ = write!(
+            message,
+            " Call {tool} with agent {:?} and model {first:?}.",
+            agent.as_str()
+        );
+        let shown = others.len().min(MAX_SHOWN - 1);
+        if shown != 0 {
+            let _ = write!(message, " Other IDs: {}", others[..shown].join(", "));
+            let more = others.len() - shown;
+            if more != 0 {
+                let _ = write!(message, ", and {more} more");
+            }
+            message.push('.');
+        }
+    }
     let mut error = OrchError::new(OrchCode::UnknownModel, message);
     error.candidates = Some(ids.into_iter().map(String::from).collect());
     error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refusal_shows_ten_ids_and_keeps_every_candidate() {
+        let ids: Vec<_> = (0..12).map(|number| format!("model-{number:02}")).collect();
+        let refusal = model_refusal(
+            SessionAgent::Antigravity,
+            crate::orchestra::tools::START,
+            "No model named neon.",
+            ids.iter().map(String::as_str).collect(),
+        );
+        assert_eq!(refusal.candidates.as_ref(), Some(&ids));
+        assert!(refusal.message.contains("model-09, and 2 more."));
+        assert!(!refusal.message.contains("model-10"));
+    }
 }

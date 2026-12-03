@@ -122,6 +122,11 @@ async fn linked_tools_resolve_aliases_or_return_the_model_ids() {
             json!(["gemini-3-flash", "gemini-4-flash"]),
             "{tool}"
         );
+        let retry = format!(r#"Call {tool} with agent "antigravity" and model "gemini-3-flash"."#);
+        assert!(
+            data["message"].as_str().expect("tool message").contains(&retry),
+            "{tool}"
+        );
     }
 
     let unknown = json!({"agent":"antigravity","prompt":"Check the build","model":"gemini-9-pro","every_minutes":30});

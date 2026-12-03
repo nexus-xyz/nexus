@@ -354,7 +354,9 @@ impl Workbench {
         if !self.holds_grant(parent, grant) || identity != self.inner.host.session_choice_identity() {
             return Err(cancelled());
         }
-        let model = self.resolve_linked_model(child.agent, child.model.as_deref()).await;
+        let model = self
+            .resolve_linked_model(child.agent, child.model.as_deref(), crate::orchestra::tools::START)
+            .await;
         let gate = self.creation_gate(&format!("choice:{parent}:{key}"));
         let _gate = gate.lock().await;
         if !self.holds_grant(parent, grant) {
