@@ -522,7 +522,7 @@ fn saved_server_model_selection_controls_send_and_catalog_picks_clear_it(cx: &mu
         assert!(!workspace.composer_send_enabled(), "server with no models");
         workspace.code_form.providers[0].server_models = Some(vec!["team/model".into(), "team/other".into()]);
         assert!(!workspace.composer_send_enabled(), "server model has not been picked");
-        workspace.code_form.pick_server_model("team/model");
+        workspace.code_form.pick_server_model("team/model", &[]);
         assert!(workspace.composer_send_enabled(), "a saved model is picked");
 
         workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));

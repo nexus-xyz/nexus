@@ -212,6 +212,23 @@ fn the_new_session_shortcut_keeps_a_supported_level_and_drops_it_on_a_plain_mode
 }
 
 #[gpui_kit::test]
+fn a_linked_switch_sends_the_lowest_supported_level_when_all_are_higher(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    let updates = Updates::default();
+    workspace.update_in(cx, |workspace, window, cx| {
+        open(workspace, window, cx, &updates, Some("low"), Some("parent"));
+        let narrow = &mut workspace.code_agents[0].models.as_mut().unwrap()[1];
+        narrow.efforts = vec![Effort::Medium, Effort::High];
+        workspace.update_session(Some(Some("narrow".into())), None, None, cx);
+    });
+    let (request, _) = updates.take();
+    assert_eq!(request.model.as_deref(), Some("narrow"));
+    assert_eq!(request.effort.as_deref(), Some("medium"));
+}
+
+#[gpui_kit::test]
 fn speed_picks_the_other_model_without_resending_default(cx: &mut TestAppContext) {
     let _settings = crate::paths::IsolatedAppSettings::new();
     let _agents = crate::code_run::fixture_agents(Vec::new());

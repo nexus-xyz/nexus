@@ -1121,46 +1121,49 @@ impl Workspace {
                     agent,
                     &self.agent_catalog(agent),
                     model.as_deref(),
-                    values.effort,
-                    session.parent.as_ref().and(values.effort),
+                    effort::ModelEffort::for_session(session.parent.as_deref(), values.effort),
                 ),
                 (_, explicit) => explicit.unwrap_or(values.effort),
             };
             let pair = (model.is_some() || effort.is_some()).then(|| (model.clone().unwrap_or(values.model), next));
             let effort = effort.or_else(|| {
-                model
-                    .as_ref()
-                    .and_then(|_| effort::model_effort_update(next, session.effort, values.effort))
+                model.as_ref().and_then(|_| {
+                    effort::model_effort_update(
+                        next,
+                        effort::EffortState {
+                            confirmed: session.effort,
+                            shown: values.effort,
+                        },
+                    )
+                })
             });
             let org = self.session_pick_org();
-            let revision = self.code_form.advance_pick_revision();
+            let pick = self.code_form.start_session_pick(agent, pair, mode);
             let answer = runs.update(id.clone(), model, effort, mode);
             cx.spawn(async move |this, cx| {
-                let answer = answer
-                    .await
-                    .unwrap_or_else(|_| Err("The settings update answer was lost.".into()));
+                let answer = answer.await.unwrap_or_else(|_| {
+                    Err("The settings update answer was lost. Check the current settings before retrying.".into())
+                });
                 if let Err(error) = this.update(cx, |this, cx| {
-                    if revision == this.code_form.pick_revision() && org == this.session_pick_org() {
-                        if let View::Code(view) = &mut this.view
-                            && view.id == id
-                        {
-                            match &answer {
-                                Ok(_) => {
-                                    let refusal = view.dock.update_refusal.take();
-                                    if this.composer_note == refusal {
-                                        this.composer_note = None;
-                                    }
-                                }
-                                Err(error) => {
-                                    let note: SharedString = crate::machine_view::plain_error(error).into();
-                                    view.dock.update_refusal = Some(note.clone());
-                                    this.composer_note = Some(note);
+                    if let View::Code(view) = &mut this.view
+                        && view.id == id
+                    {
+                        match &answer {
+                            Ok(_) => {
+                                let refusal = view.dock.update_refusal.take();
+                                if this.composer_note == refusal {
+                                    this.composer_note = None;
                                 }
                             }
+                            Err(error) => {
+                                let note: SharedString = crate::machine_view::plain_error(error).into();
+                                view.dock.update_refusal = Some(note.clone());
+                                this.composer_note = Some(note);
+                            }
                         }
-                        if answer.is_ok() {
-                            this.remember_session_pick(org, agent, pair, mode);
-                        }
+                    }
+                    if answer.is_ok() && org == this.session_pick_org() {
+                        this.accept_session_pick(org, pick);
                     }
                     this.refresh_code(cx);
                     cx.notify();

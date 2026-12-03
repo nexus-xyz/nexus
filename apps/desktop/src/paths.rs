@@ -113,6 +113,7 @@ thread_local! {
 }
 
 #[cfg(test)]
+/// Keep app settings in a temporary directory for the current test thread.
 pub(crate) struct IsolatedAppSettings(std::marker::PhantomData<std::rc::Rc<()>>);
 
 #[cfg(test)]

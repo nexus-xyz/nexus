@@ -227,11 +227,16 @@ impl SideChat {
             self.summary.agent,
             &self.models,
             model,
-            current,
-            self.summary.parent_thread_id.as_ref().and(current),
+            effort::ModelEffort::for_session(self.summary.parent_thread_id.as_deref(), current),
         );
         let mut args = json!({"model":model.unwrap_or_default()});
-        if let Some(next) = effort::model_effort_update(next, self.summary.effort, current) {
+        if let Some(next) = effort::model_effort_update(
+            next,
+            effort::EffortState {
+                confirmed: self.summary.effort,
+                shown: current,
+            },
+        ) {
             args["effort"] = json!(next.map_or("", Effort::as_str));
         }
         self.update_thread(args, window, cx);

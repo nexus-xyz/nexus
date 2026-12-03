@@ -22,6 +22,7 @@ use nexus_workbench::event::{Effort, PermissionMode, SessionAgent, Via};
 use nexus_workbench::harness::EVERY_MODE;
 use nexus_workbench::project_defaults::{ProjectDefaults, Workspace as WorksIn};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::code_dock::{EFFORTS, MODES, effort, menu_box, menu_label, menu_row, permission_copy};
@@ -118,12 +119,36 @@ pub(super) struct CodeForm {
     org: Option<String>,
     /// Those choices include `mode` for the shared pick and `agentModes` for agents with fewer modes.
     remembered: Value,
-    pick_revision: u64,
+    pick_revisions: PickRevisions,
     /// Draft values that would overwrite a pick accepted while the form was open.
     preserved_model_pick: Option<(SessionAgent, Option<String>, Option<Effort>)>,
-    preserved_mode_pick: Option<(SessionAgent, PermissionMode)>,
+    preserved_mode_pick: Option<(Option<SessionAgent>, PermissionMode)>,
     /// The picked project's own defaults (Settings › Projects), which win over the remembered choices.
     defaults: ProjectDefaults,
+}
+
+#[derive(Default)]
+struct PickRevisions {
+    models: HashMap<SessionAgent, u64>,
+    modes: HashMap<Option<SessionAgent>, u64>,
+}
+
+pub(super) struct SessionPick {
+    agent: SessionAgent,
+    model: Option<VersionedPick<ModelPair>>,
+    mode: Option<VersionedPick<PermissionMode>>,
+}
+
+type ModelPair = (Option<String>, Option<Effort>);
+
+struct VersionedPick<T> {
+    revision: u64,
+    value: T,
+}
+
+fn next_pick_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 enum FirstProvider {
@@ -170,7 +195,7 @@ impl Default for CodeForm {
             setup_line: crate::paths::setup_line(),
             org: None,
             remembered: Value::Null,
-            pick_revision: 0,
+            pick_revisions: PickRevisions::default(),
             preserved_model_pick: None,
             preserved_mode_pick: None,
             defaults: ProjectDefaults::default(),
@@ -284,11 +309,28 @@ impl CodeForm {
         self.remember_model();
     }
 
-    fn pick_server_model(&mut self, model: &str) {
+    fn pick_local_provider(&mut self, id: nexus_workbench::provider::InstanceId) {
+        self.provider = Some(id);
+        if self.server_models().is_some() {
+            self.model = None;
+            self.effort = None;
+        }
+        if self.provider_selection_error().is_some() {
+            self.first_provider = Some(FirstProvider::Selected);
+        }
+    }
+
+    fn pick_server_model(&mut self, model: &str, catalog: &[nexus_workbench::agent_models::Model]) {
         if self
             .server_models()
             .is_some_and(|models| models.iter().any(|saved| saved == model))
         {
+            self.effort = effort::effort_after_model_change(
+                self.agent,
+                catalog,
+                Some(model),
+                effort::ModelEffort::Unlinked(self.effort),
+            );
             self.model = Some(model.to_string());
         }
     }
@@ -390,7 +432,11 @@ impl CodeForm {
     fn saved_pair(&self, agent: SessionAgent) -> (Option<String>, Option<Effort>) {
         let pair = &self.remembered["models"][agent.as_str()];
         let (model, keep_effort) = self.defaults.model_for(agent, pair["model"].as_str().map(String::from));
-        let effort = pair["effort"].as_str().and_then(Effort::parse).filter(|_| keep_effort);
+        let mut effort = pair["effort"].as_str().and_then(Effort::parse).filter(|_| keep_effort);
+        if model.as_deref().is_some_and(effort::is_auto) {
+            effort =
+                effort::effort_after_model_change(agent, &[], model.as_deref(), effort::ModelEffort::Unlinked(effort));
+        }
         (model, effort)
     }
 
@@ -448,7 +494,7 @@ impl CodeForm {
         }
         let agent = self.agent.as_str();
         // What the project's defaults set is not a pick: the remembered choice under it stays (`session-defaults.ts`).
-        if self.preserved_mode_pick != Some((self.agent, self.mode)) {
+        if self.preserved_mode_pick != Some((mode_preference_agent(self.agent), self.mode)) {
             self.preserved_mode_pick = None;
             if self.defaults.mode != Some(self.mode) {
                 self.store_mode(self.agent, self.mode);
@@ -486,12 +532,16 @@ impl CodeForm {
 
     /// An explicit model or effort pick also counts when the project supplied that model.
     pub(super) fn remember_model(&mut self) {
+        self.pick_revisions.models.insert(self.agent, next_pick_revision());
         self.remember_pair(self.agent, self.model.clone(), self.effort);
         self.remember();
     }
 
     /// An explicit permission pick also counts when it matches the project's default.
     pub(super) fn remember_mode(&mut self) {
+        self.pick_revisions
+            .modes
+            .insert(mode_preference_agent(self.agent), next_pick_revision());
         self.store_mode(self.agent, self.mode);
         self.remember();
     }
@@ -524,7 +574,7 @@ impl CodeForm {
     pub(super) fn remember_session_pick(
         &mut self,
         agent: SessionAgent,
-        pair: Option<(Option<String>, Option<Effort>)>,
+        pair: Option<ModelPair>,
         mode: Option<PermissionMode>,
     ) {
         if let Some((model, effort)) = &pair
@@ -541,12 +591,7 @@ impl CodeForm {
         self.store_session_pick(agent, pair, mode);
     }
 
-    fn store_session_pick(
-        &mut self,
-        agent: SessionAgent,
-        pair: Option<(Option<String>, Option<Effort>)>,
-        mode: Option<PermissionMode>,
-    ) {
+    fn store_session_pick(&mut self, agent: SessionAgent, pair: Option<ModelPair>, mode: Option<PermissionMode>) {
         if let Some((model, effort)) = pair {
             self.remember_pair(agent, model, effort);
         }
@@ -556,18 +601,26 @@ impl CodeForm {
         self.save_picks();
     }
 
-    pub(super) fn advance_pick_revision(&mut self) -> u64 {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        self.pick_revision = NEXT.fetch_add(1, Ordering::Relaxed);
-        self.pick_revision
+    pub(super) fn start_session_pick(
+        &mut self,
+        agent: SessionAgent,
+        pair: Option<ModelPair>,
+        mode: Option<PermissionMode>,
+    ) -> SessionPick {
+        let model = pair.map(|pair| {
+            let revision = next_pick_revision();
+            self.pick_revisions.models.insert(agent, revision);
+            VersionedPick { revision, value: pair }
+        });
+        let mode = mode.map(|mode| {
+            let revision = next_pick_revision();
+            self.pick_revisions.modes.insert(mode_preference_agent(agent), revision);
+            VersionedPick { revision, value: mode }
+        });
+        SessionPick { agent, model, mode }
     }
 
-    pub(super) fn pick_revision(&self) -> u64 {
-        self.pick_revision
-    }
-
-    fn save_picks(&mut self) {
-        self.advance_pick_revision();
+    fn save_picks(&self) {
         if let Some(org) = &self.org {
             crate::paths::save_new_session_defaults(org, self.remembered.clone());
         }
@@ -622,7 +675,7 @@ impl CodeForm {
         self.model = Some(super::code_picker::AUTO.into());
         self.effort = None;
         self.api_once = false;
-        self.remember();
+        self.remember_model();
     }
 
     /// The agent Gateway named for "Auto · any agent": the form runs it on Auto, paid as [`CodeForm::across_via`]. Not a
@@ -763,13 +816,19 @@ impl Workspace {
     }
 
     /// Keep open-session picks in this organization's defaults, even when New session has not opened yet.
-    pub(super) fn remember_session_pick(
-        &mut self,
-        org: Option<String>,
-        agent: SessionAgent,
-        pair: Option<(Option<String>, Option<Effort>)>,
-        mode: Option<PermissionMode>,
-    ) {
+    pub(super) fn accept_session_pick(&mut self, org: Option<String>, pick: SessionPick) {
+        let SessionPick { agent, model, mode } = pick;
+        let group = mode_preference_agent(agent);
+        let revisions = &self.code_form.pick_revisions;
+        let pair = model
+            .filter(|pick| revisions.models.get(&agent) == Some(&pick.revision))
+            .map(|pick| pick.value);
+        let mode = mode
+            .filter(|pick| revisions.modes.get(&group) == Some(&pick.revision))
+            .map(|pick| pick.value);
+        if pair.is_none() && mode.is_none() {
+            return;
+        }
         if let Some(org) = org {
             if matches!(self.view, View::NewCode) {
                 let form = &mut self.code_form;
@@ -777,8 +836,8 @@ impl Workspace {
                     if pair.is_some() && form.agent == agent {
                         form.preserved_model_pick = Some((form.agent, form.model.clone(), form.effort));
                     }
-                    if mode.is_some() && mode_preference_agent(agent) == mode_preference_agent(form.agent) {
-                        form.preserved_mode_pick = Some((form.agent, form.mode));
+                    if mode.is_some() && group == mode_preference_agent(form.agent) {
+                        form.preserved_mode_pick = Some((group, form.mode));
                     }
                     form.store_session_pick(agent, pair, mode);
                 } else {
@@ -1018,8 +1077,7 @@ impl Workspace {
                 self.code_form.agent,
                 &self.agent_catalog(self.code_form.agent),
                 Some(&model),
-                self.code_form.effort,
-                None,
+                effort::ModelEffort::Unlinked(self.code_form.effort),
             );
             self.code_form.model = Some(model);
         }
@@ -3190,7 +3248,6 @@ impl Workspace {
                 for choice in choices {
                     let id = choice.id.clone();
                     let row = row.clone();
-                    let is_server = choice.server_models.is_some();
                     providers = providers.child(
                         segment(
                             SharedString::from(id.as_str().to_string()).into(),
@@ -3204,13 +3261,7 @@ impl Workspace {
                                 && this.select_launch_row(row.clone())
                             {
                                 this.clear_failed_provider_draft();
-                                if is_server {
-                                    this.code_form.model = None;
-                                }
-                                this.code_form.provider = Some(id.clone());
-                                if this.code_form.provider_selection_error().is_some() {
-                                    this.code_form.first_provider = Some(FirstProvider::Selected);
-                                }
+                                this.code_form.pick_local_provider(id.clone());
                             }
                             cx.notify();
                         })),
@@ -3231,7 +3282,8 @@ impl Workspace {
                                     super::first_connection::focusable_connection_control(control, palette.strong)
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.code_form.pick_server_model(&model);
+                                    let catalog = this.agent_catalog(this.code_form.agent);
+                                    this.code_form.pick_server_model(&model, &catalog);
                                     cx.notify();
                                 })),
                             );
@@ -3435,7 +3487,7 @@ impl Workspace {
         }
     }
 
-    /// Preview the supported effort the new session keeps when it picks this row.
+    /// The effort a New session would use with this row's agent and model.
     pub(super) fn launch_row_effort(&self, row: &LaunchRow) -> Option<Effort> {
         let form = &self.code_form;
         let effort = if form.agent == row.agent {
@@ -3447,8 +3499,7 @@ impl Workspace {
             row.agent,
             &self.agent_catalog(row.agent),
             row.model.as_deref(),
-            effort,
-            None,
+            effort::ModelEffort::Unlinked(effort),
         )
     }
 
@@ -3460,13 +3511,11 @@ impl Workspace {
 
     fn panel_session_effort(&self, row: &LaunchRow, current: Option<Effort>) -> Option<Effort> {
         let session = self.code_session().filter(|session| session.agent == row.agent)?;
-        let linked_limit = session.parent.as_ref().and(current);
         effort::effort_after_model_change(
             row.agent,
             &self.agent_catalog(row.agent),
             row.model.as_deref(),
-            current,
-            linked_limit,
+            effort::ModelEffort::for_session(session.parent.as_deref(), current),
         )
     }
 
@@ -4133,15 +4182,15 @@ mod tests {
     fn a_new_server_session_needs_a_saved_model_or_a_single_default() {
         let mut empty = server_form(&[]);
         assert!(empty.server_model_blocker().is_some());
-        empty.pick_server_model("team/model");
+        empty.pick_server_model("team/model", &[]);
         assert!(empty.model.is_none());
 
         let mut many = server_form(&["team/model", "team/other"]);
         assert!(many.server_model_blocker().is_some());
-        many.pick_server_model("zai/glm-5.3");
+        many.pick_server_model("zai/glm-5.3", &[]);
         assert!(many.model.is_none());
         assert!(many.server_model_blocker().is_some());
-        many.pick_server_model("team/model");
+        many.pick_server_model("team/model", &[]);
         assert_eq!(many.model.as_deref(), Some("team/model"));
         assert!(many.server_model_blocker().is_none());
         many.providers[0].server_models = Some(vec!["team/other".into()]);
@@ -4150,6 +4199,42 @@ mod tests {
         let single = server_form(&["team/model"]);
         assert!(single.model.is_none());
         assert!(single.server_model_blocker().is_none());
+    }
+
+    #[test]
+    fn a_server_provider_starts_at_default_and_a_server_model_checks_the_level() {
+        use super::*;
+        use nexus_workbench::agent_models::Model;
+        let mut form = server_form(&["team/model"]);
+        let provider = form.provider.take().unwrap();
+        form.model = Some("previous-model".into());
+        form.effort = Some(Effort::High);
+        form.pick_local_provider(provider);
+        assert_eq!((form.model.as_deref(), form.effort), (None, None));
+
+        let catalog = [Model {
+            id: "team/model".into(),
+            name: "Team model".into(),
+            efforts: vec![Effort::Low],
+            resolved_id: None,
+            fast: false,
+        }];
+        form.effort = Some(Effort::High);
+        form.pick_server_model("team/model", &catalog);
+        assert_eq!((form.model.as_deref(), form.effort), (Some("team/model"), None));
+        form.effort = Some(Effort::Low);
+        form.pick_server_model("team/model", &catalog);
+        assert_eq!(form.effort, Some(Effort::Low));
+    }
+
+    #[test]
+    fn saved_auto_does_not_restore_a_hidden_effort() {
+        use super::*;
+        for auto in [super::super::code_picker::AUTO, crate::model::AUTO] {
+            let mut form = form(json!({"models":{"codex":{"model":auto,"effort":"high"}}}));
+            form.take_agent(SessionAgent::Codex);
+            assert_eq!((form.model.as_deref(), form.effort), (Some(auto), None));
+        }
     }
 
     #[test]
