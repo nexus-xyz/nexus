@@ -287,7 +287,7 @@ fn the_dialog_opens_solid_and_centred_in_the_window(cx: &mut TestAppContext) {
     let (above, below) = (panel.top(), window.height - panel.bottom());
     assert!(
         (above - below).abs() <= gpui_kit::px(1.),
-        "centred: {above:?} above, {below:?} below"
+        "the dialog sits more than 1px off centre"
     );
 }
 
