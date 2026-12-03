@@ -1079,6 +1079,8 @@ struct Inner {
     control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
     /// The last presence this computer published, for whom: whether it said Remote control is on, or why it failed.
     computer_presence: Mutex<Option<session_sync::control::Presence>>,
+    /// The last decision on a phone's pairing this computer failed to send, while it retries.
+    pairing_send: Mutex<Option<session_sync::control::PairingFailure>>,
     /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
     /// `control_loop::UNVERIFIED_NOTICE_EVERY`.
     control_notices: Mutex<HashMap<String, tokio::time::Instant>>,
@@ -1832,6 +1834,7 @@ impl Workbench {
                 session_sync_wake: tokio::sync::Notify::new(),
                 control_policy: Mutex::new(None),
                 computer_presence: Mutex::new(None),
+                pairing_send: Mutex::new(None),
                 control_notices: Mutex::new(HashMap::new()),
                 reader,
                 store,
