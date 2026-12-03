@@ -35,6 +35,7 @@ A tag pushed by hand works as before.
 | Run the daily internal build | Nobody: the schedule | The same checks |
 | Start a stable or beta release | Anyone with write access, by request. A tag by hand needs an admin today. See "Tags" | The `release` environment waits for a reviewer |
 | Approve a stable or beta release | A reviewer of `release` who did not start the run | GitHub refuses the person who started it |
+| Move a feed back | Anyone with write access asks. For beta and stable, a reviewer of `release` who did not ask approves | See "Rollback" |
 
 There is no team check. GitHub lets only people with write access use "Run workflow", and a request builds only a
 commit that a pull request merged. The second person of `release` is the control on stable.
@@ -160,15 +161,12 @@ requester approve their own release.
 
 The app never installs an older version than the one it runs. So a rollback has two parts.
 
-- **Stop the spread.** Move `latest.json` back to the previous version's own `latest.json`, which its folder keeps.
-  People who did not update yet stay on the good version. The workflow moves a feed only forward today, so this needs
-  a new action that may move it back, with the second person for stable.
+- **Stop the spread.** Move `latest.json` back to an older version's own `latest.json`, which its folder keeps.
+  People who did not update yet stay on that version. "Run workflow" with the channel and `move_back_to` does it: see
+  [RELEASE.md](RELEASE.md), "Move a feed back". Beta and stable wait for the second person of `release`.
 - **Bring people back.** Release the last good commit again under a newer version. People who took the bad version
-  then update to good code.
-
-For internal, the second part works in stage 1: request an internal build with the `sha` of the last good commit. It
-gets a higher run number. It is refused only when that commit's app version is lower than the feed's. Build the
-"move back" action in stage 2, with stable by request. Until then, a stable rollback is a new stable tag.
+  then update to good code. For internal, request an internal build with the `sha` of the last good commit: it gets a
+  higher run number. For beta and stable, revert on `main`, set the next version, and request the release.
 
 ## Options we rejected
 
@@ -198,5 +196,5 @@ The first four turn the internal channel on. The next three let a request publis
 | Repository variable `DESKTOP_INTERNAL_RELEASES` | `true`, set last | Requests for internal are refused, and the daily build does nothing |
 | Ruleset "release tags" | Remove "restrict creations" | Only an admin pushes a tag, and a request stops at "Create the tag" after its approval |
 | `release` deployment branches | Add the branch `main` | A requested beta or stable run stops when its first job enters `release`, before it builds |
-| The beta and stable publishers | The identity provider lets them sign in from `release` on a run of `main`, not only on a `v*` tag. Check its condition first | A requested beta or stable run stops at "Sign in to the downloads bucket", before the tag |
+| The beta and stable publishers | The identity provider lets them sign in from `release` on a run of `main`, not only on a `v*` tag. Check its condition first | A requested beta or stable run, or a move back, stops at "Sign in to the downloads bucket", before it writes |
 | Optional: reviewers of `release` | Add the app's owner | The owner starts stable releases, and cannot approve one that another person starts |

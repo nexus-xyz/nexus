@@ -88,6 +88,24 @@ only. Its secrets are the Apple ones and `BRAND_ASSETS_KEY` from the table below
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | variable | The identity provider that trusts this repository's `release` job in `release-internal`. |
 | `GCP_INTERNAL_SERVICE_ACCOUNT` | variable | The account that writes `desktop/internal/` only. |
 
+## Move a feed back
+
+When a release is bad, stop its spread: point the channel's feed back at an older published version.
+
+1. "Run workflow" on `release.yml`, from `main`, with the channel and `move_back_to` set to the version, such as
+   `0.11.3`. Set `dry_run` first to see the plan. `sha` is not used.
+2. For beta and stable, a reviewer of `release` who did not ask approves. Internal moves at once.
+3. The `move-back` job runs `packaging/move-feed-back.sh`. It checks that the version's folder is complete
+   (`SHA256SUMS`), that its `latest.json` names that version, and that the feed is after it. Then it copies that
+   `latest.json` over the feed, only over the generation it read.
+
+An installed build never installs an older version. People who took the bad version stay on it until a newer release:
+revert on `main`, set the next version, and release it. The bad version's folder stays, so that number is never
+published again.
+
+The job has its own concurrency group, so it never cancels a release that waits for its reviewer. If a release moves
+the feed between the read and the write, the write fails and the feed stays where the release put it.
+
 ## Rehearse
 
 Push a tag `v0.0.0-test.<N>` on `main`. The workflow runs every step but the three that publish. It keeps the files as
