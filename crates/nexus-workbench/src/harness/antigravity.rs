@@ -72,8 +72,9 @@ pub fn args(mode: PermissionMode, sandbox: bool, auto: Option<bool>) -> Vec<Stri
     args
 }
 
-/// The page guidance's line for agents whose tool answers reach the app, which then shows a published page as a card.
-const PAGE_CARD_LINE: &str = "The app shows published pages as cards, so there is no viewer link to print.";
+/// The page guidance's line for agents whose tool answers reach the app, which then shows a published page as a card;
+/// they print the link only when asked.
+const PAGE_CARD_LINE: &str = "The app shows a published page as a card, so you need not print its link when you publish it. When the person asks for a page's link, give the link from the tool answer's `View it:` line.";
 /// agy forwards no tool answer to the app (agy 1.5.15: an MCP tool's `tool_call_update` has no content), so the app
 /// finds a page only in the reply; the built-in server adds the link to the answer (nexus-desktop-mcp's
 /// `with_view_link`).

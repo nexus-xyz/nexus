@@ -182,9 +182,10 @@ pub use nexus_workbench::mcp_bridge::{relay_to_app, route, serve_lines};
 /// which `nexus-host` uses too.
 pub use nexus_workbench::mcp_bridge::gemini_schema;
 
-/// Adds a `View it:` line with the page's viewer link to a page tool's answer, for an agent that forwards no tool answer
-/// to the app (Antigravity: agy 1.5.15's ACP `tool_call_update` for an MCP tool has no content). The app finds the
-/// page only in the agent's reply then, so the model needs a link to print. `ui`: Nexus UI's base URL. The
+/// Adds a `View it:` line with the page's viewer link to a page tool's answer, so the model has a link to give when
+/// the person asks for one. An agent that forwards no tool answer to the app (Antigravity: agy 1.5.15's ACP
+/// `tool_call_update` for an MCP tool has no content) prints it every time: the app finds the page only in the
+/// agent's reply then. `ui`: Nexus UI's base URL. The
 /// `/app?next=/pages/<id>` link opens the page through the person's active organization (`page_links::page_link`).
 pub fn with_view_link(message: &Value, answer: &mut Value, ui: &str) {
     if message["method"] != "tools/call" {
