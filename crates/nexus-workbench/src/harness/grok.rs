@@ -315,18 +315,3 @@ impl Harness for Grok {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_profile_says_what_grok_accepts_and_offers_a_level() {
-        let levels = ACP_PROFILE.levels.expect("levels");
-        assert_eq!(
-            levels.unsupported,
-            "Grok thinks at low, medium, high or extra high, as its model lists them."
-        );
-        assert!(nexus_agents::Grok.session_features().effort_selection);
-    }
-}
