@@ -26,7 +26,6 @@ pub(crate) mod keychain;
 pub(crate) mod launch;
 pub(crate) mod layout_dump;
 pub(crate) mod library;
-pub(crate) mod library_layout;
 pub(crate) mod links;
 pub(crate) mod live_fields;
 pub(crate) mod local_providers_opt_in;

@@ -68,7 +68,7 @@ pub(crate) use models::{project_create, project_import, project_store, projects_
 #[cfg(unix)]
 pub(crate) use services::stdio;
 #[allow(unused_imports)]
-pub(crate) use services::{library_layout, touch_id};
+pub(crate) use services::touch_id;
 pub(crate) use workspace::{key_bindings, project_commands, project_groups};
 #[rustfmt::skip]
 pub(crate) use ui::{appearance, assets, chat_width, crew_route, external_link, i18n, machine_view, os_motion, palette, panel_motion, shortcut_label, snooze, title_bar, tokens, zoom};
