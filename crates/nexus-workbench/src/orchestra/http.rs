@@ -419,22 +419,13 @@ async fn answer(checked: Checked) -> Response<Body> {
         }
         "ping" => json_response(&rpc_result(&id, json!({}))),
         "tools/list" => {
-            let mut listed = if grant.toolsets.crew {
-                tools::list(workbench.config().subsession_agents)
-            } else {
-                Vec::new()
-            };
-            if grant.toolsets.report {
-                listed.push(tools::report_definition());
-            }
-            if grant.toolsets.terminal {
-                let steers_mid_turn = workbench.record(&caller).ok().is_some_and(|record| {
+            let steers_mid_turn = grant.toolsets.terminal
+                && workbench.record(&caller).ok().is_some_and(|record| {
                     crate::harness::harness(record.summary.agent)
                         .session_features()
                         .steers_mid_turn
                 });
-                listed.extend(crate::terminal::definitions(steers_mid_turn));
-            }
+            let listed = super::definitions(grant.toolsets, steers_mid_turn);
             json_response(&rpc_result(&id, json!({ "tools": listed })))
         }
         "tools/call" => {

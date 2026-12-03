@@ -65,6 +65,54 @@ fn opencode_configs(s: &Setup) -> Vec<serde_json::Value> {
         .collect()
 }
 
+#[tokio::test]
+async fn opencode_gets_the_app_server_only_on_a_host_with_app_tools() {
+    use nexus_workbench::orchestra::SERVER;
+
+    for (name, cloud_without_tools) in [("opencode-app-tools", false), ("opencode-cloud-tools", true)] {
+        let s = setup_with(name, Default::default(), true, |mut config| {
+            config.terminal = true;
+            config
+        });
+        s.host
+            .session_mcp
+            .lock()
+            .expect("host MCP settings")
+            .cloud_without_tools = cloud_without_tools;
+        let session = root(
+            &s,
+            NewThread {
+                agent: SessionAgent::Opencode,
+                permission_mode: PermissionMode::AcceptEdits,
+                orchestration: false,
+                ..new_root(&s.project, "hello")
+            },
+        )
+        .await;
+        let config = &opencode_configs(&s)[0];
+        let events = s.workbench.events(&session.id, 0).expect("session events");
+        assert_eq!(
+            events
+                .iter()
+                .any(|event| matches!(&event.event, WbEvent::Notice { text } if text ==
+                "This agent does not receive Nexus tools on cloud machines.")),
+            cloud_without_tools
+        );
+        if cloud_without_tools {
+            assert!(config["mcp"].get(SERVER).is_none());
+            assert!(config["permission"].get("nexus_app_*").is_none());
+            assert_eq!(config["permission"]["bash"], "ask");
+        } else {
+            assert_eq!(config["mcp"][SERVER]["type"], "remote");
+            assert_eq!(config["permission"]["nexus_app_*"], "ask");
+            assert_eq!(config["permission"]["nexus_app_terminal_list"], "allow");
+            assert_eq!(config["permission"]["bash"], "deny");
+        }
+        s.workbench.shutdown().await;
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
+}
+
 /// The modes the stand-in took over ACP, in order.
 fn modes_taken(s: &Setup) -> Vec<String> {
     std::fs::read_to_string(s.host.memory.join("modes"))

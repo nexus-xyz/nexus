@@ -24,6 +24,7 @@ fn each_modes_serialized_rules_put_reads_after_the_server_wildcards() {
         crate::mcp_servers::AppServers {
             nexus: true,
             browser: true,
+            ..Default::default()
         },
     );
     let snapshot = include_str!("../../tests/fixtures/opencode-mcp-read-allows.txt");
@@ -181,4 +182,110 @@ fn opencode_skips_non_ascii_server_names() {
     assert_eq!(unstarted.invalid_names, entries.invalid_names);
     assert_eq!(unstarted.remote, entries.remote);
     assert_eq!(unstarted.left_out, [BUILTIN, BROWSER]);
+}
+
+#[cfg(feature = "opencode")]
+#[test]
+fn the_app_server_uses_a_run_grant_without_embedding_its_token() {
+    use crate::event::SessionAgent;
+    use crate::orchestra::{self, SERVER, TOKEN_VAR};
+
+    let mut spawn = crate::process::Spawn {
+        program: "/opencode".into(),
+        args: vec!["acp".into()],
+        env: HashMap::from([(
+            CONFIG_VAR.into(),
+            json!({"model": "nexus/model", "mcp": {"other": {"enabled": false}}}).to_string(),
+        )]),
+        cwd: "/project".into(),
+    };
+    let mut grant = orchestra::Grant::new();
+    grant.toolsets.crew = true;
+    orchestra::inject(&mut spawn, SessionAgent::Opencode, &grant, 1234);
+    let mcp = SessionMcp {
+        app_servers: crate::mcp_servers::AppServers {
+            session_tools: Some(grant.toolsets),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    with_mode(&mut spawn.env, PermissionMode::Default, &mcp);
+
+    assert_eq!(spawn.args, ["acp"]);
+    assert!(!spawn.env[CONFIG_VAR].contains(&grant.token));
+    assert!(spawn.env.get(TOKEN_VAR) == Some(&grant.token));
+    assert_eq!(spawn.env["NO_PROXY"], "127.0.0.1");
+    let config = config(&spawn.env);
+    assert_eq!(config["model"], "nexus/model");
+    assert_eq!(config["mcp"]["other"], json!({"enabled": false}));
+    assert_eq!(
+        config["mcp"][SERVER],
+        json!({
+            "type": "remote",
+            "url": format!("http://127.0.0.1:1234/mcp/{}", grant.agent_id),
+            "enabled": true,
+            "oauth": false,
+            "timeout": 660000,
+            "headers": {"Authorization": format!("Bearer {{env:{TOKEN_VAR}}}")},
+        })
+    );
+    assert_eq!(mcp.names(), [SERVER]);
+    assert!(mcp.servers.is_empty());
+}
+
+#[cfg(feature = "opencode")]
+#[test]
+fn app_tool_rules_apply_in_every_mode_and_keep_native_bash_off_with_terminal() {
+    for terminal in [false, true] {
+        let mcp = SessionMcp {
+            app_servers: crate::mcp_servers::AppServers {
+                session_tools: Some(crate::orchestra::Toolsets {
+                    crew: true,
+                    terminal,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for (mode, effect, build_effect, native_bash) in [
+            (PermissionMode::Default, "ask", "ask", "ask"),
+            (PermissionMode::AcceptEdits, "ask", "ask", "ask"),
+            (PermissionMode::Plan, "deny", "ask", "ask"),
+            (PermissionMode::BypassPermissions, "allow", "allow", "allow"),
+        ] {
+            let mut env = HashMap::new();
+            with_mode(&mut env, mode, &mcp);
+            let config = config(&env);
+            assert_eq!(
+                config["permission"]["bash"],
+                if terminal { "deny" } else { native_bash }
+            );
+            for (rules, effect) in [
+                (&config["permission"], effect),
+                (&config["agent"]["build"]["permission"], build_effect),
+                (&config["agent"]["plan"]["permission"], "deny"),
+            ] {
+                assert_eq!(rules["nexus_app_*"], effect);
+                assert_eq!(rules["nexus_app_list_sessions"], "allow");
+                assert!(rules.get("nexus_app_wait_sessions").is_none());
+                assert!(rules.get("nexus_app_start_session").is_none());
+                assert!(rules.get("nexus_app_terminal_run").is_none());
+                assert_eq!(
+                    rules.get("nexus_app_terminal_read").and_then(Value::as_str),
+                    terminal.then_some("allow")
+                );
+                if terminal {
+                    assert_eq!(rules["bash"], "deny");
+                }
+                let keys = rules.as_object().expect("permission map");
+                let mut keys = keys.keys().filter(|key| key.starts_with("nexus_app_"));
+                assert_eq!(keys.next().map(String::as_str), Some("nexus_app_*"));
+            }
+            if !terminal {
+                assert!(config["agent"]["plan"]["permission"].get("bash").is_none());
+                assert!(config["agent"]["build"]["permission"].get("bash").is_none());
+            }
+        }
+    }
 }

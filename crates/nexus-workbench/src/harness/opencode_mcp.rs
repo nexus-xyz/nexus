@@ -11,6 +11,8 @@ use serde_json::Value;
 use crate::acp::{McpTool, tool_content_text};
 #[cfg(feature = "opencode")]
 use crate::mcp_servers::{BUILTIN, SessionMcp, nexus_tools_safe_without_approval};
+#[cfg(feature = "opencode")]
+use crate::orchestra::{self, SERVER, Toolsets};
 
 #[cfg(feature = "opencode")]
 static NEXUS_READS: LazyLock<std::collections::BTreeSet<String>> = LazyLock::new(nexus_tools_safe_without_approval);
@@ -28,12 +30,15 @@ pub(super) fn permissions(mcp: &SessionMcp, effect: &str, allow_reads: bool) -> 
     let names = mcp.names();
     let mut rules = Map::new();
     let prefix = |server: &str| format!("{}_", sanitize(server));
+    let app_tools = mcp.app_servers.session_tools;
     let mut custom_prefixes = Vec::new();
     let builtin = mcp.has_builtin_nexus();
     for name in &names {
         let prefix = prefix(name);
         rules.insert(format!("{prefix}*"), Value::String(effect.into()));
-        if !builtin || name != BUILTIN {
+        if !(name == BUILTIN && builtin
+            || name == SERVER && app_tools.is_some())
+        {
             custom_prefixes.push(prefix);
         }
     }
@@ -45,7 +50,21 @@ pub(super) fn permissions(mcp: &SessionMcp, effect: &str, allow_reads: bool) -> 
             }
         }
     }
+    if let Some(toolsets) = app_tools {
+        allow_app_reads(toolsets, &mut |tool| allow(SERVER, tool));
+    }
     rules
+}
+
+#[cfg(feature = "opencode")]
+fn allow_app_reads(toolsets: Toolsets, allow: &mut impl FnMut(&str)) {
+    for tool in orchestra::definitions(toolsets, false) {
+        if tool["annotations"]["readOnlyHint"] == true
+            && let Some(name) = tool["name"].as_str()
+        {
+            allow(name);
+        }
+    }
 }
 
 #[cfg(feature = "opencode")]

@@ -34,6 +34,7 @@ pub const TOP_PRICE: f64 = 0.001;
 pub struct TestHost {
     pub sync: Mutex<Option<Arc<dyn nexus_workbench::session_sync::Backend>>>,
     pub launches: Mutex<Vec<LaunchRequest>>,
+    pub session_mcp: Mutex<nexus_workbench::mcp_servers::SessionMcp>,
     pub choice_identity: Mutex<Option<String>>,
     pub memory: PathBuf,
     /// More switches for the stand-ins, set before a launch.
@@ -117,7 +118,7 @@ impl Host for TestHost {
             (SessionAgent::Nexus, Some(nexus)) => nexus,
             _ => PathBuf::from(program),
         };
-        let session_mcp = self.session_mcp.lock().expect("MCP").clone();
+        let session_mcp = self.session_mcp.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(async move {
             Ok(Launch {
                 session_mcp,

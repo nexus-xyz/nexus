@@ -1057,11 +1057,6 @@ mod tests {
         assert_eq!(args, vec!["acp".to_string()]);
         assert_eq!(env, agent_env());
         assert!(nexus_workbench::mcp_servers::in_session(SessionAgent::Opencode));
-        assert!(
-            !nexus_workbench::harness::harness(SessionAgent::Opencode)
-                .app_tools()
-                .offered()
-        );
         // Antigravity never runs a native session: a cloud machine refuses its plan.
         write(&dir, "cloud.json", r#"{"machineId":"bx_1"}"#, 0o600);
         assert!(

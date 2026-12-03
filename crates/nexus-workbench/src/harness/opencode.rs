@@ -5,12 +5,10 @@
 //! OpenCode reads permission rules at start. The plan agent applies its own MCP rules when selected.
 
 use std::borrow::Cow;
-#[cfg(feature = "opencode")]
 use std::collections::HashMap;
 use std::time::Duration;
 
 use nexus_agents::{AgentT, Opencode};
-#[cfg(feature = "opencode")]
 use serde_json::Map;
 use serde_json::{Value, json};
 
@@ -28,7 +26,6 @@ use crate::mcp_servers::{InheritedEnv, McpServer, Values, session_servers};
 use super::opencode_mcp;
 
 /// The variable OpenCode reads extra config from, over the person's own files.
-#[cfg(feature = "opencode")]
 const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
 
 const MODES: [PermissionMode; 4] = [
@@ -120,7 +117,14 @@ fn mode_config(mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) -> Map
         .into_iter()
         .map(|(tool, effect)| (tool.to_owned(), Value::String(effect.to_owned())))
         .collect();
-    permission.extend(opencode_mcp::permissions(mcp, mcp_effect(mode), allow_reads));
+    let toolsets_permission = |mode| {
+        let mut rules = opencode_mcp::permissions(mcp, mcp_effect(mode));
+        if mcp.app_servers.session_tools.is_some_and(|tools| tools.terminal) {
+            rules.insert("bash".into(), json!("deny"));
+        }
+        rules
+    };
+    permission.extend(toolsets_permission(mode));
     // A session opened in Plan only can switch live to Ask first.
     let build_mode = if mode == PermissionMode::Plan {
         PermissionMode::Default
@@ -128,8 +132,8 @@ fn mode_config(mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) -> Map
         mode
     };
     let agents = json!({
-        "plan": {"permission": opencode_mcp::permissions(mcp, mcp_effect(PermissionMode::Plan), allow_reads)},
-        "build": {"permission": opencode_mcp::permissions(mcp, mcp_effect(build_mode), allow_reads)},
+        "plan": {"permission": toolsets_permission(PermissionMode::Plan)},
+        "build": {"permission": toolsets_permission(build_mode)},
     });
     let mut config = Map::new();
     config.insert("permission".into(), Value::Object(permission));
@@ -144,7 +148,34 @@ fn mode_config(mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) -> Map
 /// provider). A narrower rule in the person's or project's config can override a wildcard here if their config lists
 /// the same wildcard first, for example `db_*` followed by `db_query`.
 #[cfg(feature = "opencode")]
-pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) {
+pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &SessionMcp) {
+    change_config(env, |config| config.extend(mode_config(mode, mcp)));
+}
+
+pub(crate) fn with_app_tools(env: &mut HashMap<String, String>, url: String) {
+    use crate::orchestra::{SERVER, TOKEN_VAR, TOOL_TIMEOUT};
+
+    change_config(env, |config| {
+        let mut servers = config
+            .remove("mcp")
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default();
+        servers.insert(
+            SERVER.into(),
+            json!({
+                "type": "remote",
+                "url": url,
+                "enabled": true,
+                "oauth": false,
+                "timeout": TOOL_TIMEOUT.as_millis() as u64,
+                "headers": {"Authorization": format!("Bearer {{env:{TOKEN_VAR}}}")},
+            }),
+        );
+        config.insert("mcp".into(), Value::Object(servers));
+    });
+}
+
+fn change_config(env: &mut HashMap<String, String>, change: impl FnOnce(&mut Map<String, Value>)) {
     let mut config = env
         .get(CONFIG_VAR)
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -153,7 +184,7 @@ pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &
             _ => None,
         })
         .unwrap_or_default();
-    config.extend(mode_config(mode, mcp, allow_reads));
+    change(&mut config);
     env.insert(CONFIG_VAR.into(), Value::Object(config).to_string());
 }
 
@@ -341,7 +372,7 @@ impl Harness for Opencode {
     }
 
     fn app_tools(&self) -> AppTools {
-        AppTools::NotOffered
+        AppTools::OpenCodeConfig
     }
 
     fn mcp_status(&self) -> McpStatus {

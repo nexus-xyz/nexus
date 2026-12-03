@@ -2606,7 +2606,7 @@ impl Host for GpuiHost {
                     client_agent.local_install_command()
                 ));
             };
-            // An agent that takes its servers in its session gets them through the launcher, with no app tools.
+            // An agent that takes its Settings servers through ACP gets them through the launcher.
             let in_session = nexus_workbench::mcp_servers::in_session(request.agent);
             let offers_tools = nexus_workbench::harness::harness(request.agent).app_tools().offered() || in_session;
             let launch_env = agent_env();

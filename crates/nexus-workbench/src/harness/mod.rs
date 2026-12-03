@@ -126,6 +126,7 @@ pub enum AppTools {
         disallow_native_shell: bool,
     },
     CodexOverride,
+    OpenCodeConfig,
     NotOffered,
 }
 

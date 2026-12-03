@@ -679,7 +679,7 @@ impl Host for HeadlessHost {
                     client_agent.entry().install.command
                 ));
             };
-            // An agent that takes its servers in its session gets them through the launcher, with no app tools.
+            // An agent that takes its Settings servers through ACP gets them through the launcher.
             let in_session_mcp = nexus_workbench::mcp_servers::in_session(request.agent);
             let offers_tools = behavior.app_tools().offered() || in_session_mcp;
             let launch_env = agent_env(&shell);
