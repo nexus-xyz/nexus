@@ -35,6 +35,10 @@ fn grok_delivers_local_servers_through_the_session_launcher() {
     let servers = [db, remote, off, builtin, browser];
 
     assert!(mcp_servers::in_session(SessionAgent::Grok));
+    assert!(
+        !Grok.app_tools().offered(),
+        "Grok uses its own shell instead of the shared terminal"
+    );
     assert_eq!(
         mcp_servers::launch(SessionAgent::Grok, &servers, &values),
         (vec![], vec![])
@@ -116,6 +120,10 @@ fn grok_qualifies_tools_from_launched_servers() {
         name(json!({"rawOutput":{"type":"MCP","server_name":"nexus__pages","tool_name":"create"}})),
         None
     );
+    assert_eq!(
+        name(json!({"rawOutput":{"type":"Shell","server_name":"db","tool_name":"migrate"}})),
+        None
+    );
 }
 
 #[test]
@@ -123,6 +131,6 @@ fn grok_passes_through_mcp_text_without_a_structured_part() {
     let pretty = serde_json::to_string_pretty(&json!({"page":{"id":"pag_draft","title":"Draft"}})).expect("page");
     for text in ["pong", pretty.as_str()] {
         let raw = json!({"type":"MCP","tool_name":"createPage","server_name":"nexus","output":{"OkayOutput":text}});
-        assert_eq!(mcp::tool_output(&raw).as_deref(), Some(text));
+        assert_eq!(mcp::tool_output(&raw), Some(text));
     }
 }

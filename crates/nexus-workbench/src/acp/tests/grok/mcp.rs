@@ -94,15 +94,37 @@ fn groks_use_tool_events_show_the_qualified_tool_arguments_and_result() {
             "sessionUpdate":"tool_call_update","toolCallId":CALL,"status":"completed","rawOutput":raw_output(),
         }),
     );
-    let expected = json!([
-        {"type":"text","text":"pong https://example.invalid/page/art_probe"},
-        {"type":"text","text":r#"{"page":{"id":"art_probe","title":"Probe"}}"#}
-    ])
-    .to_string();
     assert!(out.iter().any(
         |out| matches!(out, Out::Event(WbEvent::ToolResult { output, is_error:false, .. })
-        if output == &expected)
+        if output == "pong https://example.invalid/page/art_probe")
     ));
+}
+
+#[test]
+fn grok_keeps_page_tool_output_as_plain_text() {
+    let (mut driver, open) = open_with_mcp(Default, false, session_mcp());
+    let id = answer_open(&mut driver, &open["id"], Default);
+    driver.read(&reply(&id, None));
+    let text = "Published Draft.\nView it: https://example.invalid/a/pag_draft";
+    let page = json!({"page":{"id":"pag_draft","title":"Draft"}});
+    let pretty = serde_json::to_string_pretty(&page).expect("a pretty page answer");
+    for (id, okay, expected) in [
+        ("viewer", format!("{text}\n{page}"), text),
+        ("create", pretty.clone(), pretty.as_str()),
+    ] {
+        let out = update(
+            &mut driver,
+            json!({
+                "sessionUpdate":"tool_call","toolCallId":id,"title":"nexus__createPage","kind":"other",
+                "status":"completed",
+                "rawOutput":{"type":"MCP","tool_name":"createPage","server_name":"nexus","output":{"OkayOutput":okay}},
+            }),
+        );
+        assert!(out.iter().any(
+            |out| matches!(out, Out::Event(WbEvent::ToolResult { output, is_error:false, .. })
+            if output == expected)
+        ));
+    }
 }
 
 #[test]
@@ -154,26 +176,22 @@ fn grok_loads_servers_again_without_relogging_a_replayed_mcp_call() {
 }
 
 #[test]
-fn grok_announces_skipped_servers_once_when_new_and_never_when_loading() {
-    for resume in [false, true] {
-        let (mut driver, request) = open_with_mcp(Default, resume, session_mcp());
-        assert_eq!(request["params"]["mcpServers"], json!(session_mcp().servers));
-        let response = json!({"jsonrpc":"2.0","id":request["id"],"result":{"sessionId":SESSION}}).to_string();
-        let out = driver.read(&response);
-        let expected = [
-            "Grok sessions in Nexus take local MCP servers. Remote servers skipped: docs.",
+fn grok_announces_skipped_servers_on_new_but_not_on_load() {
+    let (mut driver, new) = open_with_mcp(Default, false, session_mcp());
+    assert_eq!(new["params"]["mcpServers"], json!(session_mcp().servers));
+    let out = driver.read(&json!({"jsonrpc":"2.0","id":new["id"],"result":{"sessionId":SESSION}}).to_string());
+    assert_eq!(
+        notices(&out),
+        [
+            "Grok sessions in Nexus take only local MCP servers. Skipped: docs. \
+         To use one, add it in Settings as a Local command.",
             "These MCP servers did not start in this session: local-db. Start the session again to try them again.",
-        ];
-        assert_eq!(
-            notices(&out),
-            if resume {
-                vec![]
-            } else {
-                expected.map(String::from).to_vec()
-            }
-        );
-        assert!(notices(&driver.read(&response)).is_empty());
-    }
+        ]
+    );
+
+    let (mut resumed, load) = open_with_mcp(Default, true, session_mcp());
+    let out = resumed.read(&json!({"jsonrpc":"2.0","id":load["id"],"result":{"sessionId":SESSION}}).to_string());
+    assert!(notices(&out).is_empty());
 }
 
 #[test]
@@ -203,6 +221,40 @@ fn grok_keeps_execute_calls_as_shell_commands() {
             if name == "Bash" && input["command"] == title))
         );
     }
+}
+
+#[test]
+fn grok_displays_a_title_only_call_when_its_turn_ends() {
+    let (mut driver, open) = open_with_mcp(Default, false, session_mcp());
+    let id = answer_open(&mut driver, &open["id"], Default);
+    driver.read(&reply(&id, None));
+    let prompt = sent(&driver.prompt("Migrate the database".into(), Vec::new()));
+    let out = update(
+        &mut driver,
+        json!({
+            "sessionUpdate":"tool_call","toolCallId":CALL,"title":"db__migrate",
+        }),
+    );
+    assert!(!out.iter().any(|out| matches!(out, Out::Event(WbEvent::Tool { .. }))));
+
+    let out = driver.read(
+        &json!({
+            "jsonrpc":"2.0","id":prompt[0]["id"],"result":{"stopReason":"end_turn"},
+        })
+        .to_string(),
+    );
+    let row = out
+        .iter()
+        .position(|out| {
+            matches!(out, Out::Event(WbEvent::Tool { id, name, .. })
+        if id == CALL && name == "db__migrate")
+        })
+        .expect("the title-only tool row");
+    let end = out
+        .iter()
+        .position(|out| matches!(out, Out::Result { .. }))
+        .expect("the end of the turn");
+    assert!(row < end);
 }
 
 #[test]

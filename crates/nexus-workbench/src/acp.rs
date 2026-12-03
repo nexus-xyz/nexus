@@ -135,7 +135,8 @@ pub struct ThinkingLevels {
 
 /// Resolves an ACP update using the names of the MCP servers Nexus launched for the session.
 type McpToolName = for<'a> fn(&'a Value, &[String]) -> Option<McpTool<'a>>;
-type McpToolOutput = fn(&Value) -> Option<Cow<'_, str>>;
+/// Extracts the MCP result text from the agent's protocol payload.
+type McpToolOutput = fn(&Value) -> Option<&str>;
 
 /// A tool's workbench name and the arguments passed to the MCP server.
 pub struct McpTool<'a> {
@@ -192,7 +193,9 @@ struct Call {
     title: String,
     /// The agent's own name for the tool (`write_file`).
     name: String,
-    /// The MCP name used for tool rows and approvals.
+    /// The qualified MCP name in Tool and Approval events.
+    /// Readers use it for logs, rows and folds, approval notices, linked results, context attribution, page cards
+    /// and browser routing.
     mcp_name: Option<String>,
     /// The server's arguments without the agent's wrapper.
     mcp_input: Option<Value>,
@@ -383,7 +386,8 @@ impl Driver {
         }
         let remote = (!self.mcp.remote.is_empty()).then(|| {
             format!(
-                "{} sessions in Nexus take local MCP servers. Remote servers skipped: {}.",
+                "{} sessions in Nexus take only local MCP servers. Skipped: {}. \
+                 To use one, add it in Settings as a Local command.",
                 self.profile.name,
                 self.mcp.remote.join(", ")
             )
@@ -773,8 +777,16 @@ impl Driver {
         self.prompted = None;
         // The prompt's answer ends the turn the agent may have run before it too: it streamed into this one.
         self.own_turn = false;
-        self.open_calls.clear();
         out.extend(self.end_text());
+        for id in self.open_calls.drain() {
+            if self.profile.wait_for_tool_kind
+                && let Some(call) = self.calls.get_mut(&id)
+                && !call.shown
+                && call.kind.is_empty()
+            {
+                out.push(Self::show_tool(&self.profile, id, call));
+            }
+        }
         if let Some(usage) = result.and_then(|result| result.get("usage")) {
             let tokens = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
             out.push(Out::Call {
@@ -1164,6 +1176,17 @@ impl Driver {
         }
     }
 
+    fn show_tool(profile: &Profile, id: String, call: &mut Call) -> Out {
+        call.shown = true;
+        let (name, input) = Self::shown_as(call, profile);
+        Out::Event(WbEvent::Tool {
+            id,
+            name,
+            input,
+            parent: None,
+        })
+    }
+
     /// Takes in one tool call update; shows the call once enough is known, and its result once it ends.
     fn tool(&mut self, update: &Value, asked: bool) -> Vec<Out> {
         let Some(id) = update.get("toolCallId").and_then(Value::as_str).map(String::from) else {
@@ -1231,14 +1254,7 @@ impl Driver {
             && call.content.is_empty();
         let waits = waits_for_kind || waits_for_diff;
         if !call.shown && (!waits || ended || asked) {
-            call.shown = true;
-            let (name, input) = Driver::shown_as(call, &self.profile);
-            out.push(Out::Event(WbEvent::Tool {
-                id: id.clone(),
-                name,
-                input,
-                parent: None,
-            }));
+            out.push(Self::show_tool(&self.profile, id.clone(), call));
         }
         if ended && !call.ended {
             call.ended = true;
@@ -1267,7 +1283,7 @@ impl Driver {
                     }
                 }
             }
-            let (output, truncated) = cap(mcp_output.map_or_else(|| output.join("\n"), Cow::into_owned));
+            let (output, truncated) = cap(mcp_output.map_or_else(|| output.join("\n"), String::from));
             out.push(Out::Event(WbEvent::ToolResult {
                 id,
                 output,

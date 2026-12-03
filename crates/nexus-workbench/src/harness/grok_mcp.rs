@@ -73,9 +73,12 @@ pub(super) fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<Mcp
         .flatten()
         .find_map(|name| qualified_name(name, launched))
         .or_else(|| {
+            if !mcp_result {
+                return None;
+            }
             let server = output["server_name"].as_str()?;
             let tool = output["tool_name"].as_str()?;
-            mcp_name(server, tool, launched)
+            mcp_name(server, tool, None)
         })?;
     let input = input.get("tool_input").map(Cow::Borrowed).or_else(|| {
         (input.is_object() && (wrapped || input.get("tool_name").is_some())).then(|| Cow::Owned(json!({})))
@@ -83,27 +86,20 @@ pub(super) fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<Mcp
     Some(McpTool { name, input })
 }
 
-/// Reads MCP OkayOutput and the message from tool_execution_failed.
-/// Keep the original MCP text as the first content block when Grok appends a compact JSON object.
-/// Page links read that first block to find the server's page answer.
-pub(super) fn tool_output(raw: &Value) -> Option<Cow<'_, str>> {
+/// Reads the server's plain text from OkayOutput or the message from tool_execution_failed.
+/// Grok appends structured content as a compact JSON line after the MCP text.
+pub(super) fn tool_output(raw: &Value) -> Option<&str> {
     if raw["type"].as_str() == Some("MCP") {
         let output = raw.pointer("/output/OkayOutput")?.as_str()?;
         if let Some((text, tail)) = output.trim_end().rsplit_once('\n')
             && !text.is_empty()
             && serde_json::from_str::<serde_json::Map<String, Value>>(tail).is_ok()
         {
-            return Some(Cow::Owned(
-                json!([
-                    {"type":"text","text":text},
-                    {"type":"text","text":tail},
-                ])
-                .to_string(),
-            ));
+            return Some(text.strip_suffix('\r').unwrap_or(text));
         }
-        Some(Cow::Borrowed(output))
+        Some(output)
     } else if raw["error"].as_str() == Some("tool_execution_failed") {
-        raw["message"].as_str().map(Cow::Borrowed)
+        raw["message"].as_str()
     } else {
         None
     }

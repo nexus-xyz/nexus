@@ -124,7 +124,8 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
     assert_eq!(
         notices(&out),
         [
-            "Antigravity sessions in Nexus take local MCP servers. Remote servers skipped: docs, jira.",
+            "Antigravity sessions in Nexus take only local MCP servers. Skipped: docs, jira. \
+             To use one, add it in Settings as a Local command.",
             "These MCP servers did not start in this session: local-db. Start the session again to try them again."
         ]
     );
