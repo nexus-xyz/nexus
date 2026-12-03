@@ -8,11 +8,12 @@ use serde_json::json;
 
 use super::claude_trust::trust_reply;
 use super::overlay::OverlaySlot;
-use super::project_memory_menu::{CHOICES, memory_row, selected, sharing_reply};
-use super::sidebar::menu_row_with_icon_color;
-use super::{Workspace, menu_item_hover};
+use super::project_memory_menu::{CHOICES, radio, selected, sharing_reply, value_label};
+use super::sidebar::{hint, menu_row_with_icon_color};
+use super::{Workspace, glyph, menu_item_hover};
 use crate::i18n::tr;
 use crate::palette::Palette;
+use gpui_kit::component::{h_flex, v_flex};
 
 struct RowFocus {
     handle: FocusHandle,
@@ -83,7 +84,7 @@ impl Workspace {
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
+    ) -> Option<impl IntoElement + use<>> {
         if self.project_trust_saving(ids) {
             return Some(
                 trust_row(Lucide::Shield, tr("Saving…"), palette.icon)
@@ -237,50 +238,107 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The Memory row, once every project's choice has been read.
+    /// The projects' Memory choices as read, once every answer is in hand.
+    fn project_memory_choices(&self, ids: &[String]) -> Vec<Sharing> {
+        let menu = &self.claude_trust.memory;
+        ids.iter()
+            .filter(|id| menu.answered.contains(*id))
+            .filter_map(|id| menu.read.get(id).copied())
+            .collect()
+    }
+
+    /// The Memory row: "Memory", its value and a chevron that opens the choices. None until a choice has been read.
     pub(super) fn render_project_memory(
         &self,
         ids: &[String],
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
-        use gpui_kit::component::v_flex;
-
+    ) -> Option<Stateful<Div>> {
         if ids.is_empty() {
             return None;
         }
         if ids.iter().any(|id| self.claude_trust.memory.saving.contains(id)) {
             return Some(
-                v_flex().child(
-                    memory_row("project-memory-saving", tr("Saving…"), false, palette.icon)
-                        .cursor_default()
-                        .opacity(0.6)
-                        .on_click(|_, _, cx| cx.stop_propagation()),
-                ),
+                menu_row_with_icon_color("project-memory-saving", Lucide::Brain, tr("Saving…"), palette.icon)
+                    .debug_selector(|| "project-memory-saving".into())
+                    .cursor_default()
+                    .opacity(0.6)
+                    .on_click(|_, _, cx| cx.stop_propagation()),
             );
         }
-        let choices: Vec<_> = ids
-            .iter()
-            .filter(|id| self.claude_trust.memory.answered.contains(*id))
-            .filter_map(|id| self.claude_trust.memory.read.get(id).copied())
-            .collect();
-        if choices.is_empty() {
-            return None;
-        }
-        Some(v_flex().children(CHOICES.map(|(sharing, id, label)| {
-            let ids = ids.to_vec();
-            let checked = selected(&choices, sharing);
-            memory_row(id, tr(label), checked, palette.icon)
-                .when(!checked, |row| {
-                    row.cursor_pointer().hover(|style| menu_item_hover(style, palette))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
+        let value = value_label(&self.project_memory_choices(ids))?;
+        let label = div().flex_1().min_w(px(0.)).truncate().child(tr("Memory"));
+        Some(
+            menu_row_with_icon_color("project-memory", Lucide::Brain, label, palette.icon)
+                .debug_selector(|| "project-memory".into())
+                .cursor_pointer()
+                .hover(|style| menu_item_hover(style, palette))
+                .child(
+                    div()
+                        .debug_selector(|| "project-memory-value".into())
+                        .child(hint(tr(value), palette)),
+                )
+                .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
+                .on_click(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
-                    if !checked {
-                        this.save_project_memory(&ids, sharing, cx);
-                    }
-                }))
-        })))
+                    this.claude_trust.memory.page = true;
+                    cx.notify();
+                })),
+        )
+    }
+
+    /// The Memory choices, in the menu's place: a way back, then each choice with its radio and what it does. Picking
+    /// the current choice only closes the menu.
+    pub(super) fn render_project_memory_page(
+        &self,
+        ids: &[String],
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let choices = self.project_memory_choices(ids);
+        let back = menu_row_with_icon_color("project-memory-back", Lucide::ChevronLeft, tr("Memory"), palette.icon)
+            .debug_selector(|| "project-memory-back".into())
+            .cursor_pointer()
+            .hover(|style| menu_item_hover(style, palette))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.claude_trust.memory.page = false;
+                cx.notify();
+            }));
+        v_flex()
+            .debug_selector(|| "project-memory-page".into())
+            .child(back)
+            .children(CHOICES.map(|(sharing, id, label, detail)| {
+                let ids = ids.to_vec();
+                let on = selected(&choices, sharing);
+                h_flex()
+                    .id(id)
+                    .debug_selector(move || if on { format!("{id}-selected") } else { id.to_string() })
+                    .items_start()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(crate::tokens::radius::CONTROL))
+                    .cursor_pointer()
+                    .hover(|style| menu_item_hover(style, palette))
+                    .child(div().pt(px(2.)).child(radio(on, palette)))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(tr(label))
+                            .child(div().text_size(px(12.)).text_color(palette.muted).child(tr(detail))),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if on {
+                            this.overlay.close_project_menu();
+                            cx.notify();
+                        } else {
+                            this.save_project_memory(&ids, sharing, cx);
+                        }
+                    }))
+            }))
     }
 }
 

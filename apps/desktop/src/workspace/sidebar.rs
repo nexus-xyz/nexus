@@ -1147,6 +1147,7 @@ impl Workspace {
                     cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         this.open_overlay(Overlay::ProjectMenu(id.clone()));
+                        this.claude_trust.memory.page = false;
                         this.read_project_menu_trust(&members, cx);
                         this.read_project_menu_memory(&members, cx);
                     })
@@ -1367,6 +1368,7 @@ impl Workspace {
             cx.notify();
         } else {
             self.open_overlay(Overlay::ProjectMenu(id.to_string()));
+            self.claude_trust.memory.page = false;
             self.read_project_menu_trust(ids, cx);
             self.read_project_menu_memory(ids, cx);
         }
@@ -1406,6 +1408,31 @@ impl Workspace {
                     }
                 }))
         };
+        let menu = menu_box(
+            SharedString::from(format!("project-menu-{}", project.id)),
+            240.,
+            palette,
+        )
+        .text_size(px(ROW_TEXT))
+        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            this.overlay.close_project_menu();
+            cx.notify();
+        }));
+        let menu = if self.claude_trust.memory.page {
+            menu.child(self.render_project_memory_page(ids, palette, cx))
+        } else {
+            // Actions on the project, then the agents' settings for it (Trust, Memory), cut by a line.
+            let trust = self.render_project_trust(&project.id, ids, palette, window, cx);
+            let memory = self.render_project_memory(ids, palette, cx);
+            let settings = trust.is_some() || memory.is_some();
+            menu.child(pin)
+                .child(archive)
+                .when(settings, |menu| {
+                    menu.child(div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring()))
+                })
+                .children(trust)
+                .children(memory)
+        };
         div().absolute().right_0().top(px(ROW)).child(
             deferred(
                 anchored()
@@ -1413,23 +1440,9 @@ impl Workspace {
                     .offset(point(px(0.), px(2.)))
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        // Reserve the full height for window snapping. Late reads must leave Archive in place.
-                        div().h(px(6. * MENU_ROW_HEIGHT + 12.)).child(
-                            menu_box(
-                                SharedString::from(format!("project-menu-{}", project.id)),
-                                240.,
-                                palette,
-                            )
-                            .text_size(px(ROW_TEXT))
-                            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                this.overlay.close_project_menu();
-                                cx.notify();
-                            }))
-                            .child(pin)
-                            .child(archive)
-                            .children(self.render_project_trust(&project.id, ids, palette, window, cx))
-                            .children(self.render_project_memory(ids, palette, cx)),
-                        ),
+                        // Reserve the tallest page's height for window snapping (the Memory choices, each with its
+                        // line). Late reads must leave Archive in place.
+                        div().h(px(8. * MENU_ROW_HEIGHT + 12.)).child(menu),
                     ),
             )
             .with_priority(1),
