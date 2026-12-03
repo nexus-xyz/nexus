@@ -40,10 +40,11 @@ impl Workspace {
     fn missing_cloning(&self) -> bool {
         match &self.cloud_ui.missing_on {
             Some(_) => self
-                .server_folder
+                .clones
+                .server
                 .as_ref()
                 .is_some_and(|folder| folder.in_menu && folder.clone.is_some()),
-            None => self.clone_form.as_ref().is_some_and(|form| form.in_menu),
+            None => self.clones.form.as_ref().is_some_and(|form| form.in_menu),
         }
     }
 
@@ -70,7 +71,7 @@ impl Workspace {
 
     /// Cancel: no repository picked, and the session stays where it was asked to run.
     fn missing_cancel(&mut self, cx: &mut Context<Self>) {
-        if self.cloning() || self.server_folder.as_ref().is_some_and(|folder| folder.cloning()) {
+        if self.clones.window_cloning() || self.clones.server_cloning() {
             return;
         }
         self.missing_back(cx);
