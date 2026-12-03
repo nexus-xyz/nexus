@@ -60,6 +60,9 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
 
 mod breakdown;
 mod calls;
+#[cfg(test)]
+#[path = "usage/crumbs_tests.rs"]
+mod crumbs_tests;
 mod format;
 mod head;
 mod limits;
