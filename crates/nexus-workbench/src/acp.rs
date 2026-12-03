@@ -151,14 +151,6 @@ enum Asked {
     /// `session/new` or `session/load`.
     Open,
     Prompt,
-    /// A request from the workbench: its answer is an [`Out::Ack`].
-    /// A thinking level is [`Asked::Level`], so nothing builds this until another request needs it.
-    #[allow(dead_code)]
-    Ack(String),
-    /// A setting applied as the conversation opens: only a refusal is said.
-    /// A thinking level is [`Asked::Level`], so nothing builds this until another setting needs it.
-    #[allow(dead_code)]
-    Setting(&'static str),
     /// A mode request, with the native `acp_mode` and the sequence number for its answer.
     /// `request` is None for the opening mode.
     Mode {
@@ -940,7 +932,6 @@ impl Driver {
             }
             (Asked::Prompt, Some(error)) if signed_out => self.end_turn(Some(&result), Some(self.sign_in(&error))),
             (Asked::Prompt, error) => self.end_turn(Some(&result), error),
-            (Asked::Ack(request_id), error) => vec![Out::Ack { request_id, error }],
             (Asked::Model { request, model }, error) => {
                 let mut out = Vec::new();
                 match (request, error) {
@@ -1093,32 +1084,18 @@ impl Driver {
                     None => {
                         let mut out = Vec::new();
                         if let Some(error) = error {
-                            let text = if invalid {
-                                format!(
-                                    "{} did not take this session's thinking level: {error} \
-                                     This session uses its default.",
+                            let suffix = if invalid { " This session uses its default." } else { "" };
+                            out.push(Out::Event(WbEvent::Notice {
+                                text: format!(
+                                    "{} did not take this session's thinking level: {error}{suffix}",
                                     self.profile.name
-                                )
-                            } else {
-                                format!(
-                                    "{} did not take this session's thinking level: {error}",
-                                    self.profile.name
-                                )
-                            };
-                            out.push(Out::Event(WbEvent::Notice { text }));
+                                ),
+                            }));
                         }
                         out.extend(self.settled());
                         out
                     }
                 }
-            }
-            (Asked::Setting(_), None) => self.settled(),
-            (Asked::Setting(what), Some(error)) => {
-                let mut out = vec![Out::Event(WbEvent::Notice {
-                    text: format!("{} did not take this session's {what}: {error}", self.profile.name),
-                })];
-                out.extend(self.settled());
-                out
             }
         }
     }
