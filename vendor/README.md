@@ -9,8 +9,8 @@ that sleep while nothing changes. And a zoom for the whole window (`apps/desktop
 glass) on Linux, Windows and macOS. And a mouse wheel's notch that glides as in Chromium.
 Linux notifications also share one D-Bus connection.
 
-The copies leave out the crates' examples, benches and tests, and the `[[example]]`, `[[bench]]` and `[[test]]`
-entries that name them. Every other change has a comment that starts with "Nexus":
+The copies omit upstream examples, benches, tests, and their manifest entries.
+Nexus adds Linux notification regression tests. Every other change has a comment that starts with "Nexus":
 
 - `gpui-pre/src/elements/animation.rs`: `animate_with_reduced_motion()` lets the sidebar pulse its active marks in place.
 - `gpui-pre/src/text_system/line_layout.rs`: `CacheKey` and `CacheKeyRef` include `max_lines`. Upstream omits it, so an
@@ -38,7 +38,8 @@ entries that name them. Every other change has a comment that starts with "Nexus
   (`set_scroll_event_time`, `monotonic_ms_instant`). The app resamples touchpad scrolling by it (`src/web/resample.rs`),
   as Chromium does; the time the event reached the app is up to a few milliseconds off.
 - `gpui-pre-linux/src/linux/system_notifications.rs` and `system_notifications/`: Linux notifications share one D-Bus
-  connection. The task handles actions, replacement and dismissal. It bounds local state so expired popups can stay in history.
+  connection. The task handles actions, replacement and dismissal. It keeps expired popups in desktop history.
+  The Linux desktop CI job runs the notification tests against a dedicated D-Bus daemon.
 - `gpui-pre-linux/src/linux/wayland/client.rs`: scroll events carry the axis events' time. `wl_pointer.axis_stop`
   (fingers off the touchpad), which upstream drops, comes as a zero-delta scroll with `TouchPhase::Ended`: the app
   starts a fling there.

@@ -74,13 +74,10 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --locked -p nexus-desktop-gpui --all-targets
       - name: cargo nextest
-        if: runner.os != 'Linux'
         run: cargo nextest run --locked -p nexus-desktop-gpui
-      - name: cargo nextest (Linux)
+      - name: Linux GPUI notification tests
         if: runner.os == 'Linux'
-        run: >-
-          dbus-run-session -- cargo nextest run --locked -p nexus-desktop-gpui -p gpui-pre-linux
-          -E 'package(nexus-desktop-gpui) | test(system_notifications::)'
+        run: cargo nextest run --locked -p gpui-pre-linux -E 'test(system_notifications::)'
       # The one-line installers, against a local fake feed. Each runner tests the script for its own system.
       - name: installer tests
         run: node --test apps/desktop/packaging/install/install.test.mjs

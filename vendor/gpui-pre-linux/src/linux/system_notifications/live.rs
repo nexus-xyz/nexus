@@ -22,6 +22,10 @@ pub(super) struct Live {
 }
 
 impl Live {
+    pub(super) fn contains(&self, id: u32) -> bool {
+        self.by_id.contains_key(&id)
+    }
+
     pub(super) fn id_for(&self, tag: &SharedString) -> Option<u32> {
         self.by_tag.get(tag).copied()
     }

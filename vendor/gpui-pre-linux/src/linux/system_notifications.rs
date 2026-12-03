@@ -10,6 +10,7 @@ use gpui::{BackgroundExecutor, ForegroundExecutor, SystemNotification, SystemNot
 
 mod bus;
 mod live;
+mod pending;
 
 type ResponseCallback = Rc<RefCell<Option<Box<dyn FnMut(SystemNotificationResponse)>>>>;
 
@@ -25,7 +26,12 @@ impl SystemNotificationState {
     pub(crate) fn new(executor: &BackgroundExecutor) -> Self {
         let (response_sender, response_receiver) = mpsc::unbounded();
         let (commands, receiver) = mpsc::unbounded();
-        let bus_task = executor.spawn(bus::NotificationBus::run(Builder::session, receiver, response_sender));
+        let bus_task = executor.spawn(bus::NotificationBus::run(
+            Builder::session,
+            bus::CALL_TIMEOUT,
+            receiver,
+            response_sender,
+        ));
         Self {
             commands,
             _bus_task: bus_task,
@@ -72,5 +78,5 @@ impl SystemNotificationState {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-#[path = "system_notifications/bus_tests.rs"]
+#[path = "system_notifications/bus_tests.rs"] // Nexus: Run notification tests on an isolated bus.
 mod bus_tests;
