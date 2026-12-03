@@ -185,7 +185,7 @@ fn tray_feedback_explains_why_an_account_is_needed_in_local_and_signed_out(cx: &
                 "Sign in to send feedback."
             );
             use super::overlay::OverlaySlot as _;
-            assert!(!workspace.overlay.feedback());
+            assert!(workspace.overlay.feedback().is_none());
         });
     }
 }
@@ -210,7 +210,7 @@ fn account_menu_feedback_opens_the_feedback_dialog(cx: &mut TestAppContext) {
     cx.simulate_click(feedback.center(), Modifiers::none());
 
     workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.overlay.feedback());
+        assert!(workspace.overlay.feedback().is_some());
         assert!(!workspace.overlay.person_menu());
     });
 }

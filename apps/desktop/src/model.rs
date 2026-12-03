@@ -1,5 +1,6 @@
 //! What the chat shows, read from Gateway's JSON: the session list, a session's messages and the models.
 
+use crate::ui::format::{compact, usd};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -339,44 +340,6 @@ pub fn model_name(model: &str) -> &str {
     if name.is_empty() { model } else { name }
 }
 
-/// 1.2k, 34k, 1.5M: a token count at a glance (`compact`).
-pub fn compact(n: u64) -> String {
-    let trim = |value: String| value.strip_suffix(".0").map(String::from).unwrap_or(value);
-    match n {
-        0..=999 => n.to_string(),
-        1000..=999_999 => {
-            let k = n as f64 / 1000.;
-            format!("{}k", trim(format!("{k:.*}", usize::from(n < 10_000))))
-        }
-        _ => format!("{}M", trim(format!("{:.1}", n as f64 / 1_000_000.))),
-    }
-}
-
-/// A cost as the Nexus app writes it (`usd`): whole cents with two places, small amounts with four or six.
-pub fn usd(value: f64) -> String {
-    let abs = value.abs();
-    if abs == 0. {
-        return "$0.00".into();
-    }
-    if abs >= 100. || (value * 100. - (value * 100.).round()).abs() < 1e-9 {
-        let fixed = format!("{abs:.2}");
-        let (whole, cents) = fixed.split_once('.').unwrap_or((&fixed, "00"));
-        let mut grouped = String::new();
-        for (at, digit) in whole.chars().enumerate() {
-            if at > 0 && (whole.len() - at) % 3 == 0 {
-                grouped.push(',');
-            }
-            grouped.push(digit);
-        }
-        return format!("{}${grouped}.{cents}", if value < 0. { "-" } else { "" });
-    }
-    if abs >= 0.01 {
-        format!("${value:.4}")
-    } else {
-        format!("${value:.6}")
-    }
-}
-
 /// A page attached to a chat answer (`ChatPageBlock`): which page, which version, its title and format.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageBlock {
@@ -580,21 +543,6 @@ mod tests {
             ..answer("x")
         }];
         assert!(meta_for(&[(Role::Assistant, false)], &bare)[0].is_none());
-    }
-
-    #[test]
-    fn formats_cost_and_tokens() {
-        assert_eq!(usd(0.), "$0.00");
-        assert_eq!(usd(0.18), "$0.18");
-        assert_eq!(usd(0.0123), "$0.0123");
-        assert_eq!(usd(0.000123), "$0.000123");
-        assert_eq!(usd(1234.5), "$1,234.50");
-        assert_eq!(compact(999), "999");
-        assert_eq!(compact(1234), "1.2k");
-        assert_eq!(compact(10_000), "10k");
-        assert_eq!(compact(41_000), "41k");
-        assert_eq!(compact(1_500_000), "1.5M");
-        assert_eq!(compact(2_000_000), "2M");
     }
 
     #[test]

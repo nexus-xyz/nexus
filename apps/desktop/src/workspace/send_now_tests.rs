@@ -54,7 +54,7 @@ fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCont
                 receive
             }),
         );
-        workspace.run_fixtures.insert("keys".into(), runs);
+        workspace.code_state.run_fixtures.insert("keys".into(), runs);
         let mut view = CodeView::new("keys".into(), window, cx);
         view.loaded = true;
         workspace.view = View::Code(view);

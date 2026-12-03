@@ -39,6 +39,10 @@
 #               A second person approves `release`, then the `release` job creates the tag `v<version>` on the
 #               commit, before it uploads anything. The workflow's own token creates it, so the tag starts no
 #               second run. A tag pushed by hand still works as before.
+# A move back: `move_back_to` names an older published version of internal, beta or stable, and the `move-back` job
+# points that channel's feed at it (apps/desktop/packaging/move-feed-back.sh). It builds nothing. Beta and stable wait
+# for a second person in `release`; internal runs in `release-internal`. Installed builds never install an older
+# version: people who updated already stay until a newer release, and the others stay on the version it names.
 # `dry_run` runs `plan` alone: it says who asked, which commit and which version, and builds nothing. The commit is
 # on main and its `desktop` run there is green; empty takes the newest such commit.
 # Who may ask: anyone with write access to this repository, which is what GitHub asks for "Run workflow". A request
@@ -68,6 +72,10 @@ on:
         description: Plan only. Says who asked, which commit and which version. Builds nothing.
         type: boolean
         default: false
+      move_back_to:
+        description: Move the channel's feed back to this older published version. Builds nothing; sha is not used.
+        type: string
+        default: ""
   # 08:00 in São Paulo: the daily internal build.
   schedule:
     - cron: "0 11 * * *"
@@ -83,7 +91,7 @@ concurrency:
   group: >-
     ${{ github.event_name == 'push' && format('release-{0}', github.ref)
     || format('release-request-{0}-{1}', inputs.channel || 'internal',
-    (inputs.dry_run || inputs.channel == 'rehearsal') && github.run_id || 'publish') }}
+    (inputs.dry_run || inputs.channel == 'rehearsal') && github.run_id || inputs.move_back_to && 'move-back' || 'publish') }}
   cancel-in-progress: false
 
 env:
@@ -116,6 +124,8 @@ jobs:
       environment: ${{ github.event_name == 'push' && 'release' || steps.request.outputs.environment }}
       # `false` stops before any build: a dry run, or a daily run with nothing new.
       build: ${{ github.event_name == 'push' && 'true' || steps.request.outputs.build }}
+      # `true` runs the `move-back` job instead of a build.
+      move_back: ${{ steps.request.outputs.move_back }}
       # The release's tag: the pushed tag, or the one a beta or stable request creates after its approval. Empty for an
       # internal build and a requested rehearsal.
       tag: ${{ github.event_name == 'push' && github.ref_name || steps.request.outputs.tag }}
@@ -221,6 +231,7 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
           CLIENT_ID: ${{ vars.NEXUS_DESKTOP_CLIENT_ID }}
           LOGIN: ${{ github.triggering_actor }}
+          MOVE_BACK: ${{ inputs.move_back_to }}
         run: |
           stop() { echo "::error::$1"; exit 1; }
           asked="Asked by $LOGIN."
@@ -230,6 +241,35 @@ jobs:
             asked="The daily build."
           fi
           [[ "$GITHUB_REF" == refs/heads/main ]] || stop "A request runs from main, not from $GITHUB_REF_NAME."
+
+          # A move back builds nothing and names no commit: only a published version of the channel. The `move-back`
+          # job checks that version's folder before the feed moves.
+          if [[ -n "$MOVE_BACK" ]]; then
+            case "$CHANNEL_INPUT" in
+              internal) pattern='^[0-9]+\.[0-9]+\.[0-9]+-internal\.[0-9]+$' folder=desktop/internal environment=release-internal ;;
+              beta) pattern='^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$' folder=desktop-oss/beta environment=release ;;
+              stable) pattern='^[0-9]+\.[0-9]+\.[0-9]+$' folder=desktop/stable environment=release ;;
+              *) stop "move_back_to needs the channel internal, beta or stable, not \"$CHANNEL_INPUT\"." ;;
+            esac
+            [[ "$MOVE_BACK" =~ $pattern ]] || stop "move_back_to \"$MOVE_BACK\" is not a $CHANNEL_INPUT version."
+            move=true
+            note="The feed moves once the job enters \`$environment\`."
+            [[ "$environment" == release ]] && note="A reviewer of \`release\` who did not ask approves, then the feed moves."
+            if [[ "$DRY_RUN" == true ]]; then
+              move=false environment='' note="Dry run: the feed does not move."
+            fi
+            {
+              echo "version=$MOVE_BACK"
+              echo "channel=$CHANNEL_INPUT"
+              echo "folder=$folder"
+              echo "publish=false"
+              echo "build=false"
+              echo "environment=$environment"
+              echo "move_back=$move"
+            } >> "$GITHUB_OUTPUT"
+            { echo "$asked Move $folder/latest.json back to $MOVE_BACK."; echo; echo "$note"; } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
 
           # The commit: on main, with a green `desktop` run there. main cancels a run when the next merge lands, so the
           # head of main is often not green; empty takes the newest commit that is.
@@ -506,6 +546,63 @@ jobs:
           retention-days: 3
           compression-level: 0
 
+
+  # Moves a feed back to an older published version. It builds and signs nothing: the version's own manifest, which its
+  # release wrote, becomes the feed, over the generation the script read. Its own concurrency group, so it never
+  # cancels a release that waits for its reviewer; the generation match keeps the two from overwriting each other.
+  move-back:
+    needs: plan
+    if: needs.plan.outputs.move_back == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ needs.plan.outputs.environment }}
+    concurrency:
+      group: release-move-back-${{ needs.plan.outputs.channel }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # the downloads bucket's identity
+    env:
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      FOLDER: ${{ needs.plan.outputs.folder }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      # main as the request saw it: the script is this workflow's own, not a build's.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Check the environment
+        id: secrets
+        env:
+          HAS_BUCKET: ${{ vars.DOWNLOADS_BUCKET != '' && vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+          BETA_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          STABLE_ACCOUNT: ${{ vars.GCP_STABLE_SERVICE_ACCOUNT }}
+          INTERNAL_ACCOUNT: ${{ vars.GCP_INTERNAL_SERVICE_ACCOUNT }}
+        run: |
+          case "$CHANNEL" in
+            stable) account="$STABLE_ACCOUNT" name=GCP_STABLE_SERVICE_ACCOUNT ;;
+            internal) account="$INTERNAL_ACCOUNT" name=GCP_INTERNAL_SERVICE_ACCOUNT ;;
+            *) account="$BETA_ACCOUNT" name=GCP_SERVICE_ACCOUNT ;;
+          esac
+          if [[ "$HAS_BUCKET" != true || -z "$account" ]]; then
+            echo "::error::The environment lacks DOWNLOADS_BUCKET, GCP_WORKLOAD_IDENTITY_PROVIDER or $name. The feed did not move."
+            exit 1
+          fi
+          echo "account=$account" >> "$GITHUB_OUTPUT"
+      - name: Sign in to the downloads bucket
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ steps.secrets.outputs.account }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: Move the feed back
+        env:
+          BUCKET: ${{ vars.DOWNLOADS_BUCKET }}
+        run: |
+          # The headers the release job writes the feed with.
+          cache="private, no-store, max-age=0"
+          [[ "$CHANNEL" != beta ]] || cache="public, max-age=60"
+          apps/desktop/packaging/move-feed-back.sh "gs://$BUCKET/$FOLDER" "$VERSION" "$cache" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Signs and publishes. The only job that reads a secret, and it waits for the `release` environment's reviewer.
   # It runs on macOS because Apple's signing tools do. Each step gets only the secrets it names.

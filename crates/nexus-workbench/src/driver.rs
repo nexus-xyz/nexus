@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::event::{
     AgentCapabilities, Effort, Image, PLAN_TOOL, PermissionMode, QUESTION_TOOL, SessionAgent, Usage, Via, WbEvent,
 };
-use crate::harness::{RunFacts, harness};
+use crate::harness::{RunFacts, ToolNames, harness};
 
 /// The most output an agent tool result keeps in its event.
 pub const MAX_TOOL_OUTPUT: usize = 64 * 1024;
@@ -74,10 +74,74 @@ pub fn instructions() -> String {
 /// shared terminal) or a structured question tool. The guidance that names a tool it lacks would only have it explain
 /// that the tool is missing.
 pub fn session_tool_instructions() -> String {
+    session_tool_instructions_with(ToolNames::Bare)
+}
+
+/// Render session tool guidance with the names the agent uses to call those tools.
+pub(crate) fn session_tool_instructions_with(names: ToolNames) -> String {
+    let text = render_session_tool_instructions(crate::browser_routing::GUIDANCE, PAGE_INSTRUCTIONS);
+    match names {
+        ToolNames::Bare => text,
+        ToolNames::ServerQualified => qualify_session_tool_names(text),
+    }
+}
+
+fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
+    use crate::app_tools::{PULL_WATCH_TOOL_NAMES, SECRET_TOOL_NAME};
+    use nexus_client::mcp_catalog::{ASK_TOOL_NAME, tool_names};
+
+    tool_names()
+        .iter()
+        .map(String::as_str)
+        .chain([ASK_TOOL_NAME, SECRET_TOOL_NAME])
+        .chain(PULL_WATCH_TOOL_NAMES)
+        .chain(nexus_agent_memory::tools::NAMES)
+}
+
+fn qualify_session_tool_names(mut text: String) -> String {
+    use crate::mcp_servers::{BROWSER, BUILTIN};
+
+    // Qualify exact backticked Nexus names, regardless of other backticks in the text.
+    for name in builtin_tool_names() {
+        let bare = format!("`{name}`");
+        if text.contains(&bare) {
+            text = text.replace(&bare, &format!("`{BUILTIN}__{name}`"));
+        }
+    }
+
+    let browser_tools = crate::browser_routing::tool_definitions();
+    qualify_tool_names(
+        text.split_inclusive(|ch| !tool_name_char(ch)).map(|span| {
+            let word = span.trim_end_matches(|ch| !tool_name_char(ch));
+            (
+                span,
+                browser_tools.iter().any(|tool| tool["name"].as_str() == Some(word)),
+            )
+        }),
+        BROWSER,
+    )
+}
+
+fn tool_name_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')
+}
+
+fn qualify_tool_names<'a>(spans: impl Iterator<Item = (&'a str, bool)>, server: &str) -> String {
+    let mut text = String::new();
+    for (span, is_tool) in spans {
+        if is_tool {
+            text.push_str(server);
+            text.push_str("__");
+        }
+        text.push_str(span);
+    }
+    text
+}
+
+fn render_session_tool_instructions(browser: &str, pages: &str) -> String {
     let commits = nexus_client::commit_trailer::INSTRUCTIONS;
-    let browser = crate::browser_routing::GUIDANCE;
     format!(
-        "{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{PAGE_INSTRUCTIONS}"
+        "{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{pages}"
     )
 }
 
@@ -561,6 +625,73 @@ mod tests {
         assert!(watch.contains("only for what Nexus cannot watch"));
         // An agent with no shared terminal is not told about it.
         assert!(!session_tool_instructions().contains("terminal_run"));
+    }
+
+    #[test]
+    fn qualified_session_guidance_names_only_the_expected_tools() {
+        use std::collections::BTreeSet;
+
+        let builtin_names: BTreeSet<_> = builtin_tool_names().collect();
+        let unknown_page_names: BTreeSet<_> = PAGE_INSTRUCTIONS
+            .match_indices('`')
+            .filter_map(|(index, _)| PAGE_INSTRUCTIONS[index + 1..].split_once('`').map(|(code, _)| code))
+            .filter(|code| {
+                code.starts_with(|ch: char| ch.is_ascii_lowercase())
+                    && code.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    && code.bytes().any(|byte| byte.is_ascii_uppercase())
+                    && !builtin_names.contains(code)
+            })
+            .collect();
+        assert!(
+            unknown_page_names.is_empty(),
+            "Backticked camelCase names in page guidance must name Nexus tools: {unknown_page_names:?}"
+        );
+
+        let text = session_tool_instructions_with(ToolNames::ServerQualified);
+        let browser_tools = crate::browser_routing::tool_definitions();
+        let bare_names: BTreeSet<_> = builtin_names
+            .into_iter()
+            .chain(browser_tools.iter().filter_map(|tool| tool["name"].as_str()))
+            .filter(|name| text.contains(&format!("`{name}`")))
+            .collect();
+        assert!(bare_names.is_empty(), "Published tool names left bare: {bare_names:?}");
+        let actual: BTreeSet<_> = text
+            .split(|ch| !tool_name_char(ch))
+            .filter(|word| word.starts_with("nexus__") || word.starts_with("nexus_browser__"))
+            .collect();
+        let expected = BTreeSet::from([
+            "nexus__checkPage",
+            "nexus__createPage",
+            "nexus__getDesignSystem",
+            "nexus__getPage",
+            "nexus__getPageSource",
+            "nexus__writePageVersion",
+            "nexus_browser__browser_bypass",
+            "nexus_browser__browser_click",
+            "nexus_browser__browser_open",
+            "nexus_browser__browser_read",
+            "nexus_browser__browser_screenshot",
+            "nexus_browser__browser_type",
+        ]);
+        assert_eq!(actual, expected, "Qualified tool names in session guidance changed");
+        assert!(
+            !text.contains("nexus__nexus__"),
+            "A Nexus tool name was qualified twice"
+        );
+        assert!(
+            !text.contains("terminal_run"),
+            "Session tool guidance names the shared terminal"
+        );
+    }
+
+    #[test]
+    fn session_tool_qualification_survives_stray_backticks_and_uses_both_catalogs() {
+        let text = "` stray `createPage` `ask` `remember` `watch_pull_request` `request_secret` \
+                    `pageId` `browser_open` browser_take_screenshot playwright__browser_open";
+        let expected = "` stray `nexus__createPage` `nexus__ask` `nexus__remember` \
+                        `nexus__watch_pull_request` `nexus__request_secret` `pageId` \
+                        `nexus_browser__browser_open` browser_take_screenshot playwright__browser_open";
+        assert_eq!(qualify_session_tool_names(text.into()), expected);
     }
 
     #[test]

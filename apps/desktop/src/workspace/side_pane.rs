@@ -1601,7 +1601,11 @@ impl Workspace {
             }
             ChangesEvent::Comment(comment) => {
                 let Some(thread) = thread else { return };
-                self.diff_comments.entry(thread).or_default().push(comment.clone());
+                self.code_state
+                    .diff_comments
+                    .entry(thread)
+                    .or_default()
+                    .push(comment.clone());
                 self.save_diff_comments();
                 cx.notify();
             }

@@ -14,6 +14,7 @@ use super::Workspace;
 use super::chat_menu::ChatMenu;
 use super::chat_rows::RowMenu;
 use super::code_title::TopPanel;
+use super::feedback_dialog::FeedbackOpen;
 use super::image_viewer::ImageViewer;
 use super::link_menu::LinkPopup;
 use super::new_code::LaunchMenu;
@@ -69,8 +70,8 @@ pub(super) enum Overlay {
     Palette(PaletteOpen),
     /// An image shown full size over the window.
     ImageViewer(ImageViewer),
-    /// Send Feedback… (`feedback_dialog.rs`).
-    Feedback,
+    /// Send Feedback…: its own view, which owns the form (`feedback_dialog.rs`).
+    Feedback(FeedbackOpen),
     /// The Assistant's ⋯ in the title bar: New conversation and its views (A24·c, `assistant_title.rs`).
     AssistantMenu,
     /// The Assistant's conversations, under the title over the thread (`assistant_conversations.rs`).
@@ -223,7 +224,6 @@ slots! {
         StashMenu: stash_menu, close_stash_menu;
         UsageMeter: usage_meter, close_usage_meter;
         TeamSharing: team_sharing, close_team_sharing;
-        Feedback: feedback, close_feedback;
         AssistantMenu: assistant_menu, close_assistant_menu;
         ConversationList: conversation_list, close_conversation_list;
     }
@@ -241,5 +241,6 @@ slots! {
         ImageViewer(ImageViewer): image_viewer, image_viewer_mut, close_image_viewer;
         CodeTop(TopPanel): code_top, code_top_mut, close_code_top;
         Palette(PaletteOpen): palette, palette_mut, close_palette;
+        Feedback(FeedbackOpen): feedback, feedback_mut, close_feedback;
     }
 }

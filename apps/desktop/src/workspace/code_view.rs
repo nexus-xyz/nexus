@@ -3,6 +3,7 @@
 //! to the agent, queues behind a running turn, stops it, and answers what the agent asks: a question, a plan or a
 //! request to use a tool. While the Nexus app runs them, the session is read-only here and follows the store, polled.
 
+use crate::ui::format;
 use crate::workspace::glass::FloatingGround;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -859,7 +860,9 @@ impl Workspace {
             }
             self.cancel_dictation();
             if self.start_cloud(prompt, window, cx) {
-                self.diff_comments.remove(super::diff_comments::NEW_CODE_DRAFT);
+                self.code_state
+                    .diff_comments
+                    .remove(super::diff_comments::NEW_CODE_DRAFT);
                 self.save_diff_comments();
                 self.composer.note = None;
                 self.composer
@@ -931,7 +934,7 @@ impl Workspace {
                     let prompt = draft.take_artifacts(&prompt, self.gateway.url());
                     self.begin_upload(&mut draft, &prompt, window, cx);
                     runs.send(id.clone(), prompt, draft, queued);
-                    self.diff_comments.remove(&id);
+                    self.code_state.diff_comments.remove(&id);
                     self.save_diff_comments();
                     self.replies_sent(&id);
                 }
@@ -1162,7 +1165,7 @@ impl Workspace {
 
     /// Keep the working line's start: set while the session starts or its agent works, cleared once it stops.
     pub(super) fn sync_working(&mut self) {
-        self.working_times.retain(|id| {
+        self.code_state.working_times.retain(|id| {
             self.projects
                 .iter()
                 .flat_map(|project| &project.sessions)
@@ -1184,7 +1187,7 @@ impl Workspace {
                     _ => None,
                 })
                 .or_else(|| (view.loaded && !view.more).then_some(0));
-            view.working_since = Some(self.working_times.since(
+            view.working_since = Some(self.code_state.working_times.since(
                 &view.id,
                 previous_turn,
                 view.working_since.unwrap_or_else(Instant::now),
@@ -2525,7 +2528,7 @@ impl Workspace {
                 palette,
             );
             // One fork at a time: a second click while the worktree is made would make a second session.
-            if view.forking.is_some() || self.forking.is_some() {
+            if view.forking.is_some() || self.code_state.forking.is_some() {
                 return button.opacity(0.4).cursor_default();
             }
             button.on_click(cx.listener(move |this, _, window, cx| {
@@ -2552,8 +2555,8 @@ impl Workspace {
         let name = model.as_deref().map(code::model_label);
         let about = [
             Some(super::answer_footer::words(name.as_deref(), cost_usd, None)).filter(|words| !words.is_empty()),
-            (duration_ms > 0).then(|| format!("Worked for {}", code::duration(duration_ms))),
-            (tokens > 0).then(|| format!("{} tokens", code::compact(tokens))),
+            (duration_ms > 0).then(|| format!("Worked for {}", format::duration_precise(duration_ms))),
+            (tokens > 0).then(|| format!("{} tokens", format::compact(tokens))),
         ]
         .into_iter()
         .flatten()
@@ -3419,7 +3422,7 @@ pub(super) fn working_line(
                 .flex_none()
                 .text_size(px(13.))
                 .text_color(palette.faint)
-                .child(format!("· {}", elapsed(since.elapsed()))),
+                .child(format!("· {}", format::elapsed_clock(since.elapsed()))),
         )
         .child(div().flex_1())
         .when(stoppable, |line| {
@@ -3464,16 +3467,6 @@ pub(super) fn jump_circle(id: &'static str, palette: Palette) -> Stateful<Div> {
         .hover(|style| style.bg(palette.hover))
         .active(|style| style.opacity(0.8))
         .child(glyph(gpui_kit::component::IconName::ArrowDown, palette.foreground))
-}
-
-/// An elapsed time as the working line shows it: `8s`, `2m 05s`, `1h 03m`.
-pub(super) fn elapsed(time: Duration) -> String {
-    let seconds = time.as_secs();
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60),
-    }
 }
 
 /// What the agent asks to do, as the card's title says it (`askVerb`).
@@ -4638,7 +4631,48 @@ pub(super) fn moved_on(id: &str, moved: MovedFrom) -> Vec<MovedOnCall> {
     ]
 }
 
+impl Workspace {
+    /// The transcript's view, cached, where the transcript's area was.
+    pub(in crate::workspace) fn render_code_transcript(&self) -> AnyElement {
+        self.code_state
+            .transcript
+            .clone()
+            .cached(super::pane::transcript_style())
+            .into_any_element()
+    }
+
+    /// Draw the open Code session's transcript again, and not the views that observe the Workspace.
+    pub(in crate::workspace) fn notify_code_view(&self, cx: &mut Context<Self>) {
+        self.code_state.transcript.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Send `event` as the Code view does. The Workspace answers it in [`Workspace::on_code_view_event`].
+    pub(in crate::workspace) fn emit_code_view(&self, event: CodeViewEvent, cx: &mut Context<Self>) {
+        self.code_state.transcript.update(cx, |_, cx| cx.emit(event));
+    }
+
+    pub(in crate::workspace) fn on_code_view_event(&mut self, event: &CodeViewEvent, cx: &mut Context<Self>) {
+        match event.clone() {
+            CodeViewEvent::OpenFile { call, path, line } => self.open_tool_file(call, path, line, cx),
+            CodeViewEvent::Approve { request } => {
+                self.answer_tool_request(request, nexus_workbench::event::Decision::Allow, None, cx)
+            }
+            CodeViewEvent::Deny { request } => {
+                self.answer_tool_request(request, nexus_workbench::event::Decision::Deny, None, cx)
+            }
+            CodeViewEvent::Stop { thread } => {
+                if let Some(runs) = self.runs(&thread) {
+                    runs.stop(thread);
+                }
+                cx.notify();
+            }
+        }
+    }
+}
+
 mod sync;
+mod transcript_view;
+pub(super) use transcript_view::{CodeTranscript, CodeViewEvent};
 
 #[cfg(test)]
 mod tests;
@@ -4698,6 +4732,10 @@ mod watched_row_tests;
 #[cfg(test)]
 #[path = "code_view_scroll_tests.rs"]
 mod scroll_tests;
+
+#[cfg(test)]
+#[path = "code_view/transcript_view_tests.rs"]
+mod transcript_view_tests;
 
 #[cfg(test)]
 mod notice_tests {

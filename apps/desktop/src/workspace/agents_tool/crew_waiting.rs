@@ -4,7 +4,6 @@
 //! head: open one in Background tasks, Review the one that needs you, stop one, or stop them all after one question
 //! asked in the head. Open or closed is kept per session on the `Workspace`; it starts closed, and goes when the line
 //! does.
-use super::super::code_view::elapsed;
 use super::super::crew_line::mark_view;
 use super::super::glyph;
 use super::super::side_pane::Tool;
@@ -13,6 +12,7 @@ use super::*;
 use crate::code::{AgentRow, Mark, group_split, more_line};
 use crate::motion::{self, RingArc, Tween, TweenExt as _};
 use crate::palette::Palette;
+use crate::ui::format::elapsed_clock;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
@@ -289,7 +289,7 @@ impl Workspace {
             })
             .collect();
         let since = model::live_since(crew)
-            .map(|since| elapsed(Duration::from_millis((crate::code::now_ms() - since).max(0) as u64)));
+            .map(|since| elapsed_clock(Duration::from_millis((crate::code::now_ms() - since).max(0) as u64)));
         let head = self.render_crew_head(&session, &line, &words, since, &arcs, live, palette, cx);
         let open = line.open;
         let closing = !open

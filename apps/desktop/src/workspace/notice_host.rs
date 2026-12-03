@@ -368,7 +368,7 @@ pub(super) struct Prompts {
     /// The first start's question about usage data (`usage_prompt.rs`).
     pub(super) usage_prompt: super::usage_prompt::UsagePrompt,
     /// Send Feedback… (`feedback_dialog.rs`).
-    pub(super) feedback: super::feedback_dialog::FeedbackDialog,
+    pub(super) feedback: super::feedback_dialog::FeedbackSlot,
 }
 
 impl Prompts {
@@ -482,7 +482,7 @@ mod tests {
                     receive
                 }),
             );
-            workspace.run_fixtures.insert("dirty".into(), runs);
+            workspace.code_state.run_fixtures.insert("dirty".into(), runs);
             workspace.show_delete_warning("dirty".into(), "Dirty worktree".into(), cx);
             let warning = workspace.notices.read(cx).current().unwrap().clone();
             let first = warning.id;

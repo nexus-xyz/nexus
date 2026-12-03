@@ -5,6 +5,7 @@
 //! (`output_files::write`). A video plays in the engine's player, read as an answer's video
 //! is (`wb_file_media`). Files over the preview limits, and formats with no preview, say so as the Nexus app does.
 
+use crate::ui::format::file_size;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -820,17 +821,6 @@ fn is_drive(path: &str) -> bool {
     bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\')
 }
 
-/// 900 as "900 B", 2048 as "2 KB", 1.5 MiB as "1.5 MB" (`size` in `file-view.tsx`).
-fn size_label(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{} KB", (bytes as f64 / 1024.).round())
-    } else {
-        format!("{:.1} MB", bytes as f64 / 1024. / 1024.)
-    }
-}
-
 /// The line under the header: where the file is, and its size.
 fn meta(preview: &Preview, remote: bool) -> String {
     format!(
@@ -842,7 +832,7 @@ fn meta(preview: &Preview, remote: bool) -> String {
         } else {
             ""
         },
-        size_label(preview.size)
+        file_size(preview.size)
     )
 }
 
@@ -1549,13 +1539,6 @@ mod tests {
             can_edit(false, Some(&preview)),
             "an outside editor still opens it whole"
         );
-    }
-
-    #[test]
-    fn sizes_read_as_the_nexus_app_writes_them() {
-        assert_eq!(size_label(900), "900 B");
-        assert_eq!(size_label(2048), "2 KB");
-        assert_eq!(size_label(1536 * 1024), "1.5 MB");
     }
 
     #[test]
