@@ -121,8 +121,9 @@ missing copies. A phone approved here reads the directory at once, so its sessio
 The idle wave, two threads every 15 seconds, stays the backstop.
 
 Approving a phone through a connection code turns Remote control on, in the same transaction as the invitation
-(`control_approved_in`). It records the phone's grant and scopes nothing: every trusted device the switch allowed before
-still may. A later off by the person stays off. `nexus devices phone` turns the CLI's Phone control on the same way.
+(`control_approved_in`), in the pairing preview too. It records the phone's grant and scopes nothing: every trusted
+device the switch allowed before still may, and a scope the person chose (`set_granted_control`) stays. A later off by
+the person stays off. `nexus devices phone` turns the CLI's Phone control on the same way.
 
 `code_control()` says why Remote control can't work (`Settings::reason`), and the Devices page shows it beside the switch.
 The reasons are sync off, a device that isn't registered or trusted yet, an approver not confirmed, a policy that keeps content on the computer, and a clock far from Gateway's.

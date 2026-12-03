@@ -83,7 +83,8 @@ pub(super) fn migrate(db: &rusqlite::Connection) -> Result<()> {
     })
 }
 
-/// Records approval and enables control in the same transaction as the invitation.
+/// Records approval and enables control in the same transaction. With Remote control off, it scopes control to the
+/// granted devices: a computer joined through a connection link (`Store::control_grant`).
 pub(crate) fn control_grant_in(
     tx: &rusqlite::Transaction<'_>,
     scope: &str,
@@ -106,9 +107,10 @@ pub(crate) fn control_grant_in(
     set_enabled_in(tx, scope, owner, true)
 }
 
-/// A phone approved through a connection code with no signed decision: Remote control turns on, in the same
-/// transaction as the invitation, and the phone is recorded as granted. It scopes nothing: every trusted device the
-/// switch allowed before still may. A later off by the person stays off.
+/// A phone approved through a connection code, in either flow (with signed decisions in the pairing preview, or
+/// without): Remote control turns on, in the same transaction as the invitation, and the phone is recorded as granted.
+/// It scopes nothing: every trusted device the switch allowed before still may, and a scope the person set
+/// (`set_granted_control`) stays. A later off by the person stays off.
 pub(crate) fn control_approved_in(
     tx: &rusqlite::Transaction<'_>,
     scope: &str,
@@ -223,8 +225,8 @@ impl Store {
             .map_err(sql)
     }
 
-    /// Remote control scoped to the granted devices, as a phone's approval through the pairing preview scopes it: under
-    /// approvals, only a device in `code_control_device_grants` may control this computer. Turning it on keeps it scoped.
+    /// Remote control scoped to the granted devices (`nexus devices serve`): under approvals, only a device in
+    /// `code_control_device_grants` may control this computer. Turning it on keeps it scoped.
     pub(crate) fn set_granted_control(&self, identity: &Identity, enabled: bool) -> Result<()> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         tx.execute(
@@ -656,12 +658,74 @@ mod tests {
             );
             assert!(store.control_enabled(&who).expect("on"), "{signed_decisions}");
             assert!(store.control_allows(&who, "dev_phone").expect("phone"));
-            // The stable flow scopes nothing; the preview scopes control to the phones it approved.
-            assert_eq!(
+            assert_eq!(store.control_grants(&who).expect("grants"), ["dev_phone"]);
+            // Neither flow scopes control: another trusted phone keeps it.
+            assert!(
                 store.control_allows(&who, "dev_other_phone").expect("other"),
-                !signed_decisions
+                "{signed_decisions}"
             );
         }
+    }
+
+    /// Accepts `phone` through the pairing preview's signed invitation, as the Devices page does.
+    fn approve_in_preview(store: &Store, who: &Identity, phone: &str) {
+        let waiting = crate::computer::InvitationRecord {
+            signed_decisions: true,
+            scope: crate::computer::Scope {
+                gateway: "gw".into(),
+                tenant_id: "org".into(),
+                person_id: "person".into(),
+            },
+            invite_id: format!("invite-{phone}"),
+            computer_id: "computer".into(),
+            inviter: "dev_desktop".into(),
+            expires_at: i64::MAX,
+            secret_hash: "hash".into(),
+            state: "approving".into(),
+            accepted: Some(phone.into()),
+            accepted_encryption: None,
+            accepted_signing: None,
+            accepted_request: Some("request".into()),
+            accepted_name: Some("Phone".into()),
+        };
+        store
+            .phone_invitation_save(&who.scope, &who.user, &waiting)
+            .expect("saved");
+        let mut connected = waiting.clone();
+        connected.state = "connected".into();
+        assert!(
+            store
+                .phone_invitation_accept(&who.scope, &who.user, &waiting, &connected)
+                .expect("accepted")
+        );
+    }
+
+    #[test]
+    fn a_preview_approval_leaves_other_trusted_phones_in_control_and_keeps_a_chosen_scope() {
+        let store = Store::in_memory().expect("store");
+        let who = identity("gw|org");
+        // Remote control on, for every trusted device, before a new phone pairs.
+        store.set_control_enabled(&who, true).expect("on");
+        assert!(store.control_allows(&who, "dev_trusted_phone").expect("before"));
+        approve_in_preview(&store, &who, "dev_new_phone");
+        for device in ["dev_new_phone", "dev_trusted_phone"] {
+            assert!(
+                store
+                    .control_allows_in(&who, DeviceTrust::Approvals, device)
+                    .expect("allows"),
+                "{device} keeps control after the preview approval"
+            );
+        }
+        // Off first: the approval turns it on, still for every trusted device.
+        let store = Store::in_memory().expect("store");
+        approve_in_preview(&store, &who, "dev_new_phone");
+        assert!(store.control_enabled(&who).expect("on"));
+        assert!(store.control_allows(&who, "dev_trusted_phone").expect("not scoped"));
+        // Scoped on purpose (`nexus devices serve`): a preview approval lets the new phone in, and no other.
+        store.set_granted_control(&who, true).expect("scoped");
+        approve_in_preview(&store, &who, "dev_second_phone");
+        assert!(store.control_allows(&who, "dev_second_phone").expect("granted"));
+        assert!(!store.control_allows(&who, "dev_trusted_phone").expect("still scoped"));
     }
 
     #[test]
