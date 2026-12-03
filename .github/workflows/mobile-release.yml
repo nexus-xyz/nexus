@@ -6,7 +6,9 @@
 #              testing track as a completed release (a draft when Play refuses that). iOS: a build on EAS, which EAS
 #              Submit uploads to TestFlight. Last, a GitHub release of the tag, with notes only.
 #              A version is released once. The run refuses it when its tag is at another commit, or when the tag has
-#              a GitHub release. A release that failed before its GitHub release runs again from the same commit.
+#              a GitHub release. A missing setting stops the run before the tag. When a later job fails, use
+#              "Re-run failed jobs" on that run: it repeats only what failed. A new run at the same commit also works,
+#              but it uploads to Play and builds on EAS again. Once main has moved on, raise VERSION instead.
 #   rehearsal  `dry_run` on, the default, on any branch. No environment and no secret: an Android release build with
 #              no release key (Expo's template signs it with its debug key) and a placeholder application id, and the
 #              iOS project generated without Xcode. It publishes nothing: no tag, no store, no GitHub release, no
@@ -48,8 +50,10 @@ on:
 
 permissions: {}
 
+# Releases and rehearsals queue apart. A group keeps one pending run, and a newer one replaces it, so a rehearsal
+# never replaces a pending release.
 concurrency:
-  group: mobile-release-${{ github.ref }}
+  group: mobile-release-${{ inputs.dry_run == false && 'release' || 'rehearsal' }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -60,6 +64,8 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # A release reads the environment here only to check that every setting is there before the tag is made.
+    environment: ${{ inputs.dry_run == false && github.ref == 'refs/heads/main' && 'mobile-release' || '' }}
     permissions:
       # The release's tag.
       contents: write
@@ -140,6 +146,42 @@ jobs:
           { echo "mode=$mode"; echo "version=$version"; echo "base-version=$base"; echo "track=$track"
             echo "tag=$tag"; echo "make-tag=$make_tag"; } | tee -a "$GITHUB_OUTPUT"
           echo "$GITHUB_ACTOR started Nexus for Android and iPhone **$version**: **$mode**." >> "$GITHUB_STEP_SUMMARY"
+      # A release needs every secret and variable that its jobs sign, name the app, publish and copy the icons with.
+      # The check runs before the tag: a release that stops on a missing setting leaves no tag, so the next run
+      # releases the version as soon as the setting is there. A rehearsal reads none.
+      - name: Check the release's secrets and variables
+        if: steps.plan.outputs.mode == 'release'
+        env:
+          # Whether each is set, never its value.
+          SET_ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE != '' }}
+          SET_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+          SET_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          SET_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+          SET_NEXUS_MOBILE_ANDROID_PACKAGE: ${{ secrets.NEXUS_MOBILE_ANDROID_PACKAGE != '' }}
+          SET_EXPO_TOKEN: ${{ secrets.EXPO_TOKEN != '' }}
+          SET_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY != '' }}
+          SET_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
+          SET_APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 != '' }}
+          SET_NEXUS_MOBILE_EAS_PROJECT_ID: ${{ secrets.NEXUS_MOBILE_EAS_PROJECT_ID != '' }}
+          SET_NEXUS_MOBILE_EAS_OWNER: ${{ secrets.NEXUS_MOBILE_EAS_OWNER != '' }}
+          SET_NEXUS_MOBILE_IOS_BUNDLE_ID: ${{ secrets.NEXUS_MOBILE_IOS_BUNDLE_ID != '' }}
+          SET_NEXUS_MOBILE_APPLE_TEAM_ID: ${{ secrets.NEXUS_MOBILE_APPLE_TEAM_ID != '' }}
+          SET_NEXUS_MOBILE_ASC_APP_ID: ${{ secrets.NEXUS_MOBILE_ASC_APP_ID != '' }}
+          SET_BRAND_ASSETS_KEY: ${{ secrets.BRAND_ASSETS_KEY != '' }}
+          SET_NEXUS_MOBILE_AGENTS_API_URL: ${{ vars.NEXUS_MOBILE_AGENTS_API_URL != '' }}
+          SET_MOBILE_VERSION_CODE_BASE: ${{ vars.MOBILE_VERSION_CODE_BASE != '' }}
+          SET_GOOGLE_PLAY_UPLOAD_CERT_SHA256: ${{ vars.GOOGLE_PLAY_UPLOAD_CERT_SHA256 != '' }}
+          SET_GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+          SET_GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT != '' }}
+        run: |
+          missing=()
+          for set in "${!SET_@}"; do
+            [ "${!set}" = true ] || missing+=("${set#SET_}")
+          done
+          if [ "${#missing[@]}" -ne 0 ]; then
+            echo "::error title=The mobile-release environment is not set up::Not set: ${missing[*]}. No tag was made and nothing was built."
+            exit 1
+          fi
       # The tag takes the version before anything is published. The run's own token makes it: the ruleset on
       # `mobile-v*` tags has no creation rule. No workflow runs on a tag push, so the release goes on in this run.
       - name: Make the tag
@@ -189,41 +231,9 @@ jobs:
       - name: Install the app's dependencies
         working-directory: apps/mobile
         run: npm ci --no-audit --no-fund
-      # A release needs every secret and variable it signs and names the app with: a partial set would sign with a key
-      # the build cannot open, or name another app. A rehearsal reads none.
-      - name: Check the release's secrets and variables
-        if: env.MODE == 'release'
-        env:
-          # Whether each is set, never its value.
-          SET_ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE != '' }}
-          SET_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
-          SET_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
-          SET_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
-          SET_NEXUS_MOBILE_ANDROID_PACKAGE: ${{ secrets.NEXUS_MOBILE_ANDROID_PACKAGE != '' }}
-          SET_NEXUS_MOBILE_AGENTS_API_URL: ${{ vars.NEXUS_MOBILE_AGENTS_API_URL != '' }}
-          SET_MOBILE_VERSION_CODE_BASE: ${{ vars.MOBILE_VERSION_CODE_BASE != '' }}
-          SET_GOOGLE_PLAY_UPLOAD_CERT_SHA256: ${{ vars.GOOGLE_PLAY_UPLOAD_CERT_SHA256 != '' }}
-        run: |
-          missing=()
-          for set in "${!SET_@}"; do
-            [ "${!set}" = true ] || missing+=("${set#SET_}")
-          done
-          if [ "${#missing[@]}" -ne 0 ]; then
-            echo "::error title=The mobile-release environment is not set up::Not set: ${missing[*]}. Nothing was built."
-            exit 1
-          fi
       # A store build carries Nexus's icons. The tree holds them too (TRADEMARKS.md says what forks may do with them),
       # and a release still copies them from the private nexus-xyz/nexus-brand, read with a read-only deploy key, so
-      # the brand repo stays the source a store build ships. A release stops when the key is not set.
-      - name: Check the brand key
-        if: env.MODE == 'release'
-        env:
-          SET_BRAND_ASSETS_KEY: ${{ secrets.BRAND_ASSETS_KEY != '' }}
-        run: |
-          if [ "$SET_BRAND_ASSETS_KEY" != true ]; then
-            echo "::error title=The mobile-release environment is not set up::Not set: BRAND_ASSETS_KEY. Nothing was built."
-            exit 1
-          fi
+      # the brand repo stays the source a store build ships. `plan` checked that the key is set.
       - name: Check out Nexus's icons
         if: env.MODE == 'release'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -557,40 +567,7 @@ jobs:
           npx --no-install expo prebuild --platform ios --no-install
           test -s ios/Nexus/PrivacyInfo.xcprivacy
           echo "iOS project generated; nothing built on EAS." >> "$GITHUB_STEP_SUMMARY"
-      - name: Check the release's secrets
-        if: env.MODE == 'release'
-        env:
-          SET_EXPO_TOKEN: ${{ secrets.EXPO_TOKEN != '' }}
-          SET_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY != '' }}
-          SET_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
-          SET_APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 != '' }}
-          SET_NEXUS_MOBILE_EAS_PROJECT_ID: ${{ secrets.NEXUS_MOBILE_EAS_PROJECT_ID != '' }}
-          SET_NEXUS_MOBILE_EAS_OWNER: ${{ secrets.NEXUS_MOBILE_EAS_OWNER != '' }}
-          SET_NEXUS_MOBILE_IOS_BUNDLE_ID: ${{ secrets.NEXUS_MOBILE_IOS_BUNDLE_ID != '' }}
-          SET_NEXUS_MOBILE_APPLE_TEAM_ID: ${{ secrets.NEXUS_MOBILE_APPLE_TEAM_ID != '' }}
-          SET_NEXUS_MOBILE_ASC_APP_ID: ${{ secrets.NEXUS_MOBILE_ASC_APP_ID != '' }}
-          SET_NEXUS_MOBILE_AGENTS_API_URL: ${{ vars.NEXUS_MOBILE_AGENTS_API_URL != '' }}
-        run: |
-          missing=()
-          for set in "${!SET_@}"; do
-            [ "${!set}" = true ] || missing+=("${set#SET_}")
-          done
-          if [ "${#missing[@]}" -ne 0 ]; then
-            echo "::error title=The mobile-release environment is not set up::Not set: ${missing[*]}. Nothing was built."
-            exit 1
-          fi
-      # A store build carries Nexus's icons. The tree holds them too (TRADEMARKS.md says what forks may do with them),
-      # and a release still copies them from the private nexus-xyz/nexus-brand, read with a read-only deploy key, so
-      # the brand repo stays the source a store build ships. A release stops when the key is not set.
-      - name: Check the brand key
-        if: env.MODE == 'release'
-        env:
-          SET_BRAND_ASSETS_KEY: ${{ secrets.BRAND_ASSETS_KEY != '' }}
-        run: |
-          if [ "$SET_BRAND_ASSETS_KEY" != true ]; then
-            echo "::error title=The mobile-release environment is not set up::Not set: BRAND_ASSETS_KEY. Nothing was built."
-            exit 1
-          fi
+      # The icons, as in the Android job. `plan` checked every setting this job reads.
       - name: Check out Nexus's icons
         if: env.MODE == 'release'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
