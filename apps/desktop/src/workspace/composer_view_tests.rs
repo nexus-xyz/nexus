@@ -40,6 +40,9 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
 #[gpui_kit::test]
 fn typing_draws_the_composer_and_not_the_window(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
+    // The first character starts a draft, and the sidebar marks the chat as drafted. Count from the second one.
+    cx.simulate_input("h");
+    cx.run_until_parked();
     let workspace_notifies = Rc::new(Cell::new(0));
     let _watch = cx.update(|_, cx| {
         let seen = workspace_notifies.clone();
@@ -49,9 +52,9 @@ fn typing_draws_the_composer_and_not_the_window(cx: &mut TestAppContext) {
     let sidebar_before = drawn::count(Region::Sidebar);
     let transcript_before = drawn::count(Region::ChatTranscript);
 
-    cx.simulate_input("h");
+    cx.simulate_input("e");
     cx.run_until_parked();
-    cx.simulate_input("ello");
+    cx.simulate_input("llo");
     cx.run_until_parked();
 
     workspace.read_with(cx, |workspace, cx| {
