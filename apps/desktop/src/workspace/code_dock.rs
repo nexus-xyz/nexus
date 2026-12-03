@@ -1156,14 +1156,14 @@ impl Workspace {
                         match &answer {
                             Ok(_) => {
                                 let refusal = view.dock.update_refusal.take();
-                                if this.composer_note == refusal {
-                                    this.composer_note = None;
+                                if this.composer.note == refusal {
+                                    this.composer.note = None;
                                 }
                             }
                             Err(error) => {
                                 let note: SharedString = crate::machine_view::plain_error(error).into();
                                 view.dock.update_refusal = Some(note.clone());
-                                this.composer_note = Some(note);
+                                this.composer.note = Some(note);
                             }
                         }
                     }
