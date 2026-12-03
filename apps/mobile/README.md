@@ -10,7 +10,7 @@ TestFlight ("TestFlight" below).
   On iOS, the gear shows Settings inside the drawer. Search settings finds pages by name and shows their section.
   Settings lists You, then the organization with your role. Members see People and Rules in the organization section.
   Close a settings page to return to the drawer. More holds Inbox, archived sessions and Help.
-  Search and Customize have their own rows. Customize opens Integrations and Skills.
+  Search and Customize have their own rows. Customize is one page with Connectors, Skills, Models and Agents tabs. A tab changes the page in place.
   The organization switcher opens as a sheet, with Personal first. Undo returns to the previous organization.
   Artifacts, Inbox and settings pages share a native sheet. Links within it use native push and Back.
   On Android, Settings opens as a page in the native stack.

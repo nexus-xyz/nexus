@@ -197,7 +197,7 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
         label: place.label,
         icon: place.icon,
         hiddenForMembers: visibility === "owner",
-        selected: pathname === (typeof place.href === "string" ? place.href : place.href.pathname),
+        selected: pathname === place.href,
         onPress: () => place.id === "more" ? openPanel("more") : go(place.href),
         hint: place.id === "more" ? "Archived sessions and help" : undefined,
       }];
