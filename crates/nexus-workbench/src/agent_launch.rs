@@ -1056,6 +1056,7 @@ pub(crate) mod tests {
             id: "opus".into(),
             name: "Opus 5.5".into(),
             efforts: Vec::new(),
+            synthetic_default: false,
             resolved_id: Some("claude-opus-5-5".into()),
             fast: false,
         }
@@ -1247,6 +1248,7 @@ pub(crate) mod tests {
             id: id.into(),
             name: name.into(),
             efforts: Vec::new(),
+            synthetic_default: false,
             resolved_id: resolved.map(String::from),
             fast: false,
         };

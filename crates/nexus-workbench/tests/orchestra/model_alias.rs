@@ -18,6 +18,42 @@ struct Catalog {
     probes: Mutex<HashMap<SessionAgent, usize>>,
 }
 
+#[tokio::test]
+async fn halted_handoff_refuses_before_probing_models() {
+    let machine = Arc::new(Catalog::default());
+    let s = setup_with_workbench(
+        "halted-model-handoff",
+        bounded(),
+        true,
+        |config| config,
+        |store, host, config| {
+            Api::open(store, host, config, machine.clone())
+                .expect("catalog API")
+                .workbench()
+                .clone()
+        },
+    );
+    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
+    s.workbench.stop(&lead.id).expect("stop the lead");
+    let handoff = nexus_workbench::HandOff {
+        agent: SessionAgent::Antigravity,
+        prompt: "Continue the release.".into(),
+        title: None,
+        model: Some("flash".into()),
+        effort: None,
+    };
+    let error = s
+        .workbench
+        .hand_off(&lead.id, handoff)
+        .await
+        .expect_err("halted handoff");
+    assert_eq!(error.code, nexus_workbench::OrchCode::Halted);
+    assert!(machine.probes.lock().expect("probe counts").is_empty());
+    assert!(!thread(&s.workbench, &lead.id).archived);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 impl Machine for Catalog {
     fn tool_path(&self) -> String {
         String::new()
@@ -67,6 +103,7 @@ impl Machine for Catalog {
                 id: id.into(),
                 name: name.into(),
                 efforts: vec![],
+                synthetic_default: false,
                 resolved_id: None,
                 fast: false,
             })

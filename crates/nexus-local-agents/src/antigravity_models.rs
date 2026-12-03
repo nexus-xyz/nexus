@@ -73,6 +73,7 @@ fn fold(listed: &[(String, String)], gemini_only: bool) -> Vec<Model> {
                     id: base,
                     name: plain_name(label),
                     efforts: vec![effort],
+                    synthetic_default: false,
                     resolved_id: None,
                     fast: false,
                 }),
@@ -81,6 +82,7 @@ fn fold(listed: &[(String, String)], gemini_only: bool) -> Vec<Model> {
                 id: id.clone(),
                 name: plain_name(label),
                 efforts: Vec::new(),
+                synthetic_default: false,
                 resolved_id: None,
                 fast: false,
             }),
@@ -101,6 +103,7 @@ fn fold(listed: &[(String, String)], gemini_only: bool) -> Vec<Model> {
             id: "default".into(),
             name: "Default".into(),
             efforts: first.efforts.clone(),
+            synthetic_default: true,
             resolved_id: Some(first.id.clone()),
             fast: false,
         };

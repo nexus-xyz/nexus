@@ -167,6 +167,7 @@ fn one_model(id: &str) -> Vec<nexus_workbench::agent_models::Model> {
         id: id.into(),
         name: id.into(),
         efforts: Vec::new(),
+        synthetic_default: false,
         resolved_id: None,
         fast: false,
     }]
