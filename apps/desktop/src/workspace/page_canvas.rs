@@ -245,7 +245,8 @@ fn point_of(value: &serde_json::Value) -> Option<(f32, f32)> {
     Some((number(&point[0])?, number(&point[1])?))
 }
 
-/// A place the page reported, as Nexus UI's `VIEW_HASH` takes it: `nx-view=<x>,<y>,<zoom>` or `nx-slide=<n>`. The page
+/// A place the page reported, as Nexus UI's `VIEW_HASH` takes it: `nx-view=<x>,<y>,<zoom>`, then `&nx-panels=0` or `1`
+/// once the reader showed or hid the panels, or `nx-slide=<n>`. The page
 /// is untrusted, and the hash goes into the next version's address.
 fn view_hash(hash: &str) -> bool {
     if let Some(slide) = hash.strip_prefix("nx-slide=") {
@@ -254,6 +255,11 @@ fn view_hash(hash: &str) -> bool {
     let Some(view) = hash.strip_prefix("nx-view=") else {
         return false;
     };
+    // A design adds whether the reader showed or hid its panels, once they chose.
+    let view = view
+        .strip_suffix("&nx-panels=0")
+        .or_else(|| view.strip_suffix("&nx-panels=1"))
+        .unwrap_or(view);
     let parts: Vec<&str> = view.split(',').collect();
     parts.len() == 3 && decimal(parts[0], true) && decimal(parts[1], true) && decimal(parts[2], false)
 }
@@ -387,12 +393,21 @@ mod tests {
                 serde_json::json!({ "nexusDesign": 1, "type": "view", "hash": hash }),
             ))
         };
-        for hash in ["nx-view=-12.5,40,0.25", "nx-view=0,0,1", "nx-slide=3"] {
+        for hash in [
+            "nx-view=-12.5,40,0.25",
+            "nx-view=0,0,1",
+            "nx-view=0,0,1&nx-panels=0",
+            "nx-view=0,0,1&nx-panels=1",
+            "nx-slide=3",
+        ] {
             assert_eq!(view(hash.into()), Some(Message::View(hash.into())), "{hash}");
         }
         // The same shapes Nexus UI's `designMessage` refuses: the hash goes into the next version's address.
         for hash in [
             "nx-view=1,2,3&evil",
+            "nx-view=1,2,3&nx-panels=2",
+            "nx-view=1,2,3&nx-panels=0&nx-panels=1",
+            "nx-slide=3&nx-panels=0",
             "javascript:alert(1)",
             "nx-view=1,2",
             "nx-view=1,2,-3",
