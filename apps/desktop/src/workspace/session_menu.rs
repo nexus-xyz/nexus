@@ -843,7 +843,7 @@ impl Workspace {
                         )
                     })
                     .child(
-                        item("keep-awake", Some(Lucide::Clock), "Keep awake".into())
+                        item("keep-awake", None, "Keep awake".into())
                             .child(hint(super::sidebar_awake::choice_label(&id), palette))
                             .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
                             .on_click(cx.listener(|this, _, _, cx| {
