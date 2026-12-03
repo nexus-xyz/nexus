@@ -403,8 +403,8 @@ impl AppTools {
             }
             // The servers that did not start, for the session's notice.
             _ => mcp_servers::SessionMcp {
-                servers: Vec::new(),
-                skipped: left_out.clone(),
+                left_out: left_out.clone(),
+                ..mcp_servers::SessionMcp::default()
             },
         };
         let names = servers
@@ -589,7 +589,8 @@ mod tests {
             Default::default(),
         );
         assert!(launch.args.is_empty() && launch.env.is_empty());
-        assert_eq!(launch.session.skipped, ["docs"]);
+        assert_eq!(launch.session.remote, ["docs"]);
+        assert!(launch.session.left_out.is_empty());
         let entries = serde_json::to_string(&launch.session.servers).expect("json");
         assert!(!entries.contains("fixture-secret") && !entries.contains("test-token"));
         let names: Vec<_> = launch

@@ -5278,7 +5278,7 @@ impl Workbench {
         // An agent that takes its servers in its session says which it skipped itself; for the others, the host lists
         // the servers it could not start (`mcp_servers::through_launcher_or_builtin`).
         if !mcp_servers::in_session(agent)
-            && let Some(text) = mcp_servers::left_out_notice(&launch.session_mcp.skipped)
+            && let Some(text) = mcp_servers::left_out_notice(&launch.session_mcp.left_out)
             && let Err(error) = self.append(&thread_id, WbEvent::Notice { text })
         {
             eprintln!("nexus-workbench: {thread_id}: {error}");

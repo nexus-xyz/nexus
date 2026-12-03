@@ -48,9 +48,12 @@ pub struct Profile {
     pub reports_auto_offered: bool,
     pub levels: Option<ThinkingLevels>,
     pub tool_presentation: Option<ToolPresentation>,
-    /// Identifies a tool from a launched MCP server and unwraps its arguments when the agent wraps them.
+    /// Identifies the agent's MCP calls and unwraps their arguments.
     pub mcp_tool_name: Option<McpToolName>,
-    pub mcp_tool_output: Option<fn(&Value) -> Option<&str>>,
+    /// Reads tool results the agent wraps in a vendor-specific envelope.
+    pub mcp_tool_output: Option<McpToolOutput>,
+    /// Delay title-only calls until the agent supplies their kind or arguments.
+    pub wait_for_tool_kind: bool,
     /// A quiet period ends a turn the agent started without a prompt request.
     pub own_turn_quiet: Duration,
 }
@@ -130,11 +133,14 @@ pub struct ThinkingLevels {
     pub unsupported: Cow<'static, str>,
 }
 
+/// Resolves an ACP update using the names of the MCP servers Nexus launched for the session.
 type McpToolName = for<'a> fn(&'a Value, &[String]) -> Option<McpTool<'a>>;
+type McpToolOutput = fn(&Value) -> Option<Cow<'_, str>>;
 
+/// A tool's workbench name and the arguments passed to the MCP server.
 pub struct McpTool<'a> {
     pub name: String,
-    pub input: Option<&'a Value>,
+    pub input: Option<Cow<'a, Value>>,
 }
 
 /// JSON-RPC's code for a method the client does not offer.
@@ -186,8 +192,9 @@ struct Call {
     title: String,
     /// The agent's own name for the tool (`write_file`).
     name: String,
-    /// The name used in tool rows and approvals once the launched MCP server is known.
+    /// The MCP name used for tool rows and approvals.
     mcp_name: Option<String>,
+    /// The server's arguments without the agent's wrapper.
     mcp_input: Option<Value>,
     path: Option<String>,
     raw_input: Value,
@@ -370,11 +377,22 @@ impl Driver {
     }
 
     /// Report skipped servers when the conversation first opens.
-    fn skipped_notice(&self) -> Option<Out> {
+    fn skipped_notices(&self) -> Vec<Out> {
         if self.resume {
-            return None;
+            return Vec::new();
         }
-        crate::mcp_servers::left_out_notice(&self.mcp.skipped).map(|text| Out::Event(WbEvent::Notice { text }))
+        let remote = (!self.mcp.remote.is_empty()).then(|| {
+            format!(
+                "{} sessions in Nexus take local MCP servers. Remote servers skipped: {}.",
+                self.profile.name,
+                self.mcp.remote.join(", ")
+            )
+        });
+        remote
+            .into_iter()
+            .chain(crate::mcp_servers::left_out_notice(&self.mcp.left_out))
+            .map(|text| Out::Event(WbEvent::Notice { text }))
+            .collect()
     }
 
     /// The modes a session's answer offers: ACP's `modes.availableModes`, and the agent's `mode` config option. None when it
@@ -561,7 +579,7 @@ impl Driver {
             version: self.version.clone(),
         }];
         out.extend(offered);
-        out.extend(self.skipped_notice());
+        out.extend(self.skipped_notices());
         let mut settings = Vec::new();
         if let Some(model) = self
             .wanted_model
@@ -1091,8 +1109,19 @@ impl Driver {
         format!("{name} is not signed in ({error}). {sign_in_help}, then send again.")
     }
 
-    /// What the call shows as: a known tool name where the kind says enough, else the agent's own name and input.
+    /// Shell calls use the command, and MCP calls use their qualified name and arguments.
     fn shown_as(call: &Call, profile: &Profile) -> (String, Value) {
+        if call.kind == "execute" {
+            let command = ["command", "Command", "CommandLine"]
+                .iter()
+                .find_map(|key| call.raw_input.get(*key).and_then(Value::as_str))
+                .unwrap_or(&call.title);
+            return ("Bash".into(), json!({ "command": command }));
+        }
+        if let Some(name) = &call.mcp_name {
+            let input = call.mcp_input.as_ref().unwrap_or(&call.raw_input);
+            return (name.clone(), input.clone());
+        }
         let diff = call
             .content
             .iter()
@@ -1124,18 +1153,7 @@ impl Driver {
                     ),
                 }
             }
-            "execute" => {
-                let command = ["command", "Command", "CommandLine"]
-                    .iter()
-                    .find_map(|key| call.raw_input.get(*key).and_then(Value::as_str))
-                    .unwrap_or(&call.title);
-                ("Bash".into(), json!({ "command": command }))
-            }
             _ => {
-                if let Some(name) = &call.mcp_name {
-                    let input = call.mcp_input.as_ref().unwrap_or(&call.raw_input);
-                    return (name.clone(), input.clone());
-                }
                 let name = [&call.name, &call.title]
                     .into_iter()
                     .find(|name| !name.is_empty())
@@ -1171,7 +1189,7 @@ impl Driver {
             && call.mcp_name.get_or_insert_with(|| tool.name.clone()) == &tool.name
             && let Some(input) = tool.input
         {
-            call.mcp_input = Some(input.clone());
+            call.mcp_input = Some(input.into_owned());
         }
         if let Some(status) = text("status") {
             call.status = status;
@@ -1203,7 +1221,15 @@ impl Driver {
             self.open_calls.insert(id.clone());
         }
         let call = self.calls.entry(id.clone()).or_default();
-        let waits = matches!(call.kind.as_str(), "edit" | "delete" | "move") && call.content.is_empty();
+        let waits_for_kind = self.profile.wait_for_tool_kind
+            && call.kind.is_empty()
+            && call.name.is_empty()
+            && call.mcp_name.is_none()
+            && call.raw_input.is_null();
+        let waits_for_diff = call.mcp_name.is_none()
+            && matches!(call.kind.as_str(), "edit" | "delete" | "move")
+            && call.content.is_empty();
+        let waits = waits_for_kind || waits_for_diff;
         if !call.shown && (!waits || ended || asked) {
             call.shown = true;
             let (name, input) = Driver::shown_as(call, &self.profile);
@@ -1241,7 +1267,7 @@ impl Driver {
                     }
                 }
             }
-            let (output, truncated) = cap(mcp_output.map_or_else(|| output.join("\n"), String::from));
+            let (output, truncated) = cap(mcp_output.map_or_else(|| output.join("\n"), Cow::into_owned));
             out.push(Out::Event(WbEvent::ToolResult {
                 id,
                 output,

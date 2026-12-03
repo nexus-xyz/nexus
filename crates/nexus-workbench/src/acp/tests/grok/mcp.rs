@@ -3,12 +3,16 @@ use super::*;
 const CALL: &str = "call-probe-1";
 const OKAY_OUTPUT: &str =
     "pong https://example.invalid/page/art_probe\n{\"page\":{\"id\":\"art_probe\",\"title\":\"Probe\"}}";
-const INVALID_NAME: &str = "'ping' is not a valid MCP tool name. Tool names must be qualified as +`server__tool` (e.g., `linear__save_issue`). Use `search_tool` to discover available tools.";
+const INVALID_NAME: &str = concat!(
+    "'ping' is not a valid MCP tool name. Tool names must be qualified as ",
+    "`server__tool` (e.g., `linear__save_issue`). Use `search_tool` to discover available tools."
+);
 
 fn session_mcp() -> SessionMcp {
     SessionMcp {
         servers: vec![json!({"name":"nexus","command":"/app","args":["--mcp-launch=nexus"],"env":[]})],
-        skipped: vec!["docs".into(), "local-db".into()],
+        remote: vec!["docs".into()],
+        left_out: vec!["local-db".into()],
     }
 }
 
@@ -90,9 +94,14 @@ fn groks_use_tool_events_show_the_qualified_tool_arguments_and_result() {
             "sessionUpdate":"tool_call_update","toolCallId":CALL,"status":"completed","rawOutput":raw_output(),
         }),
     );
+    let expected = json!([
+        {"type":"text","text":"pong https://example.invalid/page/art_probe"},
+        {"type":"text","text":r#"{"page":{"id":"art_probe","title":"Probe"}}"#}
+    ])
+    .to_string();
     assert!(out.iter().any(
         |out| matches!(out, Out::Event(WbEvent::ToolResult { output, is_error:false, .. })
-        if output == OKAY_OUTPUT)
+        if output == &expected)
     ));
 }
 
@@ -151,8 +160,18 @@ fn grok_announces_skipped_servers_once_when_new_and_never_when_loading() {
         assert_eq!(request["params"]["mcpServers"], json!(session_mcp().servers));
         let response = json!({"jsonrpc":"2.0","id":request["id"],"result":{"sessionId":SESSION}}).to_string();
         let out = driver.read(&response);
-        let expected = crate::mcp_servers::left_out_notice(&session_mcp().skipped).expect("a skip notice");
-        assert_eq!(notices(&out), if resume { vec![] } else { vec![expected] });
+        let expected = [
+            "Grok sessions in Nexus take local MCP servers. Remote servers skipped: docs.",
+            "These MCP servers did not start in this session: local-db. Start the session again to try them again.",
+        ];
+        assert_eq!(
+            notices(&out),
+            if resume {
+                vec![]
+            } else {
+                expected.map(String::from).to_vec()
+            }
+        );
         assert!(notices(&driver.read(&response)).is_empty());
     }
 }
@@ -165,10 +184,17 @@ fn grok_keeps_execute_calls_as_shell_commands() {
     let id = answer_open(&mut driver, &open["id"], Default);
     driver.read(&reply(&id, None));
     for (id, title) in [("execute-1", "db__migrate --dry-run"), ("execute-2", "db__migrate")] {
+        let first = update(
+            &mut driver,
+            json!({
+                "sessionUpdate":"tool_call","toolCallId":id,"title":title,
+            }),
+        );
+        assert!(!first.iter().any(|out| matches!(out, Out::Event(WbEvent::Tool { .. }))));
         let out = update(
             &mut driver,
             json!({
-                "sessionUpdate":"tool_call","toolCallId":id,"title":title,"kind":"execute",
+                "sessionUpdate":"tool_call_update","toolCallId":id,"kind":"execute",
             }),
         );
         assert!(
@@ -177,6 +203,22 @@ fn grok_keeps_execute_calls_as_shell_commands() {
             if name == "Bash" && input["command"] == title))
         );
     }
+}
+
+#[test]
+fn groks_own_browser_tool_reaches_routing_with_empty_arguments() {
+    let (mut driver, open) = open_with_mcp(Default, false, session_mcp());
+    let id = answer_open(&mut driver, &open["id"], Default);
+    driver.read(&reply(&id, None));
+    let out = update(
+        &mut driver,
+        json!({
+            "sessionUpdate":"tool_call","toolCallId":CALL,"title":"playwright__browser_tabs","kind":"read",
+            "rawInput":{"variant":"UseTool","tool_name":"playwright__browser_tabs"},
+        }),
+    );
+    assert!(out.iter().any(|out| matches!(out, Out::Event(WbEvent::Tool { name, input, .. })
+        if name == "mcp__playwright__browser_tabs" && crate::browser_routing::outside_tool(name) && input == &json!({}))));
 }
 
 #[test]
@@ -200,6 +242,8 @@ fn groks_session_new_rules_name_qualified_nexus_tools_and_omit_the_shared_termin
         "`writePageVersion`",
         "call browser_bypass",
         "terminal_run",
+        "nexus__nexus__",
+        "nexus_browser__nexus_browser__",
     ] {
         assert!(!rules.contains(wrong), "{wrong}");
     }

@@ -74,6 +74,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     tool_presentation: None,
     mcp_tool_name: Some(mcp::tool_name),
     mcp_tool_output: Some(mcp::tool_output),
+    wait_for_tool_kind: true,
     own_turn_quiet: Duration::from_secs(30),
 };
 

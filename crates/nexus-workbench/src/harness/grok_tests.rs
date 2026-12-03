@@ -49,7 +49,8 @@ fn grok_delivers_local_servers_through_the_session_launcher() {
     assert_eq!(session.launchable[BROWSER].env[BROWSER_TOKEN_VAR], "browser-fixture");
 
     let entries = mcp_servers::session_entries(program, address, "launch-fixture", &session);
-    assert_eq!(entries.skipped, ["docs"]);
+    assert_eq!(entries.remote, ["docs"]);
+    assert!(entries.left_out.is_empty());
     assert_eq!(
         entries.servers,
         ["db", BUILTIN, BROWSER].map(|name| json!({
@@ -76,16 +77,20 @@ fn grok_qualifies_tools_from_launched_servers() {
             "mcp__nexus__createPage",
         ),
         (
-            json!({"rawInput":{"tool_name":""}, "title":"nexus__pages__create"}),
-            "mcp__nexus__pages__create",
+            json!({"rawInput":{"tool_name":""}, "kind":"other", "title":"nexus__createPage"}),
+            "mcp__nexus__createPage",
         ),
         (
-            json!({"title":"db__migrate --dry-run", "name":"nexus_browser__browser_open"}),
+            json!({"kind":"other", "title":"db__migrate --dry-run", "name":"nexus_browser__browser_open"}),
             "mcp__nexus_browser__browser_open",
         ),
         (
-            json!({"title":"use_tool", "name":"", "rawOutput":{"server_name":"nexus__pages","tool_name":"create"}}),
-            "mcp__nexus__pages__create",
+            json!({"title":"use_tool", "name":"", "rawOutput":{"type":"MCP","server_name":"playwright","tool_name":"navigate"}}),
+            "mcp__playwright__navigate",
+        ),
+        (
+            json!({"title":"use_tool", "rawInput":{"tool_name":"playwright__navigate"}, "_meta":{"x.ai/tool":{"name":"use_tool"}}}),
+            "mcp__playwright__navigate",
         ),
     ] {
         assert_eq!(name(update).as_deref(), Some(expected));
@@ -93,13 +98,31 @@ fn grok_qualifies_tools_from_launched_servers() {
     for name in [
         "unconfigured__browser_open",
         "nexus_browser__playwright__navigate",
+        "nexus__pages__create",
         "db__migrate --dry-run",
         "db__migrate/path",
         "use_tool",
         "nexus__",
         "mcp__nexus__createPage",
     ] {
-        assert!(mcp::tool_name(&json!({"title":name}), &servers).is_none(), "{name}");
+        assert!(
+            mcp::tool_name(&json!({"kind":"other","title":name}), &servers).is_none(),
+            "{name}"
+        );
     }
+    assert_eq!(name(json!({"title":"db__migrate"})), None);
     assert_eq!(name(json!({"kind":"execute", "title":"db__migrate"})), None);
+    assert_eq!(
+        name(json!({"rawOutput":{"type":"MCP","server_name":"nexus__pages","tool_name":"create"}})),
+        None
+    );
+}
+
+#[test]
+fn grok_passes_through_mcp_text_without_a_structured_part() {
+    let pretty = serde_json::to_string_pretty(&json!({"page":{"id":"pag_draft","title":"Draft"}})).expect("page");
+    for text in ["pong", pretty.as_str()] {
+        let raw = json!({"type":"MCP","tool_name":"createPage","server_name":"nexus","output":{"OkayOutput":text}});
+        assert_eq!(mcp::tool_output(&raw).as_deref(), Some(text));
+    }
 }
