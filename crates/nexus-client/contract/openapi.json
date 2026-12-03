@@ -3351,6 +3351,59 @@
         "x-nexus-permission": "agents.memory"
       }
     },
+    "/v1/agents/conversations/{id}/children": {
+      "get": {
+        "tags": [
+          "Nexus Gateway › Cloud sessions"
+        ],
+        "operationId": "listAssistantChildren",
+        "summary": "The cloud sessions one Assistant conversation started, newest first (at most 20), each with the lifecycle its child card shows. `lifecycle` is starting, running, needs-you, idle, asleep, failed or stopped, and null for a state this Gateway does not know. Your own sessions only: another person's conversation id lists nothing.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[^/]+$"
+            },
+            "description": "The conversation's id, as the session's `startedBy.id`"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantChildList"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "a server setting is off."
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "No provider account on this Gateway (`cloud_unavailable`); try again later."
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-nexus-permission": "cloud.machines.use"
+      }
+    },
     "/v1/agents/memory": {
       "delete": {
         "tags": [
@@ -12551,7 +12604,7 @@
           "Nexus Gateway › Orgs"
         ],
         "operationId": "getBilling",
-        "summary": "The organization's billing (owner only): the Stripe mode of this Gateway, whether the organization has a Stripe customer yet, its payment method on file (`defaultPaymentMethod`, of any type; `paymentMethod` only when it is a card), the additional payment method that off-session charges try when it is declined (`additionalPaymentMethod`), how it pays for what Nexus runs (pricing v2.0: `freeStart`, `credits` and `autoTopup`, `afterTheFact`; `plan` where this Gateway sells plans), the numbers a page shows (`pricing`), and `pastDue`. `pastDue` is null, or names the oldest month Stripe could not collect: when it first failed (`since`), its period, and when model calls stop (`blockedFrom`, `since` plus a server setting, 7 days by default). From `blockedFrom` until an owner pays, every model call is refused with 402 `payment_past_due`. Never Stripe's customer id or the card number. A customer made in the other mode (test or live) is not shown. 503 `not_configured` until the server settings are both set and well formed (the message says which is wrong).",
+        "summary": "The organization's billing (owner only; during a free period, any member reads `mode`, `trial` and `planAllowance` alone): the Stripe mode of this Gateway, whether the organization has a Stripe customer yet, its payment method on file (`defaultPaymentMethod`, of any type; `paymentMethod` only when it is a card), the additional payment method that off-session charges try when it is declined (`additionalPaymentMethod`), how it pays for what Nexus runs (pricing v2.0: `freeStart`, `credits` and `autoTopup`, `afterTheFact`; `plan` where this Gateway sells plans), the numbers a page shows (`pricing`), and `pastDue`. `pastDue` is null, or names the oldest month Stripe could not collect: when it first failed (`since`), its period, and when model calls stop (`blockedFrom`, `since` plus a server setting, 7 days by default). From `blockedFrom` until an owner pays, every model call is refused with 402 `payment_past_due`. Never Stripe's customer id or the card number. A customer made in the other mode (test or live) is not shown. 503 `not_configured` until the server settings are both set and well formed (the message says which is wrong).",
         "responses": {
           "200": {
             "description": "OK",
@@ -12564,7 +12617,7 @@
             }
           },
           "403": {
-            "description": "Not the owner (`permission_error`)",
+            "description": "Not the owner, and no free period runs (`permission_error`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -12597,7 +12650,7 @@
             }
           }
         },
-        "x-nexus-permission": "org.billing"
+        "x-nexus-permission": "org.read"
       }
     },
     "/v1/billing/statement": {
@@ -17348,7 +17401,19 @@
           "Nexus Gateway › Models"
         ],
         "operationId": "listProviders",
-        "summary": "The providers the Gateway calls, from the catalog: each one's id, name, country, whether an organization may bring its own key (`byok`), whether the Gateway calls it (`status`), how many listed models it hosts, its `rates` (what a model on it costs beyond its input and output prices), the host of its API (`apiHost`) and what the Gateway calls it for (`serving`). Send the key as `Authorization: Bearer <key>` or `x-api-key: <key>`. **With a key**: each BYOK provider also carries `key`, the state of the organization's own key: `none` (none stored, or disabled), `valid` or `rejected`. It never returns the key or any part of it; `listProviderKeys` shows the last four characters. **Without a key**: the same list for everyone, with no `key` field; limited per address with the public model catalog, and cacheable (`Cache-Control: public`, `Vary: Authorization, X-Api-Key, X-Nexus-Ui-Secret`). A wrong key is a 401, as on every route.",
+        "summary": "List providers, their rates, and their model API funding policies.",
+        "description": "Send credentials with Authorization or x-api-key. Incorrect credentials return 401. Authenticated responses show the organization's key status for BYOK providers and the caller's selected key status for model API providers. The response excludes all key material. listProviderKeys shows the last four characters. Anonymous responses omit both key states. They use Cache-Control: public, max-age=300 and Vary: Authorization, X-Api-Key, X-Nexus-Ui-Secret.",
+        "parameters": [
+          {
+            "name": "x-nexus-team",
+            "in": "header",
+            "required": false,
+            "description": "The team slug for the caller's key lookup. Omit it to use the caller's default team. The endpoint ignores the team query parameter. An unknown team or a team the caller does not belong to suppresses all caller_key fields.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "security": [
           {
             "apiKey": []
@@ -29433,6 +29498,106 @@
         "x-nexus-permission": "feedback.send"
       }
     },
+    "/v1/billing/trial/choice": {
+      "post": {
+        "tags": [
+          "Nexus Gateway › Orgs"
+        ],
+        "operationId": "chooseTrialPlan",
+        "summary": "Choose the organization's plan for after its free period (owner only): `teams_plus`, `teams_pro` or `free`. The choice is saved on the free period, and can change until `endsAt`. Nothing is charged before `endsAt`. At `endsAt` a paid choice starts its subscription for the free period's seats on the card on file; with no card, or Free, or no choice, the organization moves to Free. `checkout` is a Stripe Checkout page in setup mode that saves a card, for a paid choice while no card is on file; otherwise null. 400 `invalid_choice` for another plan; 400 `unknown_plan` for a paid plan this Gateway does not sell; 409 `no_free_period` when no free period runs. 503 `not_configured` until Stripe and a server setting are set, or, for a checkout, without the web app's address.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrialChoiceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrialChoice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a choice, or a plan this Gateway does not sell (`invalid_choice`, `unknown_plan`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the owner (`permission_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No free period runs (`no_free_period`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "description": "Stripe refused the call or did not answer (`stripe_error`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Stripe or a server setting is not configured, or the web app's address is not set (`not_configured`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-nexus-permission": "org.billing"
+      }
+    },
     "/v1/billing/plans": {
       "get": {
         "tags": [
@@ -36560,6 +36725,64 @@
           },
           "default": {
             "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/computers/{computerId}": {
+      "delete": {
+        "operationId": "removeComputer",
+        "tags": [
+          "Nexus Gateway › Computers"
+        ],
+        "summary": "Remove an offline computer from your list, and keep its device",
+        "description": "Takes one of your computers off `listComputers`, with its expired requests. Its device stays trusted: it keeps syncing, and nothing is revoked. Only an offline computer can go: its last presence must have expired. An online computer answers 409 `computer_online`: quit Nexus on it first, or revoke its device instead. If the computer runs Nexus again later, its next presence lists it again. To keep it off your list for good, revoke its device. A computer whose device is revoked is not listed, and answers 404. Owner-only, with `sessions.control`.",
+        "x-nexus-permission": "sessions.control",
+        "parameters": [
+          {
+            "name": "computerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed from your list."
+          },
+          "403": {
+            "description": "Not a person, not a current member, or without `sessions.control`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such computer on your list (`computer_not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The computer is online (`computer_online`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -46085,7 +46308,11 @@
               "schedule.upserted",
               "schedule.paused",
               "schedule.resumed",
-              "schedule.deleted"
+              "schedule.deleted",
+              "cloud.provider_created",
+              "cloud.runner_token_created",
+              "cloud.runner_token_revoked",
+              "cloud.bootstrap_token_reused"
             ],
             "description": "Stable and dotted"
           },
@@ -46746,6 +46973,7 @@
           "name",
           "country",
           "byok",
+          "funding_policy",
           "status",
           "models",
           "rates",
@@ -46769,6 +46997,19 @@
           "byok": {
             "type": "boolean",
             "description": "Whether an organization may bring its own key for it (`addProviderKey`)."
+          },
+          "funding_policy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "own_key_or_nexus",
+              "scoped_key_only",
+              "organization_key_only",
+              null
+            ],
+            "description": "Model API funding policy. own_key_or_nexus permits Nexus funding on eligible calls. scoped_key_only accepts keys from the caller, their team, parent teams, or their organization. organization_key_only requires the organization's key. Null for decisions-only providers."
           },
           "status": {
             "type": "string",
@@ -46805,7 +47046,16 @@
               "valid",
               "rejected"
             ],
-            "description": "With a key, on a BYOK provider only: the organization's own key. `none`: none stored, or disabled. `rejected`: the provider refused it. `valid`: a call uses it."
+            "description": "For authenticated requests on BYOK providers, the status of the organization's own key. none means missing, disabled, or removed. rejected means the provider refused it. valid means routing can select it. See caller_key for the selected key."
+          },
+          "caller_key": {
+            "type": "string",
+            "enum": [
+              "usable",
+              "rejected",
+              "none"
+            ],
+            "description": "The status of the stored key that routing selects for this caller and team. none means no key was selected. rejected means the provider previously rejected the selected key. Check enabled and status as well before using the provider. Omitted for anonymous requests, decisions providers, invalid team scopes, or when the lookup fails."
           },
           "enabled": {
             "type": "boolean",
@@ -52300,6 +52550,17 @@
           "additionalPaymentMethod"
         ],
         "properties": {
+          "trial": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BillingTrial"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A free period from a partner code while it runs; null otherwise. `planAllowance` then shows its meters."
+          },
           "sharedPaymentTokens": {
             "type": "boolean",
             "description": "True when this Gateway supports delegated Stripe shared payment tokens on credit purchases. Currently enabled only in Stripe test mode; live mode returns false. Check before submitting a token."
@@ -52852,6 +53113,98 @@
               "$ref": "#/components/schemas/BillingStatementSummary"
             },
             "description": "The stored months, newest first, at most 24."
+          }
+        }
+      },
+      "BillingTrial": {
+        "type": "object",
+        "required": [
+          "source",
+          "plan",
+          "seats",
+          "startsAt",
+          "endsAt",
+          "hasCard",
+          "choice"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "partner_code"
+            ]
+          },
+          "plan": {
+            "type": "string",
+            "description": "The plan given free, such as `teams_plus`."
+          },
+          "seats": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "hasCard": {
+            "type": "boolean",
+            "description": "A payment method is on file: it pays past the allowance, and a paid choice starts on it at `endsAt`."
+          },
+          "choice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "teams_plus",
+              "teams_pro",
+              "free",
+              null
+            ],
+            "description": "The plan chosen for after `endsAt`; null before a choice. An organization that makes none moves to Free."
+          }
+        }
+      },
+      "TrialChoiceRequest": {
+        "type": "object",
+        "required": [
+          "plan"
+        ],
+        "properties": {
+          "plan": {
+            "type": "string",
+            "enum": [
+              "teams_plus",
+              "teams_pro",
+              "free"
+            ]
+          }
+        }
+      },
+      "TrialChoice": {
+        "type": "object",
+        "required": [
+          "trial",
+          "checkout"
+        ],
+        "properties": {
+          "trial": {
+            "$ref": "#/components/schemas/BillingTrial"
+          },
+          "checkout": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PaymentMethodSetup"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stripe Checkout in setup mode, which saves a card: for a paid choice while no card is on file; null otherwise."
           }
         }
       },
@@ -53638,6 +53991,107 @@
             "format": "int64",
             "minimum": 1,
             "description": "The token the runner got when it took the session."
+          }
+        }
+      },
+      "AssistantChildList": {
+        "type": "object",
+        "required": [
+          "children"
+        ],
+        "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistantChild"
+            }
+          }
+        }
+      },
+      "AssistantChild": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "agent",
+          "model",
+          "payer",
+          "repo",
+          "lifecycle",
+          "error",
+          "createdAt",
+          "updatedAt",
+          "stoppedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agent": {
+            "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "payer": {
+            "type": "string",
+            "enum": [
+              "nexus",
+              "plan",
+              "key"
+            ]
+          },
+          "repo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lifecycle": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "starting",
+              "running",
+              "needs-you",
+              "idle",
+              "asleep",
+              "failed",
+              "stopped",
+              null
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "stoppedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           }
         }
       },

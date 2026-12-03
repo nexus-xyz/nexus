@@ -405,6 +405,8 @@ paths:
     $ref: ./paths/computers.yaml#/~1v1~1computers
   /v1/computers/stream:
     $ref: ./paths/computers.yaml#/~1v1~1computers~1stream
+  /v1/computers/{computerId}:
+    $ref: ./paths/computers.yaml#/~1v1~1computers~1{computerId}
   /v1/computers/{computerId}/presence:
     $ref: ./paths/computers.yaml#/~1v1~1computers~1{computerId}~1presence
   /v1/computers/{computerId}/requests:

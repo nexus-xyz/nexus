@@ -79,6 +79,50 @@
           application/json:
             schema:
               $ref: ../components/schemas.yaml#/Error
+/v1/computers/{computerId}:
+  delete:
+    operationId: removeComputer
+    tags:
+      - Computers
+    summary: Remove an offline computer from your list, and keep its device
+    description: >-
+      Takes one of your computers off `listComputers`, with its expired requests. Its device stays trusted: it keeps
+      syncing, and nothing is revoked. Only an offline computer can go: its last presence must have expired. An online
+      computer answers 409 `computer_online`: quit Nexus on it first, or revoke its device instead. If the computer runs
+      Nexus again later, its next presence lists it again. To keep it off your list for good, revoke its device. A
+      computer whose device is revoked is not listed, and answers 404. Owner-only, with `sessions.control`.
+    x-nexus-permission: sessions.control
+    parameters:
+      - name: computerId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+      - $ref: ../components/common.yaml#/parameters/IdempotencyKey
+    responses:
+      "204":
+        description: Removed from your list.
+      "403":
+        description: Not a person, not a current member, or without `sessions.control`.
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+      "404":
+        description: No such computer on your list (`computer_not_found`).
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+      "409":
+        description: The computer is online (`computer_online`).
+        content:
+          application/json:
+            schema:
+              $ref: ../components/schemas.yaml#/Error
+    x-idempotency: optional
 /v1/computers/{computerId}/presence:
   put:
     operationId: publishComputerPresence

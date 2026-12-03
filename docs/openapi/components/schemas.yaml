@@ -1928,6 +1928,10 @@ AuditEvent:
         - schedule.paused
         - schedule.resumed
         - schedule.deleted
+        - cloud.provider_created
+        - cloud.runner_token_created
+        - cloud.runner_token_revoked
+        - cloud.bootstrap_token_reused
       description: Stable and dotted
     target:
       type: object
@@ -2024,6 +2028,11 @@ Billing:
     - pricing
     - additionalPaymentMethod
   properties:
+    trial:
+      oneOf:
+        - $ref: "#/BillingTrial"
+        - type: "null"
+      description: A free period from a partner code while it runs; null otherwise. `planAllowance` then shows its meters.
     sharedPaymentTokens:
       type: boolean
       description: >-
@@ -2580,6 +2589,46 @@ BillingStatementSummary:
         - string
         - "null"
       description: Stripe's page for the invoice. Null for a `closed` month, and until Stripe has finalized the invoice.
+BillingTrial:
+  type: object
+  required:
+    - source
+    - plan
+    - seats
+    - startsAt
+    - endsAt
+    - hasCard
+    - choice
+  properties:
+    source:
+      type: string
+      enum:
+        - partner_code
+    plan:
+      type: string
+      description: The plan given free, such as `teams_plus`.
+    seats:
+      type: integer
+      minimum: 1
+    startsAt:
+      type: string
+      format: date-time
+    endsAt:
+      type: string
+      format: date-time
+    hasCard:
+      type: boolean
+      description: "A payment method is on file: it pays past the allowance, and a paid choice starts on it at `endsAt`."
+    choice:
+      type:
+        - string
+        - "null"
+      enum:
+        - teams_plus
+        - teams_pro
+        - free
+        - null
+      description: The plan chosen for after `endsAt`; null before a choice. An organization that makes none moves to Free.
 BindChatChannelRequest:
   type: object
   required:
@@ -10764,6 +10813,7 @@ Provider:
     - name
     - country
     - byok
+    - funding_policy
     - status
     - models
     - rates
@@ -10785,6 +10835,19 @@ Provider:
     byok:
       type: boolean
       description: Whether an organization may bring its own key for it (`addProviderKey`).
+    funding_policy:
+      type:
+        - string
+        - "null"
+      enum:
+        - own_key_or_nexus
+        - scoped_key_only
+        - organization_key_only
+        - null
+      description: >-
+        Model API funding policy. own_key_or_nexus permits Nexus funding on eligible calls. scoped_key_only accepts keys
+        from the caller, their team, parent teams, or their organization. organization_key_only requires the
+        organization's key. Null for decisions-only providers.
     status:
       type: string
       enum:
@@ -10815,8 +10878,20 @@ Provider:
         - valid
         - rejected
       description: >-
-        With a key, on a BYOK provider only: the organization's own key. `none`: none stored, or disabled. `rejected`:
-        the provider refused it. `valid`: a call uses it.
+        For authenticated requests on BYOK providers, the status of the organization's own key. none means missing,
+        disabled, or removed. rejected means the provider refused it. valid means routing can select it. See caller_key
+        for the selected key.
+    caller_key:
+      type: string
+      enum:
+        - usable
+        - rejected
+        - none
+      description: >-
+        The status of the stored key that routing selects for this caller and team. none means no key was selected.
+        rejected means the provider previously rejected the selected key. Check enabled and status as well before using
+        the provider. Omitted for anonymous requests, decisions providers, invalid team scopes, or when the lookup
+        fails.
     enabled:
       type: boolean
       description: "With a key: whether the organization's provider policy (`ModelRule.providers`) lets calls use it."
