@@ -2,6 +2,7 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useCore, useStored } from "./auth";
+import { computerState, issueText, issueWords, STATE_WORDS } from "./computer-status";
 import { useComputers } from "./computers";
 import { keepCloudDraft, keepRunOnContinuation, transferDraft } from "./connection-intent";
 import { haptic } from "./haptics";
@@ -50,7 +51,10 @@ export function RunOn({ computerId, draft = "", onLeaveChat, canRunOnComputer = 
         }} /> : null}
         {cloudOn && cloud.result?.state === "error" ? <SheetRow label="Retry Cloud availability" onPress={cloud.refresh} /> : null}
         {cloudOn && cloud.loading && !cloud.result ? <Text style={[styles.note, { color: theme.muted }]}>Checking Cloud availability…</Text> : null}
-        {computers.computers.map((computer) => <SheetRow key={computer.computerId} label={`${computerId === computer.computerId ? "✓ " : ""}${computer.name} · ${!computer.enabled ? "Remote control off" : computers.awake(computer) ? "Awake" : "Offline"}`} onPress={() => choose(computer.computerId)} />)}
+        {computers.computers.map((computer) => <SheetRow key={computer.computerId} label={`${computerId === computer.computerId ? "✓ " : ""}${computer.name} · ${STATE_WORDS[computerState(computer, computers.awake(computer))]}`} onPress={() => choose(computer.computerId)} />)}
+        {/* Listed but not usable here: shown with why, and not a choice. Computers says what fixes it. */}
+        {computers.issues.map((issue, n) => <Text key={`${issue.computerId}:${n}`} style={[styles.note, { color: theme.muted }]} accessibilityLabel={`${issue.name}, ${issueText(issue.problem)}`}>{`${issue.name} · ${issueWords(issue.problem)}`}</Text>)}
+        {computers.issues.length ? <SheetRow label="Fix in Computers" onPress={() => { haptic("tap"); setOpen(false); router.push("/computers"); }} /> : null}
         {computers.error && !computers.needsPairing ? <Text style={[styles.note, { color: theme.muted }]}>{computers.error}</Text> : null}
         {/* Gateway vouches for the person's devices: their computers list here with no scan. */}
         {computers.gateway && !computers.needsPairing ? null : <SheetRow label={computers.gateway ? "Set up this phone again" : "Connect a computer"} onPress={() => {

@@ -2,10 +2,10 @@ import type { CurrentTenantResponse, SpendResponse } from "@nexus/kit";
 import Constants from "expo-constants";
 import { useFocusEffect, type Href } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
-import { StyleSheet, Text } from "react-native";
+import { StyleSheet, Text, useWindowDimensions } from "react-native";
 import { useAuth, useCore, useStored } from "@/auth";
 import { keptConsent } from "@/consent-sheet";
-import { Footnote, LargeTitle, Page, Row, Section } from "@/list";
+import { Footnote, PAGE_GAP, Page, Row, Section } from "@/list";
 import { OrgRow } from "@/org-row";
 import { OrgSheet } from "@/org-sheet";
 import { useOrgs } from "@/org-switcher";
@@ -13,7 +13,7 @@ import { orgLabel } from "@/orgs";
 import { planLabel, usageLine } from "@/plan";
 import { findSettings, settingsFor, type PartKey, type SettingsRow } from "@/settings-map";
 import { SettingsProfile } from "@/settings-profile";
-import { SettingsSearch } from "@/settings-search";
+import { SettingsSearch, searchHeight } from "@/settings-search";
 import { settingsLine } from "@/spend";
 import { font, keptAppearance, text, useTheme, type AppearanceChoice } from "@/theme";
 import { usePermissions } from "@/use-permissions";
@@ -36,19 +36,20 @@ const APPEARANCES: { value: AppearanceChoice; label: string }[] = [
 const OPENED_ELSEWHERE = ["/profile"];
 
 /**
- * Settings, a full-screen page as the chat apps lay out theirs, over the desktop's map (`settings-map.ts`): a search
+ * Settings, a sheet on iPhone as the chat apps present theirs (`settings-sheet.ts`), over the desktop's map (`settings-map.ts`): a search
  * field, who you are (`settings-profile.tsx`, which opens Profile), then Account, Organization and App in small
  * capitals, each a card of one-line rows with their state on the right. The organization leads its card
  * (`org-row.tsx`): a tap opens the sheet of every organization, the ones you were in last first. A row that holds
  * several pages (Preferences, General, People, Model access, Usage) opens the list of them (`settings-group/[key].tsx`).
  * Privacy holds the permission to send chats to AI providers and the crash reports switch (`privacy.tsx`); About holds
- * support, the policies and the version (`about.tsx`). Delete account and Sign out stay here, at the foot (App Review
- * 5.1.1(v)).
+ * support, the policies and the version (`about.tsx`). Sign out stays here, at the foot; Delete account is on Profile,
+ * the header's page, and Search finds it there (App Review 5.1.1(v)).
  */
 export default function Settings() {
   const { name, signOut, ui, agent } = useAuth();
   const core = useCore();
   const theme = useTheme();
+  const { fontScale } = useWindowDimensions();
   const spendCache = useStored<SpendResponse>("cache", "spend");
   const { orgs, current, error } = useOrgs();
   const switcher = useSwitchOrg(current);
@@ -156,21 +157,18 @@ export default function Settings() {
         );
       })}
 
-      {/* Sign out, the common one, alone; Delete account in a card of its own under it, with what it does. */}
+      {/* Sign out, alone. Delete account is on Profile, where your account is. */}
       <Section>
         <Row label="Sign out" tone="danger" center onPress={signOut} />
-      </Section>
-      <Section footer="Deletes your account and its data for good.">
-        <Row label="Delete account" tone="danger" href="/delete-account" />
       </Section>
       <Text style={[styles.version, { color: theme.tertiary }]} selectable>{`Nexus ${Constants.expoConfig?.version ?? ""}`}</Text>
     </>
   );
 
   return (
-    // One page for both, so the field keeps the keyboard while its results take the list's place.
-    <Page>
-      <LargeTitle>Settings</LargeTitle>
+    // One page for both, so the field keeps the keyboard while its results take the list's place. No title: the sheet
+    // says where you are. The search waits above the top edge until a pull down brings it (`Page`'s `tuck`).
+    <Page tuck={searchHeight(fontScale) + PAGE_GAP}>
       <SettingsSearch query={query} onChange={setQuery} />
       {matches ? results : list}
       {orgs ? (

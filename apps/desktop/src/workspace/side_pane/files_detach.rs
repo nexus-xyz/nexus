@@ -336,7 +336,7 @@ impl Workspace {
                         return;
                     }
                     if let Err(error) = this.detach_files(window, cx) {
-                        this.composer_note = Some(error.into());
+                        this.composer.note = Some(error.into());
                     }
                     cx.notify();
                 },

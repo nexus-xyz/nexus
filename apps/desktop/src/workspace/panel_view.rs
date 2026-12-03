@@ -274,11 +274,11 @@ impl Workspace {
     /// Fill the composer and place the caret after the prompt.
     fn suggest(&mut self, chip: &'static Suggestion, window: &mut Window, cx: &mut Context<Self>) {
         let text = chip.text;
-        self.composer.update(cx, |state, cx| {
+        self.composer.text.update(cx, |state, cx| {
             state.set_value(text, window, cx);
             state.focus(window, cx);
         });
-        self.composer_empty = false;
+        self.composer.empty = false;
         cx.notify();
     }
 
@@ -287,8 +287,8 @@ impl Workspace {
         cx.set_global(crate::pages::Theme(palette));
         apply_kit_theme(Palette::is_dark(self.theme, window.appearance()), window, cx);
         self.sync_placeholder(window, cx);
-        let focused = self.composer.focus_handle(cx).is_focused(window);
-        self.composer_focused = focused;
+        let focused = self.composer.text.focus_handle(cx).is_focused(window);
+        self.composer.focused = focused;
         let body = match self.auth {
             _ if self.panel_settings.is_some() => self.render_panel_settings(palette, cx).into_any_element(),
             Auth::SignedIn if matches!(self.view, View::Chat) && self.entries.is_empty() && !self.chat_open.loading => {

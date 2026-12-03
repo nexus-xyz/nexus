@@ -24,6 +24,7 @@ pub(crate) mod outbox;
 pub(crate) mod owner;
 pub(crate) mod redact;
 pub(crate) mod secret_request;
+pub(crate) mod server_notice;
 #[cfg(unix)]
 pub(crate) mod stdio;
 pub(crate) mod stream;

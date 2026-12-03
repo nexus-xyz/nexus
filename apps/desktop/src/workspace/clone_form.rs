@@ -288,7 +288,7 @@ impl Workspace {
                     form.progress = None;
                     form.problem = Some(error.into());
                 } else {
-                    self.composer_note = Some(error.into());
+                    self.composer.note = Some(error.into());
                 }
             }
         }

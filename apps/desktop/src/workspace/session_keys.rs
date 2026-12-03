@@ -15,7 +15,7 @@ use nexus_workbench::cycle;
 use nexus_workbench::event::Effort;
 
 use super::code_dock::Menu;
-use super::new_code::LaunchMenu;
+use super::new_code::{LaunchMenu, LaunchRow};
 use super::session_menu::{MenuPage, SessionMenu};
 use super::side_pane::Tool;
 use super::sidebar::Sidebar;
@@ -264,7 +264,7 @@ impl Workspace {
     }
 
     /// Mod+Shift+M: the next of the default and the newest model of each family, for the session or the new one.
-    fn on_cycle_model(&mut self, _: &CycleModel, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_cycle_model(&mut self, _: &CycleModel, window: &mut Window, cx: &mut Context<Self>) {
         if !self.take_code_key(window, cx) {
             return;
         }
@@ -279,12 +279,12 @@ impl Workspace {
                 .map(|model| model.id)
                 .collect();
             let next = cycle::next_model(&cycle::latest_models(&ids), self.code_form.model.as_deref());
-            // An effort stays only with the model it was picked for, as a pick in the menu.
-            if self.code_form.model != next {
-                self.code_form.effort = None;
-            }
+            self.code_form.effort = self.launch_row_effort(&LaunchRow {
+                agent: self.code_form.agent,
+                model: next.clone(),
+            });
             self.code_form.model = next;
-            self.code_form.remember();
+            self.code_form.remember_model();
             cx.notify();
         }
     }
@@ -299,7 +299,7 @@ impl Workspace {
             self.update_session(None, Some(next), None, cx);
         } else {
             self.code_form.effort = cycle::next_effort(&with_default(self.form_efforts()), self.code_form.effort);
-            self.code_form.remember();
+            self.code_form.remember_model();
             cx.notify();
         }
     }
@@ -315,7 +315,7 @@ impl Workspace {
             let modes = nexus_workbench::harness::harness(self.code_form.agent).offered_modes();
             if let Some(next) = cycle::next_mode(self.code_form.mode, modes) {
                 self.code_form.mode = next;
-                self.code_form.remember();
+                self.code_form.remember_mode();
                 cx.notify();
             }
         }

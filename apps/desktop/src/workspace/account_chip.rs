@@ -77,7 +77,7 @@ impl Workspace {
     pub(super) fn render_account_chip(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let accounts = self.chip_accounts();
         let current = accounts.iter().find(|plan| plan.active).or(accounts.first())?;
-        let compact = self.composer_layout.chat_icons;
+        let compact = self.composer.layout.chat_icons;
         let open = self.overlay.launch_menu() == Some(LaunchMenu::Account);
         let name = subscriptions::login_name(current);
         let low = left(current).filter(|left| *left <= LOW_LEFT);
@@ -217,7 +217,7 @@ impl Workspace {
                         this.recheck_readiness(cx);
                     }
                     Err(error) => {
-                        this.composer_note = Some(error.into());
+                        this.composer.note = Some(error.into());
                         this.plan_usage = None;
                         this.probe_plans(cx);
                     }
@@ -245,7 +245,7 @@ impl Workspace {
                     Ok(settings) => this.settings_saved(&settings),
                     Err(error) => {
                         subscriptions::note_switching(agent, !on);
-                        this.composer_note = Some(error.into());
+                        this.composer.note = Some(error.into());
                     }
                 }
                 cx.notify();

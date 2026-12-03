@@ -15,6 +15,8 @@
 //!   (`devices/approver.rs`).
 //! - A trusted device shows the org's recovery key by the fingerprint it computes, and the person confirms it before
 //!   this computer locks sessions for it (`devices/org_key.rs`).
+//! - Devices that can control this computer lists the person's other trusted devices whose commands the runner opens
+//!   (`Settings::controllers`), with whether each can now, and Revoke.
 //! - When Gateway vouches for the person's devices (`trust: gateway`), a computer registers itself at sign-in
 //!   (`devices/sign_in.rs`), and the page shows no codes or approvals (`devices/gateway_trust.rs`).
 
@@ -1042,11 +1044,8 @@ impl DevicesPage {
 
     fn phone_connected(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         let name = name.unwrap_or_else(|| "your device".into());
-        let message = if self.remote_computers().is_some() {
-            format!("Connected to {name}. It can now control this computer.")
-        } else {
-            format!("Connected to {name}. Use Remote control to allow it to run work here.")
-        };
+        // The approval turned Remote control on.
+        let message = format!("Connected to {name}. It can now control this computer.");
         self.link_invitation = None;
         self.link_candidate = None;
         self.link_outcome = Some((message, false));

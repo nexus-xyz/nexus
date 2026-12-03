@@ -19,6 +19,7 @@ use super::link_menu::LinkPopup;
 use super::new_code::LaunchMenu;
 use super::org_menu::OrgMenu;
 use super::page_card_menu::CardMenu;
+use super::search::PaletteOpen;
 use super::session_menu::SessionMenu;
 use gpui_kit::Context;
 
@@ -53,6 +54,8 @@ pub(super) enum Overlay {
     TeamMenu,
     /// The sidebar's "+" menu over the groups (`sidebar_groups.rs`).
     AddGroupMenu,
+    /// The ⋯ menu of Gateway mode's "On this computer" head: Import (`project_import_view.rs`).
+    LocalHeadMenu,
     /// The prompt stash's menu (`stash.rs`).
     StashMenu,
     /// The usage popover over the composer's usage gauge (`usage_meter.rs`).
@@ -62,8 +65,8 @@ pub(super) enum Overlay {
     /// The open Code session's top bar panel: its meter, commands, git panel, pull request card, Cloud. Opening one
     /// also closes the pull request form (`pr_form`), as one top bar panel replaced another before.
     CodeTop(TopPanel),
-    /// The search palette, with the organizations its `@` scope lists once they are read.
-    Palette(Option<OrgMenu>),
+    /// The search palette: its own view, which owns the query, rows and the `@` scope's organizations.
+    Palette(PaletteOpen),
     /// An image shown full size over the window.
     ImageViewer(ImageViewer),
     /// Send Feedback… (`feedback_dialog.rs`).
@@ -216,6 +219,7 @@ slots! {
         MicMenu: mic_menu, close_mic_menu;
         TeamMenu: team_menu, close_team_menu;
         AddGroupMenu: add_group_menu, close_add_group_menu;
+        LocalHeadMenu: local_head_menu, close_local_head_menu;
         StashMenu: stash_menu, close_stash_menu;
         UsageMeter: usage_meter, close_usage_meter;
         TeamSharing: team_sharing, close_team_sharing;
@@ -236,6 +240,6 @@ slots! {
         LinkPopup(LinkPopup): link_popup, link_popup_mut, close_link_popup;
         ImageViewer(ImageViewer): image_viewer, image_viewer_mut, close_image_viewer;
         CodeTop(TopPanel): code_top, code_top_mut, close_code_top;
-        Palette(Option<OrgMenu>): palette, palette_mut, close_palette;
+        Palette(PaletteOpen): palette, palette_mut, close_palette;
     }
 }

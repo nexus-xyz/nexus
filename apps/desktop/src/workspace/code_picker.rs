@@ -244,11 +244,6 @@ pub(crate) fn listed_favorites<A: Copy + Eq>(
     rows(catalogs, ready, None, Section::Favorites, favorites, "")
 }
 
-/// Effort belongs to a model. Keep it only when the effective model stays the same.
-pub(crate) fn effort_after_pick<E>(current: Option<&str>, picked: Option<&str>, effort: Option<E>) -> Option<E> {
-    if current == picked { effort } else { None }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,19 +521,5 @@ mod tests {
         assert_eq!(Source::of(SessionAgent::Claude), Source::Plans);
         assert_eq!(Source::of(SessionAgent::Codex), Source::Plans);
         assert_eq!(Source::of(SessionAgent::Nexus), Source::Gateway);
-    }
-
-    #[test]
-    fn effort_survives_only_reselecting_the_same_effective_model() {
-        for (current, picked, expected) in [
-            (None, None, Some("high")),
-            (Some("sonnet"), Some("sonnet"), Some("high")),
-            (Some("sonnet"), None, None),
-            (None, Some("sonnet"), None),
-            (Some("sonnet"), Some("opus"), None),
-        ] {
-            assert_eq!(effort_after_pick(current, picked, Some("high")), expected);
-        }
-        assert_eq!(effort_after_pick::<&str>(Some("sonnet"), Some("sonnet"), None), None);
     }
 }

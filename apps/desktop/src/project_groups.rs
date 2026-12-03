@@ -61,6 +61,23 @@ pub struct Groups {
     /// (`workspace/project_list.rs`). Empty: pinned first, then the newest added.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     project_order: Vec<String>,
+    /// In Gateway mode, the Gateway projects' order (`gw:<id>` keys), kept apart so Local mode's stays as it was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gateway_order: Vec<String>,
+    /// A Gateway project pinned or unpinned on this computer, by its id. One not here takes the pin of its folders
+    /// here, so a pinned folder's project starts pinned.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    gateway_pins: BTreeMap<String, bool>,
+    /// Gateway projects hidden on this computer, by id: they wait under "Archived" until shown again.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    gateway_hidden: std::collections::BTreeSet<String>,
+    /// A local project the person put in a Gateway project (Import), by the local project's id: it joins that
+    /// project's group even when its repository is in two projects.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    gateway_links: BTreeMap<String, String>,
+    /// The accounts (`projects_mode::scope`) that dismissed the offer to import this computer's projects.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    import_dismissed: std::collections::BTreeSet<String>,
 }
 
 impl Groups {
@@ -126,6 +143,58 @@ impl Groups {
     /// Keeps `order` as the sidebar's project order.
     pub fn set_project_order(&mut self, order: Vec<String>) {
         self.project_order = order;
+    }
+
+    /// The Gateway projects' order in Gateway mode, by `gw:<id>` keys, top first; empty when the person gave none.
+    pub fn gateway_order(&self) -> &[String] {
+        &self.gateway_order
+    }
+
+    /// Keeps `order` as the Gateway projects' order.
+    pub fn set_gateway_order(&mut self, order: Vec<String>) {
+        self.gateway_order = order;
+    }
+
+    /// Whether Gateway project `id` was pinned or unpinned here; None when it never was.
+    pub fn gateway_pin(&self, id: &str) -> Option<bool> {
+        self.gateway_pins.get(id).copied()
+    }
+
+    pub fn set_gateway_pin(&mut self, id: &str, pinned: bool) {
+        self.gateway_pins.insert(id.to_string(), pinned);
+    }
+
+    /// Whether Gateway project `id` is hidden on this computer.
+    pub fn gateway_hidden(&self, id: &str) -> bool {
+        self.gateway_hidden.contains(id)
+    }
+
+    /// Hide Gateway project `id` on this computer, or show it again.
+    pub fn set_gateway_hidden(&mut self, id: &str, hidden: bool) {
+        if hidden {
+            self.gateway_hidden.insert(id.to_string());
+        } else {
+            self.gateway_hidden.remove(id);
+        }
+    }
+
+    /// The Gateway project the person put local project `local` in, if any.
+    pub fn gateway_link(&self, local: &str) -> Option<&str> {
+        self.gateway_links.get(local).map(String::as_str)
+    }
+
+    /// Put local project `local` in Gateway project `gateway`.
+    pub fn set_gateway_link(&mut self, local: &str, gateway: &str) {
+        self.gateway_links.insert(local.to_string(), gateway.to_string());
+    }
+
+    /// Whether account `scope` dismissed the offer to import this computer's projects.
+    pub fn import_dismissed(&self, scope: &str) -> bool {
+        self.import_dismissed.contains(scope)
+    }
+
+    pub fn dismiss_import(&mut self, scope: &str) {
+        self.import_dismissed.insert(scope.to_string());
     }
 
     /// Removes a plain project. Its chats go back to Recent.

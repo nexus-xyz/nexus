@@ -194,10 +194,13 @@ fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
         );
         workspace.palette_typed("dinner".into(), cx);
         assert!(workspace.palette_key("enter", false, window, cx));
+    });
+    // The palette's answer reaches the window as an event once the key is done.
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, _| {
         assert!(!workspace.overlay.palette().is_some());
         assert!(matches!(workspace.view, View::Page(PageId::Agent)));
     });
-    cx.run_until_parked();
     assert_eq!(last_ask(&backend).0, r#"{"message":"dinner","stream":true}"#);
     assert_eq!(asks(&backend), 1);
 
@@ -218,9 +221,10 @@ fn the_palette_hands_typed_text_off_to_the_assistant(cx: &mut TestAppContext) {
     // Without the Assistant there is no Delegate.
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.agent = false;
+        // The palette reads the window as it opens.
         workspace.open_palette(window, cx);
         workspace.palette_typed("dinner".into(), cx);
-        assert!(workspace.hand_off_text().is_none());
+        assert!(workspace.hand_off_text(cx).is_none());
         assert!(!matches!(workspace.palette_rows(cx).first(), Some(row) if matches!(row.target, Target::HandOff(_))));
     });
 }
@@ -645,6 +649,7 @@ fn the_palette_matches_the_assistants_settings(cx: &mut TestAppContext) {
             assert_eq!(row.target, Target::AssistantView(view));
         }
         workspace.agent = false;
+        workspace.open_palette(window, cx);
         workspace.palette_typed("approvals".into(), cx);
         assert!(
             !workspace

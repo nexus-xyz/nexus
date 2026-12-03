@@ -26,6 +26,7 @@ use nexus_agents::{Agent, AgentEntry};
 
 pub mod agents;
 pub mod antigravity_models;
+pub mod antigravity_permissions;
 pub mod claude_models;
 pub mod codex_models;
 mod codex_rollouts;
@@ -39,8 +40,8 @@ mod output;
 pub use output::stdout_within;
 mod shell;
 pub use agents::{
-    CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, LocalAgentT, antigravity_login, antigravity_settings, claude_plan,
-    read_claude_account, read_claude_status, read_codex_status,
+    CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, LocalAgentT, antigravity_config, antigravity_login, antigravity_settings,
+    claude_plan, read_claude_account, read_claude_status, read_codex_status,
 };
 pub use shell::{MissingBinary, bin_variable, find_agent, profile_dir, profile_under, route_variable};
 

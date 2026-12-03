@@ -163,7 +163,7 @@ impl DesignSystemsPage {
         self.permissions = Load::Loading;
         read(
             cx,
-            self.ctx.gateway.query("/v1/tenants/me".into()),
+            self.ctx.gateway.query(nexus_client::account::TENANT.into()),
             |this, answer, _| {
                 this.permissions = match answer {
                     Ok(answer) => Load::Ready(
@@ -185,7 +185,7 @@ impl DesignSystemsPage {
         let revision = self.list_revision;
         read(
             cx,
-            self.ctx.gateway.query("/v1/design-systems".into()),
+            self.ctx.gateway.query(nexus_client::design_systems::LIST.into()),
             move |this, answer, cx| {
                 if this.list_revision != revision {
                     return;
@@ -225,7 +225,7 @@ impl DesignSystemsPage {
         let Some(id) = self.detail_id.clone() else {
             return;
         };
-        let path = format!("/v1/design-systems/{}", super::usage::encode(&id));
+        let path = nexus_client::design_systems::one(&id);
         read(cx, self.ctx.gateway.query(path), move |this, answer, _| {
             // Tests observe the real GPUI response callback, including replies rejected below.
             #[cfg(test)]
@@ -260,7 +260,7 @@ impl DesignSystemsPage {
         }
         self.busy = Some(id.clone());
         self.outcome = None;
-        let path = format!("/v1/design-systems/{}/default", super::usage::encode(&id));
+        let path = nexus_client::design_systems::make_default(&id);
         fetch(
             cx,
             self.ctx.gateway.request(Verb::Post, path, None),

@@ -14,6 +14,10 @@ pub(in crate::workspace) type AgentCall = (
     crate::agent::Call,
     futures::channel::mpsc::UnboundedSender<crate::agent::Chunk>,
 );
+/// A request the probe took: its verb, path and body.
+pub(in crate::workspace) type Sent = (Verb, String, Option<Value>);
+/// A fixed answer for a verb and path.
+pub(in crate::workspace) type Answer = (Verb, String, Value);
 #[derive(Clone)]
 pub(in crate::workspace) struct BackendProbe {
     pub url: String,
@@ -30,10 +34,10 @@ pub(in crate::workspace) struct BackendProbe {
     pub agent_calls: Arc<Mutex<Vec<AgentCall>>>,
     /// `GET /v1/agents/profiles`'s answer; `{}` (no profiles) when None.
     pub profiles: Arc<Mutex<Option<Value>>>,
-    /// `GET /v1/agents/conversations/{id}/children`'s answer; `{}` when None.
-    pub children: Arc<Mutex<Option<Value>>>,
-    /// Every request that is not a GET, in order: its path and body.
-    pub writes: Arc<Mutex<Vec<(String, Option<Value>)>>>,
+    /// Every `request`, in order, with its verb and body.
+    pub sent: Arc<Mutex<Vec<Sent>>>,
+    /// A fixed answer for a verb and path, in place of `{}`.
+    pub answers: Arc<Mutex<Vec<Answer>>>,
     sequence: Arc<AtomicU64>,
 }
 impl BackendProbe {
@@ -50,8 +54,8 @@ impl BackendProbe {
             member_count: 0,
             agent_calls: Arc::default(),
             profiles: Arc::default(),
-            children: Arc::default(),
-            writes: Arc::default(),
+            sent: Arc::default(),
+            answers: Arc::default(),
             sequence: Arc::new(AtomicU64::new(1)),
         }
     }
@@ -90,11 +94,21 @@ impl Backend for BackendProbe {
     }
     fn request(&self, verb: Verb, path: String, body: Option<Value>) -> Request {
         self.called("request");
-        if !matches!(verb, Verb::Get) {
-            self.writes.lock().expect("fixture writes").push((path.clone(), body));
-        }
-        let children = self.children.lock().expect("fixture children").clone();
         self.reads.lock().expect("fixture calls").push(path.clone());
+        self.sent
+            .lock()
+            .expect("fixture calls")
+            .push((verb, path.clone(), body));
+        let fixed = self
+            .answers
+            .lock()
+            .expect("fixture answers")
+            .iter()
+            .find(|(on, at, _)| *on == verb && *at == path)
+            .map(|(_, _, answer)| answer.clone());
+        if let Some(answer) = fixed {
+            return Box::pin(async move { Ok(answer) });
+        }
         if path == "/v1/orgs/members" && self.hold_members {
             let (send, read) = oneshot::channel();
             let id = self.sequence.fetch_add(1, Ordering::SeqCst);
@@ -104,9 +118,7 @@ impl Backend for BackendProbe {
         let count = self.member_count;
         let profiles = self.profiles.lock().expect("fixture profiles").clone();
         Box::pin(async move {
-            Ok(if path.ends_with("/children") {
-                children.unwrap_or_else(|| json!({}))
-            } else if path == "/v1/agents/profiles" {
+            Ok(if path == "/v1/agents/profiles" {
                 profiles.unwrap_or_else(|| json!({}))
             } else if path == "/v1/tenants/me" {
                 json!({"tenant":{"id":"org-a","slug":"org-a","name":"Fixture organization","kind":"company"},"user":{"id":"user-a","personId":"person-a","name":"A","email":"a@example.test"},"role":"member","permissions":[]})

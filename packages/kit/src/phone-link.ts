@@ -1,9 +1,9 @@
 import type { E2eDevice } from "./api";
 import type { ComputerScope, PhoneInvitation, PhonePairingDecision, PhonePairingEnvelope } from "./computer-types";
-import { b64u, fromB64u, type DeviceKey, sign, verify } from "./e2e";
+import { b64u, fromB64u, sign, verify } from "./e2e";
 import { approvalOf, holderKind, thisDevice } from "./pairing";
 import { trustedDevices } from "./device-trust";
-import { CLOCK_SKEW_MS, trustedRunner } from "./remote-control";
+import { CLOCK_SKEW_MS, type DeviceReader, trustedRunner } from "./remote-control";
 import { binary, computerName, deviceId, frame, integer, MAX_PHONE_PAIRING_BYTES, object, phonePairingMessage, protocolError, randomUuid, readScope, sameScope, scopeParts, sealObject, sha256, text, uuid } from "./computer-protocol";
 
 export { phonePairingMessage } from "./computer-protocol";
@@ -58,10 +58,13 @@ export function parsePhoneInvitation(value: string): PhoneInvitation {
   }
 }
 
-/** The scan anchors exact keys; a directory row alone cannot authorize a new root. */
+/**
+ * The scan anchors exact keys; a directory row alone cannot authorize a new root. `reader.trust` is the devices list's
+ * mode: with `gateway`, Gateway vouches for the person's devices, so a trusted computer needs no approval chain here.
+ */
 export async function verifyPhoneInvitation({ invitation: raw, scope, devices, reader, now = Date.now() }: {
   invitation: PhoneInvitation; scope: ComputerScope; devices: E2eDevice[];
-  reader?: { deviceId: string; holder: DeviceKey }; now?: number;
+  reader?: DeviceReader; now?: number;
 }): Promise<E2eDevice> {
   const invitation = readInvitation(raw);
   if (!sameScope(invitation.scope, readScope(scope))) throw protocolError("Sign in to the same Nexus account and organization as this computer.");
@@ -75,7 +78,10 @@ export async function verifyPhoneInvitation({ invitation: raw, scope, devices, r
     if (self && self.id !== reader.deviceId) throw protocolError();
     if (self?.state === "revoked") throw protocolError("This phone was disconnected. Pair it again with a new device key.");
     if (self?.state === "trusted" && inviter.state === "trusted") {
-      if (self.approvedBy === inviter.id) {
+      if (reader.trust === "gateway") {
+        // Gateway vouches: a computer it lists as trusted, and this phone has not seen revoked, is trusted.
+        await trustedRunner(devices, reader, inviter.id);
+      } else if (self.approvedBy === inviter.id) {
         // The scan identifies the direct approver. Wait for the desktop to finish this request before pinning it.
         const trust = await trustedDevices(devices, { ...reader, ...reader.holder });
         const message = approvalOf(self);
@@ -118,7 +124,7 @@ export async function verifyPhonePairingDecision(
 }
 
 export async function sealPhonePairing({ invitation, sender, devices, scope = invitation.scope, id = randomUuid(), now = Date.now() }: {
-  invitation: PhoneInvitation; sender: { deviceId: string; holder: DeviceKey }; devices: E2eDevice[];
+  invitation: PhoneInvitation; sender: DeviceReader; devices: E2eDevice[];
   scope?: ComputerScope; id?: string; now?: number;
 }): Promise<PhonePairingEnvelope> {
   const inviter = await verifyPhoneInvitation({ invitation, scope, devices, reader: sender, now });

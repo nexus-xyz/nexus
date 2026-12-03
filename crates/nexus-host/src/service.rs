@@ -77,7 +77,7 @@ impl Service {
              \n\
              [Service]\n\
              Type=simple\n\
-             ExecStart={} serve\n\
+             ExecStart=\"/bin/sh\" \"-c\" {} \"sh\" {}\n\
              Environment={}\n\
              Environment={}\n\
              Environment={}\n\
@@ -88,6 +88,7 @@ impl Service {
              \n\
              [Install]\n\
              WantedBy=default.target\n",
+            systemd_word(DISPLAY_THEN_SERVE, true),
             systemd_word(&self.program().to_string_lossy(), true),
             systemd_word(&format!("HOME={}", self.home.to_string_lossy()), false),
             systemd_word(&format!("NEXUS_HOST_DIR={root}"), false),
@@ -406,6 +407,13 @@ pub fn point_current(root: &Path, version: &str) -> Result<(), String> {
     })
 }
 
+/// What the unit runs: the host, on the machine's screen when it has one. A cloud machine's desktop is X display `:0`,
+/// and the user manager the host runs under does not carry it, so the agents and terminals the host starts would have
+/// no `DISPLAY` and the apps they open would not show on the streamed screen. A `DISPLAY` already set (a person's own
+/// desktop) is kept.
+const DISPLAY_THEN_SERVE: &str =
+    r#"if [ -z "$DISPLAY" ] && [ -S /tmp/.X11-unix/X0 ]; then export DISPLAY=:0; fi; exec "$1" serve"#;
+
 /// A word for a unit file: quoted, with `%` (a specifier) doubled, and `$` doubled in a command line.
 fn systemd_word(text: &str, command_line: bool) -> String {
     let mut escaped = text.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%");
@@ -512,9 +520,10 @@ mod tests {
         let unit = service("/home/ana/.nexus/host").systemd_unit();
         assert!(unit.starts_with(HEADER), "{unit}");
         assert!(
-            unit.contains("ExecStart=\"/home/ana/.nexus/host/current/nexus-host\" serve\n"),
+            unit.contains("\"sh\" \"/home/ana/.nexus/host/current/nexus-host\"\n"),
             "{unit}"
         );
+        assert!(unit.contains("export DISPLAY=:0"), "{unit}");
         assert!(unit.contains("Environment=\"HOME=/home/ana\"\n"));
         assert!(unit.contains("Environment=\"NEXUS_HOST_DIR=/home/ana/.nexus/host\"\n"));
         assert!(unit.contains("Environment=\"PATH=/home/ana/.local/bin:/usr/bin:/bin\"\n"));
@@ -522,11 +531,34 @@ mod tests {
         assert!(unit.contains("WantedBy=default.target\n"));
     }
 
+    /// The unit's script, run by `sh`: it keeps a `DISPLAY` that is set, sets `:0` when the machine has that display,
+    /// and leaves it unset otherwise.
+    #[test]
+    fn the_unit_sets_the_machines_display_only_when_it_has_one() {
+        let run = |display: Option<&str>| {
+            let mut sh = nexus_workbench::process::command("/bin/sh");
+            sh.args([
+                "-c",
+                &DISPLAY_THEN_SERVE.replace("exec \"$1\" serve", "echo \"[$DISPLAY]\""),
+            ]);
+            sh.env_remove("DISPLAY");
+            if let Some(display) = display {
+                sh.env("DISPLAY", display);
+            }
+            String::from_utf8_lossy(&sh.output().expect("sh runs").stdout)
+                .trim()
+                .to_string()
+        };
+        assert_eq!(run(Some(":7")), "[:7]");
+        let has_screen = Path::new("/tmp/.X11-unix/X0").exists();
+        assert_eq!(run(None), if has_screen { "[:0]" } else { "[]" });
+    }
+
     #[test]
     fn a_unit_quotes_what_systemd_would_read_otherwise() {
         let unit = service("/srv/a b/50%/$x\"y").systemd_unit();
         assert!(
-            unit.contains(r#"ExecStart="/srv/a b/50%%/$$x\"y/current/nexus-host" serve"#),
+            unit.contains(r#""sh" "/srv/a b/50%%/$$x\"y/current/nexus-host""#),
             "{unit}"
         );
         assert!(

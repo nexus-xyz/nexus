@@ -219,6 +219,12 @@ impl Api {
             {
                 return Err("The connection changed while approval was in progress.".into());
             }
+            // A directory read now finds the phone among the trusted devices, so the next upload pass gives it every
+            // synced session's keys (`Backend::holders_gained`).
+            if let Some(phone) = i.accepted.clone() {
+                let _ = bounded(transport.admission_sender(phone)).await;
+            }
+            wb.inner.session_sync_wake.notify_one();
             self.publish_phone_pairing(backend.as_ref(), i.clone()).await?;
         }
         Ok(status(&i))

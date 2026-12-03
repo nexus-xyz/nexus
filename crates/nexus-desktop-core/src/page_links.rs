@@ -440,4 +440,24 @@ mod tests {
             Some(page("pag_1", Some("Plan")))
         );
     }
+
+    #[test]
+    fn a_json_line_in_tool_prose_does_not_publish_a_page_card() {
+        let page_json = r#"{"page":{"id":"pag_draft","title":"Draft"}}"#;
+        let output = format!("Example response:\n{page_json}");
+        assert_eq!(page_in_result("mcp__nexus__createPage", &output), None);
+    }
+
+    #[test]
+    fn groks_mcp_text_can_link_or_name_a_written_page() {
+        let output = "Published Draft.\nView it: https://example.invalid/a/pag_draft";
+        assert_eq!(
+            page_in_result("mcp__nexus__createPage", output),
+            Some(page("pag_draft", None))
+        );
+        assert_eq!(
+            page_in_result("mcp__nexus__createPage", &written("pag_draft", "Draft")),
+            Some(page("pag_draft", Some("Draft")))
+        );
+    }
 }

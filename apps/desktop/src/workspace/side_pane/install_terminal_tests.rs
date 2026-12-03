@@ -57,7 +57,7 @@ fn enter_opens_the_fold_and_then_installs_the_agent_in_the_side_terminal(cx: &mu
         // Enter on the fold opens it.
         workspace.sync_model_rows();
         let models = workspace.launch_rows().len();
-        workspace.model_cursor = models;
+        workspace.composer.picker.cursor = models;
         workspace.on_keystroke(&enter, window, cx);
         assert!(workspace.code_form.missing_open);
         assert_eq!(
@@ -72,7 +72,7 @@ fn enter_opens_the_fold_and_then_installs_the_agent_in_the_side_terminal(cx: &mu
 
         // Enter on the agent closes the panel and runs its install in the side pane's Terminal.
         workspace.sync_model_rows();
-        workspace.model_cursor = models + 1;
+        workspace.composer.picker.cursor = models + 1;
         workspace.on_keystroke(&enter, window, cx);
         assert_eq!(workspace.overlay.launch_menu(), None);
         assert!(workspace.side.open);

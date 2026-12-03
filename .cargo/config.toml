@@ -5,3 +5,7 @@ CEF_PATH = { value = "target/cef", relative = true }
 # A logo missing from apps/desktop/assets builds with a generic stand-in (build.rs), so a fork that removes Nexus's
 # marks, as TRADEMARKS.md asks, still builds.
 NEXUS_HELD_STAND_INS = "1"
+
+# aws-lc-rs (rustls' TLS provider) assembles with NASM on Windows x64. Where NASM is not installed, as on GitHub's
+# Windows runners, use aws-lc-sys's own prebuilt NASM objects. Other targets ignore it.
+AWS_LC_SYS_PREBUILT_NASM = "1"

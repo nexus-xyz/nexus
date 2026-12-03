@@ -10,7 +10,7 @@ TestFlight ("TestFlight" below).
   On iOS, the gear shows Settings inside the drawer. Search settings finds pages by name and shows their section.
   Settings lists You, then the organization with your role. Members see People and Rules in the organization section.
   Close a settings page to return to the drawer. More holds Inbox, archived sessions and Help.
-  Search and Customize have their own rows. Customize opens Integrations and Skills.
+  Search and Customize have their own rows. Customize is one page with Connectors, Skills, Models and Agents tabs. A tab changes the page in place.
   The organization switcher opens as a sheet, with Personal first. Undo returns to the previous organization.
   Artifacts, Inbox and settings pages share a native sheet. Links within it use native push and Back.
   On Android, Settings opens as a page in the native stack.
@@ -340,15 +340,23 @@ The run refuses a version whose tag exists. A version is released once, so raise
 When a release fails after its tag exists, run the workflow by hand on the tag, with `dry_run` off.
 The run refuses that too when the tag has a GitHub release, which the last job of a release makes.
 
-A request needs one setting. The ruleset "release tags" lets only an admin create a `mobile-v*` tag, and the
-run's token is not an admin. Until the ruleset lets that token create the tag, a request fails at the tag and
-builds nothing. An admin of the repository changes the ruleset: move `refs/tags/mobile-v*` to a ruleset that
-keeps "restrict updates", "restrict deletions" and "block force pushes", and has no "restrict creations".
-After that, a person with write access can also push the tag by hand. The environment's approval is the gate
-in both cases.
+The ruleset "mobile release tags" covers `refs/tags/mobile-v*`. It restricts updates and deletions and blocks force
+pushes. It has no creation rule, so the run's token can create the tag, and so can any person with write access.
+Repository admins can bypass the ruleset. The environment's approval is the gate in both cases.
 
 The second run is started by the workflow, not by the person who asked. So the environment's "prevent
 self-review" does not stop a reviewer who asked from approving that run. The first run's summary names who asked.
+
+### Release notice
+
+Each release posts one notice in Slack, from the last step of the Play upload job.
+It names who asked, who approved, the version and the track, where each build went, and the run.
+A request passes who asked to the release run, in the `requested_by` input.
+
+The notice needs two settings of the `mobile-release` environment. The secret `RELEASE_SLACK_TOKEN` is the token
+of a Slack app that can only post (`chat:write`). The variable `RELEASE_SLACK_CHANNEL_ID` is the release channel.
+Without either, the run posts nothing and says so in a notice. A Slack failure is a warning, never a failed release.
+A run whose Android build fails posts nothing; the run's page shows the failure.
 
 ## Checks
 

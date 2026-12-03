@@ -6,7 +6,7 @@ use super::super::overlay::OverlaySlot as _;
 use super::super::{Auth, NewErrand, View, Workspace, machine_source::MachineSource};
 use super::ListState;
 use crate::agent::{Call, Chunk, Entry};
-use crate::gateway::Account;
+use crate::gateway::{Account, Verb};
 use crate::pages::PageId;
 use crate::pages::agent::AgentPage;
 use chrono::{Duration, Utc};
@@ -335,7 +335,11 @@ fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut 
         "../../../../crates/nexus-desktop-core/tests/fixtures/assistant_children.json"
     ))
     .expect("the shared fixture is JSON");
-    *backend.children.lock().expect("children") = Some(fixture_body);
+    backend.answers.lock().expect("answers").push((
+        Verb::Get,
+        agent_routes::conversation_children("c_1"),
+        fixture_body,
+    ));
     let (workspace, cx) = fixture(cx, &backend);
     let page = open(&workspace, cx);
     answer(
@@ -365,14 +369,22 @@ fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut 
 
     let id = "cs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     // Only what Stop sends: the shell may have written before (presence).
-    backend.writes.lock().expect("writes").clear();
+    let from = backend.sent.lock().expect("sent").len();
     page.update(cx, |page, cx| page.stop_child(id, cx));
     cx.run_until_parked();
-    let writes = backend.writes.lock().expect("writes").clone();
+    let writes: Vec<_> = backend.sent.lock().expect("sent")[from..]
+        .iter()
+        .filter(|(verb, _, _)| *verb != Verb::Get)
+        .map(|(_, path, body)| (path.clone(), body.clone()))
+        .collect();
     assert_eq!(writes, [(agent_routes::session_stop(id), None)]);
 
     // A body that is not a list keeps the cards as they were.
-    *backend.children.lock().expect("children") = Some(json!({ "error": "down" }));
+    *backend.answers.lock().expect("answers") = vec![(
+        Verb::Get,
+        agent_routes::conversation_children("c_1"),
+        json!({ "error": "down" }),
+    )];
     page.update(cx, |page, cx| page.read_children(cx));
     cx.run_until_parked();
     assert_eq!(page.read_with(cx, |page, _| page.child_list().len()), 3);

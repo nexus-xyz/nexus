@@ -78,11 +78,14 @@ mod web;
 mod windows;
 mod workspace;
 
+mod models;
 mod services;
 mod ui;
 // Old module paths (`crate::wakeups`, `super::tokens`, ...) keep working through these re-exports.
 #[rustfmt::skip]
 pub(crate) use services::{app_id, canon_keys, channel, computer_name, connectivity, connector_gap, docs, frame_prefetch, github_cli, http, internal_access, keychain, layout_dump, links, live_fields, local_providers_opt_in, local_store, managed, microphones, outbox, owner, redact, secret_request, stream, ui_thread, update_recovery, vault_device, wakeups, watchdog};
+#[allow(unused_imports)]
+pub(crate) use models::{project_create, project_import, project_store, projects_mode};
 #[cfg(unix)]
 pub(crate) use services::stdio;
 #[allow(unused_imports)]
@@ -257,6 +260,8 @@ fn main() {
     nexus_client::install_tls();
     // Checks wait for the workspace to say who is signed in (`updates::session`).
     updates::start();
+    // Nexus's notice for desktop users, read apart from the updater (`services/server_notice.rs`).
+    services::server_notice::start();
     // The new session's background, built while the saved sign-in is read, so the first screen draws it at once. Not
     // for a launch that starts in the tray: its window may never open.
     if !(nexus_desktop_core::prefs::menu_bar_only(&desktop_settings::load()) || prefs::autostarted()) {

@@ -140,7 +140,9 @@ impl Workspace {
     fn triage(&mut self, issue: &Issue, window: &mut Window, cx: &mut Context<Self>) {
         self.open_new_code(window, cx);
         let text = triage_prompt(issue);
-        self.composer.update(cx, |state, cx| state.set_value(text, window, cx));
+        self.composer
+            .text
+            .update(cx, |state, cx| state.set_value(text, window, cx));
         self.focus_composer(window, cx);
     }
 

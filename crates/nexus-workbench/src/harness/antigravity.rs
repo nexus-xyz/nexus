@@ -95,7 +95,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     plan_usage: None,
     sign_in_help: Cow::Borrowed("Run `agy` in a terminal and sign in with Google"),
     gateway_provider: None,
-    meta: |_| json!({ "antigravity": { "systemPrompt": { "append": instructions() } } }),
+    meta: |_, _| json!({ "antigravity": { "systemPrompt": { "append": instructions() } } }),
     modes: Some(ModeMapping {
         native: |mode| Some(mode_id(mode)),
         observed: |id| Some(mode_of(id)),
@@ -119,6 +119,9 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     }),
     own_turn_quiet: OWN_TURN_QUIET,
     tool_presentation: None,
+    mcp_tool_name: Some(mcp_tool_name),
+    mcp_tool_output: None,
+    wait_for_tool_kind: false,
 };
 
 /// Whether Auto runs as agy's own `auto` mode, whose classifier decides what runs: only once agy said it offers it
@@ -179,6 +182,22 @@ pub(crate) fn acp_mode_id(mode: PermissionMode, auto_offered: Option<bool>) -> &
     } else {
         mode_id(mode)
     }
+}
+
+/// agy 1.5.15 joins the server and tool with single underscores. Prefer the longest matching server name so
+/// `nexus_browser` wins over `nexus`. None for any other tool, including servers the agent configured itself.
+fn mcp_tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<crate::acp::McpTool<'a>> {
+    let name = update.get("name")?.as_str()?;
+    let rest = name.strip_prefix("mcp_")?;
+    servers
+        .iter()
+        .filter_map(|server| Some((server, rest.strip_prefix(server.as_str())?.strip_prefix('_')?)))
+        .filter(|(_, tool)| !tool.is_empty())
+        .max_by_key(|(server, _)| server.len())
+        .map(|(server, tool)| crate::acp::McpTool {
+            name: format!("mcp__{server}__{tool}"),
+            input: None,
+        })
 }
 
 impl Harness for Antigravity {

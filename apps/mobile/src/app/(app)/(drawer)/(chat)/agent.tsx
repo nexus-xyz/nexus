@@ -51,6 +51,7 @@ import { useReachable } from "@/use-reachable";
 import { spokenReply, UNANSWERED } from "@/voice";
 import { useVoiceMode, voiceAvailable, VoiceModeView } from "@/voice-mode";
 import { useAssistantName } from "@/use-assistant-name";
+import { markSettingsSheet } from "@/settings-sheet";
 import { withExisting } from "@/share-inbox";
 import { useSharedHandoff } from "@/use-share-inbox";
 
@@ -656,7 +657,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
             <View style={[styles.problem, { backgroundColor: theme.card, borderColor: theme.border }]} accessibilityRole="alert">
               <Text style={[styles.problemTitle, { color: theme.danger }]}>{problem.title}</Text>
               <Text style={[styles.quiet, { color: theme.muted }]}>{problem.detail}</Text>
-              {problem.signIn ? <Pill label="Open Account" theme={theme} onPress={() => router.push("/settings")} /> : null}
+              {problem.signIn ? <Pill label="Open Account" theme={theme} onPress={() => { markSettingsSheet(); router.push("/settings"); }} /> : null}
             </View>
           ) : null}
           {status ? <Text style={[styles.status, { color: theme.tertiary }]}>{status}</Text> : null}

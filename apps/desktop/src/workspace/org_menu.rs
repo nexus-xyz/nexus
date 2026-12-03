@@ -139,8 +139,8 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        let request = account_gateway.request(Verb::Get, "/v1/orgs".into(), None);
-        fetch(cx, request, |this, answer, _| {
+        let request = account_gateway.request(Verb::Get, nexus_client::account::ORGS.into(), None);
+        fetch(cx, request, |this, answer, cx| {
             let read = match answer {
                 Ok(list) => {
                     let orgs = ordered_orgs(&list);
@@ -151,8 +151,8 @@ impl Workspace {
             };
             if let Some(menu) = this.overlay.org_menu_mut() {
                 *menu = read;
-            } else if let Some(Some(orgs)) = this.overlay.palette_mut() {
-                *orgs = read;
+            } else if let Some(open) = this.overlay.palette() {
+                open.entity.update(cx, |palette, cx| palette.set_orgs(read, cx));
             }
         });
     }
@@ -166,7 +166,7 @@ impl Workspace {
         if crate::managed::policy().organization.is_none() {
             return;
         }
-        let request = account_gateway.request(Verb::Get, "/v1/orgs".into(), None);
+        let request = account_gateway.request(Verb::Get, nexus_client::account::ORGS.into(), None);
         fetch(cx, request, |this, answer, _| {
             let moved = answer.and_then(|orgs| crate::managed::pinned_target(crate::managed::policy(), &orgs));
             match moved {
