@@ -154,7 +154,7 @@ impl SideChat {
                 return;
             }
             match event {
-                // As the session composer: Enter sends into the running turn, Ctrl+Enter (Cmd+Enter) queues it for after.
+                // Enter sends into the running turn, Ctrl+Enter (Cmd+Enter) queues it for after.
                 InputEvent::PressEnter {
                     shift: false,
                     secondary,

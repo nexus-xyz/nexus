@@ -277,8 +277,13 @@ pub(super) fn send_circle(id: impl Into<ElementId>, enabled: bool, palette: Pale
         )
 }
 
-/// Queue beside Send while a turn runs: a hairline 28px pill with the list glyph.
-pub(super) fn queue_pill(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
+/// A hairline 28px pill beside Send while a turn runs, with its glyph and label.
+pub(super) fn queue_pill(
+    id: impl Into<ElementId>,
+    icon: Lucide,
+    label: SharedString,
+    palette: Palette,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
         .h(px(28.))
@@ -295,8 +300,8 @@ pub(super) fn queue_pill(id: impl Into<ElementId>, palette: Palette) -> Stateful
         .cursor_pointer()
         .hover(|style| style.bg(palette.raised))
         .active(|style| style.opacity(0.72))
-        .child(Icon::new(Lucide::ListOrdered).size(px(14.)))
-        .child(tr("Queue"))
+        .child(Icon::new(icon).size(px(14.)))
+        .child(label)
 }
 
 /// Stop: a 28px ring with a square, and an arc in `tone` turning on it while the work goes on (still when `still`).
@@ -640,8 +645,8 @@ impl Workspace {
                             arriving(self.render_queue(palette, cx).into_any_element()),
                         ))
                     })
-                    // A Code turn takes a message while it runs: once there is one, Queue (after the turn) and Send
-                    // (into it now) stand beside Stop.
+                    // A Code turn takes a message while it runs: once there is one, Send now (into the turn) and Send
+                    // (queued for after it) stand beside Stop.
                     .when(session, |bar| {
                         bar.child(toolbar_slot(
                             "code-queue-slot",
@@ -666,6 +671,12 @@ impl Workspace {
         // The "@" and "#" menu (`mention.rs`), in the same place; it stays closed while the slash menu is open.
         let mention = self.render_mention_menu(below, palette, cx);
         let composer = composer_frame(box_, focused, palette)
+            // Send now (Ctrl+Enter) in a Code session: the message goes next and stops the turn (`send_now.rs`).
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if super::send_now::is_force(&event.keystroke) && this.submit_forced(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             // Up, Down, Enter, Tab and Esc go to the slash or mention menu while one is open, before the text takes them.
             // With no menu open, they walk through the session's sent messages (`prompt_history.rs`).
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
@@ -912,8 +923,8 @@ impl Workspace {
                 PLACEHOLDER.into()
             } else if matches!(self.view, View::Code(_)) {
                 if self.code_running() {
-                    tr("Enter sends into this turn · {keys} queues for after it")
-                        .replace("{keys}", queue_keys())
+                    tr("Enter queues for after this turn · {now} sends now")
+                        .replace("{now}", super::send_now::force_keys())
                         .into()
                 } else {
                     tr("Reply to the agent")
@@ -1047,7 +1058,7 @@ impl Workspace {
             .budget_line()
             .unwrap_or_else(|| {
                 if self.code_running() {
-                    tr("Send now: the agent reads it at its next step (Enter)").to_string()
+                    tr("Queue: sent when this turn ends ({keys})").replace("{keys}", "Enter")
                 } else {
                     tr("Send").to_string()
                 }
@@ -1058,15 +1069,17 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
     }
 
-    /// A running Code session's Queue: a hairline 28px pill with the list glyph, beside Send. It holds the message
-    /// until the turn ends, where it waits as a chip that can be rewritten, sent now or taken back.
+    /// A running Code session's Send now: a hairline 28px pill with the bolt glyph, beside Send (which queues). The
+    /// message goes into the turn under way, and the agent reads it at its next step (`send_now.rs`).
     fn render_code_queue(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let title: SharedString = tr("Queue: sent when this turn ends ({keys})")
-            .replace("{keys}", queue_keys())
+        let title: SharedString = tr("Send now: the agent reads it at its next step ({keys})")
+            .replace("{keys}", super::send_now::force_keys())
             .into();
-        queue_pill("code-queue", palette)
+        queue_pill("code-queue", Lucide::Zap, tr("Send now"), palette)
             .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
-            .on_click(cx.listener(|this, _, window, cx| this.submit_now(true, window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.submit_forced(window, cx);
+            }))
     }
 
     /// Queue (`.wb-composer-queue`): a filled 28px pill with the list glyph, faded while there is nothing to queue.
@@ -1562,7 +1575,7 @@ mod activity_tests {
     }
 }
 
-/// The keys that queue a Code session's message behind its running turn (and send a chat's next message now).
+/// Cmd+Enter: the keys that send a Code session's message into its running turn (and a chat's next message now).
 pub(super) fn queue_keys() -> &'static str {
     if cfg!(target_os = "macos") {
         "⌘↩"

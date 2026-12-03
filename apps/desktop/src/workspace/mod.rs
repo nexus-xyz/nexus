@@ -96,6 +96,7 @@ mod cross_project;
 mod diff_comments;
 mod drafts;
 pub(crate) mod files_detach;
+mod send_now;
 /// Write every window's composer drafts now (`drafts.rs`): the app is quitting.
 pub(crate) use drafts::flush as flush_composer_drafts;
 mod agent_switch;
@@ -3206,27 +3207,20 @@ impl Workspace {
     }
 
     /// Send what is in the composer. While a chat answers it queues (`chat_queue.rs`); `now` (Ctrl+Enter, Cmd+Enter)
-    /// sends it next at once, stopping the answer. A Code session reads `now` the other way round: its Enter already
-    /// joins the running turn, so Ctrl+Enter queues the message for after it.
+    /// sends it next at once, stopping the answer. In a running Code session, Enter queues the message for after the
+    /// turn, where it can still be taken back, and `now` (Cmd+Enter) sends it into the turn: the agent reads it at its
+    /// next step. Ctrl+Enter there does too ([`Workspace::submit_forced`]).
     fn submit_now(&mut self, now: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.navigation_allowed() {
             return;
         }
         self.sync_gateway_chat(window, cx);
         self.sync_draft(window, cx);
-        let prompt = self.composer.read(cx).value().trim().to_string();
         if matches!(self.view, View::Code(_) | View::NewCode) {
-            if self.pending_diff_comments().is_empty()
-                && self.pending_replies().is_empty()
-                && self.slash_submit(&prompt, window, cx)
-            {
-                return;
-            }
-            // In a running Code session, Ctrl+Enter (Cmd+Enter) queues the message for after the turn; Enter sends it
-            // into the turn.
-            self.submit_code(prompt, now, window, cx);
+            self.submit_code_as(!now, window, cx);
             return;
         }
+        let prompt = self.composer.read(cx).value().trim().to_string();
         let prompt = nexus_workbench::diff_comment::prompt_text(self.pending_diff_comments(), &prompt);
         let chat = matches!(self.view, View::Chat);
         if (prompt.is_empty() && self.draft.is_empty())

@@ -2,6 +2,7 @@
 //! menus, then Stop, Queue and Send (`composer.rs`, `code_dock.rs`).
 use super::composer::Section;
 use super::*;
+use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
 use crate::workspace::MenuTrigger;
@@ -302,7 +303,7 @@ impl SideChat {
             crate::workspace::composer::queue_keys()
         )
         .into();
-        let queue = queue_pill("queue-side-chat", p)
+        let queue = queue_pill("queue-side-chat", Lucide::ListOrdered, tr("Queue"), p)
             .debug_selector(|| "side-queue".into())
             .tooltip(move |window, cx| Tooltip::new(queue_tip.clone()).build(window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.send(true, window, cx)));
