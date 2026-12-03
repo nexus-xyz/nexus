@@ -7,8 +7,9 @@
 # runs in the environment `desktop-notice`: a reviewer of that environment who is not the person who asked approves
 # it. Only that environment's publisher may write the one object. `dry_run` stops after `check`.
 #
-# Configuration, in the environment `desktop-notice`: the variables DOWNLOADS_BUCKET, GCP_WORKLOAD_IDENTITY_PROVIDER
-# and GCP_NOTICE_SERVICE_ACCOUNT. That account may create and delete `desktop/stable/notice.json` only.
+# Configuration, in the environment `desktop-notice`: the variables DOWNLOADS_BUCKET (the bucket that holds
+# `desktop/stable/`, as the stable release writes it), GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_NOTICE_SERVICE_ACCOUNT.
+# That account may create and delete `desktop/stable/notice.json` only.
 name: desktop-notice
 
 on:
