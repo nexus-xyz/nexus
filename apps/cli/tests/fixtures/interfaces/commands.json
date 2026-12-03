@@ -3941,7 +3941,7 @@
         {
           "name": "devices list",
           "usage": "nexus devices list [--json]",
-          "description": "Your devices for encrypted session sync, oldest first: this computer, each one's state and pairing code",
+          "description": "Your devices for encrypted session sync, oldest first: this computer, each one's state and pairing code, and when each phone was last seen in the Nexus app",
           "flags": [
             {
               "name": "--json",
