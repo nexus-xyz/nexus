@@ -56,7 +56,7 @@ fn open(
     level: Option<&str>,
     parent: Option<&str>,
 ) {
-    workspace.run_fixtures.insert(ID.into(), updates.runs());
+    workspace.code_state.run_fixtures.insert(ID.into(), updates.runs());
     workspace.code_agents = vec![codex_effort_catalog()];
     workspace.code = None;
     workspace.runner = None;

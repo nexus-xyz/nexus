@@ -105,7 +105,7 @@ impl LibraryDialog {
             return;
         };
         let get = |path: String| self.gateway.request(Verb::Get, path, None);
-        let detail = get(format!("/v1/pages/{}", nexus_client::url::enc(&page)));
+        let detail = get(nexus_client::library::page(&page));
         let shares = get(shares_path(&page));
         let policy = get(nexus_client::team::ORG_SETTINGS.into());
         let me = get(nexus_client::account::TENANT.into());
@@ -265,12 +265,12 @@ impl LibraryDialog {
             async move {
                 let mut made = Value::Null;
                 if let Some(body) = body {
-                    let path = format!("/v1/pages/{}/share", nexus_client::url::enc(&page));
+                    let path = nexus_client::library::page_share(&page);
                     made = gateway.request(Verb::Post, path, Some(body)).await?;
                 }
                 let mut failed = None;
                 for id in old.iter().filter(|id| made["id"] != id.as_str()) {
-                    let path = format!("/v1/artifacts/{}", nexus_client::url::enc(id));
+                    let path = nexus_client::library::artifact(id);
                     if let Err(error) = gateway.request(Verb::Delete, path, None).await {
                         failed = Some(error);
                     }
@@ -304,10 +304,7 @@ impl LibraryDialog {
 }
 
 fn shares_path(page: &str) -> String {
-    format!(
-        "/v1/artifacts?scope=shared_by_me&session={}&status=active&limit=50",
-        nexus_client::url::enc(page)
-    )
+    nexus_client::library::shares_of_session(page)
 }
 
 /// The active shares in a list answer, newest first.

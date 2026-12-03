@@ -1,4 +1,7 @@
-//! Local opt-in, fair polling and command receipts. Receipts contain no message or approval content.
+//! Local opt-in, fair polling and command receipts. Receipts contain no message or approval content. Who controls this
+//! computer: each verified device's last use here, and each thread's last sender, with no content either.
+
+use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, params};
 
@@ -26,7 +29,20 @@ create table if not exists code_control_receipts (
   completed integer check (completed in (0,1)),
   acknowledged integer not null default 0 check (acknowledged in (0,1))
 );
+create table if not exists code_control_devices (
+  scope text not null, owner text not null, device_id text not null, last_used integer not null,
+  primary key(scope,owner,device_id)
+);
+create table if not exists code_control_thread_senders (
+  thread_id text primary key, scope text not null, owner text not null, device_id text not null, at integer not null
+);
 ";
+
+/// At most this many devices' last use is kept per account: the most recent.
+const USED_DEVICES: i64 = 64;
+/// A thread's last sender is kept this long. The session shows it for far less
+/// ([`crate::session_sync::control::CONTROLLED_RECENTLY_MS`]).
+const THREAD_SENDER_KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// The person's own Remote control choice on this computer. `code_control_settings` cannot tell it apart from no
 /// choice: a lease writes a row that is off. Under Gateway's device trust, no row here means on.
@@ -393,6 +409,89 @@ impl Store {
         self.db.execute("update code_control_receipts set acknowledged=1 where command_id=?1 and scope=?2 and owner=?3 and sync_id=?4",
             params![id,identity.scope,identity.user,sync_id]).map(|_|()).map_err(sql)
     }
+
+    /// Records that `device_id`, a sender this computer verified, had something run here at `at`: a command for
+    /// `thread` (a workbench thread), or with none a request to this computer. Only the last use of each device and the
+    /// last sender of each thread are kept, a bounded number of each.
+    pub(crate) fn control_used(
+        &self,
+        identity: &Identity,
+        device_id: &str,
+        thread: Option<&str>,
+        at: i64,
+    ) -> Result<()> {
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        tx.execute(
+            "insert into code_control_devices(scope,owner,device_id,last_used) values(?1,?2,?3,?4)
+             on conflict(scope,owner,device_id) do update set last_used=max(last_used,excluded.last_used)",
+            params![identity.scope, identity.user, device_id, at],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "delete from code_control_devices where scope=?1 and owner=?2 and device_id not in
+               (select device_id from code_control_devices where scope=?1 and owner=?2
+                order by last_used desc, device_id limit ?3)",
+            params![identity.scope, identity.user, USED_DEVICES],
+        )
+        .map_err(sql)?;
+        if let Some(thread) = thread {
+            tx.execute(
+                "insert into code_control_thread_senders(thread_id,scope,owner,device_id,at) values(?1,?2,?3,?4,?5)
+                 on conflict(thread_id) do update set scope=excluded.scope,owner=excluded.owner,
+                   device_id=excluded.device_id,at=excluded.at
+                 where excluded.at>=code_control_thread_senders.at",
+                params![thread, identity.scope, identity.user, device_id, at],
+            )
+            .map_err(sql)?;
+            tx.execute(
+                "delete from code_control_thread_senders where at<?1",
+                [at.saturating_sub(THREAD_SENDER_KEPT_MS)],
+            )
+            .map_err(sql)?;
+        }
+        tx.commit().map_err(sql)
+    }
+
+    /// The device whose command this computer last ran in `thread` for `identity`, and when.
+    pub(crate) fn control_thread_sender(&self, identity: &Identity, thread: &str) -> Result<Option<(String, i64)>> {
+        self.db
+            .query_row(
+                "select device_id,at from code_control_thread_senders where thread_id=?1 and scope=?2 and owner=?3",
+                params![thread, identity.scope, identity.user],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    /// When each device last had something run here for `identity`.
+    pub(crate) fn control_last_used(&self, identity: &Identity) -> Result<HashMap<String, i64>> {
+        let mut query = self
+            .db
+            .prepare("select device_id,last_used from code_control_devices where scope=?1 and owner=?2")
+            .map_err(sql)?;
+        let rows = query
+            .query_map(params![identity.scope, identity.user], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+}
+
+/// When each device last had something run on this computer, by any account, from the store file at `path`: read only,
+/// for a listing that names only the person's own devices (`nexus devices list`). Empty when the file has no record.
+pub fn devices_last_used(path: &std::path::Path) -> HashMap<String, i64> {
+    let read = || -> rusqlite::Result<HashMap<String, i64>> {
+        let db = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let mut query = db.prepare("select device_id,max(last_used) from code_control_devices group by device_id")?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    };
+    read().unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -563,6 +662,77 @@ mod tests {
                 !signed_decisions
             );
         }
+    }
+
+    #[test]
+    fn keeps_each_threads_last_sender_and_each_devices_last_use_per_account() {
+        let store = Store::in_memory().expect("store");
+        let (me, other) = (identity("gw|org"), identity("gw|other-org"));
+        store
+            .control_used(&me, "dev_phone", Some("thread-a"), 1_000)
+            .expect("used");
+        store
+            .control_used(&me, "dev_tablet", Some("thread-a"), 2_000)
+            .expect("used");
+        // A late write of an older command never takes the thread back.
+        store
+            .control_used(&me, "dev_phone", Some("thread-a"), 1_500)
+            .expect("used");
+        // A request to the computer names no thread.
+        store.control_used(&me, "dev_phone", None, 3_000).expect("used");
+        assert_eq!(
+            store.control_thread_sender(&me, "thread-a").expect("sender"),
+            Some(("dev_tablet".to_string(), 2_000))
+        );
+        assert_eq!(store.control_thread_sender(&me, "thread-b").expect("none"), None);
+        assert_eq!(
+            store.control_thread_sender(&other, "thread-a").expect("other account"),
+            None,
+            "another account's session reads nothing"
+        );
+        let used = store.control_last_used(&me).expect("last used");
+        assert_eq!(used.get("dev_phone"), Some(&3_000));
+        assert_eq!(used.get("dev_tablet"), Some(&2_000));
+        assert!(store.control_last_used(&other).expect("other").is_empty());
+    }
+
+    #[test]
+    fn who_controlled_what_stays_bounded() {
+        let store = Store::in_memory().expect("store");
+        let me = identity("gw|org");
+        let now = 100 * THREAD_SENDER_KEPT_MS;
+        for n in 0..USED_DEVICES + 6 {
+            store
+                .control_used(&me, &format!("dev_{n}"), None, now + n)
+                .expect("used");
+        }
+        let used = store.control_last_used(&me).expect("last used");
+        assert_eq!(used.len() as i64, USED_DEVICES, "only the most recent devices");
+        assert!(!used.contains_key("dev_0") && used.contains_key(&format!("dev_{}", USED_DEVICES + 5)));
+        store
+            .control_used(&me, "dev_phone", Some("old"), now - THREAD_SENDER_KEPT_MS - 1)
+            .expect("old");
+        store.control_used(&me, "dev_phone", Some("new"), now).expect("new");
+        assert_eq!(store.control_thread_sender(&me, "old").expect("pruned"), None);
+        assert!(store.control_thread_sender(&me, "new").expect("kept").is_some());
+    }
+
+    #[test]
+    fn a_listing_reads_each_devices_last_use_from_the_file_alone() {
+        let root = std::env::temp_dir().join(format!("nexus-control-used-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("folder");
+        let path = root.join("workbench.sqlite3");
+        assert!(devices_last_used(&path).is_empty(), "no file");
+        let store = Store::open(&path).expect("store");
+        store
+            .control_used(&identity("gw|a"), "dev_phone", None, 5)
+            .expect("used");
+        store
+            .control_used(&identity("gw|b"), "dev_phone", None, 9)
+            .expect("used");
+        drop(store);
+        assert_eq!(devices_last_used(&path), HashMap::from([("dev_phone".to_string(), 9)]));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

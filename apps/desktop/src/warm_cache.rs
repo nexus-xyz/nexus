@@ -109,10 +109,10 @@ impl WarmCache {
 
 pub fn key(client: &Client, path: &str) -> Option<String> {
     // Native account state and image payloads are memory-only in persist.ts too.
-    if !path.starts_with("/v1/")
+    if !path.starts_with(nexus_client::url::API_PREFIX)
         || path.contains("/attachments/")
         || path.contains("/attachment/")
-        || path.starts_with("/v1/cloud/account")
+        || path.starts_with(nexus_client::account::CLOUD_ACCOUNT)
     {
         return None;
     }

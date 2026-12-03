@@ -1,5 +1,8 @@
 //! Paths and query strings as the browser builds them, so every client sends the same bytes as `kit`'s TypeScript.
 
+/// What every Gateway route starts with.
+pub const API_PREFIX: &str = "/v1/";
+
 /// `encodeURIComponent`.
 pub fn enc(text: &str) -> String {
     let mut out = String::new();
@@ -8,6 +11,20 @@ pub fn enc(text: &str) -> String {
             out.push(byte as char);
         } else {
             out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Form encoding, as `application/x-www-form-urlencoded` writes it: `A-Z a-z 0-9 * - . _` stay, a space is `+`, every
+/// other byte is percent-encoded. It is the encoding of the `url` crate's `form_urlencoded::byte_serialize`.
+pub fn form(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => out.push(byte as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
         }
     }
     out
@@ -56,6 +73,7 @@ mod tests {
     fn encodes_paths_and_queries_as_the_browser_does() {
         assert_eq!(enc("a b/c@d"), "a%20b%2Fc%40d");
         assert_eq!(enc("it's(ok)"), "it's(ok)");
+        assert_eq!(form("a b/c@d*~é"), "a+b%2Fc%40d*%7E%C3%A9");
         assert_eq!(segment("it's(ok) a~b.c_d-e"), "it%27s%28ok%29%20a~b.c_d-e");
         assert_eq!(
             search(&[("a", Some("x y".into())), ("b", None), ("c", Some(String::new()))]),

@@ -22,7 +22,6 @@ import { chime } from "@/assistant-sounds";
 import { layoutThread, timesOf } from "@/assistant-texting";
 import { greetingOf, nextQueued, QUEUED, receiptAfter, receiptAfterFailure, receiptLine, SENDING, type Receipt } from "@/assistant-thread";
 import { useAuth, useCore, useStored } from "@/auth";
-import { haloOf } from "@/composer-halo";
 import { ComposerSend, composerControls } from "@/composer-controls";
 import { LINE, linesOf, MAX_LINES } from "@/composer-text";
 import { ConsentSheet, keptConsent } from "@/consent-sheet";
@@ -94,7 +93,7 @@ const ERRANDS = errandsOn(process.env.EXPO_PUBLIC_NEXUS_AGENT_ERRANDS);
  * first (`greetingOf`), with See what I can do under it.
  *
  * It is a page of the drawer, beside Chat, not a sheet, and works as Chat does: the sidebar button and a
- * glass bar over the feed, the floating glass composer and its halo, Send and Stop in one circle, haptics on send and
+ * glass bar over the feed, the floating glass composer in the desktop's frame, Send and Stop in one circle, haptics on send and
  * on the answer, and a feed that follows the answer only while you read at its end.
  */
 export default function YourAgent() {
@@ -675,7 +674,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
         <View style={styles.dock} pointerEvents="box-none" onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
           <Composer
             theme={theme}
-            halo={haloOf({ busy, chat: conversation ?? null, sent: entries.length })}
+           
             focused={focused}
             box={lines > 1}
           >

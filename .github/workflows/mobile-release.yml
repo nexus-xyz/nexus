@@ -1,19 +1,22 @@
-# Nexus for Android and iPhone: the store builds.
+# Nexus for Android and iPhone: the store builds. Every run starts by hand: Actions → mobile-release → Run workflow.
 #
-#   release    a tag `mobile-v<MAJOR.MINOR.PATCH>` on main, equal to apps/mobile/VERSION. Android: a Play App Bundle
-#              signed with the release key, uploaded to Google Play's internal testing track as a completed release
-#              (a draft when Play refuses that). iOS: a build on EAS, which EAS Submit uploads to TestFlight. Every
-#              job that reads a secret runs in the `mobile-release` environment, which asks a second person to approve.
-#   rehearsal  a run by hand (Actions → mobile-release → Run workflow), or a tag `mobile-v<version>-rehearsal.<n>`.
-#              No environment and no secret: an Android release build with no release key (Expo's template signs it
-#              with its debug key) and a placeholder application id, and the iOS project generated without Xcode.
-#              It publishes nothing: no store, no GitHub release, no artifact.
-#   request    a run by hand from main with `dry_run` off, by anyone with write access: no admin pushes the tag.
-#              The run refuses a version whose tag exists. Else it makes the tag `mobile-v<apps/mobile/VERSION>` at
-#              the commit it ran on, with this run's own token, and starts this workflow on that tag. That second run
-#              is the release above, in the `mobile-release` environment, with its approval. A run by hand on an
-#              existing `mobile-v<version>` tag with `dry_run` off starts the same release again, until the tag has
-#              a GitHub release. apps/mobile/README.md, "Releases", says which setting a request needs.
+#   release    `dry_run` off, on main, by anyone with write access. The run makes the tag
+#              `mobile-v<apps/mobile/VERSION>` at its own commit with its own token, then builds and publishes in the
+#              same run. Android: a Play App Bundle signed with the release key, uploaded to Google Play's internal
+#              testing track as a completed release (a draft when Play refuses that). iOS: a build on EAS, which EAS
+#              Submit uploads to TestFlight. Last, a GitHub release of the tag, with notes only.
+#              A version is released once. The run refuses it when its tag is at another commit, or when the tag has
+#              a GitHub release. A missing setting stops the run before the tag. When a later job fails, use
+#              "Re-run failed jobs" on that run: it repeats only what failed. A new run at the same commit also works,
+#              but it uploads to Play and builds on EAS again. Once main has moved on, raise VERSION instead.
+#   rehearsal  `dry_run` on, the default, on any branch. No environment and no secret: an Android release build with
+#              no release key (Expo's template signs it with its debug key) and a placeholder application id, and the
+#              iOS project generated without Xcode. It publishes nothing: no tag, no store, no GitHub release, no
+#              artifact.
+#
+# No run starts on a tag push. Every job that reads a secret runs in the `mobile-release` environment, which takes
+# only the branch `main` and has no reviewer. So a release always runs main's copy of this file, never a copy that a
+# tag points at.
 #
 # Secrets and variables are named here, never written. The `mobile-release` environment holds:
 #   secrets    ANDROID_KEYSTORE (the upload key's .jks as base64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
@@ -33,8 +36,6 @@
 name: mobile-release
 
 on:
-  push:
-    tags: ["mobile-v*"]
   workflow_dispatch:
     inputs:
       track:
@@ -43,18 +44,16 @@ on:
         options: [internal]
         default: internal
       dry_run:
-        description: A rehearsal. It reads no secret, makes no tag and publishes nothing. Turn it off to release.
+        description: A rehearsal. It reads no secret, makes no tag and publishes nothing. Turn it off on main to release.
         type: boolean
         default: true
-      requested_by:
-        description: Leave it empty. A request fills it in with who asked, for the release's Slack notice.
-        type: string
-        default: ""
 
 permissions: {}
 
+# Releases and rehearsals queue apart. A group keeps one pending run, and a newer one replaces it, so a rehearsal
+# never replaces a pending release.
 concurrency:
-  group: mobile-release-${{ github.ref }}
+  group: mobile-release-${{ inputs.dry_run == false && 'release' || 'rehearsal' }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -65,13 +64,17 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # A release reads the environment here only to check that every setting is there before the tag is made.
+    environment: ${{ inputs.dry_run == false && github.ref == 'refs/heads/main' && 'mobile-release' || '' }}
     permissions:
-      contents: read
+      # The release's tag.
+      contents: write
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
       version: ${{ steps.plan.outputs.version }}
       base-version: ${{ steps.plan.outputs.base-version }}
       track: ${{ steps.plan.outputs.track }}
+      tag: ${{ steps.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -79,7 +82,7 @@ jobs:
           fetch-depth: 0
       - name: The mode and the version
         id: plan
-        # The inputs reach the shell through `env:`, never through ${{ }} in the script. A tag push has none.
+        # The inputs reach the shell through `env:`, never through ${{ }} in the script.
         env:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -100,111 +103,103 @@ jobs:
             echo "::error::app.json's version is $app and $MOBILE/VERSION is $base. Change both together."
             exit 1
           fi
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF_TYPE" != tag ]; then
-            if [ "$DRY_RUN" != false ]; then
-              mode=rehearsal
-              version="$base-rehearsal.$GITHUB_RUN_NUMBER"
-            else
-              # A request. The `tag` job makes the tag; this run builds nothing.
-              mode=request
-              version="$base"
-              if [ "$GITHUB_REF" != refs/heads/main ]; then
-                echo "::error::A release is requested from main, and this run is on $GITHUB_REF_NAME. Nothing was built."
-                exit 1
-              fi
-              # A version is released once. --exit-code: 0 when the tag exists, 2 when it does not.
-              found=0
-              git ls-remote --exit-code --tags origin "refs/tags/mobile-v$base" > /dev/null || found=$?
-              if [ "$found" -eq 0 ]; then
-                echo "::error::The tag mobile-v$base exists: $base was released, or its release waits. Raise $MOBILE/VERSION and app.json's version first. Nothing was built."
-                exit 1
-              elif [ "$found" -ne 2 ]; then
-                echo "::error::Could not read the tags of $GITHUB_REPOSITORY. Nothing was built."
-                exit 1
-              fi
-            fi
+          tag="mobile-v$base"
+          make_tag=false
+          if [ "$DRY_RUN" != false ]; then
+            mode=rehearsal
+            version="$base-rehearsal.$GITHUB_RUN_NUMBER"
           else
-            version="${GITHUB_REF_NAME#mobile-v}"
-            if [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-rehearsal\.[0-9]+$ ]]; then
-              mode=rehearsal
-              tagged="${BASH_REMATCH[1]}"
-            elif [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              mode=release
-              tagged="$version"
+            mode=release
+            version="$base"
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::A release runs from main, and this run is on $GITHUB_REF_NAME. Nothing was built."
+              exit 1
+            fi
+            # --exit-code: 0 when the tag exists, 2 when it does not. An annotated tag also lists its commit (^{}).
+            found=0
+            git ls-remote --exit-code origin "refs/tags/$tag" "refs/tags/$tag^{}" > "$RUNNER_TEMP/tag-lookup" || found=$?
+            if [ "$found" -eq 2 ]; then
+              make_tag=true
+            elif [ "$found" -ne 0 ]; then
+              echo "::error::Could not read the tags of $GITHUB_REPOSITORY. Nothing was built."
+              exit 1
             else
-              echo "::error::$GITHUB_REF_NAME is not mobile-v<MAJOR.MINOR.PATCH> or mobile-v<MAJOR.MINOR.PATCH>-rehearsal.<n>."
-              exit 1
-            fi
-            if [ "$tagged" != "$base" ]; then
-              echo "::error::$GITHUB_REF_NAME names $tagged, and $MOBILE/VERSION is $base."
-              exit 1
-            fi
-            # A run by hand on a tag: the release a request started, or a rehearsal.
-            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$mode" = release ]; then
-              if [ "$DRY_RUN" != false ]; then
-                mode=rehearsal
-                version="$base-rehearsal.$GITHUB_RUN_NUMBER"
-              else
-                # A version is released once: the last job of a release makes the tag's GitHub release.
-                found=0
-                gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" --silent 2> "$RUNNER_TEMP/release-lookup" || found=$?
-                if [ "$found" -eq 0 ]; then
-                  echo "::error::$GITHUB_REF_NAME has a GitHub release: $version was released. Nothing was built."
-                  exit 1
-                elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/release-lookup"; then
-                  cat "$RUNNER_TEMP/release-lookup"
-                  echo "::error::Could not read the releases of $GITHUB_REPOSITORY. Nothing was built."
-                  exit 1
-                fi
+              at="$(sort -k2 "$RUNNER_TEMP/tag-lookup" | tail -1 | cut -f1)"
+              if [ "$at" != "$GITHUB_SHA" ]; then
+                echo "::error::The tag $tag is at ${at::10}, and this run is at ${GITHUB_SHA::10}: $base was released from another commit. Raise $MOBILE/VERSION and app.json's version first. Nothing was built."
+                exit 1
               fi
+              # The same commit: a release that failed runs again, until the tag has its GitHub release.
+              found=0
+              gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --silent 2> "$RUNNER_TEMP/release-lookup" || found=$?
+              if [ "$found" -eq 0 ]; then
+                echo "::error::$tag has a GitHub release: $base was released. Raise $MOBILE/VERSION and app.json's version first. Nothing was built."
+                exit 1
+              elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/release-lookup"; then
+                cat "$RUNNER_TEMP/release-lookup"
+                echo "::error::Could not read the releases of $GITHUB_REPOSITORY. Nothing was built."
+                exit 1
+              fi
+              echo "::notice::$tag is at this commit and has no GitHub release, so this run releases $base again."
             fi
           fi
-          # A store build comes only from a commit on main.
-          if [ "$mode" = release ] && ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::$GITHUB_REF_NAME points at ${GITHUB_SHA::10}, which is not on main. Nothing was built."
+          { echo "mode=$mode"; echo "version=$version"; echo "base-version=$base"; echo "track=$track"
+            echo "tag=$tag"; echo "make-tag=$make_tag"; } | tee -a "$GITHUB_OUTPUT"
+          echo "$GITHUB_ACTOR started Nexus for Android and iPhone **$version**: **$mode**." >> "$GITHUB_STEP_SUMMARY"
+      # A release needs every secret and variable that its jobs sign, name the app, publish and copy the icons with.
+      # The check runs before the tag: a release that stops on a missing setting leaves no tag, so the next run
+      # releases the version as soon as the setting is there. A rehearsal reads none.
+      - name: Check the release's secrets and variables
+        if: steps.plan.outputs.mode == 'release'
+        env:
+          # Whether each is set, never its value.
+          SET_ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE != '' }}
+          SET_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+          SET_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          SET_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+          SET_NEXUS_MOBILE_ANDROID_PACKAGE: ${{ secrets.NEXUS_MOBILE_ANDROID_PACKAGE != '' }}
+          SET_EXPO_TOKEN: ${{ secrets.EXPO_TOKEN != '' }}
+          SET_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY != '' }}
+          SET_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
+          SET_APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 != '' }}
+          SET_NEXUS_MOBILE_EAS_PROJECT_ID: ${{ secrets.NEXUS_MOBILE_EAS_PROJECT_ID != '' }}
+          SET_NEXUS_MOBILE_EAS_OWNER: ${{ secrets.NEXUS_MOBILE_EAS_OWNER != '' }}
+          SET_NEXUS_MOBILE_IOS_BUNDLE_ID: ${{ secrets.NEXUS_MOBILE_IOS_BUNDLE_ID != '' }}
+          SET_NEXUS_MOBILE_APPLE_TEAM_ID: ${{ secrets.NEXUS_MOBILE_APPLE_TEAM_ID != '' }}
+          SET_NEXUS_MOBILE_ASC_APP_ID: ${{ secrets.NEXUS_MOBILE_ASC_APP_ID != '' }}
+          SET_BRAND_ASSETS_KEY: ${{ secrets.BRAND_ASSETS_KEY != '' }}
+          SET_NEXUS_MOBILE_AGENTS_API_URL: ${{ vars.NEXUS_MOBILE_AGENTS_API_URL != '' }}
+          SET_MOBILE_VERSION_CODE_BASE: ${{ vars.MOBILE_VERSION_CODE_BASE != '' }}
+          SET_GOOGLE_PLAY_UPLOAD_CERT_SHA256: ${{ vars.GOOGLE_PLAY_UPLOAD_CERT_SHA256 != '' }}
+          SET_GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+          SET_GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT != '' }}
+        run: |
+          missing=()
+          for set in "${!SET_@}"; do
+            [ "${!set}" = true ] || missing+=("${set#SET_}")
+          done
+          if [ "${#missing[@]}" -ne 0 ]; then
+            echo "::error title=The mobile-release environment is not set up::Not set: ${missing[*]}. No tag was made and nothing was built."
             exit 1
           fi
-          { echo "mode=$mode"; echo "version=$version"; echo "base-version=$base"; echo "track=$track"; } | tee -a "$GITHUB_OUTPUT"
-          echo "Nexus for Android and iPhone **$version**: **$mode**." >> "$GITHUB_STEP_SUMMARY"
-
-  # A request: the tag, and the release run on it. The tag is made with this run's token, so the ruleset on
-  # `mobile-v*` tags must let that token create one; else this job fails and nothing is built. GitHub starts no run
-  # for a tag that a run's token pushes, so this job starts it. That run is on the tag: the `mobile-release`
-  # environment takes it, and asks for its approval, as it does for a tag an admin pushed.
-  tag:
-    needs: plan
-    if: needs.plan.outputs.mode == 'request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-      actions: write
-    steps:
-      - name: Make the tag and start its release
+      # The tag takes the version before anything is published. The run's own token makes it: the ruleset on
+      # `mobile-v*` tags has no creation rule. No workflow runs on a tag push, so the release goes on in this run.
+      - name: Make the tag
+        if: steps.plan.outputs.make-tag == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.plan.outputs.base-version }}
-          TRACK: ${{ needs.plan.outputs.track }}
+          TAG: ${{ steps.plan.outputs.tag }}
         run: |
-          tag="mobile-v$VERSION"
-          if ! gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" \
+          if ! gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" \
             --silent 2> "$RUNNER_TEMP/tag-error"; then
             cat "$RUNNER_TEMP/tag-error"
-            echo "::error title=The tag was not made::GitHub refused $tag. Either the tag exists, or the tag ruleset does not let this workflow create it. Nothing was built."
+            echo "::error title=The tag was not made::GitHub refused $TAG. Either the tag exists, or the tag ruleset does not let this workflow create it. Nothing was built."
             exit 1
           fi
-          gh workflow run mobile-release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag" -f "track=$TRACK" -f dry_run=false \
-            -f "requested_by=$GITHUB_ACTOR"
-          {
-            echo "$GITHUB_ACTOR asked for Nexus for Android and iPhone **$VERSION**, track **$TRACK**."
-            echo
-            echo "The tag \`$tag\` is at ${GITHUB_SHA::10}. Its release is a new run of this workflow on that tag."
-            echo "It waits for an approval in the \`mobile-release\` environment."
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "The tag \`$TAG\` is at ${GITHUB_SHA::10}." >> "$GITHUB_STEP_SUMMARY"
 
   android:
     needs: plan
-    if: needs.plan.outputs.mode != 'request'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: ${{ needs.plan.outputs.mode == 'release' && 'mobile-release' || '' }}
@@ -236,41 +231,9 @@ jobs:
       - name: Install the app's dependencies
         working-directory: apps/mobile
         run: npm ci --no-audit --no-fund
-      # A release needs every secret and variable it signs and names the app with: a partial set would sign with a key
-      # the build cannot open, or name another app. A rehearsal reads none.
-      - name: Check the release's secrets and variables
-        if: env.MODE == 'release'
-        env:
-          # Whether each is set, never its value.
-          SET_ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE != '' }}
-          SET_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
-          SET_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
-          SET_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
-          SET_NEXUS_MOBILE_ANDROID_PACKAGE: ${{ secrets.NEXUS_MOBILE_ANDROID_PACKAGE != '' }}
-          SET_NEXUS_MOBILE_AGENTS_API_URL: ${{ vars.NEXUS_MOBILE_AGENTS_API_URL != '' }}
-          SET_MOBILE_VERSION_CODE_BASE: ${{ vars.MOBILE_VERSION_CODE_BASE != '' }}
-          SET_GOOGLE_PLAY_UPLOAD_CERT_SHA256: ${{ vars.GOOGLE_PLAY_UPLOAD_CERT_SHA256 != '' }}
-        run: |
-          missing=()
-          for set in "${!SET_@}"; do
-            [ "${!set}" = true ] || missing+=("${set#SET_}")
-          done
-          if [ "${#missing[@]}" -ne 0 ]; then
-            echo "::error title=The mobile-release environment is not set up::Not set: ${missing[*]}. Nothing was built."
-            exit 1
-          fi
       # A store build carries Nexus's icons. The tree holds them too (TRADEMARKS.md says what forks may do with them),
       # and a release still copies them from the private nexus-xyz/nexus-brand, read with a read-only deploy key, so
-      # the brand repo stays the source a store build ships. A release stops when the key is not set.
-      - name: Check the brand key
-        if: env.MODE == 'release'
-        env:
-          SET_BRAND_ASSETS_KEY: ${{ secrets.BRAND_ASSETS_KEY != '' }}
-        run: |
-          if [ "$SET_BRAND_ASSETS_KEY" != true ]; then
-            echo "::error title=The mobile-release environment is not set up::Not set: BRAND_ASSETS_KEY. Nothing was built."
-            exit 1
-          fi
+      # the brand repo stays the source a store build ships. `plan` checked that the key is set.
       - name: Check out Nexus's icons
         if: env.MODE == 'release'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -414,21 +377,46 @@ jobs:
 
   # The Play uploader gets the checked bundle on its own runner, with no signing credential. Workload Identity
   # Federation trusts this workflow in the `mobile-release` environment only.
+  #
+  # This job needs only `plan`, and waits for the `android` job's result before it downloads the bundle. If the
+  # environment gets reviewers again, every job that enters it waits for its own approval when it starts, so this job
+  # waits together with `android` and `ios`, and one approval starts all three. A failed Android build fails this job
+  # too, so "Re-run failed jobs" runs both again.
   play-upload:
-    needs: [plan, android]
+    needs: plan
     if: needs.plan.outputs.mode == 'release'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The Android build's 90 minutes, then the upload.
+    timeout-minutes: 110
     environment: mobile-release
     permissions:
       contents: read
       id-token: write
-      # The Slack notice reads who approved the run and how the ios job ended.
+      # The wait reads how the android job ends. The Slack notice reads who approved the run, if anyone did, and how
+      # ios ended.
       actions: read
     concurrency:
       group: mobile-release-play-internal
       cancel-in-progress: false
     steps:
+      # The latest attempt of the android job: a re-run of failed jobs runs it again.
+      - name: Wait for the Android build
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while :; do
+            state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest" \
+              --jq '.jobs[] | select(.name == "android") | "\(.status) \(.conclusion)"' 2> /dev/null)" || state=""
+            case "$state" in
+              "completed success") break ;;
+              completed*)
+                echo "::error title=No Android build::The android job ended: ${state#completed }. Nothing was uploaded."
+                exit 1
+                ;;
+            esac
+            sleep 30
+          done
       # auth writes its temporary credentials in the workspace, so it needs a checkout first.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -485,9 +473,9 @@ jobs:
         run: |
           if [ -n "$CREDENTIALS_FILE" ]; then rm -f "$CREDENTIALS_FILE"; fi
       # One notice per release, from a Slack app that can only post. It is this job's last step because this job is
-      # already in the `mobile-release` environment: a job of its own there would wait for one more approval. A run
-      # whose Android build fails never gets here, and its page shows the failure. Without the token or the channel
-      # it posts nothing. A Slack failure is a warning: the notice never fails the release.
+      # already in the `mobile-release` environment: with reviewers, a job of its own there would wait for one more
+      # approval. It also posts when the Android build fails. Without the token or the channel it posts nothing. A
+      # Slack failure is a warning: the notice never fails the release.
       - name: Post the release notice to Slack
         if: ${{ !cancelled() }}
         continue-on-error: true
@@ -496,27 +484,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SLACK_TOKEN: ${{ secrets.RELEASE_SLACK_TOKEN }}
           SLACK_CHANNEL: ${{ vars.RELEASE_SLACK_CHANNEL_ID }}
-          REQUESTED_BY: ${{ inputs.requested_by }}
           VERSION: ${{ needs.plan.outputs.version }}
           TRACK: ${{ needs.plan.outputs.track }}
           PLAY_COMPLETED: ${{ steps.play-completed.outcome }}
           PLAY_DRAFT: ${{ steps.play-draft.outcome }}
+          ANDROID_BUILD: ${{ steps.wait.outcome }}
         run: |
           if [ -z "$SLACK_TOKEN" ] || [ -z "$SLACK_CHANNEL" ]; then
             echo "::notice title=No Slack notice::RELEASE_SLACK_TOKEN or RELEASE_SLACK_CHANNEL_ID is not set in the mobile-release environment."
             exit 0
           fi
-          # A request's release run is started by the workflow, which passes who asked.
+          # The person who started the run: a release has one run, so no one else to name.
           who="$GITHUB_ACTOR"
-          if [[ "$GITHUB_ACTOR" == *"[bot]" && "$REQUESTED_BY" =~ ^[A-Za-z0-9-]+$ ]]; then
-            who="$REQUESTED_BY"
-          fi
           approvers="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
             --jq '[.[] | select(.state == "approved") | .user.login] | unique | join(", ")' 2> /dev/null)" || approvers=""
           if [ "$PLAY_COMPLETED" = success ]; then
             android="completed on the $TRACK track, so testers get it now"
           elif [ "$PLAY_DRAFT" = success ]; then
             android="a draft on the $TRACK track: a person rolls it out once in Play Console"
+          elif [ "$ANDROID_BUILD" != success ]; then
+            android="the build failed, so nothing was uploaded"
           else
             android="not uploaded, see the run"
           fi
@@ -525,6 +512,7 @@ jobs:
           case "$ios" in
             success) iphone="queued on EAS, which submits it to TestFlight" ;;
             "") iphone="unknown, see the run" ;;
+            queued | waiting | pending | in_progress) iphone="still running, see the run" ;;
             *) iphone="$ios, see the run" ;;
           esac
           text="Nexus mobile $VERSION, track $TRACK. Asked by $who${approvers:+, approved by $approvers}."
@@ -551,7 +539,6 @@ jobs:
   # here from the environment's secrets and never committed. A rehearsal only generates the iOS project.
   ios:
     needs: plan
-    if: needs.plan.outputs.mode != 'request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: ${{ needs.plan.outputs.mode == 'release' && 'mobile-release' || '' }}
@@ -580,40 +567,7 @@ jobs:
           npx --no-install expo prebuild --platform ios --no-install
           test -s ios/Nexus/PrivacyInfo.xcprivacy
           echo "iOS project generated; nothing built on EAS." >> "$GITHUB_STEP_SUMMARY"
-      - name: Check the release's secrets
-        if: env.MODE == 'release'
-        env:
-          SET_EXPO_TOKEN: ${{ secrets.EXPO_TOKEN != '' }}
-          SET_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY != '' }}
-          SET_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
-          SET_APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 != '' }}
-          SET_NEXUS_MOBILE_EAS_PROJECT_ID: ${{ secrets.NEXUS_MOBILE_EAS_PROJECT_ID != '' }}
-          SET_NEXUS_MOBILE_EAS_OWNER: ${{ secrets.NEXUS_MOBILE_EAS_OWNER != '' }}
-          SET_NEXUS_MOBILE_IOS_BUNDLE_ID: ${{ secrets.NEXUS_MOBILE_IOS_BUNDLE_ID != '' }}
-          SET_NEXUS_MOBILE_APPLE_TEAM_ID: ${{ secrets.NEXUS_MOBILE_APPLE_TEAM_ID != '' }}
-          SET_NEXUS_MOBILE_ASC_APP_ID: ${{ secrets.NEXUS_MOBILE_ASC_APP_ID != '' }}
-          SET_NEXUS_MOBILE_AGENTS_API_URL: ${{ vars.NEXUS_MOBILE_AGENTS_API_URL != '' }}
-        run: |
-          missing=()
-          for set in "${!SET_@}"; do
-            [ "${!set}" = true ] || missing+=("${set#SET_}")
-          done
-          if [ "${#missing[@]}" -ne 0 ]; then
-            echo "::error title=The mobile-release environment is not set up::Not set: ${missing[*]}. Nothing was built."
-            exit 1
-          fi
-      # A store build carries Nexus's icons. The tree holds them too (TRADEMARKS.md says what forks may do with them),
-      # and a release still copies them from the private nexus-xyz/nexus-brand, read with a read-only deploy key, so
-      # the brand repo stays the source a store build ships. A release stops when the key is not set.
-      - name: Check the brand key
-        if: env.MODE == 'release'
-        env:
-          SET_BRAND_ASSETS_KEY: ${{ secrets.BRAND_ASSETS_KEY != '' }}
-        run: |
-          if [ "$SET_BRAND_ASSETS_KEY" != true ]; then
-            echo "::error title=The mobile-release environment is not set up::Not set: BRAND_ASSETS_KEY. Nothing was built."
-            exit 1
-          fi
+      # The icons, as in the Android job. `plan` checked every setting this job reads.
       - name: Check out Nexus's icons
         if: env.MODE == 'release'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -707,6 +661,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
           notes="$RUNNER_TEMP/notes.md"
           {
@@ -716,5 +671,5 @@ jobs:
             echo
             echo "Built by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
           } > "$notes"
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
             --title "Nexus mobile $VERSION" --notes-file "$notes"

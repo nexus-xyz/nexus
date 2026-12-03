@@ -14,7 +14,8 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   `ChatEdits` (`workspace/chat_rewind.rs`), `ChatOpening` (`workspace/warm_chat.rs`),
   `SidebarFrame` (`workspace/sidebar.rs`, field `sidebar`) and `OrgScope` (`workspace/org_scope.rs`, field `org_scope`).
   `NoticeHost` (`workspace/notice_host.rs`), `Sidebar` (`workspace/sidebar.rs`, `sidebar.view`) and `SearchPalette`
-  (`workspace/palette_view.rs`) are their own entities.
+  (`workspace/palette_view.rs`) are their own entities, as are the dialogs `FeedbackDialog` (`feedback_dialog.rs`),
+  `CrashPrompt`, `UsagePrompt` and `OutsidePrompt`. A dialog in `Overlay` holds its view and subscription together.
   The sidebar's folds, hovers, drags and filter live in `Sidebar`. Read them with `sidebar.state(cx)`, change them with
   `sidebar.edit(cx, ..)` and `cx.notify()` on the context it gives. While the sidebar draws, its helpers get `sb: &Sidebar`.
 - `src/workspace/overlay.rs`: the one `Option<Overlay>` for menus and dialogs.
@@ -41,7 +42,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   Move a large inline `mod tests` to a sibling `*_tests.rs` file.
 - Reuse `motion::` helpers before you write an animation.
 - Reuse `MenuTrigger::menu_trigger` (`workspace/code_dock.rs`) for a menu trigger.
-- Search before you add a formatter. `usd` and `compact` already exist in several places.
+- Search `src/ui/format.rs` before you add a formatter (money, token counts, sizes, durations, ages). Each variant there says where it is used; do not add a near copy.
 - Name a Gateway path once, as a fn in `crates/nexus-client`. Do not write a new `"/v1/` literal in the app.
 - Read a `NEXUS_*` setting in one place. Add an accessor in `src/services/config.rs`.
   Do not call `std::env::var("NEXUS_...")` anywhere else.
