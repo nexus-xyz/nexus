@@ -760,8 +760,18 @@ mod tests {
         }
         let start = tools[0]["description"].as_str().expect("start description");
         assert!(start.starts_with("Starts a subsession: another session, a direct child of this one,"));
+        let nesting = join_agents(
+            &[
+                "Claude Code",
+                "Codex",
+                "Nexus",
+                #[cfg(feature = "opencode")]
+                "OpenCode",
+            ],
+            "or",
+        );
         assert!(
-            start.contains("A Claude Code, Codex or Nexus subsession can start subsessions of its own"),
+            start.contains(&format!("A {nesting} subsession can start subsessions of its own")),
             "{start}"
         );
     }
