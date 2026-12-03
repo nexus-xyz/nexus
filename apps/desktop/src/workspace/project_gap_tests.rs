@@ -1,5 +1,4 @@
-//! The space between project groups: folded projects stack like rows, and an open project keeps 10px from the
-//! groups around it.
+//! The space between project groups: none. Projects stack like rows, open or folded.
 use gpui_kit::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext};
 
 use crate::code::CodeProject;
@@ -72,14 +71,18 @@ fn folded_projects_stack_like_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn an_open_project_keeps_ten_pixels_from_its_neighbours(cx: &mut TestAppContext) {
-    // a folded, b and c open, d folded: one gap above b, one between b and c, one under c.
+fn an_open_project_keeps_no_space_from_its_neighbours(cx: &mut TestAppContext) {
+    // a folded, b and c open, d folded: opening b and c adds only their session rows.
     let (_, cx) = fixture(&["a", "d"], cx);
-    assert_eq!(space("a", false, "b", cx), 10., "10px above the open b");
+    assert_eq!(space("a", false, "b", cx), 0., "the open b sits right under a");
     assert_eq!(
         space("b", true, "c", cx),
-        10.,
-        "one gap, not two, between the open b and c"
+        0.,
+        "c sits right under the open b's sessions"
     );
-    assert_eq!(space("c", true, "d", cx), 10., "10px under the open c");
+    assert_eq!(
+        space("c", true, "d", cx),
+        0.,
+        "d sits right under the open c's sessions"
+    );
 }
