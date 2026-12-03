@@ -43,6 +43,12 @@ pub(super) struct GroupsState {
     pub groups: Groups,
     /// Where the next new chat goes: set by a plain project's "+".
     pub pending: Option<Home>,
+    /// The section the next Code session goes in: set by a section's "+" while New session is open, and dropped when
+    /// New session opens again or the person leaves it (`sidebar_sections.rs`).
+    pub section_pending: Option<String>,
+    /// Code sessions started from a section's "+", by their draft's id, with their section: each goes in it once it is
+    /// made, however long that takes.
+    pub section_starts: std::collections::HashMap<String, String>,
     /// The name field for a new plain project, while it is open.
     pub adding: Option<(Entity<InputState>, Subscription)>,
     /// The name field is in the new session's project menu: Enter makes the project and starts a chat in it.
@@ -63,6 +69,8 @@ impl GroupsState {
     fn take_load(&mut self, org: &str, read: Result<Groups, String>) -> Option<String> {
         self.org = Some(org.to_string());
         self.pending = None;
+        self.section_pending = None;
+        self.section_starts.clear();
         match read {
             Ok(groups) => {
                 self.groups = groups;

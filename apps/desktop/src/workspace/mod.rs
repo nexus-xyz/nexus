@@ -2725,6 +2725,8 @@ impl Workspace {
                         // Started from a sidebar project with no repository: the session is filed there.
                         self.file_new_chat(&id);
                     }
+                    // Started from a section's "+": it goes in that section, even with New session opened again since.
+                    self.file_section_start(&draft, &id);
                     if self.pending_created(&draft, &id) {
                         self.rename_draft(&draft, &id, cx);
                     }

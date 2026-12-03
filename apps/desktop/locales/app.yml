@@ -182,6 +182,9 @@ _version: 2
 "New session in {project}":
   es: "Nueva sesión en {project}"
   pt-BR: "Nova sessão em {project}"
+"New session in {section}":
+  es: "Nueva sesión en {section}"
+  pt-BR: "Nova sessão em {section}"
 "Unpin project":
   es: "Desfijar proyecto"
   pt-BR: "Desafixar projeto"

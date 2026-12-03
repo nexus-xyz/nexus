@@ -358,6 +358,121 @@ fn a_section_head_menu_renames_reorders_and_deletes_with_undo(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn a_section_head_has_a_plus_beside_its_more(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        workspace.groups.groups.file_in_section("one", Some(&week));
+        // With its menu open the head's actions stay out, as on hover.
+        workspace.toggle_section_menu(&week, cx);
+        week
+    });
+    cx.run_until_parked();
+    let new = cx
+        .debug_bounds(format!("section-new-{week}").leak())
+        .expect("+ is on the head");
+    let more = cx
+        .debug_bounds(format!("section-more-{week}").leak())
+        .expect("⋯ is on the head");
+    assert!(new.origin.x < more.origin.x, "+ is before ⋯, as on a project's head");
+    assert_eq!(new.origin.y, more.origin.y);
+}
+
+#[gpui_kit::test]
+fn a_session_started_from_a_sections_plus_goes_in_it_on_top(cx: &mut TestAppContext) {
+    use crate::code_run::CodeEvent;
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(
+        cx,
+        vec![
+            project("gateway", vec![session("one", "gateway")]),
+            project("desktop", vec![session("three", "desktop")]),
+        ],
+    );
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let groups = &mut workspace.groups.groups;
+        let week = groups.add_section("Release week", 1);
+        groups.file_in_section("one", Some(&week));
+        groups.file_in_section("three", Some(&week));
+        groups.set_session_order(
+            &crate::project_groups::section_key(&week),
+            vec!["three".into(), "one".into()],
+        );
+        cx.notify();
+        week
+    });
+    cx.run_until_parked();
+    // + opens New session on the project of the section's top session, meant for the section.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_session_in_section(&week, window, cx);
+        assert!(matches!(workspace.view, crate::workspace::View::NewCode));
+        assert_eq!(workspace.code_form.project.as_deref(), Some("desktop"));
+        assert_eq!(workspace.groups.section_pending.as_deref(), Some(week.as_str()));
+        // The person sends: the start holds the section until the session is made, wherever they go meanwhile.
+        workspace.hold_section_start("draft-section");
+        workspace.set_view(crate::workspace::View::Chat);
+        workspace.on_code_events(
+            vec![CodeEvent::Created {
+                draft: "draft-section".into(),
+                id: "fresh".into(),
+            }],
+            window,
+            cx,
+        );
+        assert_eq!(
+            workspace
+                .groups
+                .groups
+                .section_of("fresh")
+                .map(|section| section.id.clone()),
+            Some(week.clone())
+        );
+        assert!(workspace.groups.section_starts.is_empty());
+    });
+    cx.run_until_parked();
+    // The store lists the new session in its project.
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.projects = vec![
+            project("gateway", vec![session("fresh", "gateway"), session("one", "gateway")]),
+            project("desktop", vec![session("three", "desktop")]),
+        ];
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // Once its row has glided in (`sidebar_hold.rs`).
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let head = format!("section-{week}").leak();
+    assert!(top(cx, "code-fresh-title") > top(cx, head));
+    assert!(
+        top(cx, "code-fresh-title") < top(cx, "code-three-title"),
+        "a new session shows on top of the section"
+    );
+    // Opened from a section's + and left before sending: the next session goes to its project.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_session_in_section(&week, window, cx);
+        workspace.set_view(crate::workspace::View::Chat);
+        assert_eq!(workspace.groups.section_pending, None);
+        workspace.hold_section_start("draft-left");
+        workspace.on_code_events(
+            vec![CodeEvent::Created {
+                draft: "draft-left".into(),
+                id: "loose".into(),
+            }],
+            window,
+            cx,
+        );
+        assert!(workspace.groups.groups.section_of("loose").is_none());
+        // And New session from elsewhere drops the section too.
+        workspace.new_session_in_section(&week, window, cx);
+        workspace.start_new_session(window, cx);
+        assert_eq!(workspace.groups.section_pending, None);
+    });
+}
+
+#[gpui_kit::test]
 fn an_empty_section_says_how_to_fill_it(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);

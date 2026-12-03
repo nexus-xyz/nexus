@@ -1222,6 +1222,7 @@ impl Workspace {
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
+                            this.groups.section_pending = None;
                             this.open_new_in_gateway(&lead, ready.clone(), window, cx);
                         }))
                 }
@@ -1254,6 +1255,8 @@ impl Workspace {
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
+                            // A project's "+" files nothing in a section, even with New session open from one's.
+                            this.groups.section_pending = None;
                             this.open_new_code_in(id.clone(), window, cx);
                         }))
                     })

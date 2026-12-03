@@ -24,8 +24,8 @@ use super::session_sections::Filed;
 use super::sidebar::{ROW, ROW_TEXT, SESSION_INDENT, Sidebar, group_head_frame, small_button};
 use gpui_kit::assets::IconName as Lucide;
 
-/// The section head's ⋯, one small button wide (board H3).
-const ACTION: f32 = 22.;
+/// The section head's + and ⋯, two small buttons and the gap between them wide, as a project head's (board H3).
+const ACTIONS: f32 = 46.;
 /// The section menu's width, as the board draws it.
 const MENU_WIDTH: f32 = 240.;
 use super::{View, Workspace};
@@ -152,6 +152,81 @@ impl Workspace {
             self.open_overlay(Overlay::SectionMenu(id.to_string()));
         }
         cx.notify();
+    }
+
+    /// The "+" on a section's head: New session, as a project's "+" opens it. A section spans projects, so it opens on the
+    /// project of the section's top session when that one answers, else on the one New session opens on; the person
+    /// can pick another there. The session they start goes in the section, on top (`hold_section_start`).
+    pub(super) fn new_session_in_section(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_section_menu();
+        self.finish_section_rename(false, cx);
+        match self.section_lead_project(id) {
+            Some(project) => self.open_new_code_in(project, window, cx),
+            None => self.start_new_session(window, cx),
+        }
+        self.groups.section_pending = Some(id.to_string());
+        cx.notify();
+    }
+
+    /// The project of section `id`'s top session, as the section lists it, when the project is on this computer or on
+    /// a server that answers.
+    pub(super) fn section_lead_project(&self, id: &str) -> Option<String> {
+        let mut sessions: Vec<&CodeSession> = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| !session.archived && !session.settled)
+            .filter(|session| {
+                self.groups
+                    .groups
+                    .section_of(&session.id)
+                    .is_some_and(|section| section.id == id)
+            })
+            .collect();
+        // Newest first, as a list shows the sessions its order does not name yet.
+        sessions.sort_by_key(|session| std::cmp::Reverse(session.acted_at));
+        let order = self.groups.groups.session_order(&section_key(id));
+        let top = super::session_order::arrange(sessions, order).into_iter().next()?;
+        let project = self
+            .projects
+            .iter()
+            .find(|project| project.id == top.project_id && !project.empty_workspace)?;
+        // As a project's "+" picks a copy that answers (`sidebar.rs`).
+        let connected =
+            |status: &nexus_remote::machine::Status| matches!(status, nexus_remote::machine::Status::Connected { .. });
+        let answers = project.machine.as_deref().is_none_or(|machine| {
+            self.servers
+                .iter()
+                .any(|server| server.id == machine && connected(&server.status))
+                || self
+                    .cloud_machines
+                    .iter()
+                    .any(|cloud| cloud.id == machine && connected(&cloud.status))
+        });
+        answers.then(|| project.id.clone())
+    }
+
+    /// A Code session `draft` starts from New session: one a section's "+" opened goes in that section once it is
+    /// made (`file_section_start`). One with no project goes in none, as a section lists only projects' sessions.
+    pub(super) fn hold_section_start(&mut self, draft: &str) {
+        if let Some(section) = self.groups.section_pending.take()
+            && !self.code_form.plain
+        {
+            self.groups.section_starts.insert(draft.to_string(), section);
+        }
+    }
+
+    /// Code session `draft` was made as `id`: one started from a section's "+" goes in it, on top of its unpinned
+    /// rows, as a session its order does not name yet shows (`session_order::arrange`). A section deleted meanwhile
+    /// takes nothing.
+    pub(super) fn file_section_start(&mut self, draft: &str, id: &str) {
+        let Some(section) = self.groups.section_starts.remove(draft) else {
+            return;
+        };
+        if self.groups.groups.sections().iter().any(|one| one.id == section) {
+            self.groups.groups.file_in_section(id, Some(&section));
+            self.save_groups();
+        }
     }
 
     /// Move up or Move down in a section's menu: one place among the sections.
@@ -444,18 +519,40 @@ impl Workspace {
                 move |this, _, cx| this.toggle_section_menu(&id, cx)
             },
         );
-        // While its menu is open, ⋯ stays out, as a project's actions do.
+        let tip: SharedString = tr("New session in {section}")
+            .replace("{section}", &section.name)
+            .into();
+        let new = small_button(SharedString::from(format!("section-new-{id}")), Lucide::Plus, palette)
+            .debug_selector({
+                let id = id.clone();
+                move || format!("section-new-{id}")
+            })
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.new_session_in_section(&id, window, cx);
+                }
+            }));
+        // While its menu is open, + and ⋯ stay out, as a project's actions do.
         let reveal = if menu_open {
             Transition::settled(1.)
         } else {
             sb.section_hover_motion.get(&id).copied().unwrap_or_default()
         };
         let actions = reveal.draw(
-            div().flex_none().overflow_hidden().child(more),
+            h_flex()
+                .flex_none()
+                .overflow_hidden()
+                .items_center()
+                .gap(px(2.))
+                .child(new)
+                .child(more),
             format!("section-actions-{id}"),
             move |frame, value| {
-                // The row gap closes with it, so a name runs to the edge while ⋯ is away.
-                frame.w(px(ACTION * value)).ml(px(-8. * (1. - value))).opacity(value)
+                // The row gap closes with them, so a name runs to the edge while they are away.
+                frame.w(px(ACTIONS * value)).ml(px(-8. * (1. - value))).opacity(value)
             },
         );
         let head = group_head_frame(palette)

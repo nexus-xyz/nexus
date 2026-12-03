@@ -114,6 +114,10 @@ impl Workspace {
     /// between two pages or two Settings sections keeps what the caller just built.
     pub(super) fn set_view(&mut self, next: View) {
         self.view = next;
+        // Leaving New session forgets the section its "+" named: a session started later goes to its project.
+        if !matches!(self.view, View::NewCode) {
+            self.groups.section_pending = None;
+        }
         if !matches!(self.view, View::Page(_)) {
             self.native_page = None;
         }

@@ -857,6 +857,7 @@ impl Workspace {
     /// picked it or has no project and did not pick Cloud (Cloud needs no project here: its repositories come from
     /// GitHub).
     pub(super) fn start_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.groups.section_pending = None;
         if self.is_local() {
             self.open_new_code(window, cx);
             return;
@@ -873,6 +874,7 @@ impl Workspace {
 
     /// A new session with no project, from a place that names none (New chat in the tray, a plain project's "+").
     pub(super) fn new_plain_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.groups.section_pending = None;
         if self.is_local() {
             self.open_new_code(window, cx);
             return;
