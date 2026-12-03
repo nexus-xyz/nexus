@@ -373,18 +373,19 @@ impl Workspace {
         });
         let target = || Target::Section(section.id.clone());
         let head = self.render_section_head(sb, section, palette, cx);
-        // The head takes a dropped session, and so does the foot under the rows, as a project's do.
-        let head = self.drop_zone(sb, head, format!("section-head-{}", section.id), target(), palette, cx);
+        // The head takes a dropped session, and so does the foot under the rows, as a project's do. Over either, the
+        // whole section lights as one, rows and all: it is where the session goes, so the head alone, or a bare line
+        // where an empty foot is, would point at the wrong spot.
+        let head = self.drop_target(sb, head, format!("section-head-{}", section.id), target());
         let foot = v_flex().flex_none().children(show_more).children(empty);
-        let foot = self.drop_zone(
+        let foot = self.drop_target(
             sb,
             foot.into_any_element(),
             format!("section-foot-{}", section.id),
             target(),
-            palette,
-            cx,
         );
-        v_flex().child(head).children(rows).child(foot).into_any_element()
+        let body = v_flex().child(head).children(rows).child(foot).into_any_element();
+        self.drop_lit(sb, body, &place, section.id.clone(), palette, cx)
     }
 
     /// A section's head: its name, as Pinned's head (canon `head()`), or the field that names it while it is renamed

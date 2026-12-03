@@ -115,6 +115,47 @@ fn a_section_sits_over_the_projects_and_its_sessions_leave_their_project(cx: &mu
 }
 
 #[gpui_kit::test]
+fn a_pinned_session_leads_its_section_with_or_without_a_dragged_order(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let mut pinned = session("three", "desktop");
+    pinned.pinned = true;
+    let (workspace, cx) = fixture(
+        cx,
+        vec![
+            project("gateway", vec![session("one", "gateway"), session("two", "gateway")]),
+            project("desktop", vec![pinned]),
+        ],
+    );
+    let week = workspace.update_in(cx, |workspace, _, cx| {
+        let groups = &mut workspace.groups.groups;
+        let week = groups.add_section("Release week", 1);
+        for id in ["one", "two", "three"] {
+            groups.file_in_section(id, Some(&week));
+        }
+        cx.notify();
+        week
+    });
+    cx.run_until_parked();
+    // Moved in from the menu or the head: no order yet, and the pin still leads, though its project comes later.
+    assert!(top(cx, "code-three-title") < top(cx, "code-one-title"));
+    assert!(top(cx, "code-three-title") < top(cx, "code-two-title"));
+    // A drop among its rows keeps an order that puts it last: the pin still leads.
+    workspace.update_in(cx, |workspace, _, cx| {
+        let order = ["two", "one", "three"].map(String::from).to_vec();
+        let key = crate::project_groups::section_key(&week);
+        workspace.groups.groups.set_session_order(&key, order);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // Once the rows have glided to their places (`sidebar_hold.rs`).
+    cx.executor().advance_clock(crate::motion::UI_LONG * 2);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(top(cx, "code-three-title") < top(cx, "code-two-title"));
+    assert!(top(cx, "code-two-title") < top(cx, "code-one-title"));
+}
+
+#[gpui_kit::test]
 fn a_section_shows_five_rows_then_show_more(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let ids: Vec<String> = (0..7).map(|at| format!("s{at}")).collect();

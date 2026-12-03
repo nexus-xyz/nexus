@@ -354,21 +354,19 @@ impl Workspace {
             }
             _ => Transition::settled(0.),
         };
+        let fill = drop_fill(lit, format!("session-drop-zone-{key}-fill"), palette);
+        let content = div().relative().child(fill).child(content).into_any_element();
+        self.drop_target(sb, content, key, target)
+    }
+
+    /// `content` as a target for a dragged session, as [`Self::drop_zone`] makes it, but lighting nothing itself: the
+    /// list it belongs to lights as a whole ([`Self::drop_lit`]), as a section does over its head, rows and foot.
+    pub(super) fn drop_target(&self, sb: &Sidebar, content: AnyElement, key: String, target: Target) -> AnyElement {
         let selector = format!("session-drop-zone-{key}");
-        let fill = lit.draw(
-            div().absolute().inset_0().rounded(px(8.)).border_1(),
-            format!("{selector}-fill"),
-            move |fill, value| {
-                fill.bg(palette.selected.opacity(value))
-                    .border_color(palette.primary.opacity(0.45 * value))
-            },
-        );
         let moved_key = key.clone();
         div()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
-            .relative()
-            .child(fill)
             .child(content)
             .on_drag_move(sb.on(move |sb, event: &DragMoveEvent<SessionDrag>, _, cx| {
                 sb.drag_step(
@@ -383,6 +381,30 @@ impl Workspace {
             .on_drop(sb.on(move |sb, _: &SessionDrag, _, cx| {
                 sb.drag_step(Event::Drop { key: key.clone() }, cx);
             }))
+            .into_any_element()
+    }
+
+    /// `content`, a whole list, lit as one while a drag is over one of `place`'s targets (its head or its foot).
+    pub(super) fn drop_lit(
+        &self,
+        sb: &Sidebar,
+        content: AnyElement,
+        place: &Place,
+        key: String,
+        palette: Palette,
+        cx: &App,
+    ) -> AnyElement {
+        let lit = match sb.session_drag.drag(cx) {
+            Some(_) => sb.session_drag.lit.get(place).copied().unwrap_or_default(),
+            None => Transition::settled(0.),
+        };
+        let selector = format!("session-drop-lit-{key}");
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .relative()
+            .child(drop_fill(lit, format!("session-drop-lit-{key}-fill"), palette))
+            .child(content)
             .into_any_element()
     }
 
@@ -500,6 +522,17 @@ impl Workspace {
             self.save_groups();
             cx.notify();
         }
+        // The list it lands in shows it at once, though the pointer still rests on the sidebar (`sidebar_hold.rs`).
+        let landing = match target {
+            Target::Row(spot) => Some(spot.project.clone()),
+            Target::Project { lead, .. } => Some(lead.clone()),
+            Target::Section(id) => Some(crate::project_groups::section_key(id)),
+            Target::Group(_) | Target::SnoozeUntil(_) => None,
+        };
+        if let Some(list) = landing {
+            let now = cx.background_executor().now();
+            self.sidebar.edit(cx, |sidebar, _| sidebar.hold.adopt(&list, now));
+        }
         if plan.put == Put::Archive {
             // `archive.rs` offers its own Undo.
             self.archive_with_undo(plans.iter().map(|(one, _)| one.id.clone()).collect(), cx);
@@ -544,6 +577,18 @@ impl Workspace {
             );
         }
     }
+}
+
+/// A drop target's light: a selected fill and a soft ring over the target's whole box, at `lit`'s strength.
+fn drop_fill(lit: Transition, id: String, palette: Palette) -> AnyElement {
+    lit.draw(
+        div().absolute().inset_0().rounded(px(8.)).border_1(),
+        id,
+        move |fill, value| {
+            fill.bg(palette.selected.opacity(value))
+                .border_color(palette.primary.opacity(0.45 * value))
+        },
+    )
 }
 
 /// The line where a dropped session lands: over the row's top edge, or under its bottom one. It grows in from the
