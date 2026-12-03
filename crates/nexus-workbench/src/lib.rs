@@ -176,6 +176,7 @@ use crate::event::{
     SessionAgent, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary, TurnStatus, Usage,
     Via, WbEvent, Worktree,
 };
+pub use crate::linked::cloud::{ChildStart, ChildTransport, CloudChild};
 pub use crate::linked::handoff::HandOff;
 pub use crate::linked::results::{
     BlockReason, Blocked, ChildInfo, Children, LimitsLeft, ResultStatus, Running, SessionResult, Wait, WaitAnswer,
@@ -334,6 +335,16 @@ pub trait Host: Send + Sync + 'static {
         self.while_saved_provider_allowed(&mut || {})
     }
 
+    /// Gateway's session routes, for a subsession that runs on a cloud machine ([`linked::cloud`]). None, the default:
+    /// this host starts no cloud subsessions.
+    fn cloud_sessions(&self) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
+        None
+    }
+    /// The cloud session (`cs_…`) that session `thread_id` runs as, when Gateway started it on this host. None: a
+    /// session this computer started.
+    fn cloud_session(&self, _thread_id: &str) -> Option<String> {
+        None
+    }
     /// The Sandbox switch (Settings › Agents › Antigravity), read as agy starts.
     fn antigravity_sandbox(&self) -> bool {
         false

@@ -5,6 +5,7 @@
 //! spend cap ([`spend`]). The tests in tests/linked.rs,
 //! tests/linked_results.rs and tests/linked_halts.rs cover each scenario.
 
+pub mod cloud;
 pub mod cross_project;
 pub mod halts;
 pub mod handoff;
@@ -180,6 +181,9 @@ pub enum OrchCode {
 pub struct OrchError {
     pub code: OrchCode,
     pub message: String,
+    /// Gateway's own code when Gateway refused (`depth_limit`, `fan_out_limit`, `invalid_started_by`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_code: Option<String>,
 }
 
 impl OrchError {
@@ -187,6 +191,7 @@ impl OrchError {
         OrchError {
             code,
             message: message.into(),
+            gateway_code: None,
         }
     }
 }
