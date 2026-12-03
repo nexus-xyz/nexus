@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -24,7 +24,7 @@ use crate::event::{Decision, Effort, Image, PermissionMode, Project, SessionAgen
 use crate::git::{self, PullRequestInfo};
 use crate::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
 use crate::scripts::ProjectScript;
-use crate::store::{EventsPage, SearchHit};
+use crate::store::{EventsPage, SearchHit, Store};
 use crate::sync::Pull;
 use crate::{
     Changes, DiffSource, DiffTargets, Emit, GitState, NewReview, NewThread, NewWorktree, Result, ThreadPatch,
@@ -346,13 +346,11 @@ impl<'a> Push<'a> {
 }
 
 /// The workbench and its machine, answering the `wb_*` commands.
-type CachedModels = Option<(Instant, Vec<AgentInfo>)>;
-
 #[derive(Clone)]
 pub struct Api {
     wb: Workbench,
     machine: Arc<dyn Machine>,
-    models: Arc<tokio::sync::Mutex<CachedModels>>,
+    models: Arc<crate::agent_models::Cache>,
     /// Where each running clone stands, by its request id ([`Api::project_clone`]).
     clones: Arc<Mutex<HashMap<String, clone::Progress>>>,
     /// A cloud machine's own setup at boot, and where it stands ([`cloud_setup`]).
@@ -713,12 +711,29 @@ struct QueueHoldArgs {
 }
 
 impl Api {
+    /// Open the owning workbench and share its model catalog with the API.
+    pub fn open(
+        store: Store,
+        host: Arc<dyn crate::Host>,
+        config: crate::Config,
+        machine: Arc<dyn Machine>,
+    ) -> Result<Api> {
+        let models = Arc::new(crate::agent_models::Cache::new(machine.clone()));
+        let wb = Workbench::new_with_catalog(store, host, config, Some(models.clone()))?;
+        Ok(Self::with_catalog(wb, machine, models))
+    }
+
+    /// Answer API commands for an existing workbench, such as a client attached to another owner's store.
     pub fn new(wb: Workbench, machine: Arc<dyn Machine>) -> Api {
-        let _ = wb.inner.machine.set(machine.clone());
+        let models = Arc::new(crate::agent_models::Cache::new(machine.clone()));
+        Self::with_catalog(wb, machine, models)
+    }
+
+    fn with_catalog(wb: Workbench, machine: Arc<dyn Machine>, models: Arc<crate::agent_models::Cache>) -> Api {
         Api {
             wb,
             machine,
-            models: Default::default(),
+            models,
             clones: Default::default(),
             setup: Default::default(),
         }
@@ -1406,57 +1421,8 @@ impl Api {
     /// [`Api::agent_models`], with the whole list handed to `landed` each time one agent's discovery ends, so a fast
     /// agent's models do not wait for a slow one (`agy models` takes up to its deadline). An agent still discovering
     /// carries its previous models, or none. A cached list is handed over once.
-    pub async fn agent_models_each(&self, mut landed: impl FnMut(Vec<AgentInfo>) + Send) -> Result<Vec<AgentInfo>> {
-        let mut cache = self.models.lock().await;
-        if let Some((at, models)) = cache.as_mut()
-            && at.elapsed() < Duration::from_secs(5 * 60)
-        {
-            let machine = self.machine.clone();
-            let nexus = tokio::task::spawn_blocking(move || machine.agent(SessionAgent::Nexus))
-                .await
-                .map_err(|e| e.to_string())?;
-            for agent in models.iter_mut().filter(|one| one.agent == SessionAgent::Nexus) {
-                *agent = nexus.clone();
-            }
-            landed(models.clone());
-            return Ok(models.clone());
-        }
-        let machine = self.machine.clone();
-        let found = tokio::task::spawn_blocking(move || SessionAgent::ALL.map(|agent| machine.agent(agent)))
-            .await
-            .map_err(|e| e.to_string())?;
-        // A failed refresh keeps the last successful metadata, rather than dropping people's current choices; an agent
-        // still discovering shows the same meanwhile.
-        let previous = |agent: SessionAgent| {
-            cache
-                .as_ref()
-                .and_then(|(_, previous)| previous.iter().find(|one| one.agent == agent))
-                .and_then(|one| one.models.clone())
-        };
-        let mut agents: Vec<AgentInfo> = found
-            .iter()
-            .map(|agent| AgentInfo {
-                models: previous(agent.agent),
-                ..agent.clone()
-            })
-            .collect();
-        let path = self.machine.tool_path();
-        let mut discoveries: futures::stream::FuturesUnordered<_> = found
-            .iter()
-            .enumerate()
-            .map(|(at, agent)| {
-                let discovery = self.machine.discover_models(agent, &path);
-                async move { (at, discovery.await) }
-            })
-            .collect();
-        while let Some((at, models)) = futures::StreamExt::next(&mut discoveries).await {
-            if models.is_some() {
-                agents[at].models = models;
-            }
-            landed(agents.clone());
-        }
-        *cache = Some((Instant::now(), agents.clone()));
-        Ok(agents)
+    pub async fn agent_models_each(&self, landed: impl FnMut(Vec<AgentInfo>) + Send) -> Result<Vec<AgentInfo>> {
+        self.models.each(landed).await
     }
 
     pub async fn overview(&self) -> Result<Overview> {

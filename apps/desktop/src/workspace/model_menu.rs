@@ -201,7 +201,6 @@ mod tests {
             id: id.into(),
             name: name.into(),
             efforts: Vec::new(),
-            effort_in_id: false,
             resolved_id: resolved.map(Into::into),
             fast: false,
         };

@@ -12,6 +12,12 @@ use crate::models::{Effort, Model};
 /// older one lists them in `agy models`, but its ACP session refuses them.
 const EVERY_MODEL_OVER_ACP: (u64, u64, u64) = (1, 5, 1);
 
+pub(crate) fn has_full_acp_catalog(version: Option<&str>) -> bool {
+    version
+        .and_then(crate::read_version)
+        .is_some_and(|version| !crate::older_than(&version, EVERY_MODEL_OVER_ACP))
+}
+
 /// None when agy did not list its models ([`crate::antigravity_models`]): it is older than 1.1.12,
 /// signed out, or did not answer in time. The session then runs agy's default model.
 pub async fn discover(program: &Path, path: &str, version: Option<&str>) -> Option<Vec<Model>> {
@@ -33,10 +39,7 @@ pub(crate) async fn discover_with_env(
     let listed = tokio::task::spawn_blocking(move || crate::antigravity_models(&program, asked.as_deref(), &env, &cwd))
         .await
         .ok()??;
-    let gemini_only = version
-        .and_then(crate::read_version)
-        .is_none_or(|version| crate::older_than(&version, EVERY_MODEL_OVER_ACP));
-    Some(fold(&listed, gemini_only))
+    Some(fold(&listed, !has_full_acp_catalog(version)))
 }
 
 /// agy's listed `(id, label)` pairs as the picker's models, in agy's order. Ids that differ only by a `-low`, `-medium`,
@@ -70,7 +73,6 @@ fn fold(listed: &[(String, String)], gemini_only: bool) -> Vec<Model> {
                     id: base,
                     name: plain_name(label),
                     efforts: vec![effort],
-                    effort_in_id: true,
                     resolved_id: None,
                     fast: false,
                 }),
@@ -79,7 +81,6 @@ fn fold(listed: &[(String, String)], gemini_only: bool) -> Vec<Model> {
                 id: id.clone(),
                 name: plain_name(label),
                 efforts: Vec::new(),
-                effort_in_id: false,
                 resolved_id: None,
                 fast: false,
             }),
@@ -100,7 +101,6 @@ fn fold(listed: &[(String, String)], gemini_only: bool) -> Vec<Model> {
             id: "default".into(),
             name: "Default".into(),
             efforts: first.efforts.clone(),
-            effort_in_id: false,
             resolved_id: Some(first.id.clone()),
             fast: false,
         };
@@ -154,10 +154,6 @@ mod tests {
             ]
         );
         assert_eq!(models[0].resolved_id.as_deref(), Some("gemini-3.8-flash"));
-        assert_eq!(
-            crate::model_alias::resolve(&models, "gemini-3.8-flash-high"),
-            Ok(("gemini-3.8-flash", Some(Effort::High)))
-        );
     }
 
     #[test]

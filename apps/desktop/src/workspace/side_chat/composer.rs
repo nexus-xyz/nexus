@@ -52,7 +52,6 @@ fn catalog(value: &Value, agent: SessionAgent) -> Vec<Model> {
                 id: row["id"].as_str()?.into(),
                 name: row["name"].as_str()?.into(),
                 efforts: serde_json::from_value(row["efforts"].clone()).unwrap_or_default(),
-                effort_in_id: false,
                 resolved_id: row["resolvedId"].as_str().map(String::from),
                 fast: row["fast"].as_bool().unwrap_or_default(),
             })
@@ -130,7 +129,6 @@ impl SideChat {
                     id: m.id.clone(),
                     name: m.name.clone(),
                     efforts: vec![],
-                    effort_in_id: false,
                     resolved_id: None,
                     fast: false,
                 })

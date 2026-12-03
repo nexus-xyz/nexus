@@ -227,6 +227,18 @@ pub fn setup_all_agents(name: &str, limits: Limits) -> Setup {
 }
 
 pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnOnce(Config) -> Config) -> Setup {
+    setup_with_workbench(name, limits, repository, config, |store, host, config| {
+        Workbench::new(store, host, config).unwrap_or_else(|e| panic!("{e}"))
+    })
+}
+
+pub fn setup_with_workbench(
+    name: &str,
+    limits: Limits,
+    repository: bool,
+    config: impl FnOnce(Config) -> Config,
+    open: impl FnOnce(Store, Arc<TestHost>, Config) -> Workbench,
+) -> Setup {
     let root = std::env::temp_dir().join(format!("nexus-workbench-linked-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (repo, memory) = (root.join("repo"), root.join("memory"));
@@ -248,7 +260,7 @@ pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnO
         shell: nexus_workbench::process::Shell::sh(),
         ..Config::default()
     });
-    let workbench = Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+    let workbench = open(store, host.clone(), config);
     let project = workbench
         .add_project(&repo)
         .map(|p| p.id)

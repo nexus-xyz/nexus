@@ -41,9 +41,8 @@ impl Workbench {
     /// when Gateway has no route for it ([`child_via`]). With "Enable cross-agent subsessions" off, another agent is
     /// refused.
     pub async fn schedule_for(&self, caller: &str, mut request: AgentSchedule) -> Result<ScheduleView, OrchError> {
-        let agent = request.agent.unwrap_or(self.caller_summary(caller)?.agent);
-        let model_effort = self.resolve_linked_model(agent, &mut request.model).await;
         let summary = self.caller_summary(caller)?;
+        let agent = request.agent.unwrap_or(summary.agent);
         let same_agent = agent == summary.agent;
         if !same_agent && self.config().cross_agent_off {
             return Err(OrchError::new(
@@ -59,7 +58,9 @@ impl Workbench {
         if let Some(refusal) = mode_refusal(agent, mode, summary.permission_mode) {
             return Err(OrchError::new(OrchCode::BadInput, refusal));
         }
-        let effort = model_effort?;
+        if let Some(model) = self.resolve_linked_model(agent, request.model.as_deref()).await? {
+            request.model = Some(model);
+        }
         let input = ScheduleInput {
             project_id: summary.project_id.clone(),
             title: request.title,
@@ -68,10 +69,10 @@ impl Workbench {
             // Another agent's model is not the caller's: a Claude model would not run on Codex.
             model: request.model.or_else(|| summary.model.clone().filter(|_| same_agent)),
             permission_mode: mode,
-            effort: if same_agent && effort.is_none() {
+            effort: if same_agent {
                 summary.effort
             } else {
-                effort_across(agent, effort, summary.effort)
+                effort_across(agent, None, summary.effort)
             },
             via: child_via(agent, summary.via),
             worktree: true,

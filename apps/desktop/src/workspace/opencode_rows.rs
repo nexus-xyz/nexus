@@ -18,7 +18,6 @@ pub(super) fn gateway_models(models: &[ModelChoice]) -> Vec<Model> {
             id: model.id.clone(),
             name: model.name.clone(),
             efforts: Vec::new(),
-            effort_in_id: false,
             resolved_id: None,
             fast: false,
         })

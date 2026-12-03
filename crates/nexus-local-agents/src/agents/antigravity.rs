@@ -49,6 +49,11 @@ impl LocalAgentT for Antigravity {
         Box::pin(async { None })
     }
 
+    /// ACP refuses IDs outside its model list. Only a known version with the full catalog can enforce it.
+    fn models_are_complete(&self, version: Option<&str>) -> bool {
+        crate::antigravity_models::has_full_acp_catalog(version)
+    }
+
     fn models<'a>(
         &self,
         program: &'a std::path::Path,

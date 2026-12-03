@@ -351,6 +351,10 @@ impl Workbench {
             ));
         }
         child.key = Some(key.clone());
+        if !self.holds_grant(parent, grant) || identity != self.inner.host.session_choice_identity() {
+            return Err(cancelled());
+        }
+        let model = self.resolve_linked_model(child.agent, child.model.as_deref()).await;
         let gate = self.creation_gate(&format!("choice:{parent}:{key}"));
         let _gate = gate.lock().await;
         if !self.holds_grant(parent, grant) {
@@ -382,11 +386,8 @@ impl Workbench {
         }
         let (mut preview, project) =
             self.admit_child(&record, child.clone(), None, None, &self.config().orchestration, false)?;
-        if let Some(effort) = self.resolve_linked_model(child.agent, &mut child.model).await? {
-            child.effort = Some(effort);
-        }
-        if let Some(model) = &child.model {
-            preview.summary.model = Some(model.trim().to_string());
+        if let Some(model) = model? {
+            preview.summary.model = Some(model);
         }
         // A later permission increase cannot silently exceed the mode the person saw on this card.
         // A later decrease still clamps it again in start_child.

@@ -1,14 +1,22 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use nexus_workbench::agent_models::Model;
 use nexus_workbench::api::{AgentInfo, Api, Machine};
 use nexus_workbench::session_choice::Preference;
 
-use super::{SessionAgent, done, json, lead, post, result_data, stream_result, thread, tool_answer, tool_call};
+use super::support::{bounded, new_root, root, setup_with_workbench};
+use super::{
+    Config, Lead, SessionAgent, done, endpoint, json, launched, post, result_data, stream_result, thread, timing,
+    tool_answer, tool_call,
+};
 
-struct Catalog;
+#[derive(Default)]
+struct Catalog {
+    probes: Mutex<HashMap<SessionAgent, usize>>,
+}
 
 impl Machine for Catalog {
     fn tool_path(&self) -> String {
@@ -23,7 +31,7 @@ impl Machine for Catalog {
         AgentInfo {
             agent,
             path: None,
-            version: None,
+            version: Some("1.5.10".into()),
             models: None,
             problem: None,
         }
@@ -34,31 +42,60 @@ impl Machine for Catalog {
     }
 
     fn discover_models(&self, agent: &AgentInfo, _: &str) -> BoxFuture<'static, Option<Vec<Model>>> {
-        let listed = (agent.agent == SessionAgent::Antigravity).then(|| {
-            [
+        *self
+            .probes
+            .lock()
+            .expect("probe counts")
+            .entry(agent.agent)
+            .or_default() += 1;
+        let rows: &[(&str, &str)] = if agent.agent == SessionAgent::Antigravity {
+            &[
                 ("gemini-4-neon", "Gemini 4 Neon"),
                 ("gemini-3-flash", "Gemini 3 Flash"),
                 ("gemini-4-flash", "Gemini 4 Flash"),
             ]
-            .into_iter()
-            .map(|(id, name)| Model {
+        } else if agent.agent == SessionAgent::Claude {
+            &[("sonnet", "Sonnet"), ("opus", "Opus")]
+        } else {
+            &[]
+        };
+        let models = rows
+            .iter()
+            .map(|&(id, name)| Model {
                 id: id.into(),
                 name: name.into(),
                 efforts: vec![],
-                effort_in_id: false,
                 resolved_id: None,
                 fast: false,
             })
-            .collect()
-        });
-        Box::pin(async move { listed })
+            .collect();
+        Box::pin(async move { Some(models) })
     }
 }
 
 #[tokio::test]
 async fn linked_tools_resolve_aliases_or_return_the_model_ids() {
-    let lead = lead("linked-model-alias").await;
-    let _api = Api::new(lead.s.workbench.clone(), Arc::new(Catalog));
+    let machine = Arc::new(Catalog::default());
+    let mut opened_api = None;
+    let s = setup_with_workbench(
+        "linked-model-alias",
+        bounded(),
+        true,
+        |config| Config {
+            orchestra_timing: timing(),
+            ..config
+        },
+        |store, host, config| {
+            let api = Api::open(store, host, config, machine.clone()).expect("workbench with a catalog");
+            let workbench = api.workbench().clone();
+            opened_api = Some(api);
+            workbench
+        },
+    );
+    super::record_launches(&s);
+    let id = root(&s, new_root(&s.project, "Plan the release")).await.id;
+    let at = endpoint(&launched(&s, |l| endpoint(l).is_some()).await).expect("MCP server");
+    let lead = Lead { s, id, at };
     lead.s
         .workbench
         .set_session_start_preference(&lead.s.project, Preference::New)
@@ -87,6 +124,15 @@ async fn linked_tools_resolve_aliases_or_return_the_model_ids() {
         );
     }
 
+    let unknown = json!({"agent":"antigravity","prompt":"Check the build","model":"gemini-9-pro","every_minutes":30});
+    let (error, data) = tool_answer(&post(&lead.at, &tool_call("schedule_session", &unknown)).await);
+    assert!(error, "{data}");
+    assert_eq!(data["code"], "unknown_model");
+    assert_eq!(
+        data["candidates"],
+        json!(["gemini-3-flash", "gemini-4-flash", "gemini-4-neon"])
+    );
+
     let args = json!({"agent":"antigravity","prompt":"Check the build","model":"neon"});
     let started = result_data(&post(&lead.at, &tool_call("start_session", &args)).await);
     let id = started["session_id"].as_str().expect("child session id");
@@ -94,6 +140,7 @@ async fn linked_tools_resolve_aliases_or_return_the_model_ids() {
 
     for (agent, model, expected) in [
         ("antigravity", "neon", "gemini-4-neon"),
+        ("claude", "claude-sonnet-4-6", "claude-sonnet-4-6"),
         ("codex", "unlisted", "unlisted"),
     ] {
         let args = json!({"agent":agent,"prompt":"Check the build","model":model,"every_minutes":30});
@@ -106,5 +153,19 @@ async fn linked_tools_resolve_aliases_or_return_the_model_ids() {
     assert!(!error, "{data}");
     let id = data["session_id"].as_str().expect("handoff session id");
     assert_eq!(thread(&lead.s.workbench, id).model.as_deref(), Some("gemini-4-neon"));
+    let api = opened_api.expect("fixture API");
+    api.agent_models().await.expect("API reads the same catalog");
+    assert_eq!(
+        machine
+            .probes
+            .lock()
+            .expect("probe counts")
+            .get(&SessionAgent::Antigravity),
+        Some(&1)
+    );
+    assert_eq!(
+        machine.probes.lock().expect("probe counts").get(&SessionAgent::Claude),
+        Some(&1)
+    );
     done(lead).await;
 }
