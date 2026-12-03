@@ -76,6 +76,7 @@ mod plan_probe_tests;
 pub(crate) mod project_commands;
 mod project_dialog;
 mod project_drag;
+pub(crate) mod project_groups;
 mod project_import_run;
 #[cfg(test)]
 mod project_import_tests;
@@ -86,7 +87,6 @@ mod project_page_tests;
 mod project_ui;
 mod projects_mode;
 mod rename_form;
-pub(crate) mod project_groups;
 mod render_sync;
 mod setup_fix;
 mod share_ui;
