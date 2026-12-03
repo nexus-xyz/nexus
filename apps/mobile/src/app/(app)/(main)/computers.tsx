@@ -1,15 +1,54 @@
 import { router } from "expo-router";
-import { ActivityIndicator, StyleSheet, View } from "react-native";
+import { useState } from "react";
+import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
+import { useAuth } from "@/auth";
 import { ConnectButton, ConnectHeader } from "@/connect-controls";
+import { computerState, issueText, STATE_DETAIL, STATE_WORDS } from "@/computer-status";
 import { useComputers } from "@/computers";
+import { haptic } from "@/haptics";
 import { Footnote, Page, Row, Section } from "@/list";
+import { useOrgs } from "@/org-switcher";
+import { orgLabel, orgSwitchKey } from "@/orgs";
 import { useTheme } from "@/theme";
 
 export default function Computers() {
   const computers = useComputers();
   const theme = useTheme();
+  const { switchOrg } = useAuth();
+  const { orgs } = useOrgs(computers.issues.some((issue) => issue.problem.reason === "organization"));
+  const [switching, setSwitching] = useState(false);
   const loading = computers.at === 0 && !computers.error && !computers.needsPairing;
-  const empty = !loading && !computers.computers.length && !computers.pending.length && (!computers.error || computers.needsPairing);
+  const empty = !loading && !computers.computers.length && !computers.issues.length && !computers.pending.length && (!computers.error || computers.needsPairing);
+  const orgOf = (tenantId: string) => orgs?.find((org) => org.id === tenantId);
+  const switchTo = (tenantId: string) => {
+    if (switching) return;
+    const org = orgOf(tenantId);
+    setSwitching(true);
+    haptic("selection");
+    switchOrg(org ? orgSwitchKey(org) : tenantId).catch((e: unknown) => {
+      haptic("error");
+      Alert.alert("Couldn't switch organization", e instanceof Error ? e.message : String(e));
+    }).finally(() => setSwitching(false));
+  };
+  // Listed by Gateway, but not usable here: each says why and what fixes it.
+  const issues = computers.issues.length ? (
+    <Section title="Can't use from this phone">
+      {computers.issues.map((issue, n) => {
+        const { problem } = issue;
+        const org = problem.reason === "organization" ? orgOf(problem.tenantId) : undefined;
+        return <Row
+          key={`${issue.computerId}:${n}`}
+          label={issue.name}
+          icon="computer"
+          detail={issueText(problem, org ? orgLabel(org) : undefined)}
+          value={problem.reason === "organization" ? "Switch" : problem.reason === "invalid" ? undefined : "Fix"}
+          valueTone="primary"
+          accessory={problem.reason === "organization" && switching ? <ActivityIndicator color={theme.muted} /> : undefined}
+          onPress={problem.reason === "organization" ? () => switchTo(problem.tenantId) : problem.reason === "invalid" ? undefined : () => { haptic("tap"); router.push("/computers/connect"); }}
+        />;
+      })}
+    </Section>
+  ) : null;
   // Gateway vouches for the person's devices: computers show up with no scan. Only a removed phone acts.
   const connect = !computers.gateway
     ? <ConnectButton label="Connect a computer" icon="scan" primary onPress={() => router.push("/computers/connect")} />
@@ -40,19 +79,21 @@ export default function Computers() {
         </ConnectHeader>}
         {connect}
       </View> : <>
-        {loading || computers.computers.length ? <Section title="Your computers" footer="Turn on Phone control on a computer to start sessions, send messages and answer approvals. The computer must be awake and online.">
+        {loading || computers.computers.length ? <Section title="Your computers" footer="Turn on Remote control on a computer to start sessions, send messages and answer approvals. The computer must be awake and online.">
           {loading ? <Row label="Loading computers…" accessory={<ActivityIndicator color={theme.muted} />} /> : null}
-          {computers.computers.map((computer) => (
-            <Row
+          {computers.computers.map((computer) => {
+            const state = computerState(computer, computers.awake(computer));
+            return <Row
               key={computer.computerId}
               label={computer.name}
               icon="computer"
-              value={!computer.enabled ? "Phone control off" : computers.awake(computer) ? "Awake" : "Offline"}
-              detail="Open a new coding session in a saved project."
+              value={STATE_WORDS[state]}
+              detail={STATE_DETAIL[state]}
               href={{ pathname: "/session/[id]", params: { id: "new", computer: computer.computerId } }}
-            />
-          ))}
+            />;
+          })}
         </Section> : null}
+        {issues}
         {computers.error && !computers.needsPairing ? <Footnote>{computers.error}</Footnote> : null}
         {connect}
       </>}
