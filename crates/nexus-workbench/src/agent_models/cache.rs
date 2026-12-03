@@ -9,21 +9,26 @@ use crate::api::{AgentInfo, Machine};
 use crate::event::SessionAgent;
 
 const TTL: Duration = Duration::from_secs(5 * 60);
+const UNKNOWN_MODEL_TTL: Duration = Duration::from_secs(30);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The installed catalog shared by the API and linked sessions on this workbench.
 pub(crate) struct Cache {
     machine: Arc<dyn Machine>,
     entries: Mutex<HashMap<SessionAgent, Entry>>,
-    probes: HashMap<SessionAgent, tokio::sync::Mutex<()>>,
+    probes: HashMap<SessionAgent, tokio::sync::Mutex<Option<Probe>>>,
 }
 
 #[derive(Clone)]
 pub(super) struct Entry {
     at: Instant,
     pub(super) info: AgentInfo,
-    // The picker keeps its previous choices after a failed refresh.
-    pub(super) discovered: bool,
+}
+
+// Callers already waiting for a refresh share its result even when it fails.
+struct Probe {
+    finished: Instant,
+    entry: Entry,
 }
 
 impl Cache {
@@ -46,12 +51,25 @@ impl Cache {
             .cloned()
     }
 
-    fn fresh(&self, agent: SessionAgent) -> Option<Entry> {
-        self.cached(agent).filter(|entry| entry.at.elapsed() < TTL)
+    fn fresh(&self, agent: SessionAgent, max_age: Duration) -> Option<Entry> {
+        self.cached(agent).filter(|entry| entry.at.elapsed() < max_age)
     }
 
     /// Read one catalog, with concurrent callers sharing its refresh.
     pub(super) async fn get(&self, agent: SessionAgent) -> Result<Entry> {
+        self.read(agent, TTL).await
+    }
+
+    /// An unknown model may have appeared since discovery. A catalog outside the normal TTL was already refreshed.
+    pub(super) async fn refresh_unknown(&self, agent: SessionAgent, entry: &Entry) -> Option<Entry> {
+        let age = entry.at.elapsed();
+        if !(UNKNOWN_MODEL_TTL..TTL).contains(&age) {
+            return None;
+        }
+        self.read(agent, UNKNOWN_MODEL_TTL).await.ok()
+    }
+
+    async fn read(&self, agent: SessionAgent, max_age: Duration) -> Result<Entry> {
         if agent.coding().is_none() {
             let machine = self.machine.clone();
             let info = tokio::task::spawn_blocking(move || machine.agent(agent))
@@ -60,35 +78,44 @@ impl Cache {
             return Ok(Entry {
                 at: Instant::now(),
                 info,
-                discovered: false,
             });
         }
-        if let Some(entry) = self.fresh(agent) {
+        if let Some(entry) = self.fresh(agent, max_age) {
             return Ok(entry);
         }
-        let _probe = self.probes[&agent].lock().await;
-        if let Some(entry) = self.fresh(agent) {
+        let requested = Instant::now();
+        let mut probe = self.probes[&agent].lock().await;
+        if let Some(entry) = self.fresh(agent, max_age) {
             return Ok(entry);
         }
+        if let Some(previous) = probe.as_ref().filter(|previous| previous.finished >= requested) {
+            return Ok(previous.entry.clone());
+        }
+
         let machine = self.machine.clone();
         let (mut info, path) = tokio::task::spawn_blocking(move || (machine.agent(agent), machine.tool_path()))
             .await
             .map_err(|error| error.to_string())?;
-        let models = tokio::time::timeout(DISCOVERY_TIMEOUT, self.machine.discover_models(&info, &path))
+        info.models = tokio::time::timeout(DISCOVERY_TIMEOUT, self.machine.discover_models(&info, &path))
             .await
             .ok()
-            .flatten();
-        let discovered = models.as_ref().is_some_and(|models| !models.is_empty());
-        info.models = models.or_else(|| self.cached(agent).and_then(|entry| entry.info.models));
-        let entry = Entry {
-            at: Instant::now(),
-            info,
-            discovered,
+            .flatten()
+            .filter(|models| !models.is_empty());
+        let finished = Instant::now();
+        let entry = Entry { at: finished, info };
+        let entry = if entry.info.models.is_some() {
+            self.entries
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(agent, entry.clone());
+            entry
+        } else {
+            self.cached(agent).unwrap_or(entry)
         };
-        self.entries
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(agent, entry.clone());
+        *probe = Some(Probe {
+            finished,
+            entry: entry.clone(),
+        });
         Ok(entry)
     }
 
@@ -111,7 +138,7 @@ impl Cache {
             .collect();
         let mut pending = futures::stream::FuturesUnordered::new();
         for (at, agent) in SessionAgent::ALL.into_iter().enumerate() {
-            if let Some(entry) = self.fresh(agent) {
+            if let Some(entry) = self.fresh(agent, TTL) {
                 agents[at] = entry.info;
             } else {
                 pending.push(async move { (at, self.get(agent).await) });
@@ -124,3 +151,7 @@ impl Cache {
         Ok(agents)
     }
 }
+
+#[cfg(test)]
+#[path = "cache_tests.rs"]
+mod tests;

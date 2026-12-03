@@ -335,7 +335,30 @@ impl Workbench {
         }
     }
 
-    /// Used by the authenticated MCP start tool. The original start_child admission checks still apply after consent.
+    fn previous_start_choice(
+        &self,
+        parent: &str,
+        identity: Option<&str>,
+        key: &str,
+        scope: &str,
+    ) -> std::result::Result<Option<Value>, OrchError> {
+        if let Some(identity) = identity
+            && self.store().chose_here(scope, identity, parent, key)?
+        {
+            return Ok(Some(here()));
+        }
+        // A keyed child already exists: a lost reply never causes another choice or another child.
+        let Some(existing) = self.reader().thread(&keyed_id(parent, key))? else {
+            return Ok(None);
+        };
+        let runs_as = self.runs_as(&existing.summary);
+        Ok(Some(
+            json!({"choice":"new", "session_id":existing.summary.id, "branch":existing.summary.worktree.map(|w|w.branch), "status":existing.summary.status, "runsAs":runs_as}),
+        ))
+    }
+
+    /// Used by the authenticated MCP start tool. The start_child admission checks still apply after consent.
+    /// Refused for an unknown or ambiguous explicit model (`unknown_model`).
     pub(crate) async fn request_session_start(
         &self,
         parent: &str,
@@ -354,6 +377,13 @@ impl Workbench {
         if !self.holds_grant(parent, grant) || identity != self.inner.host.session_choice_identity() {
             return Err(cancelled());
         }
+        let record = self.record(parent)?;
+        if !self.in_scope(&record.scope) {
+            return Err(cancelled());
+        }
+        if let Some(answer) = self.previous_start_choice(parent, identity.as_deref(), &key, &record.scope)? {
+            return Ok(answer);
+        }
         let model = self
             .resolve_linked_model(child.agent, child.model.as_deref(), crate::orchestra::tools::START)
             .await;
@@ -369,17 +399,8 @@ impl Workbench {
         if identity != self.inner.host.session_choice_identity() {
             return Err(cancelled());
         }
-        if let Some(ref identity) = identity
-            && self.store().chose_here(&record.scope, identity, parent, &key)?
-        {
-            return Ok(here());
-        }
-        // A keyed child already exists: a lost reply never causes another choice or another child.
-        if let Some(existing) = self.reader().thread(&keyed_id(parent, &key))? {
-            let runs_as = self.runs_as(&existing.summary);
-            return Ok(
-                json!({"choice":"new", "session_id":existing.summary.id, "branch":existing.summary.worktree.map(|w|w.branch), "status":existing.summary.status, "runsAs":runs_as}),
-            );
+        if let Some(answer) = self.previous_start_choice(parent, identity.as_deref(), &key, &record.scope)? {
+            return Ok(answer);
         }
         // A fresh app has no catalog until one is asked for: load it, as `start_child` does, so the first child is not
         // refused for want of prices.

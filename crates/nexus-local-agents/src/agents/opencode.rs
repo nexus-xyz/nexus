@@ -51,12 +51,12 @@ impl LocalAgentT for Opencode {
         Box::pin(async { None })
     }
 
-    /// The models OpenCode's own providers reach, from its server (`opencode api`), with their reasoning variants.
     /// The discovered provider list can omit models available in the launch configuration.
     fn models_are_complete(&self, _version: Option<&str>) -> bool {
         false
     }
 
+    /// The models OpenCode's own providers reach, from its server (`opencode api`), with their reasoning variants.
     fn models<'a>(
         &self,
         program: &'a Path,

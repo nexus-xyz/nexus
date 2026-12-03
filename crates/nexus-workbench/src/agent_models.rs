@@ -29,26 +29,36 @@ impl Workbench {
         model: Option<&str>,
         tool: &str,
     ) -> Result<Option<String>, OrchError> {
-        let (Some(name), Some(cache), Some(coding)) = (model, &self.inner.agent_models, agent.coding()) else {
+        let Some(name) = model.map(str::trim).filter(|name| !name.is_empty()) else {
             return Ok(None);
         };
-        let name = name.trim();
-        if name.is_empty()
-            || (coding.entry().billing.gateway.is_some() && nexus_client::agents::is_auto_name(Some(name)))
-        {
-            return Ok(None);
+        let unchanged = || Ok(Some(name.to_string()));
+        let (Some(cache), Some(coding)) = (&self.inner.agent_models, agent.coding()) else {
+            return unchanged();
+        };
+        if coding.entry().billing.gateway.is_some() && nexus_client::agents::is_auto_name(Some(name)) {
+            return unchanged();
         }
-        let Ok(entry) = cache.get(agent).await else {
-            return Ok(None);
+        let Ok(mut entry) = cache.get(agent).await else {
+            return unchanged();
         };
-        let Some(models) = entry.info.models.filter(|_| entry.discovered) else {
-            return Ok(None);
-        };
-        let complete = nexus_local_agents::agents::local(coding).models_are_complete(entry.info.version.as_deref());
-        match model_alias::resolve(&models, name) {
-            Ok(id) => Ok(Some(id.into())),
-            Err(UnknownModel::NoMatch(_)) if !complete => Ok(None),
-            Err(error) => Err(model_refusal(agent, tool, name, error)),
+        let mut can_refresh = true;
+        loop {
+            let Some(models) = entry.info.models.as_deref().filter(|models| !models.is_empty()) else {
+                return unchanged();
+            };
+            let complete = nexus_local_agents::agents::local(coding).models_are_complete(entry.info.version.as_deref());
+            match model_alias::resolve(models, name, complete) {
+                Ok(id) => return Ok(Some(id.to_string())),
+                Err(UnknownModel::NoMatch(_)) if !complete => return unchanged(),
+                Err(UnknownModel::NoMatch(_))
+                    if can_refresh && let Some(refreshed) = cache.refresh_unknown(agent, &entry).await =>
+                {
+                    entry = refreshed;
+                    can_refresh = false;
+                }
+                Err(error) => return Err(model_refusal(agent, tool, name, error)),
+            }
         }
     }
 }

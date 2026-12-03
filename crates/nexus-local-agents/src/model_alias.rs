@@ -8,11 +8,10 @@ pub enum UnknownModel<'a> {
     Ambiguous(Vec<&'a str>),
 }
 
-/// Prefer exact IDs and names, including names that differ only in punctuation or spacing, then match whole segments.
-/// Return the matching IDs for an ambiguous name, or all IDs when none match.
-pub fn resolve<'a>(models: &'a [Model], name: &str) -> Result<&'a str, UnknownModel<'a>> {
+/// Match exact IDs before names and whole segments. With an incomplete catalog, leave unlisted full IDs to the agent.
+pub fn resolve<'a>(models: &'a [Model], name: &str, complete: bool) -> Result<&'a str, UnknownModel<'a>> {
     if let Some(model) = models.iter().find(|model| model.id == name) {
-        return Ok(&model.id);
+        return Ok(launch_id(model));
     }
     if let Some(id) = models
         .iter()
@@ -22,47 +21,82 @@ pub fn resolve<'a>(models: &'a [Model], name: &str) -> Result<&'a str, UnknownMo
         return Ok(id);
     }
     let name = name.to_lowercase();
-    let exact = matching_ids(models, |model| model.id.to_lowercase() == name);
-    match exact.as_slice() {
+    if let Some(result) = matched(models, matching_ids(models, |model| model.id.to_lowercase() == name)) {
+        return result;
+    }
+    let resolved = unique_ids(
+        models
+            .iter()
+            .filter_map(|model| model.resolved_id.as_deref())
+            .filter(|id| id.to_lowercase() == name),
+    );
+    match resolved.as_slice() {
         [id] => return Ok(id),
-        [_, _, ..] => return Err(UnknownModel::Ambiguous(exact)),
+        [_, _, ..] => return Err(UnknownModel::Ambiguous(resolved)),
         [] => {}
     }
-    let compact = letters_and_digits(&name);
-    if !compact.is_empty() {
-        let exact = matching_ids(models, |model| {
-            let id = model.id.rsplit('/').next().unwrap_or(&model.id);
-            letters_and_digits(&model.id) == compact
-                || letters_and_digits(id) == compact
-                || letters_and_digits(&model.name) == compact
-        });
-        match exact.as_slice() {
-            [id] => return Ok(id),
-            [_, _, ..] => return Err(UnknownModel::Ambiguous(exact)),
-            [] => {}
+    let looks_like_id = name.contains(['-', '.', '/', ':', '[']) && !name.contains(char::is_whitespace);
+    if complete || !looks_like_id {
+        let compact = letters_and_digits(&name);
+        if !compact.is_empty() {
+            let exact = matching_ids(models, |model| {
+                let id = model.id.rsplit('/').next().unwrap_or(&model.id);
+                letters_and_digits(&model.id) == compact
+                    || letters_and_digits(id) == compact
+                    || letters_and_digits(&model.name) == compact
+            });
+            if let Some(result) = matched(models, exact) {
+                return result;
+            }
+        }
+        let segments = matching_ids(models, |model| segment(&model.id, &name) || segment(&model.name, &name));
+        if let Some(result) = matched(models, segments) {
+            return result;
         }
     }
-    let matches = matching_ids(models, |model| segment(&model.id, &name) || segment(&model.name, &name));
-    match matches.as_slice() {
-        [id] => Ok(id),
-        [] => Err(UnknownModel::NoMatch(matching_ids(models, |_| true))),
-        [_, _, ..] => Err(UnknownModel::Ambiguous(matches)),
+    Err(UnknownModel::NoMatch(matching_ids(models, |_| true)))
+}
+
+fn launch_id(model: &Model) -> &str {
+    if model.id == "default" {
+        return model.resolved_id.as_deref().unwrap_or(&model.id);
+    }
+    &model.id
+}
+
+fn matched<'a>(models: &'a [Model], ids: Vec<&'a str>) -> Option<Result<&'a str, UnknownModel<'a>>> {
+    match ids.as_slice() {
+        [id] => Some(Ok(models.iter().find(|model| model.id == *id).map_or(*id, launch_id))),
+        [_, _, ..] => Some(Err(UnknownModel::Ambiguous(ids))),
+        [] => None,
     }
 }
 
 fn letters_and_digits(text: &str) -> String {
-    text.chars()
-        .filter(|character| character.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    let mut compact = String::new();
+    let mut chars = text.chars().peekable();
+    let mut after_digit = false;
+    while let Some(character) = chars.next() {
+        let decimal_point = character == '.' && after_digit && chars.peek().is_some_and(char::is_ascii_digit);
+        if character.is_alphanumeric() || decimal_point {
+            compact.extend(character.to_lowercase());
+        }
+        after_digit = character.is_ascii_digit();
+    }
+    compact
 }
 
 fn matching_ids(models: &[Model], matches: impl Fn(&Model) -> bool) -> Vec<&str> {
-    let mut ids: Vec<_> = models
-        .iter()
-        .filter(|model| matches(model))
-        .map(|model| model.id.as_str())
-        .collect();
+    unique_ids(
+        models
+            .iter()
+            .filter(|model| matches(model))
+            .map(|model| model.id.as_str()),
+    )
+}
+
+fn unique_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut ids: Vec<_> = ids.collect();
     ids.sort_unstable();
     ids.dedup();
     ids
@@ -73,10 +107,16 @@ fn segment(text: &str, name: &str) -> bool {
     !name.is_empty()
         && text.char_indices().any(|(start, _)| {
             !text[..start].ends_with(char::is_alphanumeric)
-                && text[start..]
-                    .strip_prefix(name)
-                    .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+                && text[start..].strip_prefix(name).is_some_and(ends_segment)
         })
+}
+
+fn ends_segment(rest: &str) -> bool {
+    !rest.starts_with(char::is_alphanumeric)
+        && !rest.starts_with('[')
+        && !rest
+            .strip_prefix(['.', '-'])
+            .is_some_and(|suffix| suffix.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 #[cfg(test)]
@@ -96,18 +136,18 @@ mod tests {
     #[test]
     fn exact_ids_win_over_short_names() {
         let models = [model("claude-opus-4-6", "Claude Opus 4.6"), model("opus", "Opus")];
-        assert_eq!(resolve(&models, "opus"), Ok("opus"));
-        assert_eq!(resolve(&models, "Opus"), Ok("opus"));
+        assert_eq!(resolve(&models, "opus", true), Ok("opus"));
+        assert_eq!(resolve(&models, "Opus", true), Ok("opus"));
     }
 
     #[test]
     fn matches_case_insensitive_words_in_ids_and_labels() {
         let models = [model("gemini-4-neon", "Gemini 4 Neon"), model("gpt-6.2", "GPT 6.2 Sol")];
-        assert_eq!(resolve(&models, "NEON"), Ok("gemini-4-neon"));
-        assert_eq!(resolve(&models, "GEMINI-4-NEON"), Ok("gemini-4-neon"));
-        assert_eq!(resolve(&models, "6.2 sol"), Ok("gpt-6.2"));
+        assert_eq!(resolve(&models, "NEON", true), Ok("gemini-4-neon"));
+        assert_eq!(resolve(&models, "GEMINI-4-NEON", true), Ok("gemini-4-neon"));
+        assert_eq!(resolve(&models, "6.2 sol", true), Ok("gpt-6.2"));
         assert_eq!(
-            resolve(&models, "neo"),
+            resolve(&models, "neo", true),
             Err(UnknownModel::NoMatch(vec!["gemini-4-neon", "gpt-6.2"]))
         );
     }
@@ -120,7 +160,7 @@ mod tests {
             model("gemini-4-neon", "Gemini 4 Neon"),
         ];
         assert_eq!(
-            resolve(&models, "flash"),
+            resolve(&models, "flash", true),
             Err(UnknownModel::Ambiguous(vec!["gemini-3-flash", "gemini-4-flash"]))
         );
     }
@@ -129,7 +169,7 @@ mod tests {
     fn accepts_an_aliases_resolved_id() {
         let mut opus = model("opus", "Opus");
         opus.resolved_id = Some("claude-opus-4-6".into());
-        assert_eq!(resolve(&[opus], "claude-opus-4-6"), Ok("claude-opus-4-6"));
+        assert_eq!(resolve(&[opus], "claude-opus-4-6", true), Ok("claude-opus-4-6"));
     }
 
     #[test]
@@ -142,13 +182,71 @@ mod tests {
         ];
         let models = ids.map(|id| model(id, id));
         assert_eq!(
-            resolve(&models, "Kimi K3.1Pro"),
+            resolve(&models, "Kimi K3.1Pro", true),
             Err(UnknownModel::Ambiguous(vec![ids[1], ids[3]]))
         );
         assert_eq!(
-            resolve(&models, "kimi k3"),
+            resolve(&models, "kimi k3", true),
             Err(UnknownModel::Ambiguous(vec![ids[0], ids[2]]))
         );
-        assert_eq!(resolve(&models, "kimi"), Err(UnknownModel::Ambiguous(ids.to_vec())));
+        assert_eq!(
+            resolve(&models, "kimi", true),
+            Err(UnknownModel::Ambiguous(ids.to_vec()))
+        );
+    }
+
+    #[test]
+    fn incomplete_catalogs_do_not_expand_full_ids() {
+        let models = [
+            model("gpt-6.1-sol", "GPT 6.1 Sol"),
+            model("gpt-6.1-terra", "GPT 6.1 Terra"),
+        ];
+        assert!(matches!(
+            resolve(&models, "gpt-6.1", false),
+            Err(UnknownModel::NoMatch(_))
+        ));
+        assert_eq!(resolve(&models, "sol", false), Ok("gpt-6.1-sol"));
+        let astra = [model("gpt-6-astra", "GPT 6 Astra")];
+        assert_eq!(
+            resolve(&astra, "gpt-6", false),
+            Err(UnknownModel::NoMatch(vec!["gpt-6-astra"]))
+        );
+    }
+
+    #[test]
+    fn a_segment_cannot_end_inside_a_version_date_or_bracket_suffix() {
+        let kimi = [model("opencode/kimi-k3.1-pro", "Kimi K3.1 Pro")];
+        for name in ["kimi-k3", "k3", "Kimi K31Pro"] {
+            assert_eq!(
+                resolve(&kimi, name, true),
+                Err(UnknownModel::NoMatch(vec!["opencode/kimi-k3.1-pro"]))
+            );
+        }
+        assert_eq!(resolve(&kimi, "Kimi K3.1Pro", true), Ok("opencode/kimi-k3.1-pro"));
+        let models = [
+            model("claude-opus-5-5-20261101", "Claude Opus 5.5-20261101"),
+            model("claude-opus-5-5[1m]", "Claude Opus 5.5[1m]"),
+        ];
+        assert!(matches!(
+            resolve(&models, "claude-opus-5-5", true),
+            Err(UnknownModel::NoMatch(_))
+        ));
+        assert!(matches!(
+            resolve(&models, "Opus 5.5", true),
+            Err(UnknownModel::NoMatch(_))
+        ));
+    }
+
+    #[test]
+    fn the_synthetic_default_uses_its_resolved_id_but_real_aliases_win() {
+        let mut default = model("default", "Default");
+        default.resolved_id = Some("gemini-4-neon".into());
+        assert_eq!(resolve(&[default], "Default", true), Ok("gemini-4-neon"));
+
+        let mut opus = model("opus", "Opus");
+        opus.resolved_id = Some("claude-opus-5-5".into());
+        let models = [opus];
+        assert_eq!(resolve(&models, "Claude-Opus-5-5", false), Ok("claude-opus-5-5"));
+        assert_eq!(resolve(&models, "opus", false), Ok("opus"));
     }
 }

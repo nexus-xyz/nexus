@@ -56,6 +56,8 @@ impl Machine for Catalog {
             ]
         } else if agent.agent == SessionAgent::Claude {
             &[("sonnet", "Sonnet"), ("opus", "Opus")]
+        } else if agent.agent == SessionAgent::Codex {
+            &[("gpt-6.1-sol", "GPT 6.1 Sol"), ("gpt-6.1-terra", "GPT 6.1 Terra")]
         } else {
             &[]
         };
@@ -138,15 +140,25 @@ async fn linked_tools_resolve_aliases_or_return_the_model_ids() {
         json!(["gemini-3-flash", "gemini-4-flash", "gemini-4-neon"])
     );
 
-    let args = json!({"agent":"antigravity","prompt":"Check the build","model":"neon"});
+    let args = json!({"agent":"antigravity","prompt":"Check the build","model":"neon","key":"linked-model"});
     let started = result_data(&post(&lead.at, &tool_call("start_session", &args)).await);
     let id = started["session_id"].as_str().expect("child session id");
     assert_eq!(thread(&lead.s.workbench, id).model.as_deref(), Some("gemini-4-neon"));
+    let retry = json!({"agent":"codex","prompt":"Check the build","model":"gpt-6.1","key":"linked-model"});
+    let restarted = result_data(&post(&lead.at, &tool_call("start_session", &retry)).await);
+    assert_eq!(restarted["session_id"], id);
+    assert!(
+        !machine
+            .probes
+            .lock()
+            .expect("probe counts")
+            .contains_key(&SessionAgent::Codex)
+    );
 
     for (agent, model, expected) in [
         ("antigravity", "neon", "gemini-4-neon"),
-        ("claude", "claude-sonnet-4-6", "claude-sonnet-4-6"),
-        ("codex", "unlisted", "unlisted"),
+        ("claude", " claude-sonnet-4-6 ", "claude-sonnet-4-6"),
+        ("codex", " gpt-6.1 ", "gpt-6.1"),
     ] {
         let args = json!({"agent":agent,"prompt":"Check the build","model":model,"every_minutes":30});
         let (error, data) = tool_answer(&post(&lead.at, &tool_call("schedule_session", &args)).await);
@@ -154,7 +166,8 @@ async fn linked_tools_resolve_aliases_or_return_the_model_ids() {
         assert_eq!(data["model"], expected);
     }
 
-    let (error, data) = tool_answer(&post(&lead.at, &tool_call("handoff_session", &args)).await);
+    let handoff = json!({"agent":"antigravity","prompt":"Check the build","model":"neon"});
+    let (error, data) = tool_answer(&post(&lead.at, &tool_call("handoff_session", &handoff)).await);
     assert!(!error, "{data}");
     let id = data["session_id"].as_str().expect("handoff session id");
     assert_eq!(thread(&lead.s.workbench, id).model.as_deref(), Some("gemini-4-neon"));

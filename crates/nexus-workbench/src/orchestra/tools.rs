@@ -1,7 +1,7 @@
 //! The linked-session tools: their names, their input schemas, and each one a
 //! thin adapter over the core ([`Workbench::start_child`], [`Workbench::message_child`], [`Workbench::wait_children`],
 //! [`Workbench::list_children`], [`Workbench::stop_child`]), and the schedule tools over [`crate::schedules::agents`]. The caller is always the grant's session. A refusal is a
-//! tool result with `isError` and `{"code", "message"}`, never a JSON-RPC error.
+//! tool result with `isError` and `{"code", "message"}`, plus `candidates` for `unknown_model`.
 
 use std::time::Duration;
 
@@ -33,7 +33,10 @@ pub const SCHEDULE: &str = "schedule_session";
 pub const SCHEDULES: &str = "list_schedules";
 pub const UNSCHEDULE: &str = "cancel_schedule";
 
-const MODEL_DESCRIPTION: &str = "Use a model ID or short name, or omit it to use this session's model for the same +                                 agent and the agent's default otherwise.";
+const MODEL_DESCRIPTION: &str = concat!(
+    "Use a model ID or short name, or omit it to use this session's model for the same ",
+    "agent and the agent's default otherwise."
+);
 
 /// The tools, in the order `tools/list` gives them.
 pub const NAMES: [&str; 12] = [
@@ -436,8 +439,8 @@ fn is_cloud(workbench: &Workbench, caller: &str, child: &str) -> bool {
     workbench.cloud_child(caller, child).ok().flatten().is_some()
 }
 
-/// A `tools/call` result: the answer as JSON text, or the refusal as `{"code", "message"}` with `isError`. A Gateway
-/// refusal's `code` is Gateway's own (`depth_limit`, `fan_out_limit`, `session_ended`).
+/// A `tools/call` refusal has `isError` and JSON text with `code` and `message`, plus `candidates` for `unknown_model`.
+/// A Gateway refusal uses Gateway's code.
 pub(crate) fn result(answer: Result<Value, OrchError>) -> Value {
     match answer {
         Ok(value) => text_result(value.to_string(), false),
