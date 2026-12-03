@@ -466,11 +466,13 @@ impl Workspace {
             .into_any_element();
         }
         let form = self
-            .clone_form
+            .clones
+            .form
             .as_ref()
             .map(|form| (&form.source, &form.parent, &form.progress, &form.problem))
             .or_else(|| {
-                self.server_folder
+                self.clones
+                    .server
                     .as_ref()
                     .and_then(|form| form.clone.as_ref())
                     .map(|form| (&form.source, &form.parent, &form.progress, &form.problem))
@@ -528,7 +530,8 @@ impl Workspace {
         let busy = self.project_dialog_busy();
         let clone = dialog.mode == Mode::Clone;
         let uncertain = self
-            .server_folder
+            .clones
+            .server
             .as_ref()
             .and_then(|form| form.clone.as_ref())
             .is_some_and(|clone_form| clone && clone_form.uncertain);

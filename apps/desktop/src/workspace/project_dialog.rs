@@ -113,27 +113,16 @@ impl Workspace {
         let Some(dialog) = &self.project_dialog else {
             return false;
         };
-        dialog.adding
-            || self.cloning()
-            || self
-                .server_folder
-                .as_ref()
-                .is_some_and(|form| form.adding || form.cloning())
+        dialog.adding || self.clones.busy()
     }
 
     /// Opens Add a project on `machine` (None: this computer), on its folder field.
     pub(super) fn open_project_dialog(&mut self, machine: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.cloning()
-            || self
-                .server_folder
-                .as_ref()
-                .is_some_and(|form| form.adding || form.cloning())
-        {
+        if self.clones.busy() {
             return;
         }
         let restore = window.focused(cx);
-        self.clone_form = None;
-        self.server_folder = None;
+        self.clones.clear();
         self.overlay.close_launch_menu();
         let controls = std::array::from_fn(|_| cx.focus_handle());
         self.project_dialog = Some(ProjectDialog {
@@ -165,8 +154,7 @@ impl Workspace {
                 restore.focus(window, cx);
             }
         }
-        self.clone_form = None;
-        self.server_folder = None;
+        self.clones.clear();
         cx.notify();
     }
 
@@ -242,12 +230,12 @@ impl Workspace {
         match mode {
             Mode::Folder if no_browser => self.new_folder_browser(window, cx),
             Mode::Clone if self.project_target_ready(machine.as_deref(), true) => match &machine {
-                None if self.clone_form.is_none() => self.open_clone_form(false, window, cx),
+                None if self.clones.form.is_none() => self.open_clone_form(false, window, cx),
                 Some(machine) => {
-                    if self.server_folder.is_none() {
+                    if self.clones.server.is_none() {
                         self.open_server_folder(machine, false, window, cx);
                     }
-                    if self.server_folder.as_ref().is_some_and(|form| form.clone.is_none()) {
+                    if self.clones.server.as_ref().is_some_and(|form| form.clone.is_none()) {
                         self.open_server_clone(window, cx);
                     }
                 }
@@ -277,8 +265,9 @@ impl Workspace {
 
     /// The Repository field of the open clone form, on this computer or a server.
     fn clone_source(&self) -> Option<Entity<InputState>> {
-        self.clone_form.as_ref().map(|form| form.source.clone()).or_else(|| {
-            self.server_folder
+        self.clones.form.as_ref().map(|form| form.source.clone()).or_else(|| {
+            self.clones
+                .server
                 .as_ref()
                 .and_then(|form| form.clone.as_ref())
                 .map(|form| form.source.clone())
@@ -314,12 +303,14 @@ impl Workspace {
                 .map(|browser| vec![browser.read(cx).input.clone()])
                 .unwrap_or_default(),
             (false, Mode::Clone) => self
-                .clone_form
+                .clones
+                .form
                 .as_ref()
                 .map(|form| vec![form.source.clone(), form.parent.clone()])
                 .unwrap_or_default(),
             (true, Mode::Clone) => self
-                .server_folder
+                .clones
+                .server
                 .as_ref()
                 .and_then(|form| form.clone.as_ref())
                 .map(|form| vec![form.source.clone(), form.parent.clone()])
@@ -359,8 +350,7 @@ impl Workspace {
             dialog.machine = machine;
             dialog.browser = None;
             dialog._browser_events = None;
-            self.clone_form = None;
-            self.server_folder = None;
+            self.clones.clear();
         }
         self.project_mode(mode, window, cx);
     }
@@ -371,7 +361,8 @@ impl Workspace {
         };
         if self.project_dialog_busy()
             || self
-                .server_folder
+                .clones
+                .server
                 .as_ref()
                 .and_then(|form| form.clone.as_ref())
                 .is_some_and(|clone| dialog.mode == Mode::Clone && clone.uncertain)

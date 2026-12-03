@@ -138,6 +138,20 @@ impl Store {
         }
         Ok(())
     }
+    /// This computer's id and name. Before it has an identity: no id, and its host name.
+    pub(crate) fn computer_identity(&self) -> Result<(Option<String>, String)> {
+        let row: Option<(String, String)> = self
+            .db
+            .query_row("select computer_id,name from computer_identity where id=1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .map_err(sql)?;
+        Ok(match row {
+            Some((id, name)) => (Some(id), name),
+            None => (None, default_name()),
+        })
+    }
     pub(crate) fn computer_name(&self, name: &str) -> Result<()> {
         let name = name.trim();
         if name.is_empty() || name.len() > 160 || name.chars().count() > 64 || name.chars().any(char::is_control) {

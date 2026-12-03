@@ -572,3 +572,86 @@ async fn a_cloud_wait_names_only_its_own_children() {
         .expect_err("not yours");
     assert_eq!(refused.code, OrchCode::NotYourSession);
 }
+
+fn placed(location: placement::Location, device: Option<&str>) -> placement::Placement {
+    placement::Placement {
+        location,
+        device: device.map(str::to_string),
+    }
+}
+
+#[tokio::test]
+async fn auto_follows_the_projects_runs_on_and_cloud_starts_a_gateway_child() {
+    use crate::project_defaults::{ProjectDefaults, RunsOn};
+    use placement::Location;
+    let s = setup("placement", true, &["ns_1"], "acceptEdits");
+    let project = s.workbench.record("t_parent").expect("parent").summary.project_id;
+    let place = |location, device| s.workbench.place_child("t_parent", &placed(location, device));
+
+    assert_eq!(place(Location::Auto, None).expect("auto"), ChildTransport::Local);
+    assert_eq!(place(Location::Cloud, None).expect("cloud"), ChildTransport::Gateway);
+    s.workbench
+        .set_project_defaults(
+            &project,
+            ProjectDefaults {
+                runs_on: Some(RunsOn::Cloud),
+                ..Default::default()
+            },
+        )
+        .expect("defaults");
+    let auto = place(Location::Auto, None).expect("auto");
+    assert_eq!(auto, ChildTransport::Gateway);
+    assert_eq!(place(Location::Local, None).expect("local"), ChildTransport::Local);
+
+    // `auto` on a Runs on Cloud project starts a Gateway child.
+    let started = s
+        .workbench
+        .start_child_on("t_parent", child("Build it.", None), auto)
+        .await
+        .expect("started");
+    assert!(matches!(started, ChildStart::Gateway(_)), "{started:?}");
+    assert_eq!(s.gateway.starts.lock().expect("starts").len(), 1);
+
+    // A device: only this computer, and never with a cloud location.
+    let (_, name) = s.workbench.store().computer_identity().expect("identity");
+    let upper = name.to_uppercase();
+    assert_eq!(
+        place(Location::Local, Some(&upper)).expect("this computer"),
+        ChildTransport::Local
+    );
+    let other = place(Location::Local, Some("someone-elses-laptop")).expect_err("other device");
+    assert_eq!(other.gateway_code.as_deref(), Some("device_unavailable"));
+    assert_eq!(
+        place(Location::Cloud, Some(&name)).expect_err("device in cloud").code,
+        OrchCode::BadInput
+    );
+}
+
+#[test]
+fn start_session_takes_location_and_device_and_says_when_to_pick_each() {
+    let tools = crate::orchestra::tools::list(crate::linked::SubsessionAgents::all());
+    let start = tools
+        .iter()
+        .find(|tool| tool["name"] == "start_session")
+        .expect("start_session");
+    let props = &start["inputSchema"]["properties"];
+    assert_eq!(props["location"]["enum"], json!(["auto", "cloud", "local"]));
+    assert_eq!(props["location"]["default"], "auto");
+    let words = props["location"]["description"].as_str().expect("words");
+    for phrase in [
+        "auto: the project's Runs on default",
+        "cloud: a cloud machine of its own",
+        "while this computer sleeps",
+        "local: a worktree on this computer",
+        "uncommitted files",
+    ] {
+        assert!(words.contains(phrase), "{phrase}: {words}");
+    }
+    assert!(
+        props["device"]["description"]
+            .as_str()
+            .expect("device")
+            .contains("by its name or id")
+    );
+    assert_eq!(start["inputSchema"]["required"], json!(["agent", "prompt"]));
+}

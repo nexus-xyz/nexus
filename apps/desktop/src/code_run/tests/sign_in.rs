@@ -128,3 +128,31 @@ fn retrying_an_unreachable_service_keeps_its_displayed_status() {
         &Status::Connecting { attempt: 1 }
     ));
 }
+
+#[test]
+fn cloud_sessions_follow_the_active_sign_in() {
+    nexus_client::install_tls();
+    let client = Client::new(crate::gateway::client_options(GATEWAY, Some("nxc_active".into())));
+    let active = Arc::new(Mutex::new(Some(client)));
+    let source = {
+        let active = active.clone();
+        Arc::new(move || active.lock().unwrap().clone())
+    };
+    let host = host(GATEWAY, source);
+    assert!(
+        host.cloud_sessions().is_some(),
+        "a signed-in host starts cloud subsessions"
+    );
+
+    let other = Client::new(crate::gateway::client_options(
+        "http://127.0.0.1:10",
+        Some("nxc_other".into()),
+    ));
+    *active.lock().unwrap() = Some(other);
+    assert!(
+        host.cloud_sessions().is_none(),
+        "a client for another Gateway never starts a cloud session"
+    );
+    *active.lock().unwrap() = None;
+    assert!(host.cloud_sessions().is_none(), "signed out");
+}

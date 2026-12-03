@@ -32,6 +32,7 @@ mod chat_skills;
 mod cite_selection;
 mod claude_trust;
 mod clone_form;
+mod clones;
 mod cloud_default;
 #[cfg(test)]
 #[path = "cloud_default_view_tests.rs"]
@@ -581,8 +582,8 @@ pub struct Workspace {
     code_scope: Option<String>,
     /// Tries the store's lock while the person takes over from the Nexus app.
     _take_over: Option<Task<()>>,
-    /// The "A folder on <server>" field under a server's head (`server_folder.rs`).
-    server_folder: Option<server_folder::ServerFolder>,
+    /// The clone form and the "A folder on <server>" field, one owner (`clones.rs`).
+    clones: clones::Clones,
     /// The agents on this computer, with their models, for the new-session form.
     code_agents: Vec<nexus_workbench::api::AgentInfo>,
     code_form: new_code::CodeForm,
@@ -613,8 +614,6 @@ pub struct Workspace {
     /// This computer's archived projects, each with Unarchive in the "Archived" group.
     archived_projects: Vec<crate::code::ArchivedProject>,
     renaming: Option<session_menu::Renaming>,
-    /// The sidebar's Add a project popover (Open a folder, Clone a repository), when open.
-    clone_form: Option<clone_form::CloneForm>,
     project_dialog: Option<project_dialog::ProjectDialog>,
     /// Add artifacts, or Add to a session (`artifact_picker.rs`), while open or leaving.
     artifact_picker: Option<artifact_picker::ArtifactPicker>,
@@ -1175,7 +1174,7 @@ impl Workspace {
             owner: Owner::Unknown,
             code_scope: None,
             _take_over: None,
-            server_folder: None,
+            clones: Default::default(),
             code_agents: Vec::new(),
             code_form: new_code::CodeForm::default(),
             launch_motion: Default::default(),
@@ -1202,7 +1201,6 @@ impl Workspace {
             archived_code: Vec::new(),
             archived_projects: Vec::new(),
             renaming: None,
-            clone_form: None,
             project_dialog: None,
             artifact_picker: None,
             menu_side: Default::default(),
@@ -1338,8 +1336,7 @@ impl Workspace {
             workspace.onboarding_at_launch();
         }
         // For trying the Artifacts tab on any address: `NEXUS_WEB_URL=https://... nexus-desktop-gpui`.
-        if let Ok(url) = std::env::var("NEXUS_WEB_URL")
-            && !url.is_empty()
+        if let Some(url) = crate::services::config::web_url()
             && !panel
             && workspace.account_gateway().is_some()
         {
@@ -1634,7 +1631,7 @@ impl Workspace {
                 // `setup[/plan|/project]` for Set up Nexus at a step, or `agent?c=<id>` for the Assistant on a
                 // conversation. Read once.
                 let restored_primary = self.restore_primary_terminals(window, cx);
-                let page = launch.then(|| std::env::var("NEXUS_OPEN_PAGE").ok()).flatten();
+                let page = launch.then(crate::services::config::open_page).flatten();
                 match page {
                     Some(path) if path == "code/new" => self.open_new_code(window, cx),
                     // `code/<session id>`: a Code session's transcript.
@@ -3049,7 +3046,7 @@ impl Workspace {
             runner.shutdown();
         }
         std::process::Command::new(exe)
-            .env("NEXUS_RESTARTED", "1")
+            .env(crate::services::config::RESTARTED, "1")
             .spawn()
             .map_err(|error| format!("Couldn't start Nexus again: {error}."))?;
         cx.quit();
