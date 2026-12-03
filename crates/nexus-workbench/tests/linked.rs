@@ -914,7 +914,17 @@ async fn raising_a_childs_effort_above_its_parent_is_refused() {
     assert_eq!(
         default,
         "This session can't use the model's default level while a session it was started under runs at high \
-         effort. Set its ancestors to Default, or pick a model that offers high effort or lower."
+         effort. Set the sessions it was started under to Default, or pick a model that offers high effort or lower."
+    );
+    let effort_only = s
+        .workbench
+        .update(&done.id, effort(None))
+        .err()
+        .unwrap_or_else(|| panic!("Default must be refused"));
+    assert_eq!(
+        effort_only,
+        "This session can't use the model's default level while a session it was started under runs at high \
+         effort. Set the sessions it was started under to Default, or pick high effort or lower."
     );
     assert_eq!(thread(&s.workbench, &done.id).model, done.model);
     assert_eq!(thread(&s.workbench, &done.id).effort, Some(Effort::High));
