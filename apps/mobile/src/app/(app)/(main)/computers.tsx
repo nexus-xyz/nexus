@@ -1,23 +1,29 @@
+import type { ComputerPresence } from "@nexus/kit/computer-types";
 import { router } from "expo-router";
 import { useState } from "react";
 import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
-import { useAuth } from "@/auth";
+import { useAuth, useCore } from "@/auth";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { ConnectButton, ConnectHeader } from "@/connect-controls";
-import { computerState, issueText, STATE_DETAIL, STATE_WORDS } from "@/computer-status";
-import { useComputers } from "@/computers";
+import { computerState, issueText, removeText, STATE_DETAIL, STATE_WORDS } from "@/computer-status";
+import { removeComputer, useComputers } from "@/computers";
 import { haptic } from "@/haptics";
 import { Footnote, Page, Row, Section } from "@/list";
 import { useOrgs } from "@/org-switcher";
 import { orgLabel, orgSwitchKey } from "@/orgs";
+import { RowMenu } from "@/row-menu";
 import { useTheme } from "@/theme";
+import { useToast } from "@/toast";
 
 export default function Computers() {
   const computers = useComputers();
   const theme = useTheme();
-  const { switchOrg } = useAuth();
+  const { switchOrg, gateway } = useAuth();
+  const core = useCore();
+  const toast = useToast();
   const { orgs } = useOrgs(computers.issues.some((issue) => issue.problem.reason === "organization"));
   const [switching, setSwitching] = useState(false);
+  const [removing, setRemoving] = useState<string>();
   const loading = computers.at === 0 && !computers.error && !computers.needsPairing;
   const empty = !loading && !computers.computers.length && !computers.issues.length && !computers.pending.length && (!computers.error || computers.needsPairing);
   const orgOf = (tenantId: string) => orgs?.find((org) => org.id === tenantId);
@@ -30,6 +36,24 @@ export default function Computers() {
       haptic("error");
       Alert.alert("Couldn't switch organization", e instanceof Error ? e.message : String(e));
     }).finally(() => setSwitching(false));
+  };
+  // Remove revokes the computer's device: say so before, in plain words.
+  const remove = (computer: ComputerPresence) => {
+    haptic("longPress");
+    Alert.alert(`Remove ${computer.name}?`, removeText(computer.name), [
+      { text: "Cancel", style: "cancel" },
+      { text: "Remove", style: "destructive", onPress: () => {
+        if (!core || !gateway) return;
+        setRemoving(computer.computerId);
+        removeComputer(core, gateway, computer.runnerDeviceId).then(() => {
+          toast({ text: `Removed ${computer.name}`, icon: "computer", haptic: "success" });
+          void computers.refresh();
+        }, (e: unknown) => {
+          haptic("error");
+          Alert.alert(`Couldn't remove ${computer.name}`, e instanceof Error ? e.message : String(e));
+        }).finally(() => setRemoving(undefined));
+      } },
+    ]);
   };
   // Listed by Gateway, but not usable here: each says why and what fixes it.
   const issues = computers.issues.length ? (
@@ -87,18 +111,22 @@ export default function Computers() {
         </ConnectHeader>}
         {connect}
       </View> : <>
-        {loading || computers.computers.length ? <Section title="Your computers" footer="Turn on Remote control on a computer to start sessions, send messages and answer approvals. The computer must be awake and online.">
+        {loading || computers.computers.length ? <Section title="Your computers" footer="Turn on Remote control on a computer to start sessions, send messages and answer approvals. The computer must be awake and online. Touch and hold a computer to remove it.">
           {loading ? <Row label="Loading computers…" accessory={<ActivityIndicator color={theme.muted} />} /> : null}
           {computers.computers.map((computer) => {
             const state = computerState(computer, computers.awake(computer));
-            return <Row
-              key={computer.computerId}
+            const action = { key: "remove", label: "Remove", icon: { ios: "trash", android: "delete" }, destructive: true, onPress: () => remove(computer) } as const;
+            return <RowMenu key={computer.computerId} title={computer.name} actions={[action]}>{(onLongPress) => <Row
               label={computer.name}
               icon="computer"
               value={STATE_WORDS[state]}
               detail={STATE_DETAIL[state]}
+              accessory={removing === computer.computerId ? <ActivityIndicator color={theme.muted} /> : undefined}
               href={{ pathname: "/session/[id]", params: { id: "new", computer: computer.computerId } }}
-            />;
+              onLongPress={onLongPress}
+              accessibilityActions={[{ name: "remove", label: "Remove" }]}
+              onAccessibilityAction={({ nativeEvent }) => { if (nativeEvent.actionName === "remove") remove(computer); }}
+            />}</RowMenu>;
           })}
         </Section> : null}
         {issues}

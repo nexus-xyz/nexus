@@ -43,6 +43,11 @@ export function issueText(problem: ComputerProblem, organization?: string): stri
   }
 }
 
+/** What Remove does to a computer, said before it does it. */
+export function removeText(name: string): string {
+  return `This revokes ${name}'s device. It stops syncing to this account, and this phone can't use it, until you set it up again on that computer.`;
+}
+
 /** The same, in a few words: Run on's row. */
 export function issueWords(problem: ComputerProblem): string {
   switch (problem.reason) {

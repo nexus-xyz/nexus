@@ -2,7 +2,7 @@ import { CoreError, type CoreClient, type E2eDevice } from "@nexus/kit";
 import type { ComputerPresence, ComputerScope } from "@nexus/kit/computer-types";
 import { unconfirmedApprover } from "@nexus/kit/device-trust";
 import { checkComputerPresence, parseComputerRequestEnvelope, readComputerBranchList, readComputerSelection, readExecutionOrigin } from "@nexus/kit/computer-sessions";
-import { thisDevice } from "@nexus/kit/pairing";
+import { holderKind, revokeWith, thisDevice, webCryptoSigner } from "@nexus/kit/pairing";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
@@ -32,6 +32,18 @@ export async function computerAccount(core: CoreClient, gateway: string) {
   const scope: ComputerScope = { gateway: gateway.replace(/\/+$/, ""), tenantId: me.tenant.id, personId: me.user.id };
   return { scope, sender: { deviceId: device.id, holder, trust }, devices: directory.devices, trust };
 }
+/**
+ * Removes a computer from the person's devices: revokes its device, signed by this phone's key. Its copies go, it gets
+ * no new key and stops syncing to this account until it is set up again. Never this phone itself.
+ */
+export async function removeComputer(core: CoreClient, gateway: string, runnerDeviceId: string): Promise<void> {
+  const { sender, devices } = await computerAccount(core, gateway);
+  const device = devices.find((entry) => entry.id === runnerDeviceId);
+  if (runnerDeviceId === sender.deviceId || !device || holderKind(device) !== "device") throw new Error("This computer is not one of your devices.");
+  if (device.state === "revoked") return;
+  await revokeWith(core, sender.deviceId, webCryptoSigner(sender.holder), runnerDeviceId);
+}
+
 export function useComputers() {
   const core = useCore();
   const { gateway } = useAuth();
