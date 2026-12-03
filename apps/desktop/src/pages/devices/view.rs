@@ -120,7 +120,7 @@ impl DevicesPage {
                     if preview {
                         "Allow this device to follow and control coding sessions on this computer."
                     } else {
-                        "Use Remote control to let this phone send commands after pairing."
+                        "Approving turns on Remote control, so this phone can start and continue sessions here."
                     },
                     h_flex()
                         .gap(px(8.))

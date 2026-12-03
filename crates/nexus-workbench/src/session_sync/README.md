@@ -112,6 +112,10 @@ The words are fixed and never carry an agent's or an error's text.
 A command whose sender did not verify may come from Gateway alone, so its notice comes at most once per thread in 10 minutes.
 A thread gone from this computer, or bound to another account, gets no notice.
 
+Approving a phone through a connection code turns Remote control on, in the same transaction as the invitation
+(`control_approved_in`). It records the phone's grant and scopes nothing: every trusted device the switch allowed before
+still may. A later off by the person stays off. `nexus devices phone` turns the CLI's Phone control on the same way.
+
 `code_control()` says why Remote control can't work (`Settings::reason`), and the Devices page shows it beside the switch.
 The reasons are sync off, a device that isn't registered or trusted yet, an approver not confirmed, a policy that keeps content on the computer, and a clock far from Gateway's.
 When this device's trust does not verify, its lease still goes out, disabled, signed by its own key for its own id.
