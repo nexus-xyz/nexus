@@ -488,6 +488,9 @@ pub struct ThreadSummary {
     /// What the running agent accepts; None with no live process. Never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Box<AgentCapabilities>>,
+    /// The mode the running agent started in. Absent when stopped or from older hosts. Never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_mode: Option<PermissionMode>,
     /// The session whose agent (or whose person, for a crew) started this one; absent for a session the person
     /// started (desktop-linked-sessions.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -589,7 +592,7 @@ pub struct SpendTrip {
 /// what it reads ([`ThreadSummary::take_live`], [`ThreadSummary::with_live`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LiveFields {
-    pub capabilities: Option<Box<AgentCapabilities>>,
+    pub started_mode: Option<PermissionMode>,
     pub waits_on: Vec<String>,
     pub pending_results: u32,
     pub start_choices: Vec<crate::session_choice::StartChoice>,
@@ -621,7 +624,7 @@ impl ThreadSummary {
     /// Its never-stored fields, as the workbench filled them.
     pub fn take_live(&self) -> LiveFields {
         LiveFields {
-            capabilities: self.capabilities.clone(),
+            started_mode: self.started_mode,
             waits_on: self.waits_on.clone(),
             pending_results: self.pending_results,
             start_choices: self.start_choices.clone(),
@@ -640,7 +643,7 @@ impl ThreadSummary {
     /// Puts `live` back on a summary read from the store. An unanswered start choice asks the person, as
     /// `fill_live_fields` says.
     pub fn with_live(&mut self, live: &LiveFields) {
-        self.capabilities = live.capabilities.clone();
+        self.started_mode = live.started_mode;
         self.waits_on = live.waits_on.clone();
         self.pending_results = live.pending_results;
         self.start_choices = live.start_choices.clone();
@@ -763,9 +766,6 @@ pub struct SessionConnection {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentCapabilities {
-    /// The mode this process started in. Absent from older hosts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_mode: Option<PermissionMode>,
     /// Observations from this exact live process; the event log retains last-reported observations after exit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<Box<SessionConnection>>,
@@ -1386,10 +1386,8 @@ mod tests {
     #[test]
     fn live_fields_go_back_on_a_stored_summary_whole() {
         let mut pushed = stored_summary();
-        pushed.capabilities = Some(Box::new(AgentCapabilities {
-            started_mode: Some(PermissionMode::AcceptEdits),
-            ..AgentCapabilities::default()
-        }));
+        pushed.started_mode = Some(PermissionMode::AcceptEdits);
+        pushed.capabilities = Some(Box::new(AgentCapabilities::default()));
         pushed.waits_on = vec!["child".into()];
         pushed.pending_results = 2;
         pushed.crew_paused = true;
@@ -1410,6 +1408,8 @@ mod tests {
         assert_ne!(live, LiveFields::default());
         let mut read = stored_summary();
         read.with_live(&live);
+        assert!(read.capabilities.is_none());
+        pushed.capabilities = None;
         assert_eq!(read, pushed);
         // Empty live fields clear what an earlier push put back.
         read.with_live(&LiveFields::default());

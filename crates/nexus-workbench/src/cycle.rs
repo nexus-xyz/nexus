@@ -41,7 +41,7 @@ pub fn next_mode(current: PermissionMode, offered: &[PermissionMode]) -> Option<
     next_mode_where(current, |mode| offered.contains(&mode))
 }
 
-/// Skip modes that require a restart. Give the restart instruction if that blocks every other choice.
+/// Skip modes that require a restart. Give the restart instruction when no other live pick is available.
 pub fn next_session_mode(
     agent: SessionAgent,
     current: PermissionMode,
@@ -50,10 +50,14 @@ pub fn next_session_mode(
     let harness = harness(agent);
     let offered = harness.offered_modes();
     let can_pick = |mode| mode != current && offered.contains(&mode);
-    let next = next_mode_where(current, |mode| {
-        can_pick(mode) && started.is_none_or(|started| !harness.mode_change_requires_restart(started, mode))
-    });
-    if next.is_none() && started.is_some() && next_mode_where(current, can_pick).is_some() {
+    let can_switch_live =
+        |mode| can_pick(mode) && started.is_none_or(|started| !harness.mode_change_requires_restart(started, mode));
+    let next = next_mode_where(current, can_switch_live);
+    if next.is_none()
+        && let Some(started) = started
+        && !can_switch_live(started)
+        && next_mode_where(current, can_pick).is_some()
+    {
         return Err(crate::harness::mode_restart_notice(harness.label()));
     }
     Ok(next)
@@ -221,15 +225,16 @@ mod tests {
     #[cfg(feature = "grok")]
     fn grok_cycles_through_auto_only_when_stopped() {
         use PermissionMode::{Auto, Default, Plan};
-        let next = |mode, live: bool| next_session_mode(SessionAgent::Grok, mode, live.then_some(mode));
-        assert_eq!(next(Default, true), Ok(Some(Plan)));
-        assert_eq!(next(Plan, true), Ok(Some(Default)));
+        let next = |mode, started| next_session_mode(SessionAgent::Grok, mode, started);
+        assert_eq!(next(Default, Some(Default)), Ok(Some(Plan)));
+        assert_eq!(next(Plan, Some(Default)), Ok(Some(Default)));
+        assert_eq!(next(Plan, Some(Auto)), Ok(Some(Auto)));
         assert_eq!(
-            next(Auto, true),
+            next(Auto, Some(Auto)),
             Err("Grok takes this permission mode only as it starts. Stop the session, then pick it.".into())
         );
-        assert_eq!(next(Default, false), Ok(Some(Auto)));
-        assert_eq!(next(Auto, false), Ok(Some(Plan)));
+        assert_eq!(next(Default, None), Ok(Some(Auto)));
+        assert_eq!(next(Auto, None), Ok(Some(Plan)));
     }
 
     #[test]
@@ -237,10 +242,16 @@ mod tests {
     fn opencode_cycles_through_modes_with_its_launch_rules() {
         use PermissionMode::{AcceptEdits, BypassPermissions, Default, Plan};
         let next = |mode, started| next_session_mode(SessionAgent::Opencode, mode, started);
-        assert_eq!(next(AcceptEdits, Some(AcceptEdits)), Ok(Some(Plan)));
-        assert_eq!(next(Plan, Some(AcceptEdits)), Ok(Some(AcceptEdits)));
+        assert_eq!(next(Plan, Some(BypassPermissions)), Ok(None));
+        assert_eq!(next(Default, Some(Default)), Ok(Some(Plan)));
         assert_eq!(next(Plan, Some(Default)), Ok(Some(Default)));
-        assert_eq!(next(BypassPermissions, Some(BypassPermissions)), Ok(Some(Plan)));
+        assert_eq!(next(Plan, Some(Plan)), Ok(Some(Default)));
+        for mode in [AcceptEdits, BypassPermissions] {
+            assert_eq!(
+                next(mode, Some(mode)),
+                Err(crate::harness::mode_restart_notice("OpenCode"))
+            );
+        }
         assert_eq!(next(Plan, None), Ok(Some(Default)));
     }
 

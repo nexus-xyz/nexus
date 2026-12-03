@@ -3433,7 +3433,7 @@ impl Workspace {
 
         // Permissions: one icon per mode, and the picked one's name and meaning under them.
         let mode_agent = session.map_or(row.agent, |session| session.agent);
-        let started = session.and_then(|session| session.live_started_mode());
+        let started = session.and_then(|session| session.started_mode);
         let behavior = nexus_workbench::harness::harness(mode_agent);
         let mode = values.as_ref().map_or(form.mode, |values| values.mode);
         let mode = mode_for_agent(mode_agent, Some(mode));

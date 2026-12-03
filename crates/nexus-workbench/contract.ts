@@ -639,6 +639,8 @@ export interface ThreadSummary {
   /** The model asked for, or null for the organization's default (`nexus/auto`). */
   model: string | null;
   permissionMode: PermissionMode;
+  /** The mode the running agent started in. Absent when stopped or from older hosts. */
+  startedMode?: PermissionMode;
   /** The effort asked for, or null for the model's default. */
   effort: Effort | null;
   via: Via;
@@ -797,8 +799,6 @@ export interface SessionConnection {
 }
 
 export interface AgentCapabilities {
-  /** The mode this process started in. Absent from older hosts. */
-  startedMode?: PermissionMode;
   connection?: SessionConnection;
   /** Current-process command discovery; absent before discovery, empty means none. */
   commands?: string[];

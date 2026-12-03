@@ -336,6 +336,7 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
         .unwrap_or_else(|e| panic!("{e}"));
     let switched = settled(&s.workbench, &session.id).await;
     assert_eq!(switched.permission_mode, PermissionMode::Default);
+    assert_eq!(switched.started_mode, Some(PermissionMode::Plan));
     assert_eq!(modes_taken(&s), ["plan", "build"]);
     let shown = s.workbench.runs_as(&switched);
     assert_eq!(shown["bash"], "deny");
@@ -371,6 +372,15 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
     assert_eq!(config["default_agent"], "build");
     assert_eq!(config["permission"]["bash"], "deny");
     assert_eq!(config["permission"]["nexus_app_*"], "allow");
+
+    let before = modes_taken(&s);
+    s.workbench
+        .update(&session.id, patch(PermissionMode::Plan))
+        .expect("request a switch to Plan");
+    let refused = settled(&s.workbench, &session.id).await;
+    assert_eq!(refused.permission_mode, PermissionMode::BypassPermissions);
+    assert_eq!(refused.started_mode, Some(PermissionMode::BypassPermissions));
+    assert_eq!(modes_taken(&s), before);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

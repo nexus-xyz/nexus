@@ -218,8 +218,8 @@ impl Harness for Grok {
         PermissionMode::Default
     }
 
-    fn mode_change_requires_restart(&self, current: PermissionMode, next: PermissionMode) -> bool {
-        mode_requires_restart(current, next)
+    fn mode_change_requires_restart(&self, started: PermissionMode, next: PermissionMode) -> bool {
+        mode_requires_restart(started, next)
     }
 
     fn reads_plan_usage(&self) -> bool {

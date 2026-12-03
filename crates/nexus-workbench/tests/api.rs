@@ -10,8 +10,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use nexus_workbench::api::{AgentInfo, Answer, Api, COMMANDS, Machine, Push, Reply, Request};
 use nexus_workbench::event::{
-    AgentCapabilities, Delta, PermissionMode, Project, SessionAgent, StoredEvent, TaskDetail, TaskStatus, Usage,
-    WbEvent,
+    AgentCapabilities, Delta, Project, SessionAgent, StoredEvent, TaskDetail, TaskStatus, Usage, WbEvent,
 };
 use nexus_workbench::process::Spawn;
 use nexus_workbench::store::Store;
@@ -1159,7 +1158,6 @@ fn every_agent_tree_field_is_in_the_contract() {
         field_names(&body[body.find('{').unwrap_or(0) + 1..body.find("\n}").unwrap_or(body.len())])
     };
     let capabilities = AgentCapabilities {
-        started_mode: Some(PermissionMode::AcceptEdits),
         connection: Some(Box::default()),
         commands: Some(vec!["compact".into()]),
         compact: true,
@@ -1179,6 +1177,10 @@ fn every_agent_tree_field_is_in_the_contract() {
     assert!(
         interface("ThreadSummary").contains("capabilities"),
         "ThreadSummary.capabilities"
+    );
+    assert!(
+        interface("ThreadSummary").contains("startedMode"),
+        "ThreadSummary.startedMode"
     );
     assert!(
         interface("ThreadSummary").contains("atDepthLimit"),

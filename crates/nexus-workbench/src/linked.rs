@@ -798,6 +798,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: Some(link.thread_id),
                 source_thread_id: None,
                 side_chat: false,

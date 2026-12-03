@@ -1222,12 +1222,7 @@ impl Workspace {
                 let Some(session) = self.code_session() else {
                     return false;
                 };
-                self.cycle_open_session_mode(
-                    session.agent,
-                    session.picker_values().mode,
-                    session.live_started_mode(),
-                    cx,
-                );
+                self.cycle_open_session_mode(session.agent, session.picker_values().mode, session.started_mode, cx);
                 true
             }
             View::NewCode => {
@@ -1783,7 +1778,7 @@ impl Workspace {
                                 "code-mode",
                                 agent,
                                 shown.mode,
-                                session.live_started_mode(),
+                                session.started_mode,
                                 palette,
                                 |row, mode| {
                                     row.on_click(cx.listener(move |this, _, _, cx| {

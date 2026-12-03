@@ -237,6 +237,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 source_thread_id: None,
                 side_chat: false,
                 waits_on: vec![],

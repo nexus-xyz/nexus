@@ -2376,7 +2376,6 @@ impl Workbench {
                 .filter(|_| !state.done && state.stop.is_none())
                 .map(|mut capabilities| {
                     capabilities.connection = Some(Box::new(state.connection.clone()));
-                    capabilities.started_mode = Some(live.started_mode);
                     Box::new(capabilities)
                 })
         })
@@ -3103,6 +3102,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: new.parent.as_ref().map(|link| link.thread_id.clone()),
                 source_thread_id: None,
                 side_chat: false,
@@ -3565,6 +3565,7 @@ impl Workbench {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 // A fork is the person's own session, whatever its source was; it remembers that source only to send
                 // its result back.
                 parent_thread_id: None,

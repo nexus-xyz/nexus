@@ -215,7 +215,16 @@ fn mode_hint_marks_only_picks_that_need_a_restart() {
         Some("Stop the session to use Manual.")
     );
     assert_eq!(hint(None, BypassPermissions), None);
-    assert_eq!(hint(Some(AcceptEdits), Plan), None);
+    assert_eq!(
+        hint(Some(AcceptEdits), Plan).as_deref(),
+        Some("Stop the session to use Plan.")
+    );
+    assert_eq!(
+        hint(Some(BypassPermissions), Plan).as_deref(),
+        Some("Stop the session to use Plan.")
+    );
+    assert_eq!(hint(Some(Default), Plan), None);
+    assert_eq!(hint(Some(Plan), Default), None);
     assert_eq!(hint(Some(AcceptEdits), AcceptEdits), None);
     assert_eq!(
         mode_restart_hint(SessionAgent::Codex, Some(Default), BypassPermissions),

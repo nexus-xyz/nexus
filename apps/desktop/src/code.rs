@@ -319,7 +319,7 @@ impl CodeSession {
             agent: thread.agent,
             model: thread.model.clone(),
             mode: thread.permission_mode,
-            started_mode: thread.capabilities.as_ref().and_then(|caps| caps.started_mode),
+            started_mode: thread.started_mode,
             effort: thread.effort,
             fast: thread.fast,
             pinned: thread.pinned,
@@ -352,11 +352,6 @@ impl CodeSession {
             connection: thread.capabilities.and_then(|caps| caps.connection),
             via: thread.via,
         }
-    }
-
-    /// Older hosts report only the saved mode.
-    pub fn live_started_mode(&self) -> Option<PermissionMode> {
-        self.live.then(|| self.started_mode.unwrap_or(self.mode))
     }
 
     pub fn picker_values(&self) -> nexus_workbench::picker_values::Values {

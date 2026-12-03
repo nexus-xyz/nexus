@@ -942,9 +942,12 @@ impl Workbench {
         }
     }
 
-    /// `ThreadSummary::waits_on`, `pending_results`, `start_choices`, `crew_paused`, `crew_tripped`, `in_background`,
-    /// `background`, `background_total`, `wake` and `at_depth_limit`, which are never stored.
+    /// Fills the session fields that only the running workbench knows.
     pub(crate) fn fill_live_fields(&self, summary: &mut ThreadSummary) {
+        summary.started_mode = self.live(&summary.id).and_then(|live| {
+            let state = live.state();
+            (!state.done && state.stop.is_none()).then_some(live.started_mode)
+        });
         summary.start_choices = self.pending_session_choices(&summary.id);
         if !summary.start_choices.is_empty() {
             summary.status = ThreadStatus::Approval;
