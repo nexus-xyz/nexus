@@ -132,6 +132,7 @@ mod no_key;
 mod notify_allow_tests;
 mod session_picker;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
+mod artifact_switcher;
 mod notice_host;
 mod opencode_rows;
 mod org_menu;
@@ -702,6 +703,8 @@ pub struct Workspace {
     /// A Code session's page in the Artifacts tab, and the event of its newest write when it opened: a later write
     /// makes its cards load it again.
     code_page_seen: Option<(String, i64)>,
+    /// The newest version seen of each page, for the Artifacts header's version stepper (`artifact_switcher.rs`).
+    page_versions: artifact_switcher::PageVersions,
     /// Whether that page opens on its own, beside a running chat: it does not start in full view.
     page_opening_auto: bool,
     inbox_state: inbox_view::InboxState,
@@ -1271,6 +1274,7 @@ impl Workspace {
             library_opening: None,
             page_opening: None,
             code_page_seen: None,
+            page_versions: Default::default(),
             page_opening_auto: false,
             inbox_state: inbox_view::InboxState::new(),
             docs: docs_view::DocsState::new(),

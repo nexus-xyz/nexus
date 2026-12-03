@@ -98,7 +98,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The open page's title menu in the Artifacts header: the Library's menu for its item, without Open (it is open)
+    /// The open page's ⋯ menu in the Artifacts header: the Library's menu for its item, without Open (it is open)
     /// and Share (the header's own button). While the Library has no row for it, only Open in browser.
     pub(in crate::workspace) fn page_menu(&self, menu: PopupMenu, cx: &Context<Self>) -> PopupMenu {
         if let Some(row) = self.page_item() {

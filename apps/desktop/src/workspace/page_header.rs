@@ -1,17 +1,19 @@
-//! The open page's header in the Workbench's Artifacts tab, as Claude's artifact header: the title opens the page's
-//! menu, then Share, Comments, Full view and Close on the right. Comments shows how many threads are open and shows
-//! or hides the page's comments rail (`page_comments.rs`).
+//! The open page's header in the Workbench's Artifacts tab, as Claude Desktop's side panel: on the left the title,
+//! which opens the session's artifacts to switch to (`artifact_switcher.rs`), and the version stepper; on the right
+//! Share, Comments, ⋯ (the page's actions: Reload, Open in browser, Copy link, Version history, Download, Delete…), Full
+//! view and Close. Comments shows how many threads are open and shows or hides the page's comments rail
+//! (`page_comments.rs`).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::h_flex;
-use gpui_kit::component::menu::DropdownMenu;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::share_ui::{share_face, share_tip};
-use super::{Workspace, bar_button};
+use super::{View, Workspace, bar_button};
 use crate::library::Action;
 use crate::palette::Palette;
 
@@ -19,7 +21,8 @@ use crate::palette::Palette;
 pub(super) const SHARE_LABEL_MIN_WIDTH: f32 = 400.;
 
 impl Workspace {
-    /// The header, `height` tall: the title and its menu, Share, Full view and Close. `narrow` drops Share's label.
+    /// The header, `height` tall: the title and its switcher, the version stepper, Share, Comments, the actions, Full
+    /// view and Close. `narrow` drops Share's label and the stepper's.
     pub(super) fn render_page_header(
         &self,
         title: SharedString,
@@ -42,10 +45,14 @@ impl Workspace {
                     .flex_1()
                     .min_w(px(0.))
                     .flex()
-                    .child(self.render_page_title(title, palette, cx)),
+                    .items_center()
+                    .gap(px(4.))
+                    .child(self.render_page_title(title, palette, cx))
+                    .children(self.render_version_stepper(narrow, palette, cx)),
             )
             .children(self.render_page_share(narrow, cx))
             .children(self.render_page_comments_button(palette, cx))
+            .child(self.render_page_actions(cx))
             .child(
                 bar_button(
                     "page-full-view",
@@ -66,11 +73,11 @@ impl Workspace {
             )
     }
 
-    /// The title, with a caret that opens the page's menu (`page_menu`). A page with no menu (no Library item and no
-    /// address) shows its title only. A title too long for the header fades out at its right edge, as a sidebar
-    /// session's does (`title_fade.rs`), and hovering it shows the whole title.
+    /// The title, with a caret that opens the session's artifacts (`artifact_switcher.rs`): in a chat or a Code session.
+    /// Elsewhere (the Library, Home) it shows its title only. A title too long for the header fades out at its right
+    /// edge, as a sidebar session's does (`title_fade.rs`), and hovering it shows the whole title.
     fn render_page_title(&self, title: SharedString, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        if self.page_item().is_none() && self.page_link().is_none() {
+        if !matches!(self.view, View::Code(_) | View::Chat) {
             let tip = title.clone();
             return div()
                 .id("page-title")
@@ -97,13 +104,92 @@ impl Workspace {
             .max_w_full()
             .text_size(px(14.))
             .font_weight(FontWeight::MEDIUM)
-            .tooltip(title.clone())
-            .accessibility_label(format!("Actions for {title}"))
+            .tooltip(format!("{title} · Switch artifact"))
+            .accessibility_label(format!("{title}. Switch to another artifact of this session"))
             .debug_selector(|| "page-title".into())
+            // The list is read when the menu opens, not on every frame: it walks the session's blocks.
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, cx| {
                 let Some(workspace) = workspace.upgrade() else {
                     return menu;
                 };
+                workspace.update(cx, |this, cx| {
+                    let artifacts = this.session_artifacts();
+                    this.artifact_switcher_menu(menu, artifacts, palette, cx)
+                })
+            })
+            .into_any_element()
+    }
+
+    /// ‹ v2 of 3 ›: the open page's versions, when it has more than one. `narrow` keeps the arrows only.
+    fn render_version_stepper(&self, narrow: bool, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (shown, newest) = self.page_version_steps().filter(|(_, newest)| *newest > 1)?;
+        let (back, forward) = super::artifact_switcher::steps(shown, newest);
+        let arrow = |id: &'static str, icon: Lucide, to: Option<u32>, forward: bool, cx: &mut Context<Self>| {
+            let tip: SharedString = match to {
+                Some(version) => format!("Version {version}").into(),
+                None if forward => "This is the newest version".into(),
+                None => "This is the first version".into(),
+            };
+            bar_button(id, icon, palette)
+                .debug_selector(move || id.into())
+                .when(to.is_none(), |button| button.opacity(0.4).cursor_default())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.step_page_version(forward, cx)))
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .items_center()
+                .child(arrow("page-version-back", Lucide::ChevronLeft, back, false, cx))
+                .when(!narrow, |stepper| {
+                    stepper.child(
+                        div()
+                            .px(px(2.))
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .debug_selector(|| "page-version".into())
+                            .child(format!("v{shown} of {newest}")),
+                    )
+                })
+                .child(arrow("page-version-forward", Lucide::ChevronRight, forward, true, cx))
+                .into_any_element(),
+        )
+    }
+
+    /// ⋯: the open page's actions. Reload first, then the Library's actions for its item (`page_menu`).
+    fn render_page_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+        let workspace = cx.entity().downgrade();
+        Button::new("page-actions")
+            .icon(Lucide::Ellipsis)
+            .ghost()
+            .flex_none()
+            .w(px(28.))
+            .h(px(28.))
+            .accessibility_label("Artifact actions")
+            .tooltip("Artifact actions")
+            .debug_selector(|| "page-actions".into())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, cx| {
+                let Some(workspace) = workspace.upgrade() else {
+                    return menu;
+                };
+                let (reloads, more) = {
+                    let this = workspace.read(cx);
+                    (
+                        this.page_reloads(),
+                        this.page_item().is_some() || this.page_link().is_some(),
+                    )
+                };
+                if reloads {
+                    let reload = workspace.downgrade();
+                    menu = menu.item(PopupMenuItem::new("Reload").on_click(move |_, window, cx| {
+                        if let Some(workspace) = reload.upgrade() {
+                            workspace.update(cx, |this, cx| this.reload_page(window, cx));
+                        }
+                    }));
+                    if more {
+                        menu = menu.separator();
+                    }
+                }
                 workspace.update(cx, |this, cx| this.page_menu(menu, cx))
             })
             .into_any_element()
