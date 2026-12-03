@@ -34,7 +34,11 @@
 #               It has no tag and no GitHub release. Off until the repository variable DESKTOP_INTERNAL_RELEASES is
 #               `true`.
 #   rehearsal   as a `v0.0.0-test.<N>` tag, with no environment: it reads no secret and publishes nothing.
-#   beta, stable  with `dry_run` only, for now: they publish from a tag.
+#   beta        `<app version>-beta.<next N>`, as its tag would: `desktop-oss/beta/`, in `release`.
+#   stable      the app version, as its tag would: `desktop/stable/`, in `release`.
+#               A second person approves `release`, then the `release` job creates the tag `v<version>` on the
+#               commit, before it uploads anything. The workflow's own token creates it, so the tag starts no
+#               second run. A tag pushed by hand still works as before.
 # `dry_run` runs `plan` alone: it says who asked, which commit and which version, and builds nothing. The commit is
 # on main and its `desktop` run there is green; empty takes the newest such commit.
 # Who may ask: anyone with write access to this repository, which is what GitHub asks for "Run workflow". A request
@@ -52,7 +56,7 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: internal (Nexus staff), rehearsal (publishes nothing), or beta and stable (dry_run only, for now).
+        description: internal (Nexus staff), rehearsal (publishes nothing), beta or stable (a second person approves).
         type: choice
         options: [internal, rehearsal, beta, stable]
         default: internal
@@ -112,6 +116,9 @@ jobs:
       environment: ${{ github.event_name == 'push' && 'release' || steps.request.outputs.environment }}
       # `false` stops before any build: a dry run, or a daily run with nothing new.
       build: ${{ github.event_name == 'push' && 'true' || steps.request.outputs.build }}
+      # The release's tag: the pushed tag, or the one a beta or stable request creates after its approval. Empty for an
+      # internal build and a requested rehearsal.
+      tag: ${{ github.event_name == 'push' && github.ref_name || steps.request.outputs.tag }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -188,18 +195,14 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Version $version, channel $channel, publish: $publish, $(wc -w <<< "$keys") update key(s)." >> "$GITHUB_STEP_SUMMARY"
 
-      # A request that publishes: the internal channel only, and only once a person turned it on. GitHub creates a
-      # missing environment the first time a job names it, so `release-internal` is named only after this passes.
+      # An internal request publishes only once a person turned the channel on. GitHub creates a missing environment
+      # the first time a job names it, so `release-internal` is named only after this passes. Beta and stable need no
+      # switch: they wait in `release` for a second person, as a tag does.
       - name: The channel takes requests
-        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.channel != 'rehearsal'
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.channel == 'internal'
         env:
-          CHANNEL: ${{ inputs.channel }}
           INTERNAL_ON: ${{ vars.DESKTOP_INTERNAL_RELEASES }}
         run: |
-          if [[ "$CHANNEL" != internal ]]; then
-            echo "::error title=Not by request yet::A request does not publish $CHANNEL yet: it publishes from a tag. With dry_run, a request shows the plan."
-            exit 1
-          fi
           if [[ "$INTERNAL_ON" != true ]]; then
             echo "::error title=Internal channel off::The repository variable DESKTOP_INTERNAL_RELEASES is not true. ON-DEMAND-RELEASE.md lists what the channel needs first. Nothing was built."
             exit 1
@@ -245,7 +248,7 @@ jobs:
 
           app="$(git show "$sha:apps/desktop/Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)"
           [[ "$app" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop "apps/desktop/Cargo.toml at $sha has no version x.y.z."
-          environment=''
+          environment='' tag=''
           case "$CHANNEL_INPUT" in
             internal)
               # The run number only grows, so a later build is always the newer version.
@@ -259,17 +262,32 @@ jobs:
             beta)
               last="$(git tag --list "v$app-beta.*" | sed 's/.*-beta\.//' | sort -n | tail -1)"
               version="$app-beta.$(( ${last:-0} + 1 ))" channel=beta folder=desktop-oss/beta
-              keyfile=updater-keys.txt publish=true ;;
+              keyfile=updater-keys.txt publish=true environment=release tag="v$version" ;;
             stable)
               version="$app" channel=stable folder=desktop/stable
-              keyfile=updater-keys-stable.txt publish=true ;;
+              keyfile=updater-keys-stable.txt publish=true environment=release tag="v$version" ;;
             *) stop "channel is internal, rehearsal, beta or stable, not \"$CHANNEL_INPUT\"." ;;
           esac
+          # A beta or stable request releases under the tag its `release` job creates. A version is published once: a
+          # GitHub release of it, or its tag on another commit, refuses the request. Its tag on this same commit is a
+          # run that stopped after it made the tag, and may go on.
+          if [[ -n "$tag" ]]; then
+            if found="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" 2>&1)"; then
+              stop "A GitHub release for $tag exists. Set the next version in apps/desktop/Cargo.toml: a published version never changes."
+            elif ! grep -qi 'not found' <<< "$found"; then
+              stop "Could not check for a GitHub release of $tag: $found"
+            fi
+            if tagged="$(git rev-parse -q --verify "refs/tags/$tag^{commit}")" && [[ "$tagged" != "$sha" ]]; then
+              stop "The tag $tag is on $tagged, not on $sha. Set the next version in apps/desktop/Cargo.toml."
+            fi
+          fi
+
           build=true
           note=''
           if [[ "$DRY_RUN" == true ]]; then
             build=false publish=false environment=''
             note="Dry run: nothing is built."
+            [[ -z "$tag" ]] || note="Dry run: nothing is built. A real run waits for a reviewer of \`release\`, then creates the tag $tag."
           fi
 
           # The daily build: only a commit newer than the last internal build's. That build left a deployment on its
@@ -312,6 +330,7 @@ jobs:
             echo "candidate=$sha"
             echo "environment=$environment"
             echo "build=$build"
+            echo "tag=$tag"
           } >> "$GITHUB_OUTPUT"
           {
             echo "$asked Version $version, channel $channel, publish: $publish, $(wc -w <<< "$keys") update key(s)."
@@ -899,6 +918,26 @@ jobs:
           [[ "$at" == 0 ]] || version="$(version_at "$PREFIX/latest.json" "$at")"
           echo "- Signed in as the $CHANNEL publisher; $FOLDER/latest.json is at $version. Nothing was written." >> "$GITHUB_STEP_SUMMARY"
 
+      # A beta or stable request: its tag, made only now that a second person approved `release`, and before anything
+      # is uploaded. The workflow's own token makes it, which starts no `push` run. The ruleset "release tags" must let
+      # the workflow create `v*` tags (apps/desktop/packaging/ON-DEMAND-RELEASE.md, "Tags").
+      - name: Create the tag
+        if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.candidate != '' && needs.plan.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          if out="$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha 2>&1)"; then
+            [[ "$out" == "$COMMIT" ]] || { echo "::error::The tag $TAG is on $out, not on $COMMIT. Nothing was uploaded."; exit 1; }
+            echo "- The tag $TAG was already on $COMMIT." >> "$GITHUB_STEP_SUMMARY"
+          elif grep -qiE 'no commit found|not found|422' <<< "$out"; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null
+            echo "- Created the tag $TAG on $COMMIT." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::Could not read the tag $TAG: $out"
+            exit 1
+          fi
+
       - name: Upload the version's folder
         if: needs.plan.outputs.publish == 'true'
         run: |
@@ -939,7 +978,7 @@ jobs:
         if: needs.plan.outputs.publish == 'true' && needs.plan.outputs.channel != 'internal'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.plan.outputs.tag }}
         run: |
           notes="$RUNNER_TEMP/notes.md"
           assets=("$OUT"/*)
