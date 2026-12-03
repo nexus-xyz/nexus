@@ -122,7 +122,7 @@ async fn reads_each_models_reasoning_levels_and_hides_a_model_with_none() {
     assert_eq!(efforts("off"), Some([].as_slice()));
 }
 
-/// The levels a cache entry keeps are the levels `grok_reasoning_effort` maps, and no others.
+/// The levels a cache entry keeps are the levels `grok::reasoning_effort` maps, and no others.
 #[test]
 fn kept_levels_are_exactly_the_ones_the_session_can_set() {
     use Effort::{Disabled, High, Low, Max, Medium, Minimal, Ultra, Xhigh};
@@ -142,7 +142,7 @@ fn kept_levels_are_exactly_the_ones_the_session_can_set() {
     let kept = efforts_of(&info);
     let mapped: Vec<Effort> = [Disabled, Minimal, Low, Medium, High, Xhigh, Max, Ultra]
         .into_iter()
-        .filter(|effort| grok_reasoning_effort(*effort).is_some())
+        .filter(|effort| crate::grok::reasoning_effort(*effort).is_some())
         .collect();
     assert_eq!(kept, mapped);
     assert_eq!(mapped, vec![Low, Medium, High, Xhigh]);

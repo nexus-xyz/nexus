@@ -59,7 +59,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     reports_auto_offered: false,
     levels: Some(ThinkingLevels {
         option: "reasoning_effort",
-        value: nexus_local_agents::grok_reasoning_effort,
+        value: nexus_local_agents::grok::reasoning_effort,
         unsupported: Cow::Borrowed("Grok thinks at low, medium, high or extra high, as its model lists them."),
     }),
     tool_presentation: None,
@@ -133,7 +133,7 @@ impl Harness for Grok {
         }
     }
 
-    /// Grok's levels run from low to xhigh ([`nexus_local_agents::grok_reasoning_effort`]). A ceiling below them
+    /// Grok's levels run from low to xhigh ([`nexus_local_agents::grok::reasoning_effort`]). A ceiling below them
     /// (`none` or `minimal`) becomes low. One above them (`max` or `ultra`) is no ceiling: every level Grok has is
     /// under it, so the child's own level stays, and a child on the model's default stays on the default.
     fn child_effort(&self, effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
@@ -324,7 +324,7 @@ mod tests {
         ] {
             assert_eq!(
                 (levels.value)(effort),
-                nexus_local_agents::grok_reasoning_effort(effort),
+                nexus_local_agents::grok::reasoning_effort(effort),
                 "{effort:?}"
             );
         }

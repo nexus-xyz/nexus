@@ -5,6 +5,16 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+/// The `reasoning_effort` value Grok sets.
+/// Low, medium, high, and xhigh are kept. It sets no `none`, `minimal`, `max`, or `ultra`.
+pub fn reasoning_effort(effort: crate::models::Effort) -> Option<&'static str> {
+    use crate::models::Effort;
+    match effort {
+        Effort::Low | Effort::Medium | Effort::High | Effort::Xhigh => Some(effort.as_str()),
+        Effort::Disabled | Effort::Minimal | Effort::Max | Effort::Ultra => None,
+    }
+}
+
 /// Resolve Grok's profile using an absolute GROK_HOME, then HOME or USERPROFILE.
 pub fn profile_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     crate::profile_dir(nexus_agents::Agent::Grok, &|key| {

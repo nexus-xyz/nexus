@@ -1,9 +1,9 @@
 //! Model discovery from Grok's local cache.
 //!
 //! A visible model's reasoning levels are its `reasoning_efforts`: each `value`, or `id` when `value` is missing.
-//! Only low, medium, high, and xhigh are kept ([`grok_reasoning_effort`]). An explicit
-//! `supports_reasoning_effort: false`, or no list, leaves that model with no levels, so the picker stays hidden
-//! for it. A missing field does not drop the model.
+//! Only low, medium, high, and xhigh are kept ([`crate::grok::reasoning_effort`]). An explicit
+//! `supports_reasoning_effort: false`, or no list, leaves that model with no levels.
+//! A missing field does not drop the model.
 
 use std::collections::HashMap;
 
@@ -64,18 +64,9 @@ pub(crate) async fn discover(env: Option<&HashMap<String, String>>) -> Option<Ve
     (!models.is_empty()).then_some(models)
 }
 
-/// The `reasoning_effort` value for a level Grok sets.
-/// Its models list low, medium, and high, and some list xhigh. It sets no `none`, `minimal`, `max`, or `ultra`.
-pub fn grok_reasoning_effort(effort: Effort) -> Option<&'static str> {
-    match effort {
-        Effort::Low | Effort::Medium | Effort::High | Effort::Xhigh => Some(effort.as_str()),
-        Effort::Disabled | Effort::Minimal | Effort::Max | Effort::Ultra => None,
-    }
-}
-
 /// The reasoning levels one cache `info` lists, lowest first.
 /// An explicit `supports_reasoning_effort: false`, or no list, means none.
-/// A level [`grok_reasoning_effort`] does not map is left out, so the picker cannot offer one the session refuses.
+/// A level [`crate::grok::reasoning_effort`] does not map is left out.
 fn efforts_of(info: &Value) -> Vec<Effort> {
     if info.get("supports_reasoning_effort").and_then(Value::as_bool) == Some(false) {
         return Vec::new();
@@ -87,7 +78,7 @@ fn efforts_of(info: &Value) -> Vec<Effort> {
         .flatten()
         .filter_map(level_token)
         .filter_map(Effort::parse)
-        .filter(|effort| grok_reasoning_effort(*effort).is_some())
+        .filter(|effort| crate::grok::reasoning_effort(*effort).is_some())
         .collect();
     efforts.sort();
     efforts.dedup();
