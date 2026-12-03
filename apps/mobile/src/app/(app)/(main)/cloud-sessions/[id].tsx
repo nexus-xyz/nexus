@@ -184,7 +184,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
         <Text style={[styles.activityText, { color: theme.muted }]} numberOfLines={1}>{activity}</Text>
       </View> : null}
       {note ? <Text style={[styles.note, { color: note.tone === "danger" ? theme.danger : theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-note">{note.text}</Text> : null}
-      <Composer theme={theme} halo={busy || working ? "working" : "waiting"} focused={focused} box={lines > 1}>
+      <Composer theme={theme} focused={focused} box={lines > 1}>
         <TextInput value={draft} onChangeText={setDraft} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           onContentSizeChange={(event) => setLines(linesOf(event.nativeEvent.contentSize.height - INPUT_PAD))}
           editable={busy !== "send"} placeholder="Message" placeholderTextColor={theme.muted} multiline scrollEnabled textAlignVertical="top" maxLength={100_000}

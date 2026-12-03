@@ -216,7 +216,7 @@ impl Gateway {
     }
 
     pub(super) fn read_version(&self, client: &Client, path: &str) -> ReadVersion {
-        let limit = if path.starts_with("/v1/chat/sessions/") { 5 } else { 3 };
+        let limit = if nexus_client::chat::is_in_session(path) { 5 } else { 3 };
         let family = path
             .split('?')
             .next()
@@ -241,7 +241,7 @@ impl Gateway {
             (client.clone(), self.inner.cache_epoch.load(Ordering::SeqCst))
         };
         let version = self.read_version(&client, &path);
-        let block_reads = verb != Verb::Get && !path.starts_with("/v1/chat/");
+        let block_reads = verb != Verb::Get && !nexus_client::chat::is_chat(&path);
         let call = Call {
             client,
             verb,
@@ -263,7 +263,7 @@ impl Gateway {
     }
     /// Read a sidebar chat ahead with the credential captured before the task can wait.
     pub fn preload_session(&self, id: String) {
-        let path = format!("/v1/chat/sessions/{}", nexus_client::url::enc(&id));
+        let path = nexus_client::chat::session(&id);
         let call = self.prepare(Verb::Get, path, None);
         self.inner.runtime.spawn(async move {
             let saved =

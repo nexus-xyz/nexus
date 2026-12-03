@@ -293,7 +293,7 @@ impl Harness for Grok {
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::SessionTools
+        Instructions::SessionTools(super::ToolNames::ServerQualified)
     }
 
     fn accounts(&self) -> Option<AccountFolders> {

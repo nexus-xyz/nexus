@@ -298,6 +298,18 @@ fn dispatch(args: &Args, json: bool, style: &Style, ctx: &Context, saved: &Confi
         return update::update_command(ctx, core_url, args, json, style);
     }
 
+    // The machine runner of "bring your own cloud": a token from the environment, never the person's sign-in.
+    if command == "runner" {
+        let help = ["help".to_string()];
+        let words = if args.has("help") { &help[..] } else { &rest[..] };
+        let gateway = if config.url.is_empty() {
+            DEFAULT_URL
+        } else {
+            &config.url
+        };
+        return crate::runner::runner_command(words, ctx, gateway, args, json, style);
+    }
+
     // Screen recordings from Nexus for Mac, on this computer: no sign-in, nothing sent.
     if command == "recordings" || command == "recording" {
         let help = ["help".to_string()];

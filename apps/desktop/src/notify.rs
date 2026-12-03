@@ -241,7 +241,7 @@ fn with_moment_buttons(moment: Moment, mut buttons: Buttons) -> Buttons {
 
 /// A session of this computer as its store holds it, and its project's name. None when the store has no such session.
 fn local_session(thread_id: &str) -> Option<(ThreadSummary, Option<String>)> {
-    let store = crate::local_store::open_reading_in(&crate::paths::data_dir()?).ok()??;
+    let store = crate::local_store::open_in(&crate::paths::data_dir()?).ok()??;
     let session = store.thread(thread_id).ok()??.summary;
     let project = store
         .project(&session.project_id)

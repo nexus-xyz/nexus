@@ -92,8 +92,7 @@ impl Workspace {
         let Source::Local { data, scope } = &key.source else {
             return Err("Files detachment is local only.".into());
         };
-        let reader =
-            CodeStore::open_reading_in(data, scope.clone())?.ok_or("The original source reader is unavailable.")?;
+        let reader = CodeStore::open_in(data, scope.clone())?.ok_or("The original source reader is unavailable.")?;
         let summary = reader.summary(session)?.ok_or("This session is no longer available.")?;
         let folder = reader.folder(session)?;
         if folder.path != key.folder || folder.base != key.base {
@@ -142,7 +141,7 @@ impl Workspace {
             return Err("Files detachment is local only.".into());
         };
         let reader = std::sync::Mutex::new(
-            CodeStore::open_reading_in(data, scope.clone())?.ok_or("The original source reader is unavailable.")?,
+            CodeStore::open_in(data, scope.clone())?.ok_or("The original source reader is unavailable.")?,
         );
         // This indexed baseline precedes fresh Files reconstruction. Any completion racing the
         // first worker observation remains above it; earlier completions are covered by the fresh read.

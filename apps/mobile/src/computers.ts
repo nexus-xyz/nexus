@@ -34,7 +34,7 @@ export async function computerAccount(core: CoreClient, gateway: string) {
   return { scope, sender: { deviceId: device.id, holder, trust }, devices: directory.devices, trust };
 }
 /**
- * Removes a computer from the person's devices: revokes its device, signed by this phone's key. Its copies go, it gets
+ * Remove and revoke: takes a computer out of the person's devices by revoking its device, signed by this phone's key. Its copies go, it gets
  * no new key and stops syncing to this account until it is set up again. Never this phone itself.
  */
 export async function removeComputer(core: CoreClient, gateway: string, runnerDeviceId: string): Promise<void> {
@@ -43,6 +43,36 @@ export async function removeComputer(core: CoreClient, gateway: string, runnerDe
   if (runnerDeviceId === sender.deviceId || !device || holderKind(device) !== "device") throw new Error("This computer is not one of your devices.");
   if (device.state === "revoked") return;
   await revokeWith(core, sender.deviceId, webCryptoSigner(sender.holder), runnerDeviceId);
+}
+
+/** The Gateways that answered Remove from list with no such route, this run of the app. */
+const noListRemoval = new Set<string>();
+
+/** Whether Remove from list shows for this Gateway: until it answers that it has no such route. */
+export function listRemovalAvailable(gateway: string | undefined): boolean {
+  return !!gateway && !noListRemoval.has(gateway);
+}
+
+/**
+ * Takes an offline computer off the person's list and keeps its device: it keeps syncing, and its next presence lists
+ * it again. `online`: Gateway refused, the computer is online. `unsupported`: an older Gateway with no such route; the
+ * option hides for it from now on. A computer gone already counts as removed.
+ */
+export async function removeFromList(core: CoreClient, gateway: string, computerId: string): Promise<"removed" | "online" | "unsupported"> {
+  try {
+    await core.removeComputerFromList(computerId);
+    return "removed";
+  } catch (e) {
+    if (!(e instanceof CoreError)) throw e;
+    if (e.code === "computer_not_found") return "removed";
+    if (e.code === "computer_online") return "online";
+    // No route: 404 (or 405) in the router's own shape; the open build answers 501.
+    if (e.status === 404 || e.status === 405 || e.status === 501) {
+      noListRemoval.add(gateway);
+      return "unsupported";
+    }
+    throw e;
+  }
 }
 
 /** The device that approved this phone, as the devices list names it: Remove warns more for it. */
@@ -94,7 +124,15 @@ export function useComputers() {
     return () => { clearInterval(timer); subscription.remove(); };
   }, [refresh]));
   const visible = state.owner === owner ? state : { owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0, error: undefined, needsPairing: false, gateway: undefined, approver: undefined, approvedBy: undefined };
-  return { ...visible, refresh, awake: (computer: ComputerPresence) => computer.enabled && computer.expiresAt > visible.serverTime + (Date.now() - visible.at) };
+  // Gateway's clock now: its last answer's time, plus the time since.
+  const now = () => visible.serverTime + (Date.now() - visible.at);
+  return {
+    ...visible,
+    refresh,
+    awake: (computer: ComputerPresence) => computer.enabled && computer.expiresAt > now(),
+    // Its listed presence has lapsed: Remove from list can take it off. Unknown expiry reads as online.
+    offline: (computer: { expiresAt?: number }) => visible.at > 0 && computer.expiresAt !== undefined && computer.expiresAt <= now(),
+  };
 }
 function parseSaved(value: unknown): ComputerSaved | undefined {
   if (!value || typeof value !== "object" || !("draft" in value) || typeof value.draft !== "string") return;

@@ -8,6 +8,7 @@
 //! toolbar (a breathing dot, what happens and for how long) and an arc turning on Stop's ring while there is something
 //! to stop (`Activity`). The box itself stays neutral.
 
+use crate::ui::format;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -891,7 +892,7 @@ impl Workspace {
                     div()
                         .font_features(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
                         .text_color(palette.faint)
-                        .child(super::code_view::elapsed(since.elapsed())),
+                        .child(format::elapsed_clock(since.elapsed())),
                 )
             });
         status.into_any_element()
@@ -1335,7 +1336,7 @@ pub(super) fn artifact_chips(
                             div()
                                 .flex_none()
                                 .text_color(palette.muted)
-                                .child(attachments::size_label(attachment.size())),
+                                .child(format::attachment_size(attachment.size())),
                         )
                         .when_some(open, |name, open| {
                             name.cursor_pointer()
@@ -1348,7 +1349,7 @@ pub(super) fn artifact_chips(
                         div()
                             .flex_none()
                             .text_color(palette.muted)
-                            .child(format!("{}%", attachments::percent(share))),
+                            .child(format!("{}%", format::percent_floor(share))),
                     )
                     .child(
                         div()
