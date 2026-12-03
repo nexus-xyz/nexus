@@ -43,6 +43,19 @@ import {
   type AgentProjectList,
   type AgentProjectView,
 } from "./agent-projects";
+import {
+  agentRoutineDetailOf,
+  agentRoutineListOf,
+  AGENT_ROUTINES_PATH,
+  routineKeepBody,
+  routineKeptOf,
+  routinePath,
+  routinesOff,
+  type AgentRoutine,
+  type AgentRoutineDetail,
+  type AgentRoutineList,
+  type AgentRoutineProposal,
+} from "./agent-routines";
 import { INTRO_PATH, INTRO_SEEN_PATH, introOf, type AgentIntroRead } from "./agent-intro";
 import { PROACTIVITY_PATH, proactivityRead, type AgentProactivityRead, type ProactivityChange } from "./agent-proactivity";
 import { CONTEXT_PATH, contextViewOf, MODEL_PATH, modelBody, modelViewOf, type AgentContextRef, type AgentContextView, type AgentModelView } from "./agent-composer";
@@ -198,6 +211,8 @@ export type AgentMessage =
       errand?: AgentErrand;
       /** `topic: "watches"`, `state: "proposed"`: the proposal (A3·b). Read it with `noticeWatchProposal`. */
       watch?: unknown;
+      /** `topic: "routines"`, `state: "proposed"`: the proposal. Read it with `noticeRoutineProposal`. */
+      routine?: unknown;
       /** `topic: "memory"`, `state: "remembered"`: the note "Remember that…" kept (P-156). Read it with `rememberedNotes`. */
       note?: AgentRemembered;
     }
@@ -913,6 +928,18 @@ export type AgentProjectRead = { kind: "project"; view: AgentProjectView } | { k
 /** `POST /agent/projects/link`: the errands and notes that moved, or the API's refusal. */
 export type AgentProjectLinkResult = ({ kind: "linked" } & AgentProjectLinked) | { kind: "failed"; failure: AgentFailure };
 
+/** `GET /agent/routines`: the person's routines, or `off` while the API keeps none (503 `routines_off`, or an older API's 404). */
+export type AgentRoutinesRead = { kind: "list"; list: AgentRoutineList } | { kind: "off" } | { kind: "failed"; failure: AgentFailure };
+
+/** `GET /agent/routines/{id}`: the routine and its runs; `gone` for a routine that is not the person's. */
+export type AgentRoutineRead = { kind: "routine"; detail: AgentRoutineDetail } | { kind: "gone" } | { kind: "off" } | { kind: "failed"; failure: AgentFailure };
+
+/** `POST /agent/routines` (Keep): the routine as kept, or the API's refusal (409 `routines_full`, `link_needed`, …). */
+export type AgentRoutineKeep = { kind: "kept"; routine: AgentRoutine } | { kind: "off" } | { kind: "failed"; failure: AgentFailure };
+
+/** `DELETE /agent/routines/{id}`: deleted, or `gone` when there was no such routine. */
+export type AgentRoutineDelete = { kind: "deleted" } | { kind: "gone" } | { kind: "off" } | { kind: "failed"; failure: AgentFailure };
+
 /** How a change of memory ended: how many notes a forget dropped, the note an add or an edit kept, or the switch. */
 export type AgentMemoryChange =
   | { kind: "forgotten"; count: number }
@@ -1100,6 +1127,52 @@ export function createAgentClient(options: AgentClientOptions) {
       if (!response.ok) return { kind: "failed", failure: failureFrom(response.status, body) };
       const linked = agentProjectLinkedOf(body);
       return linked ? { kind: "linked", ...linked } : { kind: "failed", failure: { status: 502 } };
+    },
+
+    /** `GET /agent/routines`: the person's routines, in the order they were kept, and the most a person keeps. */
+    async routines(signal?: AbortSignal): Promise<AgentRoutinesRead> {
+      const response = await doFetch(`${base}${AGENT_ROUTINES_PATH}`, { method: "GET", headers: headers({ accept: "application/json" }), signal });
+      const body: unknown = await response.json().catch(() => undefined);
+      if (!response.ok) return routinesOff(response.status, body) ? { kind: "off" } : { kind: "failed", failure: failureFrom(response.status, body) };
+      const list = agentRoutineListOf(body);
+      return list ? { kind: "list", list } : { kind: "failed", failure: { status: 502 } };
+    },
+
+    /** `GET /agent/routines/{id}`: one routine and its runs, newest first. */
+    async routine(id: string, signal?: AbortSignal): Promise<AgentRoutineRead> {
+      const path = routinePath(id);
+      if (!path) return { kind: "gone" };
+      const response = await doFetch(`${base}${path}`, { method: "GET", headers: headers({ accept: "application/json" }), signal });
+      const body: unknown = await response.json().catch(() => undefined);
+      if (response.status === 404 && (body as { error?: unknown } | undefined)?.error === "not_found") return { kind: "gone" };
+      if (!response.ok) return routinesOff(response.status, body) ? { kind: "off" } : { kind: "failed", failure: failureFrom(response.status, body) };
+      const detail = agentRoutineDetailOf(body);
+      return detail ? { kind: "routine", detail } : { kind: "failed", failure: { status: 502 } };
+    },
+
+    /** `POST /agent/routines` (Keep): keeps what the chat proposed, in `timezone` (the device's zone). */
+    async keepRoutine(proposal: AgentRoutineProposal, timezone?: string, signal?: AbortSignal): Promise<AgentRoutineKeep> {
+      const response = await doFetch(`${base}${AGENT_ROUTINES_PATH}`, {
+        method: "POST",
+        headers: headers({ "content-type": "application/json", accept: "application/json" }),
+        body: routineKeepBody(proposal, timezone),
+        signal,
+      });
+      const body: unknown = await response.json().catch(() => undefined);
+      if (!response.ok) return routinesOff(response.status, body) ? { kind: "off" } : { kind: "failed", failure: failureFrom(response.status, body) };
+      const routine = routineKeptOf(body);
+      return routine ? { kind: "kept", routine } : { kind: "failed", failure: { status: 502 } };
+    },
+
+    /** `DELETE /agent/routines/{id}`: the routine stops, and its runs go with it. */
+    async deleteRoutine(id: string, signal?: AbortSignal): Promise<AgentRoutineDelete> {
+      const path = routinePath(id);
+      if (!path) return { kind: "gone" };
+      const response = await doFetch(`${base}${path}`, { method: "DELETE", headers: headers({ accept: "application/json" }), signal });
+      const body: unknown = await response.json().catch(() => undefined);
+      if (response.status === 404 && (body as { error?: unknown } | undefined)?.error === "not_found") return { kind: "gone" };
+      if (!response.ok) return routinesOff(response.status, body) ? { kind: "off" } : { kind: "failed", failure: failureFrom(response.status, body) };
+      return (body as { deleted?: unknown } | undefined)?.deleted === true ? { kind: "deleted" } : { kind: "failed", failure: { status: 502 } };
     },
 
     /** `GET /agent/errands/{id}`: one errand, read whole. Another person's errand is `gone` too. */

@@ -21,6 +21,7 @@ pub mod agent_privacy;
 pub mod agent_proactivity;
 pub mod agent_projects;
 pub mod agent_remembered;
+pub mod agent_routines;
 pub mod agent_thread;
 pub mod agent_vault;
 pub mod agent_watches;

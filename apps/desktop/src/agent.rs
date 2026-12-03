@@ -163,6 +163,10 @@ pub enum Call {
     DeleteWatch {
         path: String,
     },
+    /// `GET /agent/routines` (the list), or `GET /agent/routines/{id}` (one, with its runs).
+    Routines {
+        path: String,
+    },
     /// `GET /agent/model`: the saved model and the models the policy allows.
     Model,
     /// `PUT /agent/model` with a model, from [`Call::save_model`].
@@ -327,6 +331,18 @@ impl Call {
         nexus_desktop_core::agent_watches::watch_path(id).map(|path| Call::DeleteWatch { path })
     }
 
+    /// The routines' list.
+    pub fn routines() -> Call {
+        Call::Routines {
+            path: nexus_desktop_core::agent_routines::ROUTINES_PATH.into(),
+        }
+    }
+
+    /// One routine with its runs.
+    pub fn routine(id: &str) -> Option<Call> {
+        nexus_desktop_core::agent_routines::routine_path(id).map(|path| Call::Routines { path })
+    }
+
     /// Change the dial, the kinds turned off or the quiet hours.
     pub fn save_proactivity(change: &nexus_desktop_core::agent_proactivity::Change) -> Option<Call> {
         let body = change.body();
@@ -390,7 +406,7 @@ impl Call {
             Call::Brief => (Method::GET, rules::BRIEF_PATH.into(), None),
             Call::Proactivity => (Method::GET, PROACTIVITY_PATH.into(), None),
             Call::SaveProactivity { body } => (Method::PUT, PROACTIVITY_PATH.into(), Some(body.clone())),
-            Call::Watches { path } => (Method::GET, path.clone(), None),
+            Call::Watches { path } | Call::Routines { path } => (Method::GET, path.clone(), None),
             Call::KeepWatch { body } => (
                 Method::POST,
                 nexus_desktop_core::agent_watches::WATCHES_PATH.into(),

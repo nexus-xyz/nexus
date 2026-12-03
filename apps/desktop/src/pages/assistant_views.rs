@@ -30,6 +30,7 @@ mod memory;
 mod overview;
 mod privacy;
 mod proactivity;
+mod routines;
 mod vault;
 mod watches;
 
@@ -48,6 +49,8 @@ pub use privacy::PrivacyPage;
 pub use proactivity::{ProactivityPanel, lede as proactivity_lede, local_zone};
 pub use proactivity::{WhySheet, why_sheet};
 #[cfg(test)]
+pub use routines::RoutinesPage;
+#[cfg(test)]
 pub use vault::VaultPart;
 pub use vault::{VaultPage, asks as vault_asks};
 
@@ -63,6 +66,8 @@ pub struct Moves {
     pub open: Option<Open>,
     /// Tell the window what Errands read or changed: the sidebar's rows and the chat's card follow it.
     pub errands: Option<ErrandsNote>,
+    /// Tell the window what Routines read and which routine it shows: the sidebar's rows follow it.
+    pub routines: Option<RoutinesNote>,
     /// Open Errands with the New errand box holding this text (⇧⌘J, or ⌘K's New errand).
     pub new_errand: Option<String>,
     pub paused: Option<Paused>,
@@ -93,6 +98,18 @@ pub enum Noted {
 
 /// Errands' word to the window.
 pub type ErrandsNote = Rc<dyn Fn(Noted, &mut Window, &mut App)>;
+
+/// What Routines tells the window.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RoutinesNoted {
+    /// The list as it read it; empty when routines are off.
+    Listed(Vec<nexus_desktop_core::agent_routines::Routine>),
+    /// The routine open now, or none.
+    Opened(Option<String>),
+}
+
+/// Routines' word to the window.
+pub type RoutinesNote = Rc<dyn Fn(RoutinesNoted, &mut Window, &mut App)>;
 
 /// Send a line to the chat.
 pub type HandOff = Rc<dyn Fn(String, &mut Window, &mut App)>;
@@ -129,7 +146,7 @@ pub fn build(id: PageId, ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut A
     build_on(id, ctx, moves, None, window, cx)
 }
 
-/// The view for `id`; Errands opens on `errand` once its list is read.
+/// The view for `id`; Errands opens on `errand` once its list is read, and Routines on the routine of that id.
 pub fn build_on(
     id: PageId,
     ctx: Ctx,
@@ -145,6 +162,7 @@ pub fn build_on(
         PageId::AgentVault => vault::build(ctx, window, cx).into(),
         PageId::AgentPrivacy => privacy::build(ctx, moves, window, cx).into(),
         PageId::AgentWatches => watches::build(ctx, moves, window, cx).into(),
+        PageId::AgentRoutines => routines::build(ctx, moves, errand, window, cx).into(),
         _ => approvals::build(ctx, moves, window, cx).into(),
     }
 }
