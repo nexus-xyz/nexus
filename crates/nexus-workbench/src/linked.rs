@@ -21,6 +21,7 @@ use std::sync::MutexGuard;
 
 use serde::{Deserialize, Serialize};
 
+use crate::driver::{self, auto_mode_refusal, mode_choices, modes_within};
 use crate::event::{
     Effort, PermissionMode, Project, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, TurnStatus, Via,
     WbEvent,
@@ -335,18 +336,6 @@ pub(crate) fn child_via(agent: SessionAgent, parent: Via) -> Via {
     }
 }
 
-/// The modes `agent` offers at or below `ceiling`, lowest risk first.
-fn modes_within(agent: SessionAgent, ceiling: PermissionMode) -> Vec<PermissionMode> {
-    let mut modes: Vec<PermissionMode> = harness(agent)
-        .offered_modes()
-        .iter()
-        .copied()
-        .filter(|mode| mode.rank() <= ceiling.rank())
-        .collect();
-    modes.sort_by_key(|mode| mode.rank());
-    modes
-}
-
 /// Why a session of `agent` can't run in `mode` under an ancestor at `ceiling`: the agent does not offer `mode`, and
 /// running it in the agent's own default could be looser. None when it offers `mode`.
 pub(crate) fn mode_refusal(agent: SessionAgent, mode: PermissionMode, ceiling: PermissionMode) -> Option<String> {
@@ -355,26 +344,19 @@ pub(crate) fn mode_refusal(agent: SessionAgent, mode: PermissionMode, ceiling: P
         return None;
     }
     let label = behavior.label();
-    let no_auto_reason = (mode == PermissionMode::Auto)
-        .then(|| behavior.no_auto_reason())
-        .flatten();
     let within = modes_within(agent, ceiling);
     if within.is_empty() {
-        let refusal = format!(
+        return Some(format!(
             "{label} has no permission mode at or below {}, so it can't run under this session.",
             mode_label(ceiling)
-        );
-        return Some(match no_auto_reason {
-            Some(reason) => format!("{reason} {refusal}"),
-            None => refusal,
-        });
+        ));
     }
-    let reason = no_auto_reason.map_or_else(|| format!("{label} can't run in {}.", mode_label(mode)), str::to_owned);
-    let names: Vec<&str> = within.iter().map(|mode| mode.as_str()).collect();
-    Some(format!(
-        "{reason} The modes it offers here: permission_mode {}.",
-        names.join(" or ")
-    ))
+    Some(auto_mode_refusal(behavior, mode, &within).unwrap_or_else(|| {
+        mode_choices(
+            &format!("{label} can't run in {}.", mode_label(mode)),
+            within.into_iter(),
+        )
+    }))
 }
 
 /// Why another agent than `caller`'s is refused when the person turned off "Enable cross-agent subsessions": the
@@ -1222,8 +1204,9 @@ impl Workbench {
     /// Refuses `mode` for a linked session above any of its ancestors'.
     pub(crate) fn check_mode(&self, thread_id: &str, mode: PermissionMode) -> crate::Result<()> {
         let record = self.record(thread_id)?;
-        crate::driver::check_mode(record.summary.agent, mode)?;
-        let Some(ceiling) = self.mode_ceiling(&self.ancestors(&record)?) else {
+        let ceiling = self.mode_ceiling(&self.ancestors(&record)?);
+        driver::check_mode(record.summary.agent, mode, ceiling)?;
+        let Some(ceiling) = ceiling else {
             return Ok(());
         };
         if mode.rank() > ceiling.rank() {
@@ -1563,6 +1546,12 @@ mod tests {
             assert_eq!(modes_within(SessionAgent::Cursor, Auto), [Plan, AcceptEdits]);
             assert_eq!(modes_within(SessionAgent::Cursor, Default), [Plan]);
             assert_eq!(
+                mode_refusal(SessionAgent::Cursor, Auto, Auto).as_deref(),
+                Some(
+                    "Cursor has no Auto mode: use Agent or Plan. The modes it offers here: permission_mode plan or acceptEdits."
+                )
+            );
+            assert_eq!(
                 mode_refusal(SessionAgent::Cursor, Default, Auto).as_deref(),
                 Some("Cursor can't run in Ask first. The modes it offers here: permission_mode plan or acceptEdits.")
             );
@@ -1576,7 +1565,7 @@ mod tests {
                 mode_refusal(SessionAgent::Opencode, Auto, BypassPermissions).as_deref(),
                 Some(
                     "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
-                     The modes it offers here: permission_mode plan or default or acceptEdits or bypassPermissions."
+                     The modes it offers here: permission_mode plan or default or acceptEdits."
                 )
             );
         }

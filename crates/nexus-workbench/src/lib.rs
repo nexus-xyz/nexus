@@ -3052,7 +3052,7 @@ impl Workbench {
             return Err("Write a first message for the agent.".into());
         }
         check_images(&new.images)?;
-        driver::check_mode(new.agent, new.permission_mode)?;
+        driver::check_mode(new.agent, new.permission_mode, None)?;
         if let Some(name) = &new.name {
             self.check_name(name, None)?;
         }

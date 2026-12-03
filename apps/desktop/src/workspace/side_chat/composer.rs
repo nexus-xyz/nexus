@@ -8,7 +8,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use nexus_workbench::event::{Effort, PermissionMode, SessionAgent};
+use nexus_workbench::event::{Effort, SessionAgent};
 use nexus_workbench::picker_values::Values;
 
 /// The composer menu that is open: the model's, or reasoning and permissions.
@@ -361,9 +361,7 @@ impl SideChat {
                     .map(|&(mode, ..)| {
                         let (label, hint) = code_dock::permission_copy(agent, mode);
                         let id = SharedString::from(format!("side-mode-{}", mode.as_str()));
-                        if mode == PermissionMode::Auto
-                            && let Some(reason) = behavior.no_auto_reason()
-                        {
+                        if let Some(reason) = code_dock::unavailable_mode_hint(agent, mode) {
                             return code_dock::menu_row_still(id, label.into(), Some(reason.into()), false, p)
                                 .text_color(p.muted);
                         }

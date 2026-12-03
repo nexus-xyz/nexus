@@ -225,11 +225,18 @@ fn every_agent_has_a_supported_default_mode() {
             _ => &EVERY_MODE,
         };
         assert_eq!(harness.offered_modes(), expected, "{agent:?}");
-        assert_eq!(
-            harness.no_auto_reason().is_none(),
-            expected.contains(&PermissionMode::Auto),
-            "{agent:?}"
-        );
+        let no_auto_reason = match agent {
+            #[cfg(feature = "cursor")]
+            SessionAgent::Cursor => Some("Cursor has no Auto mode: use Agent or Plan."),
+            #[cfg(feature = "opencode")]
+            SessionAgent::Opencode => {
+                Some("OpenCode has no Auto mode: it has no reviewer that decides which actions run.")
+            }
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => None,
+            SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Antigravity | SessionAgent::Nexus => None,
+        };
+        assert_eq!(harness.no_auto_reason(), no_auto_reason, "{agent:?}");
         assert!(expected.contains(&harness.default_mode()), "{agent:?}");
     }
 }

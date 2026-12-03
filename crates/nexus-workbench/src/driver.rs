@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::event::{
     AgentCapabilities, Effort, Image, PLAN_TOOL, PermissionMode, QUESTION_TOOL, SessionAgent, Usage, Via, WbEvent,
 };
-use crate::harness::{RunFacts, ToolNames, harness};
+use crate::harness::{Harness, RunFacts, ToolNames, harness};
 
 /// The most output an agent tool result keeps in its event.
 pub const MAX_TOOL_OUTPUT: usize = 64 * 1024;
@@ -479,14 +479,59 @@ pub(crate) fn semver(version: &str) -> Option<(u64, u64, u64)> {
     parts.next().is_none().then_some(version)
 }
 
-/// Refuse a mode the agent does not offer before it can start or change a session.
-pub(crate) fn check_mode(agent: SessionAgent, mode: PermissionMode) -> Result<(), String> {
-    let harness = harness(agent);
-    if harness.offered_modes().contains(&mode) {
-        Ok(())
-    } else {
-        Err(format!("{} does not offer this permission mode.", harness.label()))
+/// The modes `agent` offers at or below `ceiling`, lowest risk first.
+pub(crate) fn modes_within(agent: SessionAgent, ceiling: PermissionMode) -> Vec<PermissionMode> {
+    let mut modes: Vec<PermissionMode> = harness(agent)
+        .offered_modes()
+        .iter()
+        .copied()
+        .filter(|mode| mode.rank() <= ceiling.rank())
+        .collect();
+    modes.sort_by_key(|mode| mode.rank());
+    modes
+}
+
+pub(crate) fn mode_choices(reason: &str, modes: impl Iterator<Item = PermissionMode>) -> String {
+    let names: Vec<_> = modes.map(PermissionMode::as_str).collect();
+    if names.is_empty() {
+        return reason.to_owned();
     }
+    format!(
+        "{reason} The modes it offers here: permission_mode {}.",
+        names.join(" or ")
+    )
+}
+
+/// Explain unavailable Auto and list the less permissive choices.
+pub(crate) fn auto_mode_refusal(
+    behavior: &dyn Harness,
+    mode: PermissionMode,
+    within: &[PermissionMode],
+) -> Option<String> {
+    if mode != PermissionMode::Auto {
+        return None;
+    }
+    let reason = behavior.no_auto_reason()?;
+    let modes = within
+        .iter()
+        .copied()
+        .filter(|mode| mode.rank() < PermissionMode::Auto.rank());
+    Some(mode_choices(reason, modes))
+}
+
+/// Refuse a mode the agent does not offer before it can start or change a session.
+pub(crate) fn check_mode(
+    agent: SessionAgent,
+    mode: PermissionMode,
+    ceiling: Option<PermissionMode>,
+) -> Result<(), String> {
+    let behavior = harness(agent);
+    if behavior.offered_modes().contains(&mode) {
+        return Ok(());
+    }
+    let within = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions));
+    Err(auto_mode_refusal(behavior, mode, &within)
+        .unwrap_or_else(|| format!("{} does not offer this permission mode.", behavior.label())))
 }
 
 /// The agent as people name it.

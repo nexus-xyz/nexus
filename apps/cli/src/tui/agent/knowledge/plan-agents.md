@@ -53,8 +53,6 @@ Grok documents its [installation](https://docs.x.ai/build/overview),
 
 ## OpenCode
 
-OpenCode has no Auto mode. Use `default`, `acceptEdits`, or `plan`. Use `bypassPermissions` for Full access.
-
 On a cloud machine, OpenCode runs on Nexus credits (Team API).
 Pick OpenCode, or an open-weight model, for a Cloud session in Nexus Desktop or on the website.
 Nexus configures OpenCode's provider. You configure nothing.
@@ -80,3 +78,5 @@ Your own or a trusted project's config can allow `nexus_app` tools with a later 
 OpenCode can switch live between Ask first and Plan only.
 Restart the session to switch from Accept edits or Full access to Plan only.
 OpenCode sessions on cloud machines have no Nexus tools.
+
+OpenCode has no Auto mode. Pass `permission_mode default`, `acceptEdits` or `plan`, or `bypassPermissions` for Full access.

@@ -176,7 +176,7 @@ impl Harness for Cursor {
     }
 
     fn no_auto_reason(&self) -> Option<&'static str> {
-        Some("Cursor has no Auto mode.")
+        Some("Cursor has no Auto mode: use Agent or Plan.")
     }
 
     fn offered_modes(&self) -> &'static [PermissionMode] {

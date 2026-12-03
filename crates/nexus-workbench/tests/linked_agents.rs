@@ -282,6 +282,15 @@ async fn lowering_a_lead_takes_an_opencode_subsession_to_plan_only() {
     .await;
     let done = finished_child(&s, &lead.id, child(SessionAgent::Opencode, "Review it")).await;
     assert_eq!(done.permission_mode, PermissionMode::Default);
+    let refused = s
+        .workbench
+        .update(&done.id, mode(PermissionMode::Auto))
+        .expect_err("OpenCode has no Auto mode");
+    assert_eq!(
+        refused.to_string(),
+        "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
+         The modes it offers here: permission_mode plan or default."
+    );
     s.workbench
         .update(&lead.id, mode(PermissionMode::Plan))
         .unwrap_or_else(|e| panic!("{e}"));
