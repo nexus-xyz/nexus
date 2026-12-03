@@ -26,6 +26,9 @@ use crate::motion;
 use crate::palette::Palette;
 
 #[cfg(test)]
+#[path = "project_gap_tests.rs"]
+mod project_gap_tests;
+#[cfg(test)]
 #[path = "session_name_tests.rs"]
 mod session_name_tests;
 #[cfg(test)]
@@ -1294,6 +1297,7 @@ impl Workspace {
                     cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         this.open_overlay(Overlay::ProjectMenu(id.clone()));
+                        this.claude_trust.memory.page = false;
                         this.read_project_menu_trust(&members, cx);
                         this.read_project_menu_memory(&members, cx);
                     })
@@ -1325,8 +1329,6 @@ impl Workspace {
                         .child(project.name.clone())
                         .into_any_element()
                 })
-                // The project's cloud status chip (`projects_mode.rs`): its slot, greyed while projects are off.
-                .children(projects_mode::status_slot(self.project_cloud(cx), &project.id, palette))
                 // Status and count keep their place in the row while the actions make room on their right.
                 .when_some(hidden_state, |row, state| {
                     row.child(status_mark(&format!("project-{}", project.id), state, palette))
@@ -1542,23 +1544,14 @@ impl Workspace {
                     super::gateway_rows::error_line(id, error, on_rename, palette)
                 })
                 .or_else(|| self.render_gap_line(project, gateway, palette, cx));
-            // Each project is a group: its header 32px high, 10px under the group above (canon `.nx-part-group`).
+            // Each project is a group: its header 32px high, its sessions right under it. Groups stack like rows, open
+            // or folded: opening a project adds its sessions and no space around them.
             // The head lifts the project, and the whole block takes a project dropped on it (`project_drag.rs`).
             let Some(slot) = slot else {
-                return v_flex()
-                    .mt(px(10.))
-                    .child(head)
-                    .children(error)
-                    .child(sessions)
-                    .into_any_element();
+                return v_flex().child(head).children(error).child(sessions).into_any_element();
             };
             let head = self.project_drag_source(head, &slot, &project.name, palette, cx);
-            let block = v_flex()
-                .mt(px(10.))
-                .child(head)
-                .children(error)
-                .child(sessions)
-                .into_any_element();
+            let block = v_flex().child(head).children(error).child(sessions).into_any_element();
             self.project_drop_target(sb, block, slot, palette, cx)
         });
         let mut projects: Vec<AnyElement> = projects.collect();
@@ -1582,6 +1575,7 @@ impl Workspace {
             cx.notify();
         } else {
             self.open_overlay(Overlay::ProjectMenu(id.to_string()));
+            self.claude_trust.memory.page = false;
             self.read_project_menu_trust(ids, cx);
             self.read_project_menu_memory(ids, cx);
         }
@@ -1621,6 +1615,36 @@ impl Workspace {
                     }
                 }))
         };
+        let menu = menu_box(
+            SharedString::from(format!("project-menu-{}", project.id)),
+            240.,
+            palette,
+        )
+        .text_size(px(ROW_TEXT))
+        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            this.overlay.close_project_menu();
+            cx.notify();
+        }));
+        let menu = if self.claude_trust.memory.page {
+            menu.child(self.render_project_memory_page(ids, palette, cx))
+        } else {
+            // Actions on the project, then the agents' settings for it (Trust, Memory), cut by a line.
+            let trust = self.render_project_trust(&project.id, ids, palette, window, cx);
+            let memory = self.render_project_memory(ids, palette, cx);
+            let settings = trust.is_some() || memory.is_some();
+            menu.child(pin)
+                .child(archive)
+                .when(settings, |menu| {
+                    menu.child(div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring()))
+                })
+                .children(trust)
+                .children(memory)
+                .children(projects_mode::cloud_parts(
+                    self.project_cloud(cx),
+                    self.projects_offline(cx),
+                    palette,
+                ))
+        };
         div().absolute().right_0().top(px(ROW)).child(
             deferred(
                 anchored()
@@ -1628,29 +1652,10 @@ impl Workspace {
                     .offset(point(px(0.), px(2.)))
                     .snap_to_window_with_margin(px(8.))
                     .child(
-                        // Reserve the full height for window snapping. Late reads must leave Archive in place.
-                        // A minimum, so the cloud parts under the actions still count toward the height.
-                        div().min_h(px(6. * MENU_ROW_HEIGHT + 12.)).child(
-                            menu_box(
-                                SharedString::from(format!("project-menu-{}", project.id)),
-                                240.,
-                                palette,
-                            )
-                            .text_size(px(ROW_TEXT))
-                            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                this.overlay.close_project_menu();
-                                cx.notify();
-                            }))
-                            .child(pin)
-                            .child(archive)
-                            .children(self.render_project_trust(&project.id, ids, palette, window, cx))
-                            .children(self.render_project_memory(ids, palette, cx))
-                            .children(projects_mode::cloud_parts(
-                                self.project_cloud(cx),
-                                self.projects_offline(cx),
-                                palette,
-                            )),
-                        ),
+                        // Reserve the tallest page's height for window snapping (the Memory choices, each with its
+                        // line). Late reads must leave Archive in place. A minimum, so the cloud parts under the
+                        // actions still count toward the height.
+                        div().min_h(px(8. * MENU_ROW_HEIGHT + 12.)).child(menu),
                     ),
             )
             .with_priority(1),
@@ -2200,11 +2205,11 @@ pub(super) fn status_mark(id: &str, status: Status, palette: Palette) -> AnyElem
 /// The state dots' size (canon `.nx-part-dot`).
 const DOT: f32 = 7.;
 
-/// The mark a session row ends with, by its state: none once it is done (an idle session whose pull request merged),
-/// as the canon's "no mark done"; else its state.
-pub(super) fn row_mark(status: Status, done: bool) -> Option<Status> {
+/// The mark a session row ends with, by its state: none at rest, so a mark always says something (work, a wait, an
+/// unread reply, a failure, a wake-up); else its state. A grey dot at rest told the person nothing.
+pub(super) fn row_mark(status: Status) -> Option<Status> {
     match status {
-        Status::Idle if done => None,
+        Status::Idle => None,
         status => Some(status),
     }
 }
@@ -2484,11 +2489,9 @@ mod tests {
     }
 
     #[test]
-    fn a_done_session_has_no_mark_and_every_other_state_keeps_its_own() {
+    fn a_session_at_rest_has_no_mark_and_every_other_state_keeps_its_own() {
         use Status::*;
-        assert_eq!(row_mark(Idle, true), None);
-        assert_eq!(row_mark(Idle, false), Some(Idle));
-        // A merged pull request does not hide a wait, a turn at work or a failure.
+        assert_eq!(row_mark(Idle), None);
         for status in [
             NeedsYou,
             Running,
@@ -2498,7 +2501,7 @@ mod tests {
             Scheduled,
             ScheduledUnread,
         ] {
-            assert_eq!(row_mark(status, true), Some(status));
+            assert_eq!(row_mark(status), Some(status));
         }
     }
 

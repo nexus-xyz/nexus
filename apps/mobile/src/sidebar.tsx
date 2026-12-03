@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AssistantNavRow } from "@/assistant-nav-row";
 import { GlassButton } from "@/glass";
 import { useArtifacts, useAuth, useCore, useStored } from "@/auth";
+import { CONFIRM_HREF } from "@/code-sessions";
 import { sessionHref, useSessionHistory } from "@/session-history";
 import { cloudHref } from "@/cloud-sessions";
 import { useCloudRows } from "@/use-cloud-rows";
@@ -197,7 +198,7 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
         label: place.label,
         icon: place.icon,
         hiddenForMembers: visibility === "owner",
-        selected: pathname === (typeof place.href === "string" ? place.href : place.href.pathname),
+        selected: pathname === place.href,
         onPress: () => place.id === "more" ? openPanel("more") : go(place.href),
         hint: place.id === "more" ? "Archived sessions and help" : undefined,
       }];
@@ -257,6 +258,8 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
           foot={foot}
           titles={history.titles}
           error={history.error}
+          unconfirmed={history.approver ? history.approver.name : undefined}
+          onConfirm={() => go(CONFIRM_HREF)}
           loading={history.loading}
           more={history.more}
           onRefresh={history.refresh}

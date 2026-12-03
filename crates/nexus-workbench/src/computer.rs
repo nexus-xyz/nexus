@@ -11,6 +11,8 @@ mod link;
 pub mod settings;
 mod worker;
 pub(crate) use join::PAIRING_KIND;
+/// A computer request that took longer than five seconds.
+pub(crate) const TIMED_OUT: &str = "Computer request timed out.";
 pub use join::{JoinState, JoinStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

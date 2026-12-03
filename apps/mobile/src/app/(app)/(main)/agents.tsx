@@ -83,7 +83,7 @@ export default function Agents() {
 
   return (
     <Page onRefresh={load} refreshing={loading && !!access}>
-      {customize ? <CustomizeTabs active="/agents" /> : null}
+      {customize ? <CustomizeTabs /> : null}
       {visible?.error ? <Footnote tone="danger">{visible.error}</Footnote> : null}
       {loading && !access ? <ActivityIndicator color={theme.muted} accessibilityLabel="Checking agent access" /> : null}
       {!loading && !accessVerified ? <Footnote>Agent access is unavailable. Pull to refresh.</Footnote> : null}

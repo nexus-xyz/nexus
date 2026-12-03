@@ -90,6 +90,24 @@ pub(crate) fn control_grant_in(
     set_enabled_in(tx, scope, owner, true)
 }
 
+/// A phone approved through a connection code with no signed decision: Remote control turns on, in the same
+/// transaction as the invitation, and the phone is recorded as granted. It scopes nothing: every trusted device the
+/// switch allowed before still may. A later off by the person stays off.
+pub(crate) fn control_approved_in(
+    tx: &rusqlite::Transaction<'_>,
+    scope: &str,
+    owner: &str,
+    device_id: &str,
+) -> Result<()> {
+    tx.execute(
+        "insert into code_control_device_grants(scope,owner,device_id) values(?1,?2,?3)
+         on conflict(scope,owner,device_id) do nothing",
+        params![scope, owner, device_id],
+    )
+    .map_err(sql)?;
+    set_enabled_in(tx, scope, owner, true)
+}
+
 fn set_enabled_in(tx: &rusqlite::Transaction<'_>, scope: &str, owner: &str, enabled: bool) -> Result<()> {
     let previous: bool = tx
         .query_row(
@@ -468,6 +486,83 @@ mod tests {
         store.set_control_enabled(&who, true).expect("on");
         assert!(enabled(DeviceTrust::Approvals));
         assert!(enabled(DeviceTrust::Gateway));
+    }
+
+    #[test]
+    fn approving_a_phone_turns_remote_control_on_for_every_trusted_device_until_the_person_turns_it_off() {
+        let store = Store::in_memory().expect("store");
+        let who = identity("gw|org");
+        let approve = |device: &str| {
+            let tx = store.db.unchecked_transaction().expect("tx");
+            control_approved_in(&tx, &who.scope, &who.user, device).expect("approved");
+            tx.commit().expect("commit");
+        };
+        assert!(!store.control_enabled_in(&who, DeviceTrust::Approvals).expect("off"));
+        approve("dev_phone");
+        assert!(store.control_enabled_in(&who, DeviceTrust::Approvals).expect("on"));
+        assert_eq!(store.control_grants(&who).expect("grants"), ["dev_phone"]);
+        for device in ["dev_phone", "dev_other_trusted_phone"] {
+            assert!(
+                store
+                    .control_allows_in(&who, DeviceTrust::Approvals, device)
+                    .expect("allows"),
+                "{device}: the approval scoped nothing"
+            );
+        }
+        // The person's off sticks; a pass reading the switch never turns it back on.
+        store.set_control_enabled(&who, false).expect("off");
+        assert!(!store.control_enabled_in(&who, DeviceTrust::Approvals).expect("off"));
+        assert!(!store.control_enabled_in(&who, DeviceTrust::Gateway).expect("off"));
+        // A computer scoped to granted phones (`nexus devices serve`) lets the approved phone in, and no other.
+        store.set_granted_control(&who, true).expect("scoped on");
+        approve("dev_new_phone");
+        assert!(store.control_allows(&who, "dev_new_phone").expect("allows"));
+        assert!(!store.control_allows(&who, "dev_other_trusted_phone").expect("scoped"));
+    }
+
+    #[test]
+    fn a_connected_invitation_turns_remote_control_on_in_both_flows() {
+        for signed_decisions in [false, true] {
+            let store = Store::in_memory().expect("store");
+            let who = identity("gw|org");
+            let waiting = crate::computer::InvitationRecord {
+                signed_decisions,
+                scope: crate::computer::Scope {
+                    gateway: "gw".into(),
+                    tenant_id: "org".into(),
+                    person_id: "person".into(),
+                },
+                invite_id: "invite".into(),
+                computer_id: "computer".into(),
+                inviter: "dev_desktop".into(),
+                expires_at: i64::MAX,
+                secret_hash: "hash".into(),
+                state: "approving".into(),
+                accepted: Some("dev_phone".into()),
+                accepted_encryption: None,
+                accepted_signing: None,
+                accepted_request: Some("request".into()),
+                accepted_name: Some("Phone".into()),
+            };
+            store
+                .phone_invitation_save(&who.scope, &who.user, &waiting)
+                .expect("saved");
+            assert!(!store.control_enabled(&who).expect("off"), "{signed_decisions}");
+            let mut connected = waiting.clone();
+            connected.state = "connected".into();
+            assert!(
+                store
+                    .phone_invitation_accept(&who.scope, &who.user, &waiting, &connected)
+                    .expect("accepted")
+            );
+            assert!(store.control_enabled(&who).expect("on"), "{signed_decisions}");
+            assert!(store.control_allows(&who, "dev_phone").expect("phone"));
+            // The stable flow scopes nothing; the preview scopes control to the phones it approved.
+            assert_eq!(
+                store.control_allows(&who, "dev_other_phone").expect("other"),
+                !signed_decisions
+            );
+        }
     }
 
     #[test]
