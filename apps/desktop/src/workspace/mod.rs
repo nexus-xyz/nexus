@@ -4415,7 +4415,7 @@ impl Render for Workspace {
             .children(self.render_crash_prompt(palette, cx))
             .children(self.render_usage_prompt(palette, cx))
             .children(self.render_link_menu())
-            .children(self.render_feedback(palette, cx))
+            .children(self.render_feedback())
             .children(self.render_project_dialog(palette, cx))
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))

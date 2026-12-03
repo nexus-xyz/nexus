@@ -368,7 +368,7 @@ pub(super) struct Prompts {
     /// The first start's question about usage data (`usage_prompt.rs`).
     pub(super) usage_prompt: super::usage_prompt::UsagePrompt,
     /// Send Feedback… (`feedback_dialog.rs`).
-    pub(super) feedback: super::feedback_dialog::FeedbackDialog,
+    pub(super) feedback: super::feedback_dialog::FeedbackSlot,
 }
 
 impl Prompts {
