@@ -332,7 +332,7 @@ A person with write access can ask for a release. No admin pushes the tag.
 1. Raise `VERSION` and `app.json`'s version in a pull request, and merge it.
 2. Open Actions → mobile-release → Run workflow, on `main`. Keep `track` at `internal`. Turn `dry_run` off.
 3. The run makes the tag `mobile-v<VERSION>` on that commit of `main`, and starts the release on the tag.
-4. A reviewer of the `mobile-release` environment approves that second run once. It builds and uploads.
+4. That second run builds and uploads. The `mobile-release` environment has no reviewer, so nothing waits.
 
 With `dry_run` on, which is the default, the run is the rehearsal: no tag, no secret, nothing published.
 
@@ -342,15 +342,16 @@ The run refuses that too when the tag has a GitHub release, which the last job o
 
 The ruleset "mobile release tags" covers `refs/tags/mobile-v*`. It restricts updates and deletions and blocks force
 pushes. It has no creation rule, so the run's token can create the tag, and so can any person with write access.
-Repository admins can bypass the ruleset. The environment's approval is the gate in both cases.
+Repository admins can bypass the ruleset.
 
-The second run is started by the workflow, not by the person who asked. So the environment's "prevent
-self-review" does not stop a reviewer who asked from approving that run. The first run's summary names who asked.
+The `mobile-release` environment takes only `mobile-v*` tags and has no reviewer. Anyone with write access
+releases, by request or by tag. The `plan` job refuses a tag that is not on `main` or that does not match `VERSION`.
+The first run's summary names who asked.
 
 ### Release notice
 
 Each release posts one notice in Slack, from the last step of the Play upload job.
-It names who asked, who approved, the version and the track, where each build went, and the run.
+It names who asked, who approved if anyone did, the version and the track, where each build went, and the run.
 A request passes who asked to the release run, in the `requested_by` input.
 
 The notice needs two settings of the `mobile-release` environment. The secret `RELEASE_SLACK_TOKEN` is the token
