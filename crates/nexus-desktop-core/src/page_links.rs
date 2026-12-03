@@ -153,10 +153,13 @@ pub fn page_in_result(tool: &str, output: &str) -> Option<PageRef> {
     })
 }
 
-/// The tool's answer as a JSON object: the text itself, or the text of its first block when the agent kept the
-/// protocol's content blocks.
+/// The tool's answer as JSON. Grok appends the structured answer on a separate line after the MCP text.
 fn answer(output: &str) -> Option<serde_json::Map<String, Value>> {
-    match serde_json::from_str::<Value>(output.trim()).ok()? {
+    let output = output.trim();
+    let value = serde_json::from_str(output)
+        .ok()
+        .or_else(|| serde_json::from_str(output.rsplit_once('\n')?.1.trim()).ok())?;
+    match value {
         Value::Array(blocks) => {
             let text = blocks.iter().find_map(|block| block.get("text")?.as_str())?;
             match serde_json::from_str::<Value>(text.trim()).ok()? {
@@ -439,5 +442,16 @@ mod tests {
             page_in_result("mcp__nexus__createPage", &written("pag_1", "Plan")),
             Some(page("pag_1", Some("Plan")))
         );
+    }
+
+    #[test]
+    fn a_page_card_uses_the_structured_answer_after_groks_mcp_text() {
+        let output = "Published Draft.\n{\"page\":{\"id\":\"pag_draft\",\"title\":\"Draft\"}}";
+        assert_eq!(
+            page_in_result("mcp__nexus__createPage", output),
+            Some(page("pag_draft", Some("Draft")))
+        );
+        assert_eq!(page_in_result("mcp__other__createPage", output), None);
+        assert_eq!(written_page("mcp__nexus__createPage", output, true), None);
     }
 }

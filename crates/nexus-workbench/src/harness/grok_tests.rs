@@ -45,6 +45,7 @@ fn grok_delivers_local_servers_through_the_session_launcher() {
     assert_eq!(session.launchable["db"].args, ["--local"]);
     assert_eq!(session.launchable["db"].env["DB_TOKEN"], "db-fixture");
     assert_eq!(session.launchable[BUILTIN].env[TOKEN_VAR], "gateway-fixture");
+    assert!(!session.launchable[BUILTIN].env.contains_key(mcp_servers::CLIENT_VAR));
     assert_eq!(session.launchable[BROWSER].env[BROWSER_TOKEN_VAR], "browser-fixture");
 
     let entries = mcp_servers::session_entries(program, address, "launch-fixture", &session);
@@ -61,28 +62,44 @@ fn grok_delivers_local_servers_through_the_session_launcher() {
 }
 
 #[test]
-fn grok_gets_session_tool_guidance_and_uses_its_native_shell() {
-    assert!(matches!(Grok.instructions(), Instructions::SessionTools));
-    assert!(!Grok.app_tools().offered());
-}
-
-#[test]
 fn grok_qualifies_tools_from_launched_servers() {
-    let servers = ["nexus".into(), "nexus_browser".into()];
-    assert_eq!(
-        mcp_tool_name("nexus__createPage", &servers).as_deref(),
-        Some("mcp__nexus__createPage")
-    );
-    assert_eq!(
-        mcp_tool_name("nexus_browser__browser_open", &servers).as_deref(),
-        Some("mcp__nexus_browser__browser_open"),
-    );
+    let servers = [
+        "nexus".into(),
+        "nexus__pages".into(),
+        "nexus_browser".into(),
+        "db".into(),
+    ];
+    let name = |update| mcp::tool_name(&update, &servers).map(|tool| tool.name);
+    for (update, expected) in [
+        (
+            json!({"rawInput":{"tool_name":"nexus__createPage"}, "title":"db__status"}),
+            "mcp__nexus__createPage",
+        ),
+        (
+            json!({"rawInput":{"tool_name":""}, "title":"nexus__pages__create"}),
+            "mcp__nexus__pages__create",
+        ),
+        (
+            json!({"title":"db__migrate --dry-run", "name":"nexus_browser__browser_open"}),
+            "mcp__nexus_browser__browser_open",
+        ),
+        (
+            json!({"title":"use_tool", "name":"", "rawOutput":{"server_name":"nexus__pages","tool_name":"create"}}),
+            "mcp__nexus__pages__create",
+        ),
+    ] {
+        assert_eq!(name(update).as_deref(), Some(expected));
+    }
     for name in [
         "unconfigured__browser_open",
+        "nexus_browser__playwright__navigate",
+        "db__migrate --dry-run",
+        "db__migrate/path",
         "use_tool",
         "nexus__",
         "mcp__nexus__createPage",
     ] {
-        assert_eq!(mcp_tool_name(name, &servers), None);
+        assert!(mcp::tool_name(&json!({"title":name}), &servers).is_none(), "{name}");
     }
+    assert_eq!(name(json!({"kind":"execute", "title":"db__migrate"})), None);
 }

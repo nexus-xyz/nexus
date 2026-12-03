@@ -15,6 +15,9 @@ use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{McpServer, Values, session_servers};
 
+#[path = "grok_mcp.rs"]
+mod mcp;
+
 #[cfg(all(test, feature = "grok"))]
 #[path = "grok_tests.rs"]
 mod tests;
@@ -38,8 +41,9 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     gateway_provider: None,
     meta: |mode, open| {
         let mut meta = json!({});
+        // Grok 1.0.100 keeps the session/new rules in its system prompt and reuses them on session/load.
         if let SessionOpen::New = open {
-            meta["rules"] = json!(Grok.instructions().text());
+            meta["rules"] = json!(mcp::instructions(Grok.instructions().text()));
         }
         if let Some((key, enabled)) = auto_setting(mode) {
             meta[key] = json!(enabled);
@@ -68,7 +72,8 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     reports_auto_offered: false,
     levels: None,
     tool_presentation: None,
-    mcp_tool_name: Some(mcp_tool_name),
+    mcp_tool_name: Some(mcp::tool_name),
+    mcp_tool_output: Some(mcp::tool_output),
     own_turn_quiet: Duration::from_secs(30),
 };
 
@@ -88,12 +93,6 @@ fn auto_setting(mode: PermissionMode) -> Option<(&'static str, bool)> {
 
 fn mode_requires_restart(started: PermissionMode, mode: PermissionMode) -> bool {
     auto_setting(started) != auto_setting(mode)
-}
-
-/// Grok's MCP catalog qualifies tools as `server__tool`.
-fn mcp_tool_name(name: &str, servers: &[String]) -> Option<String> {
-    let (server, tool) = name.split_once("__")?;
-    (!tool.is_empty() && servers.iter().any(|launched| launched == server)).then(|| format!("mcp__{name}"))
 }
 
 impl Harness for Grok {

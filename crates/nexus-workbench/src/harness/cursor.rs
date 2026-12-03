@@ -41,6 +41,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     reports_auto_offered: false,
     levels: None,
     mcp_tool_name: None,
+    mcp_tool_output: None,
     tool_presentation: Some(ToolPresentation {
         edit_text,
         output: tool_output,

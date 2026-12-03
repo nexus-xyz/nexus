@@ -48,11 +48,14 @@ pub struct Profile {
     pub reports_auto_offered: bool,
     pub levels: Option<ThinkingLevels>,
     pub tool_presentation: Option<ToolPresentation>,
+    /// Identifies a tool from a launched MCP server and unwraps its arguments when the agent wraps them.
     pub mcp_tool_name: Option<McpToolName>,
+    pub mcp_tool_output: Option<fn(&Value) -> Option<&str>>,
     /// A quiet period ends a turn the agent started without a prompt request.
     pub own_turn_quiet: Duration,
 }
 
+/// The opening request whose metadata the harness supplies.
 #[derive(Clone, Copy)]
 pub enum SessionOpen {
     New,
@@ -127,8 +130,12 @@ pub struct ThinkingLevels {
     pub unsupported: Cow<'static, str>,
 }
 
-/// Maps a launched server's tool to `mcp__<server>__<tool>` for tool rows and page links.
-type McpToolName = fn(&str, &[String]) -> Option<String>;
+type McpToolName = for<'a> fn(&'a Value, &[String]) -> Option<McpTool<'a>>;
+
+pub struct McpTool<'a> {
+    pub name: String,
+    pub input: Option<&'a Value>,
+}
 
 /// JSON-RPC's code for a method the client does not offer.
 const NO_SUCH_METHOD: i64 = -32601;
@@ -179,6 +186,9 @@ struct Call {
     title: String,
     /// The agent's own name for the tool (`write_file`).
     name: String,
+    /// The name used in tool rows and approvals once the launched MCP server is known.
+    mcp_name: Option<String>,
+    mcp_input: Option<Value>,
     path: Option<String>,
     raw_input: Value,
     content: Vec<Value>,
@@ -359,19 +369,12 @@ impl Driver {
         }
     }
 
-    /// Said once, as a new conversation opens: the remote servers in Settings that this agent cannot take.
+    /// Report skipped servers when the conversation first opens.
     fn skipped_notice(&self) -> Option<Out> {
-        let skipped = &self.mcp.skipped;
-        if self.resume || skipped.is_empty() {
+        if self.resume {
             return None;
         }
-        let names = skipped.join(", ");
-        Some(Out::Event(WbEvent::Notice {
-            text: format!(
-                "Remote MCP servers are unavailable in {} sessions in Nexus: {names}.",
-                self.profile.name
-            ),
-        }))
+        crate::mcp_servers::left_out_notice(&self.mcp.skipped).map(|text| Out::Event(WbEvent::Notice { text }))
     }
 
     /// The modes a session's answer offers: ACP's `modes.availableModes`, and the agent's `mode` config option. None when it
@@ -1090,9 +1093,6 @@ impl Driver {
 
     /// What the call shows as: a known tool name where the kind says enough, else the agent's own name and input.
     fn shown_as(call: &Call, profile: &Profile) -> (String, Value) {
-        if call.name.starts_with("mcp__") {
-            return (call.name.clone(), call.raw_input.clone());
-        }
         let diff = call
             .content
             .iter()
@@ -1132,6 +1132,10 @@ impl Driver {
                 ("Bash".into(), json!({ "command": command }))
             }
             _ => {
+                if let Some(name) = &call.mcp_name {
+                    let input = call.mcp_input.as_ref().unwrap_or(&call.raw_input);
+                    return (name.clone(), input.clone());
+                }
                 let name = [&call.name, &call.title]
                     .into_iter()
                     .find(|name| !name.is_empty())
@@ -1149,21 +1153,25 @@ impl Driver {
         };
         let mut out = self.end_text();
         let text = |key: &str| update.get(key).and_then(Value::as_str).map(String::from);
-        let title = text("title");
-        let name = text("name");
-        let mcp_name = self
+        let mcp_tool = self
             .profile
             .mcp_tool_name
-            .and_then(|normalize| normalize(name.as_deref().or(title.as_deref())?, &self.mcp.names()));
+            .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
         if let Some(kind) = text("kind") {
             call.kind = kind;
         }
-        if let Some(title) = title {
+        if let Some(title) = text("title") {
             call.title = title;
         }
-        if let Some(name) = mcp_name.or(name) {
+        if let Some(name) = text("name") {
             call.name = name;
+        }
+        if let Some(tool) = mcp_tool
+            && call.mcp_name.get_or_insert_with(|| tool.name.clone()) == &tool.name
+            && let Some(input) = tool.input
+        {
+            call.mcp_input = Some(input.clone());
         }
         if let Some(status) = text("status") {
             call.status = status;
@@ -1208,6 +1216,7 @@ impl Driver {
         }
         if ended && !call.ended {
             call.ended = true;
+            let mcp_output = self.profile.mcp_tool_output.and_then(|format| format(&call.raw_output));
             let mut output: Vec<String> = call
                 .content
                 .iter()
@@ -1215,7 +1224,7 @@ impl Driver {
                 .filter_map(|entry| entry.pointer("/content/text").and_then(Value::as_str))
                 .map(String::from)
                 .collect();
-            if output.is_empty() {
+            if mcp_output.is_none() && output.is_empty() {
                 if let Some(formatted) = self
                     .profile
                     .tool_presentation
@@ -1232,7 +1241,7 @@ impl Driver {
                     }
                 }
             }
-            let (output, truncated) = cap(output.join("\n"));
+            let (output, truncated) = cap(mcp_output.map_or_else(|| output.join("\n"), String::from));
             out.push(Out::Event(WbEvent::ToolResult {
                 id,
                 output,

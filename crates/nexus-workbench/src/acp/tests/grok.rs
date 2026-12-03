@@ -1,6 +1,8 @@
 use super::*;
 use PermissionMode::{Auto, Default, Plan};
 
+mod mcp;
+
 fn open(mode: PermissionMode, resume: bool) -> (Driver, Value) {
     open_with_mcp(mode, resume, SessionMcp::default())
 }
@@ -22,7 +24,7 @@ fn open_with_mcp(mode: PermissionMode, resume: bool, mcp: SessionMcp) -> (Driver
             "result":{
                 "protocolVersion":1,
                 "authMethods":[{"id":"grok.com"}],
-                "agentCapabilities":{"loadSession":true}
+                "agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":true}}
             }
         })
         .to_string(),
@@ -30,59 +32,6 @@ fn open_with_mcp(mode: PermissionMode, resume: bool, mcp: SessionMcp) -> (Driver
     let [request]: [Value; 1] = sent(&out).try_into().expect("one session request");
     assert_eq!(request["method"], if resume { "session/load" } else { "session/new" });
     (driver, request)
-}
-
-#[test]
-fn grok_opens_with_session_servers_and_reports_qualified_mcp_calls() {
-    let servers = vec![
-        json!({"name":"nexus","command":"/app","args":["--mcp-launch=nexus"],"env":[]}),
-        json!({"name":"nexus_browser","command":"/app","args":["--mcp-launch=nexus_browser"],"env":[]}),
-    ];
-    for resume in [false, true] {
-        let mcp = SessionMcp {
-            servers: servers.clone(),
-            skipped: vec![],
-        };
-        let (mut driver, open) = open_with_mcp(Default, resume, mcp);
-        assert_eq!(open["params"]["mcpServers"], json!(servers));
-        let id = answer_open(&mut driver, &open["id"], Default);
-        driver.read(&reply(&id, None));
-
-        let input = json!({"title":"Draft"});
-        let page = json!({"page":{"id":"pag_draft","title":"Draft"}});
-        let call = json!({
-            "jsonrpc":"2.0", "method":"session/update", "params":{
-                "sessionId":SESSION, "update":{
-                    "sessionUpdate":"tool_call", "toolCallId":"page", "name":"nexus__createPage",
-                    "kind":"other", "status":"completed", "rawInput":input, "rawOutput":page,
-                }
-            }
-        });
-        let out = driver.read(&call.to_string());
-        assert!(out.iter().any(
-            |out| matches!(out, Out::Event(WbEvent::Tool { name, input: actual, .. })
-            if name == "mcp__nexus__createPage" && *actual == input)
-        ));
-        assert!(
-            out.iter()
-                .any(|out| matches!(out, Out::Event(WbEvent::ToolResult { output, .. })
-            if output == &page.to_string()))
-        );
-
-        let input = json!({"url":"http://localhost:3000"});
-        let approval = json!({
-            "jsonrpc":"2.0", "id":0, "method":"session/request_permission", "params":{
-                "sessionId":SESSION, "toolCall":{
-                    "toolCallId":"browser", "title":"nexus_browser__browser_open", "kind":"read", "rawInput":input,
-                }, "options":[]
-            }
-        });
-        let out = driver.read(&approval.to_string());
-        assert!(out.iter().any(
-            |out| matches!(out, Out::Event(WbEvent::Approval { tool, input: actual, .. })
-            if tool == "mcp__nexus_browser__browser_open" && *actual == input)
-        ));
-    }
 }
 
 fn answer_open(driver: &mut Driver, id: &Value, mode: PermissionMode) -> Value {
@@ -96,16 +45,11 @@ fn answer_open(driver: &mut Driver, id: &Value, mode: PermissionMode) -> Value {
 #[test]
 fn auto_sets_the_opening_flag_and_only_new_sessions_get_tool_rules() {
     for resume in [false, true] {
-        for (mode, mut meta) in [
-            (Default, json!({})),
-            (Plan, json!({})),
-            (Auto, json!({"autoMode":true})),
-        ] {
-            if !resume {
-                meta["rules"] = json!(crate::driver::session_tool_instructions());
-            }
+        for mode in [Default, Plan, Auto] {
             let (_, request) = open(mode, resume);
-            assert_eq!(request["params"]["_meta"], meta, "{mode:?}, resume={resume}");
+            let meta = &request["params"]["_meta"];
+            assert_eq!(meta.get("autoMode"), (mode == Auto).then_some(&Value::Bool(true)));
+            assert_eq!(meta.get("rules").is_some(), !resume);
         }
     }
 }

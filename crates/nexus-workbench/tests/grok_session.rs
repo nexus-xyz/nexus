@@ -36,6 +36,11 @@ fn prompts(s: &Setup) -> Vec<String> {
         .collect()
 }
 
+fn assert_grok_open_rules(meta: &serde_json::Value) {
+    let rules = meta["rules"].as_str().expect("the rules sent to a new Grok session");
+    assert!(rules.contains("nexus__createPage") && rules.contains("nexus_browser__browser_open"));
+}
+
 #[tokio::test]
 async fn grok_auto_starts_and_picks_up_mode_changes_after_stop() {
     let s = setup("grok-auto", Default::default());
@@ -74,13 +79,11 @@ async fn grok_auto_starts_and_picks_up_mode_changes_after_stop() {
         .lines()
         .map(|line| serde_json::from_str(line).expect("parse the recorded metadata"))
         .collect();
+    assert_grok_open_rules(&meta[0]);
+    assert_eq!(meta[0]["autoMode"], true);
     assert_eq!(
-        meta,
-        [
-            serde_json::json!({"autoMode": true, "rules": nexus_workbench::driver::session_tool_instructions()}),
-            serde_json::json!({}),
-            serde_json::json!({"autoMode": true})
-        ]
+        &meta[1..],
+        [serde_json::json!({}), serde_json::json!({"autoMode": true})]
     );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -158,13 +161,9 @@ async fn grok_auto_child_restarts_without_halting_when_its_parent_lowers_the_cei
         .lines()
         .map(|line| serde_json::from_str(line).expect("parse the recorded metadata"))
         .collect();
-    assert_eq!(
-        meta,
-        [
-            serde_json::json!({"autoMode": true, "rules": nexus_workbench::driver::session_tool_instructions()}),
-            serde_json::json!({}),
-        ]
-    );
+    assert_grok_open_rules(&meta[0]);
+    assert_eq!(meta[0]["autoMode"], true);
+    assert_eq!(&meta[1..], [serde_json::json!({})]);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

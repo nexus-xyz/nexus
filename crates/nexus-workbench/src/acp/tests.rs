@@ -93,7 +93,7 @@ fn opened(acp: &mut Driver) -> Vec<Out> {
 }
 
 /// The servers the host launched with go in `session/new`, and again in `session/load`: agy starts a conversation's
-/// servers each time it opens it. A new conversation says once which remote servers agy cannot take.
+/// servers each time it opens it. A new conversation lists the servers that did not start.
 #[test]
 fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
     let mcp = || SessionMcp {
@@ -122,7 +122,7 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
     assert_eq!(new["params"]["mcpServers"], json!(mcp().servers));
     assert_eq!(
         notices(&out),
-        ["Remote MCP servers are unavailable in Antigravity sessions in Nexus: docs, jira."]
+        ["These MCP servers did not start in this session: docs, jira. Start the session again to try them again."]
     );
 
     let mut resumed = antigravity(&Start {
@@ -144,26 +144,31 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
         .find(|message| message["method"] == "session/load")
         .expect("a load");
     assert_eq!(load["params"]["mcpServers"], json!(mcp().servers));
+    let loaded = resumed.read(&json!({"jsonrpc":"2.0","id":load["id"],"result":{"sessionId":SESSION}}).to_string());
+    assert!(notices(&loaded).is_empty());
 }
 
 /// agy names a session server's tool `mcp_<server>_<tool>`; the app reads `mcp__<server>__<tool>`, so page links and
 /// the tool rows see agy's calls as they see Claude Code's. A server name with an underscore keeps it.
 #[test]
 fn session_server_tools_take_the_apps_mcp_names() {
-    let mcp_tool_name = ACP_PROFILE.mcp_tool_name.expect("Antigravity's MCP tool names");
-    let servers = ["nexus".to_string(), "nexus_browser".to_string()];
+    let mcp_tool_name = |name: &str| {
+        let normalize = ACP_PROFILE.mcp_tool_name.expect("Antigravity's MCP tool names");
+        let servers = ["nexus".to_string(), "nexus_browser".to_string()];
+        normalize(&json!({"name":name}), &servers).map(|tool| tool.name)
+    };
     assert_eq!(
-        mcp_tool_name("mcp_nexus_createPage", &servers).as_deref(),
+        mcp_tool_name("mcp_nexus_createPage").as_deref(),
         Some("mcp__nexus__createPage")
     );
     assert_eq!(
-        mcp_tool_name("mcp_nexus_browser_browser_open", &servers).as_deref(),
+        mcp_tool_name("mcp_nexus_browser_browser_open").as_deref(),
         Some("mcp__nexus_browser__browser_open")
     );
     // Not a launched server's, or not an MCP tool: agy's own name stays.
-    assert_eq!(mcp_tool_name("mcp_linear_list_issues", &servers), None);
-    assert_eq!(mcp_tool_name("run_command", &servers), None);
-    assert_eq!(mcp_tool_name("mcp_nexus_", &servers), None);
+    assert_eq!(mcp_tool_name("mcp_linear_list_issues"), None);
+    assert_eq!(mcp_tool_name("run_command"), None);
+    assert_eq!(mcp_tool_name("mcp_nexus_"), None);
 
     // As agy 1.5.15 sends it (recorded 2026-11-23): `name`, kind `other`, and its own `toolSummary` in the input.
     let mut acp = antigravity(&start());
