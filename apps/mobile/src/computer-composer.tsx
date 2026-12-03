@@ -1,8 +1,11 @@
 import { router, useNavigation } from "expo-router";
 import { DrawerActions } from "expo-router/react-navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { ScreenKeyboardAvoidingView } from "./screen-keyboard";
+import { useScreenFocused } from "./screen-focus";
+import { useFocusOnOpen } from "./focus-on-open";
+import { HomeGlow } from "./home-glow";
 import { availableBranches, projectEffortUnknown, projectRoutes, replacesProjectEffort, validSelection, type ComputerSession } from "./computer-session";
 import { useAuth, useCore } from "./auth";
 import { useComputerSession, useComputerState } from "./computers";
@@ -50,6 +53,8 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
   const theme = useTheme();
   const navigation = useNavigation();
   const [focused, setFocused] = useState(false);
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  const screenFocused = useScreenFocused();
   const [lines, setLines] = useState(1);
   const [picker, setPicker] = useState<"summary" | "project" | "branch" | "model" | "effort" | "payer" | null>(null);
   const [pickerQuery, setPickerQuery] = useState("");
@@ -117,10 +122,15 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
       ? `Confirm the project to start a session in ${startProject}.`
       : `${startProject} isn't in this computer's saved projects. Choose a project to continue.`
     : null;
+  // Ready to type as it opens, as a new chat is, once the computer's draft has loaded and no sheet is open.
+  useFocusOnOpen(input, state.loaded && !state.unreadable && !busy && picker === null && screenFocused);
   const payerKind = route?.payer ?? project?.payer?.kind;
   const payerText = payerKind === "plan" ? "Plan" : payerKind === "apiKey" ? "API key" : payerKind === "gateway" ? "Nexus" : "Who pays";
   return <ScreenKeyboardAvoidingView style={[styles.screen, { backgroundColor: theme.screen }]} behavior="padding">
     <NativeSessionHeader title="New session" origin={computer?.name ?? "Computer"} status={reachText} onSidebar={() => navigation.dispatch(DrawerActions.openDrawer())} onDetails={() => { Keyboard.dismiss(); setPicker("summary"); }} />
+    {/* The body in its own frame, which the keyboard shortens, so the glow rises with the composer. */}
+    <View style={styles.screen}>
+    <HomeGlow visible={!busy} active={screenFocused} />
     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
       <View style={styles.mark}><NexusMark size={40} /></View>
       <Text style={[styles.title, { color: theme.foreground }]} accessibilityRole="header">{greeting(name)}</Text>
@@ -141,9 +151,9 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
         {pending.state !== "uncertain" ? <Pressable onPress={() => void session.retry()} style={styles.action} accessibilityRole="button"><Text style={[styles.label, { color: theme.foreground }]}>Check request</Text></Pressable> : null}
         {pending.state === "uncertain" || session.now() >= pending.envelope.expiresAt ? <Pressable onPress={dismiss} style={styles.action} accessibilityRole="button"><Text style={[styles.label, { color: theme.muted }]}>Stop checking</Text></Pressable> : null}
       </View> : null}
-      <Composer theme={theme} halo={busy ? "working" : "waiting"} focused={focused} box={lines > 1}>
+      <Composer theme={theme} halo={busy ? "working" : "waiting"} focused={focused} box={lines > 1} fade={false}>
         <View style={styles.sourceRow}><View style={styles.destination}><RunOn computerId={computerId} draft={state.draft} disabled={busy} /></View><SettingsChip label="Project" value={prefilling ? (startProject ?? "Choose project") : (project?.name ?? "Choose project")} disabled={busy} onPress={() => setPicker("project")} /></View>
-        <TextInput editable={state.loaded && !state.preparing && pending?.kind !== "startSession" && !state.created} value={state.draft} onChangeText={(value) => session.setDraft(value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+        <TextInput ref={input} editable={state.loaded && !state.preparing && pending?.kind !== "startSession" && !state.created} value={state.draft} onChangeText={(value) => session.setDraft(value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           onContentSizeChange={(event) => setLines(linesOf(event.nativeEvent.contentSize.height - INPUT_PAD))}
           multiline scrollEnabled textAlignVertical="top" placeholder={agent ? `Ask ${agent}…` : "Build anything"} placeholderTextColor={theme.muted} accessibilityLabel="Message for computer" style={[composerControls.input, { color: theme.foreground }]} />
         <View style={styles.toolbar}>
@@ -155,6 +165,7 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
           <ComposerSend theme={theme} onPress={() => { haptic("send"); void session.start(); }} disabled={disabled} loading={busy} label="Start session" />
         </View>
       </Composer>
+    </View>
     </View>
     <Sheet visible={picker !== null} onClose={() => setPicker(null)}><SheetTitle>{picker === "project" ? "Saved project" : picker === "branch" ? "Starting branch" : picker === "model" ? "Model" : picker === "effort" ? "Reasoning effort" : picker === "payer" ? "Who pays" : "New session settings"}</SheetTitle>
       <ScrollView key={picker} style={{ maxHeight: height * 0.7 }} keyboardShouldPersistTaps="handled">

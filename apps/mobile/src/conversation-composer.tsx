@@ -12,9 +12,10 @@ import type { Theme } from "@/theme";
 
 /**
  * The floating composer: Liquid Glass on iOS 26 (`glass.tsx` has the stand-ins), over a fade of the screen, in its halo.
- * `footer` sits under the pill, above the home indicator (the Assistant's line).
+ * `footer` sits under the pill, above the home indicator (the Assistant's line). `fade` false leaves the screen under
+ * the pill unfaded: an empty chat has nothing scrolling there, and its glow (`home-glow.tsx`) shows around the pill.
  */
-export function Composer({ theme, halo, focused, box, footer, children }: { theme: Theme; halo: Halo; focused: boolean; box: boolean; footer?: React.ReactNode; children: React.ReactNode }) {
+export function Composer({ theme, halo, focused, box, fade = true, footer, children }: { theme: Theme; halo: Halo; focused: boolean; box: boolean; fade?: boolean; footer?: React.ReactNode; children: React.ReactNode }) {
   const insets = useSafeAreaInsets();
   // The home indicator's inset below the pill while the keyboard is down, 8 pt above it while up, eased with the
   // keyboard's own progress on the UI thread rather than switched when it starts to move. The sidebar's keyboard leaves it.
@@ -24,7 +25,7 @@ export function Composer({ theme, halo, focused, box, footer, children }: { them
   const bottom = useAnimatedStyle(() => ({ paddingBottom: owns ? interpolate(progress.value, [0, 1], [closed, 8]) : closed }));
   return (
     <Reanimated.View style={[styles.composer, bottom]}>
-      <EdgeFade color={theme.screen} edge="bottom" style={[StyleSheet.absoluteFill, { top: -20 }]} />
+      {fade ? <EdgeFade color={theme.screen} edge="bottom" style={[StyleSheet.absoluteFill, { top: -20 }]} /> : null}
       <View>
         <Glass style={[styles.pill, box && styles.box]}>{children}</Glass>
         {halo ? <ComposerHalo halo={halo} focused={focused} box={box} theme={theme} /> : null}

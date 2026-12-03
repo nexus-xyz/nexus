@@ -78,6 +78,22 @@ export const FOLLOW = { out: 120, in: 220, after: 90, rise: 4 } as const;
 
 /** The working halo's breath: from 15 % to full and back, 3 s each way, on a sine. */
 export const BREATH = { low: 0.15, half: 3000, easing: Easing.bezier(0.37, 0, 0.63, 1) } as const;
+/**
+ * A new chat's glow (`home-glow.tsx`), ice light behind the empty screen. It is ambient, not UI motion, so it runs past
+ * 300 ms. On open it rises 64 pt into view at full strength over 1.1 s, then settles to 75 % over 1.6 s. While the chat
+ * stays empty, its light keeps drifting: each pool crosses in 9 to 11 s, and the base breathes 6 % bigger every 6 s, on
+ * a sine. Under Reduce Motion it just fades in to rest, and nothing drifts.
+ */
+export const GLOW = {
+  rise: 64,
+  bloom: 1100,
+  settle: 1600,
+  rest: 0.75,
+  breathe: 6000,
+  grow: 1.06,
+  drift: [9000, 11000],
+  easing: Easing.bezier(0.37, 0, 0.63, 1),
+} as const;
 /** "Thinking" and the dictation's dot: from full to 35 % and back, 700 ms each way. Stops on the first word. */
 export const PULSE = { low: 0.35, half: 700, easing: Easing.linear } as const;
 /** A running mark or ring: one turn a second. */

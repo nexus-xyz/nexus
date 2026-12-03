@@ -23,6 +23,8 @@ import { ComposerPicker, ComposerSend, composerControls, INPUT_PAD } from "@/com
 import { ConsentSheet, keptConsent } from "@/consent-sheet";
 import { ScreenKeyboardAvoidingView } from "@/screen-keyboard";
 import { useScreenFocused } from "@/screen-focus";
+import { useFocusOnOpen } from "@/focus-on-open";
+import { HomeGlow } from "@/home-glow";
 import { contextUse } from "@/context";
 import { ContextRing } from "@/context-ring";
 import { TextInput } from "@/controls";
@@ -978,6 +980,11 @@ export default function Session() {
     Keyboard.dismiss();
     voice.start();
   };
+  // A new chat is empty until its first message: it glows, and its message field takes focus as the screen opens.
+  const empty = !id && !messages.length;
+  const [openedEmpty] = useState(empty);
+  const overlay = !!(sheet || answerMenu || question || picking || attaching || editing || editorAttach || sendMenu || choosingTeam || openQuote || restoring || showContext);
+  useFocusOnOpen(editorInput, empty && screenFocused && !overlay);
 
   if (voice.open) return (
     <View style={[styles.screen, { paddingTop: insets.top, backgroundColor: theme.screen }]}>
@@ -999,6 +1006,7 @@ export default function Session() {
     <ScreenKeyboardAvoidingView style={styles.screen}>
       {/* The content above the keyboard; the dropdowns are drawn in it, over the list and the composer. */}
       <View ref={content} style={styles.screen}>
+        {openedEmpty ? <HomeGlow visible={empty} active={screenFocused} /> : null}
         <FlatList
           ref={list}
           data={messages}
@@ -1154,7 +1162,7 @@ export default function Session() {
           {reference ? <ComposerReferences query={reference.query} pending={referencePending} onPick={(read) => addReference(read, reference)}
             onClose={() => setDismissedReference(draft)} /> : null}
           {slash !== null ? <SlashMenu entries={[...skills, ...COMMANDS]} query={slash} onPick={pickSlash} /> : null}
-          <Composer theme={theme} halo={haloOf({ busy, chat: id, sent: messages.length })} focused={focused} box={lines > 1 || pastes.length > 0}>
+          <Composer theme={theme} halo={haloOf({ busy, chat: id, sent: messages.length })} focused={focused} box={lines > 1 || pastes.length > 0} fade={!empty}>
             {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft} onLeaveChat={() => kept.remove()} /> : null}
             <ImageTray images={attached.images} problem={attached.problem} preparing={attached.preparing} onRemove={removeImage} theme={theme} />
             <ComposerQuotes quotes={quotes} onOpen={(quote) => { haptic("tap"); setOpenQuote(quote); }} onRemove={removeQuote} />
