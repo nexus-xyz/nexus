@@ -164,6 +164,7 @@ mod page_canvas;
 mod page_card;
 mod page_card_menu;
 mod page_comment_anchors;
+mod page_comment_card;
 mod page_comment_rules;
 mod page_comments;
 mod page_header;
