@@ -2477,6 +2477,7 @@ impl Workspace {
                             "launch-mode",
                             agent,
                             mode,
+                            None,
                             palette,
                             |row, mode| {
                                 row.on_click(cx.listener(move |this, _, _, cx| {
@@ -3178,9 +3179,8 @@ impl Workspace {
     fn render_model_detail(&self, row: LaunchRow, in_session: bool, palette: Palette, cx: &mut Context<Self>) -> Div {
         let form = &self.code_form;
         let picked = self.launch_row_picked(&row, self.session_pick().as_ref());
-        let values = in_session
-            .then(|| self.code_session().map(|session| session.picker_values()))
-            .flatten();
+        let session = self.code_session().filter(|_| in_session);
+        let values = session.map(|session| session.picker_values());
         let section = |name: &'static str| div().text_size(px(11.5)).text_color(palette.faint).child(name);
         let segment = |id: SharedString, content: AnyElement, on: bool, enabled: bool| {
             h_flex()
@@ -3432,10 +3432,8 @@ impl Workspace {
         }
 
         // Permissions: one icon per mode, and the picked one's name and meaning under them.
-        let mode_agent = self
-            .code_session()
-            .filter(|_| in_session)
-            .map_or(row.agent, |session| session.agent);
+        let mode_agent = session.map_or(row.agent, |session| session.agent);
+        let started = session.and_then(|session| session.live_started_mode());
         let behavior = nexus_workbench::harness::harness(mode_agent);
         let mode = values.as_ref().map_or(form.mode, |values| values.mode);
         let mode = mode_for_agent(mode_agent, Some(mode));
@@ -3444,6 +3442,8 @@ impl Workspace {
             .filter(|(each, ..)| behavior.offered_modes().contains(each))
             .map(|&(each, ..)| {
                 let (name, _) = super::code_dock::mode_words(mode_agent, each);
+                let hint = super::code_dock::mode_restart_hint(mode_agent, started, each)
+                    .map_or_else(|| SharedString::from(name), SharedString::from);
                 let on = mode == each;
                 segment(
                     SharedString::from(format!("launch-mode-{}", each.as_str())),
@@ -3454,7 +3454,7 @@ impl Workspace {
                     on,
                     true,
                 )
-                .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
                 .on_click({
                     let row = row.clone();
                     cx.listener(move |this, _, _, cx| this.pick_panel_mode(row.clone(), each, cx))

@@ -201,6 +201,38 @@ fn opencode_reads_its_modes_in_claudes_words() {
 }
 
 #[test]
+fn mode_hint_marks_only_picks_that_need_a_restart() {
+    use super::mode_restart_hint;
+    use PermissionMode::{AcceptEdits, BypassPermissions, Default, Plan};
+
+    let hint = |started, mode| mode_restart_hint(SessionAgent::Opencode, started, mode);
+    assert_eq!(
+        hint(Some(AcceptEdits), BypassPermissions).as_deref(),
+        Some("Stop the session to use Bypass permissions.")
+    );
+    assert_eq!(
+        hint(Some(AcceptEdits), Default).as_deref(),
+        Some("Stop the session to use Manual.")
+    );
+    assert_eq!(hint(None, BypassPermissions), None);
+    assert_eq!(hint(Some(AcceptEdits), Plan), None);
+    assert_eq!(hint(Some(AcceptEdits), AcceptEdits), None);
+    assert_eq!(
+        mode_restart_hint(SessionAgent::Codex, Some(Default), BypassPermissions),
+        None
+    );
+}
+
+#[test]
+#[cfg(feature = "grok")]
+fn grok_mode_hint_uses_the_pick_label() {
+    assert_eq!(
+        super::mode_restart_hint(SessionAgent::Grok, Some(PermissionMode::Default), PermissionMode::Auto).as_deref(),
+        Some("Stop the session to use Auto.")
+    );
+}
+
+#[test]
 fn modes_read_in_claudes_words_and_order() {
     let names: Vec<_> = MODES.iter().map(|(_, name, _)| *name).collect();
     assert_eq!(names, ["Manual", "Accept edits", "Plan", "Auto", "Bypass permissions"]);

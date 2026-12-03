@@ -324,8 +324,8 @@ pub trait Harness: Sync {
     fn offered_modes(&self) -> &'static [PermissionMode];
     /// The message to show when this agent does not offer Auto.
     fn no_auto_reason(&self) -> Option<&'static str>;
-    /// True when this change requires a restart regardless of the agent's launch mode.
-    fn mode_change_requires_restart(&self, _current: PermissionMode, _next: PermissionMode) -> bool {
+    /// True when the running agent needs a new start to use `next` given its launch mode.
+    fn mode_change_requires_restart(&self, _started: PermissionMode, _next: PermissionMode) -> bool {
         false
     }
     /// The mode a new desktop Code session uses when the person has no saved choice.

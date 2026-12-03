@@ -136,6 +136,17 @@ pub(crate) fn mode_words(agent: SessionAgent, mode: PermissionMode) -> (&'static
         })
 }
 
+pub(super) fn mode_restart_hint(
+    agent: SessionAgent,
+    started: Option<PermissionMode>,
+    mode: PermissionMode,
+) -> Option<String> {
+    let started = started?;
+    nexus_workbench::harness::harness(agent)
+        .mode_change_requires_restart(started, mode)
+        .then(|| format!("Stop the session to use {}.", mode_words(agent, mode).0))
+}
+
 /// The mode ⇧Tab moves to at the start of the prompt: the next the agent offers, in the menu's order, round to the
 /// first. Bypass permissions is left out, as the cycle key leaves it out: it is picked from its menu, on purpose.
 pub(super) fn next_prompt_mode(current: PermissionMode, offered: &[PermissionMode]) -> Option<PermissionMode> {
@@ -1211,7 +1222,12 @@ impl Workspace {
                 let Some(session) = self.code_session() else {
                     return false;
                 };
-                self.cycle_open_session_mode(session.agent, session.picker_values().mode, session.live, cx);
+                self.cycle_open_session_mode(
+                    session.agent,
+                    session.picker_values().mode,
+                    session.live_started_mode(),
+                    cx,
+                );
                 true
             }
             View::NewCode => {
@@ -1231,10 +1247,10 @@ impl Workspace {
         &mut self,
         agent: SessionAgent,
         current: PermissionMode,
-        live: bool,
+        started: Option<PermissionMode>,
         cx: &mut Context<Self>,
     ) {
-        match nexus_workbench::cycle::next_session_mode(agent, current, live) {
+        match nexus_workbench::cycle::next_session_mode(agent, current, started) {
             Ok(Some(next)) => self.update_session(None, None, Some(next), cx),
             Ok(None) => {}
             Err(text) => {
@@ -1767,6 +1783,7 @@ impl Workspace {
                                 "code-mode",
                                 agent,
                                 shown.mode,
+                                session.live_started_mode(),
                                 palette,
                                 |row, mode| {
                                     row.on_click(cx.listener(move |this, _, _, cx| {
@@ -2779,6 +2796,7 @@ pub(super) fn mode_menu(
     id: &'static str,
     agent: SessionAgent,
     current: PermissionMode,
+    started: Option<PermissionMode>,
     palette: Palette,
     pick: impl Fn(Stateful<Div>, PermissionMode) -> Stateful<Div>,
 ) -> AnyElement {
@@ -2789,11 +2807,13 @@ pub(super) fn mode_menu(
                 .iter()
                 .filter(|(mode, ..)| offered.contains(mode))
                 .flat_map(|&(mode, ..)| {
-                    let (name, hint) = mode_words(agent, mode);
+                    let (name, description) = mode_words(agent, mode);
+                    let hint = mode_restart_hint(agent, started, mode)
+                        .map_or_else(|| SharedString::from(description), SharedString::from);
                     let row = menu_row(
                         SharedString::from(format!("{id}-{}", mode.as_str())),
                         name.into(),
-                        Some(hint.into()),
+                        Some(hint),
                         current == mode,
                         palette,
                     );

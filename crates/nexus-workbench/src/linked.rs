@@ -1297,8 +1297,8 @@ impl Workbench {
                     Some(&within) => {
                         let agent = harness(child.summary.agent);
                         // End only this process so its parent can resume it and its children can keep running.
-                        if agent.mode_change_requires_restart(child.summary.permission_mode, within)
-                            && let Some(live) = self.live(id)
+                        if let Some(live) = self.live(id)
+                            && agent.mode_change_requires_restart(live.started_mode, within)
                             && self.stop_live(&live, crate::StopReason::Stop, None).is_some()
                             && let Err(error) = self.append(
                                 id,

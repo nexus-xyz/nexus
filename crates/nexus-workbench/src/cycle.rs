@@ -45,15 +45,15 @@ pub fn next_mode(current: PermissionMode, offered: &[PermissionMode]) -> Option<
 pub fn next_session_mode(
     agent: SessionAgent,
     current: PermissionMode,
-    live: bool,
+    started: Option<PermissionMode>,
 ) -> Result<Option<PermissionMode>, String> {
     let harness = harness(agent);
     let offered = harness.offered_modes();
     let can_pick = |mode| mode != current && offered.contains(&mode);
     let next = next_mode_where(current, |mode| {
-        can_pick(mode) && (!live || !harness.mode_change_requires_restart(current, mode))
+        can_pick(mode) && started.is_none_or(|started| !harness.mode_change_requires_restart(started, mode))
     });
-    if next.is_none() && live && next_mode_where(current, can_pick).is_some() {
+    if next.is_none() && started.is_some() && next_mode_where(current, can_pick).is_some() {
         return Err(crate::harness::mode_restart_notice(harness.label()));
     }
     Ok(next)
@@ -221,7 +221,7 @@ mod tests {
     #[cfg(feature = "grok")]
     fn grok_cycles_through_auto_only_when_stopped() {
         use PermissionMode::{Auto, Default, Plan};
-        let next = |mode, live| next_session_mode(SessionAgent::Grok, mode, live);
+        let next = |mode, live: bool| next_session_mode(SessionAgent::Grok, mode, live.then_some(mode));
         assert_eq!(next(Default, true), Ok(Some(Plan)));
         assert_eq!(next(Plan, true), Ok(Some(Default)));
         assert_eq!(
@@ -230,6 +230,18 @@ mod tests {
         );
         assert_eq!(next(Default, false), Ok(Some(Auto)));
         assert_eq!(next(Auto, false), Ok(Some(Plan)));
+    }
+
+    #[test]
+    #[cfg(feature = "opencode")]
+    fn opencode_cycles_through_modes_with_its_launch_rules() {
+        use PermissionMode::{AcceptEdits, BypassPermissions, Default, Plan};
+        let next = |mode, started| next_session_mode(SessionAgent::Opencode, mode, started);
+        assert_eq!(next(AcceptEdits, Some(AcceptEdits)), Ok(Some(Plan)));
+        assert_eq!(next(Plan, Some(AcceptEdits)), Ok(Some(AcceptEdits)));
+        assert_eq!(next(Plan, Some(Default)), Ok(Some(Default)));
+        assert_eq!(next(BypassPermissions, Some(BypassPermissions)), Ok(Some(Plan)));
+        assert_eq!(next(Plan, None), Ok(Some(Default)));
     }
 
     #[test]

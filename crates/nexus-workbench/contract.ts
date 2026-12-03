@@ -797,6 +797,8 @@ export interface SessionConnection {
 }
 
 export interface AgentCapabilities {
+  /** The mode this process started in. Absent from older hosts. */
+  startedMode?: PermissionMode;
   connection?: SessionConnection;
   /** Current-process command discovery; absent before discovery, empty means none. */
   commands?: string[];

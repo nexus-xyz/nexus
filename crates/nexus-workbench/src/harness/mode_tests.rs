@@ -241,6 +241,32 @@ fn every_agent_has_a_supported_default_mode() {
     }
 }
 
+#[test]
+fn restart_policy_matches_every_acp_mode_mapping() {
+    for agent in SessionAgent::ALL {
+        let profile = match agent {
+            SessionAgent::Antigravity => antigravity::ACP_PROFILE,
+            #[cfg(feature = "cursor")]
+            SessionAgent::Cursor => cursor::ACP_PROFILE,
+            #[cfg(feature = "opencode")]
+            SessionAgent::Opencode => opencode::ACP_PROFILE,
+            #[cfg(feature = "grok")]
+            SessionAgent::Grok => grok::ACP_PROFILE,
+            SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus => continue,
+        };
+        let mapping = profile.modes.expect("ACP mode mapping");
+        for started in EVERY_MODE {
+            for next in EVERY_MODE {
+                assert_eq!(
+                    (mapping.at_start)(started, next),
+                    harness(agent).mode_change_requires_restart(started, next),
+                    "{agent:?} started in {started:?}, switching to {next:?}"
+                );
+            }
+        }
+    }
+}
+
 /// Claude Code's command line carries its mode.
 #[test]
 fn claude_code_starts_in_its_mode() {
