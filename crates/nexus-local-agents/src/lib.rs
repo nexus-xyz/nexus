@@ -1041,6 +1041,46 @@ mod tests {
     const CLOUD_USAGE: &str = include_str!("../../nexus-client/tests/fixtures/agy-1.5.11-usage-google-cloud.json");
 
     #[test]
+    fn gemini_four_models_share_the_recorded_quota_group() {
+        let groups = read_antigravity_usage(include_str!("../../nexus-client/tests/fixtures/agy-1.5.23-usage.json"))
+            .expect("quota groups");
+        assert_eq!(groups.len(), 2);
+        let gemini = &groups[0];
+        assert_eq!(gemini.name, "Gemini Models");
+        assert_eq!(
+            gemini.models,
+            [
+                "Gemini 4 Neon",
+                "Gemini 4 Carbon",
+                "Gemini 4 Hydrogen",
+                "Orchestrator (Neon)",
+                "Orchestrator (Carbon)",
+                "Orchestrator (Argon)",
+            ]
+        );
+        assert_eq!(gemini.buckets.len(), 2);
+        for (bucket, (window, remaining, reset)) in gemini.buckets.iter().zip([
+            ("weekly", 0.479_222_595_691_680_9, "2026-12-08T19:19:40Z"),
+            ("5h", 0.305_017_143_487_930_3, "2026-12-03T16:16:44Z"),
+        ]) {
+            assert_eq!(bucket.window, window);
+            assert!((bucket.remaining - remaining).abs() < 1e-9);
+            assert_eq!(bucket.resets_at.as_deref(), Some(reset));
+        }
+
+        let listed = read_antigravity_models(include_str!("../../nexus-client/tests/fixtures/agy-1.5.23-models.txt"))
+            .expect("model list");
+        let gemini_four = listed.iter().filter(|(id, _)| id.starts_with("gemini-4-"));
+        assert_eq!(gemini_four.clone().count(), 11);
+        for (id, _) in gemini_four {
+            assert_eq!(quota_group_of(&groups, id), Some(gemini), "{id}");
+        }
+        for id in ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"] {
+            assert_eq!(quota_group_of(&groups, id), Some(gemini), "{id}");
+        }
+    }
+
+    #[test]
     fn google_cloud_sign_in_answers_placeholder_quota() {
         let groups = read_antigravity_usage(CLOUD_USAGE).expect("an answer");
         assert_eq!(groups.len(), 1);
@@ -1218,6 +1258,7 @@ mod tests {
                 "{model}"
             );
         }
+        // This recording predates Hydrogen and lists Flash as its only Gemini model.
         assert_eq!(quota_group_of(&groups, "gemini-4-hydrogen"), None);
         assert_eq!(quota_group_of(&groups, ""), None);
         assert_eq!(version_triple("1.5.8"), Some((1, 5, 8)));
