@@ -32,6 +32,7 @@ pub mod codex_models;
 mod codex_rollouts;
 pub mod grok;
 mod grok_models;
+pub use grok_models::grok_reasoning_effort;
 pub mod launch;
 pub mod models;
 pub mod native_memory;
