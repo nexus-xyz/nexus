@@ -78,11 +78,24 @@ fn agent_api() -> (String, Seen) {
                 let log = log.clone();
                 async move {
                     let path = request.uri().path().to_string();
+                    let put = request.method() == axum::http::Method::PUT;
                     let bytes: Bytes = axum::body::to_bytes(request.into_body(), usize::MAX)
                         .await
                         .unwrap_or_default();
                     let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-                    log.lock().expect("log").push((path, headers, body.clone()));
+                    log.lock().expect("log").push((path.clone(), headers, body.clone()));
+                    if path == "/agent/pause" {
+                        // Only a PUT changes the pause; the view echoes it, as the agent API does.
+                        if !put {
+                            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+                        }
+                        let view = if body["paused"] == json!(true) {
+                            json!({ "paused": true, "pausedAt": "2026-12-03T14:02:00.000Z" })
+                        } else {
+                            json!({ "paused": false })
+                        };
+                        return axum::Json(view).into_response();
+                    }
                     reply(&body)
                 }
             });
@@ -237,6 +250,43 @@ fn each_failure_has_a_machine_readable_code() {
     let missing = run(&["agent", "ask"], true);
     assert_eq!(missing.code, 2);
     assert!(missing.seen.is_empty());
+}
+
+#[test]
+fn pause_and_resume_put_the_pause_as_the_signed_in_person() {
+    let paused = run(&["agent", "pause"], true);
+    assert_eq!(paused.code, 0, "{}", paused.err);
+    assert_eq!(paused.seen.len(), 1);
+    let (path, headers, body) = &paused.seen[0];
+    assert_eq!(path, "/agent/pause");
+    assert_eq!(headers["authorization"], format!("Bearer {KEY}").as_str());
+    assert_eq!(body, &json!({ "paused": true }));
+    assert!(
+        paused.out.contains("Nexus is paused in this organization."),
+        "{}",
+        paused.out
+    );
+    assert!(paused.out.contains("nexus agent resume"), "{}", paused.out);
+
+    let resumed = run(&["agent", "resume"], true);
+    assert_eq!(resumed.code, 0, "{}", resumed.err);
+    assert_eq!(resumed.seen[0].2, json!({ "paused": false }));
+    assert!(resumed.out.contains("Nexus is running again"), "{}", resumed.out);
+
+    let printed = run(&["agent", "pause", "--json"], true);
+    assert_eq!(printed.code, 0, "{}", printed.err);
+    let view: Value = serde_json::from_str(&printed.out).expect("json");
+    assert_eq!(view, json!({ "paused": true, "pausedAt": "2026-12-03T14:02:00.000Z" }));
+
+    let unconfigured = run(&["agent", "pause", "--json"], false);
+    assert_eq!(unconfigured.code, 1);
+    let error: Value = serde_json::from_str(&unconfigured.err).expect("json");
+    assert_eq!(error["error"]["code"], "agents_api_unconfigured");
+    assert!(unconfigured.seen.is_empty());
+
+    let extra = run(&["agent", "pause", "now"], true);
+    assert_eq!(extra.code, 2);
+    assert!(extra.seen.is_empty());
 }
 
 #[test]
