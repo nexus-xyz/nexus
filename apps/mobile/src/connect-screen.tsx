@@ -231,6 +231,7 @@ export default function Connect({ fromSettings = false }: { fromSettings?: boole
         {invitation && attempt.kind === "connected" && <ConnectedComputer
           target={{ kind: "computer", id: attempt.computerId, deviceId: invitation.inviterDeviceId }}
           name={invitation.computerName}
+          celebrate
           onOpen={returnOnly === "1" ? undefined : open}
           onDone={from ? close : undefined}
         />}

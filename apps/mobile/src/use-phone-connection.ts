@@ -99,8 +99,8 @@ export function usePhoneConnection({ invitation, core, gateway, active }: {
               await confirmDeviceApprover(devices, { ...reader, ...paired.holder }, pairingQrText(invitation.inviterDeviceId, fingerprint));
             }
             if (signal.aborted) return;
+            // Approved: the screen says connected, with the success haptic, once the computer is listed and verified.
             setAttempt({ kind: "connected", computerId: paired.computerId });
-            haptic("success");
             return;
           }
           if (self?.state === "revoked") throw new Error("This phone was disconnected. Pair it again from a trusted device.");
@@ -142,7 +142,6 @@ export function usePhoneConnection({ invitation, core, gateway, active }: {
     confirm() {
       if (attempt.kind !== "confirm") return;
       setResult({ owner, attempt: { kind: "connected", computerId: attempt.computerId } });
-      haptic("success");
     },
   };
 }
