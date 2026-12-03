@@ -2,6 +2,7 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
 import { useAuth } from "@/auth";
+import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { ConnectButton, ConnectHeader } from "@/connect-controls";
 import { computerState, issueText, STATE_DETAIL, STATE_WORDS } from "@/computer-status";
 import { useComputers } from "@/computers";
@@ -44,9 +45,15 @@ export default function Computers() {
           value={problem.reason === "organization" ? "Switch" : problem.reason === "invalid" ? undefined : "Fix"}
           valueTone="primary"
           accessory={problem.reason === "organization" && switching ? <ActivityIndicator color={theme.muted} /> : undefined}
-          onPress={problem.reason === "organization" ? () => switchTo(problem.tenantId) : problem.reason === "invalid" ? undefined : () => { haptic("tap"); router.push("/computers/connect"); }}
+          onPress={problem.reason === "organization" ? () => switchTo(problem.tenantId) : problem.reason === "invalid" ? undefined : () => { haptic("tap"); router.push(problem.reason === "unconfirmed" ? CONFIRM_HREF : "/computers/connect"); }}
         />;
       })}
+    </Section>
+  ) : null;
+  // Trusted on Gateway, but its approver is not confirmed here: no computer is trusted and no session opens until it is.
+  const confirm = computers.approver ? (
+    <Section title="Finish setting up this phone" footer={UNCONFIRMED_TEXT}>
+      <Row label={confirmLabel(computers.approver.name)} icon="keys" detail="Type the fingerprint it shows in Settings → Devices." href={CONFIRM_HREF} />
     </Section>
   ) : null;
   // Gateway vouches for the person's devices: computers show up with no scan. Only a removed phone acts.
@@ -70,6 +77,7 @@ export default function Computers() {
 
   return (
     <Page onRefresh={() => void computers.refresh()}>
+      {confirm}
       {waiting}
       {empty ? <View style={styles.empty}>
         {computers.gateway ? <ConnectHeader title="No computer yet" icon="computer">

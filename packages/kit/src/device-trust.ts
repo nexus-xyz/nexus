@@ -270,6 +270,22 @@ async function recoveryChain(
   return chain;
 }
 
+/**
+ * This device's approver while the person has not confirmed it here ({@link confirmDeviceApprover}): until then this
+ * device trusts no other, so it opens no key copy and reaches no computer. `undefined` once confirmed, with `gateway`
+ * trust, or when the approver is not a trusted device Gateway lists (then only pairing again helps).
+ */
+export async function unconfirmedApprover(
+  devices: E2eDevice[],
+  self: Self,
+  store: DeviceTrustStore = deviceTrustStore(),
+): Promise<E2eDevice | undefined> {
+  if (self.trust === "gateway") return undefined;
+  const trust = await trustedDevices(devices, self, store);
+  const approver = devices.find((device) => device.id === trust.me.approvedBy);
+  return approver?.state === "trusted" && !trust.revoked.has(approver.id) && !trust.trusted.has(approver.id) ? approver : undefined;
+}
+
 /** Confirms only this device's direct approver, using the code read on that approver's own screen. */
 export async function confirmDeviceApprover(
   devices: E2eDevice[],

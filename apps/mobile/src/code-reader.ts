@@ -5,7 +5,7 @@
  * restart empties. Nothing decrypted is written to the device or sent anywhere.
  */
 import { CoreError, type CoreClient, type createCoreClient, type E2eDevice, type SyncedThread } from "@nexus/kit";
-import { deviceTrustMode, type DeviceTrustMode } from "@nexus/kit/device-trust";
+import { deviceTrustMode, type DeviceTrustMode, unconfirmedApprover } from "@nexus/kit/device-trust";
 import { b64u, type DeviceKey } from "@nexus/kit/e2e";
 import { deviceStatus, thisDevice } from "@nexus/kit/pairing";
 import { followThread } from "@nexus/kit/synced-follow";
@@ -244,6 +244,24 @@ export function useHeldThreads(core: Core, reader: SyncedReader | undefined, thr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [core, deviceId, pending, round]);
   return current?.held;
+}
+
+/**
+ * The device that approved this phone while the person has not confirmed it here (`unconfirmedApprover`): Gateway lists
+ * the phone as trusted, yet it opens no key copy. Checked again with each new directory read.
+ */
+export function useUnconfirmedApprover(ready: Ready | undefined): E2eDevice | undefined {
+  const [found, setFound] = useState<{ ready: Ready; approver?: E2eDevice }>();
+  useEffect(() => {
+    if (!ready || ready.reader.trust === "gateway") return;
+    let live = true;
+    const { deviceId, holder } = ready.reader;
+    unconfirmedApprover(ready.devices, { deviceId, ...holder, holder }).then((approver) => { if (live) setFound({ ready, approver }); }, () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [ready]);
+  return found && found.ready === ready ? found.approver : undefined;
 }
 
 /** Titles opened this launch, by thread and the last event they were read from: memory only. */

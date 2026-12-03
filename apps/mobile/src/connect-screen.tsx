@@ -23,7 +23,7 @@ import { EXPIRED, usePhoneConnection } from "@/use-phone-connection";
 type Method = "scan" | "link" | "manual";
 type ConnectionCode = { kind: "invitation"; invitation: PhoneInvitation } | { kind: "approval"; input: PairingInput };
 export default function Connect({ fromSettings = false }: { fromSettings?: boolean }) {
-  const params = useLocalSearchParams<{ from?: string; returnOnly?: string; approve?: string }>();
+  const params = useLocalSearchParams<{ from?: string; returnOnly?: string; approve?: string; confirm?: string }>();
   const from = fromSettings ? "settings" : params.from;
   const { returnOnly, approve: approval } = params;
   const core = useCore();
@@ -33,7 +33,8 @@ export default function Connect({ fromSettings = false }: { fromSettings?: boole
   const insets = useSafeAreaInsets();
   const incoming = useSyncExternalStore(watchConnectionIntent, connectionIntent, connectionIntent);
   const [active, setActive] = useState(false);
-  const [method, setMethod] = useState<Method>("scan");
+  // `confirm`: Computers and the session list send the person here to confirm this phone's approver.
+  const [method, setMethod] = useState<Method>(params.confirm === "1" ? "manual" : "scan");
   const [link, setLink] = useState("");
   const [inputError, setInputError] = useState<string>();
   const [code, setCode] = useState<ConnectionCode>();
