@@ -91,14 +91,14 @@ pub(crate) fn definitions(toolsets: Toolsets, steers_mid_turn: bool) -> Vec<Valu
 
 /// Adds the app server to an agent's launch config. The token stays in the environment.
 /// Include loopback in both proxy exclusions so the credential reaches the app directly.
-pub fn inject(spawn: &mut Spawn, agent: SessionAgent, grant: &Grant, port: u16) {
-    inject_tools(spawn, harness(agent).app_tools(), grant, port);
+pub fn inject(spawn: &mut Spawn, agent: SessionAgent, grant: &Grant, port: u16) -> Option<Value> {
+    inject_tools(spawn, harness(agent).app_tools(), grant, port)
 }
 
-fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) -> Option<Toolsets> {
+fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) -> Option<Value> {
     let url = format!("http://127.0.0.1:{port}/mcp/{}", grant.agent_id);
     let timeout = TOOL_TIMEOUT.as_secs();
-    match tools {
+    let entry = match tools {
         AppTools::ClaudeOptions {
             disallow_native_shell, ..
         } => {
@@ -138,6 +138,7 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
             spawn
                 .env
                 .insert(TIMEOUT_VAR.into(), tool_timeout_ms(inherited.as_deref()).to_string());
+            None
         }
         AppTools::CodexOverride => {
             let server = format!(
@@ -157,11 +158,20 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
                 overrides.extend(["-c".to_string(), "features.shell_tool=false".to_string()]);
             }
             spawn.args.splice(at..at, overrides);
+            None
         }
-        AppTools::OpenCodeConfig => crate::harness::opencode::with_app_tools(&mut spawn.env, url),
+        // ACP registers the server directly, independently of OpenCode's merged configuration.
+        AppTools::AcpHttp => Some(json!({
+            "type": "http",
+            "name": SERVER,
+            "url": url,
+            "headers": [{"name": "Authorization", "value": format!("Bearer {}", grant.token)}],
+        })),
         AppTools::NotOffered => return None,
+    };
+    if entry.is_none() {
+        spawn.env.insert(TOKEN_VAR.into(), grant.token.clone());
     }
-    spawn.env.insert(TOKEN_VAR.into(), grant.token.clone());
     // Each keeps its own value, or the other's when it has none, with the loopback added.
     let (upper, lower) = (spawn.env.get("NO_PROXY").cloned(), spawn.env.get("no_proxy").cloned());
     for (name, value) in [
@@ -170,7 +180,7 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
     ] {
         spawn.env.insert(name.into(), with_loopback(value.as_deref()));
     }
-    (tools == AppTools::OpenCodeConfig).then_some(grant.toolsets)
+    entry
 }
 
 /// `MCP_TOOL_TIMEOUT` for a Claude run: the inherited value when it is longer than [`TOOL_TIMEOUT`], else that.
@@ -294,18 +304,23 @@ impl Workbench {
     /// Gives the run its tools between launch and spawn. Children can report at any depth. The crew tools require
     /// orchestration and room below the session. A Claude session whose folder names `nexus_app` starts
     /// without them, and so does any session when the server can't be bound; its log says why.
-    /// Return the toolsets when the agent needs them for its own MCP permission rules.
-    pub(crate) async fn arm(&self, record: &ThreadRecord, live: &Live, spawn: &mut Spawn) -> Option<Toolsets> {
+    pub(crate) async fn arm(
+        &self,
+        record: &ThreadRecord,
+        live: &Live,
+        spawn: &mut Spawn,
+        mcp: &mut crate::mcp_servers::SessionMcp,
+    ) {
         let summary = &record.summary;
         let tools = harness(summary.agent).app_tools();
         if !tools.offered() {
-            return None;
+            return;
         }
         let crew = summary.orchestration && summary.depth < self.config().orchestration.depth();
         let report = summary.parent_thread_id.is_some();
         let terminal = self.config().terminal;
         if !crew && !report && !terminal {
-            return None;
+            return;
         }
         let notice = |text: String| {
             if let Err(error) = self.append(&summary.id, WbEvent::Notice { text }) {
@@ -326,27 +341,31 @@ impl Workbench {
                 .unwrap_or(true);
             if named {
                 notice(FOLDER_NAMES_SERVER.into());
-                return None;
+                return;
             }
         }
         let port = match self.orchestra().await {
             Ok(port) => port,
             Err(error) => {
                 notice(format!("{UNAVAILABLE}: {error}"));
-                return None;
+                return;
             }
         };
         let grant = {
             let mut state = live.state();
             // A stopped run never reads the tools.
-            let grant = state.grant.as_mut()?;
+            let Some(grant) = state.grant.as_mut() else { return };
             grant.toolsets.crew = crew;
             grant.toolsets.report = report;
             grant.toolsets.terminal = terminal;
             grant.choice_identity = self.inner.host.session_choice_identity();
             grant.clone()
         };
-        inject_tools(spawn, tools, &grant, port)
+        if let Some(server) = inject_tools(spawn, tools, &grant, port) {
+            mcp.servers.retain(|entry| entry["name"] != SERVER);
+            mcp.servers.push(server);
+            mcp.app_servers.session_tools = Some(grant.toolsets);
+        }
     }
 
     /// Whether the session's current run still has the grant `agent_id`: not stopped, exited or restarted since.

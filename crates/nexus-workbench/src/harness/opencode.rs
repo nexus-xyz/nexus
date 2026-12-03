@@ -5,10 +5,12 @@
 //! OpenCode reads permission rules at start. The plan agent applies its own MCP rules when selected.
 
 use std::borrow::Cow;
+#[cfg(feature = "opencode")]
 use std::collections::HashMap;
 use std::time::Duration;
 
 use nexus_agents::{AgentT, Opencode};
+#[cfg(feature = "opencode")]
 use serde_json::Map;
 use serde_json::{Value, json};
 
@@ -26,6 +28,7 @@ use crate::mcp_servers::{InheritedEnv, McpServer, Values, session_servers};
 use super::opencode_mcp;
 
 /// The variable OpenCode reads extra config from, over the person's own files.
+#[cfg(feature = "opencode")]
 const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
 
 const MODES: [PermissionMode; 4] = [
@@ -103,7 +106,7 @@ fn mode_requires_restart(started: PermissionMode, mode: PermissionMode) -> bool 
     rules(started) != rules(mode)
 }
 
-fn mcp_effect(mode: PermissionMode) -> &'static str {
+pub(super) fn mcp_effect(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Default | PermissionMode::AcceptEdits | PermissionMode::Auto => "ask",
         PermissionMode::Plan => "deny",
@@ -118,7 +121,7 @@ fn mode_config(mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) -> Map
         .map(|(tool, effect)| (tool.to_owned(), Value::String(effect.to_owned())))
         .collect();
     let toolsets_permission = |mode| {
-        let mut rules = opencode_mcp::permissions(mcp, mcp_effect(mode));
+        let mut rules = opencode_mcp::permissions(mcp, mode);
         if mcp.app_servers.session_tools.is_some_and(|tools| tools.terminal) {
             rules.insert("bash".into(), json!("deny"));
         }
@@ -149,33 +152,6 @@ fn mode_config(mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) -> Map
 /// the same wildcard first, for example `db_*` followed by `db_query`.
 #[cfg(feature = "opencode")]
 pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &SessionMcp) {
-    change_config(env, |config| config.extend(mode_config(mode, mcp)));
-}
-
-pub(crate) fn with_app_tools(env: &mut HashMap<String, String>, url: String) {
-    use crate::orchestra::{SERVER, TOKEN_VAR, TOOL_TIMEOUT};
-
-    change_config(env, |config| {
-        let mut servers = config
-            .remove("mcp")
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        servers.insert(
-            SERVER.into(),
-            json!({
-                "type": "remote",
-                "url": url,
-                "enabled": true,
-                "oauth": false,
-                "timeout": TOOL_TIMEOUT.as_millis() as u64,
-                "headers": {"Authorization": format!("Bearer {{env:{TOKEN_VAR}}}")},
-            }),
-        );
-        config.insert("mcp".into(), Value::Object(servers));
-    });
-}
-
-fn change_config(env: &mut HashMap<String, String>, change: impl FnOnce(&mut Map<String, Value>)) {
     let mut config = env
         .get(CONFIG_VAR)
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -184,7 +160,7 @@ fn change_config(env: &mut HashMap<String, String>, change: impl FnOnce(&mut Map
             _ => None,
         })
         .unwrap_or_default();
-    change(&mut config);
+    config.extend(mode_config(mode, mcp));
     env.insert(CONFIG_VAR.into(), Value::Object(config).to_string());
 }
 
@@ -277,6 +253,7 @@ impl Harness for Opencode {
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
         let mut settings: Vec<(&'static str, String)> = rules(mode)
             .into_iter()
+            .filter(|(tool, _)| *tool != "bash")
             .map(|(tool, effect)| (tool, effect.to_owned()))
             .collect();
         let mcp = mcp_effect(mode);
@@ -284,6 +261,16 @@ impl Harness for Opencode {
         if let Some(allow_reads) = run.opencode_mcp_reads {
             let reads = if allow_reads { "allow" } else { mcp };
             settings.push(("Built-in read-only MCP tools", reads.into()));
+        }
+        #[cfg(feature = "opencode")]
+        if let Some(tools) = run.app_tools {
+            if tools.terminal {
+                settings.push(("bash", "deny".into()));
+            }
+            let allowed: Vec<_> = opencode_mcp::app_allows(tools, mode).collect();
+            if !allowed.is_empty() {
+                settings.push(("nexus_app tools allowed unasked", allowed.join(", ")));
+            }
         }
         if let Some(agent) = agent_of(mode) {
             settings.push(("default_agent", agent.to_owned()));
@@ -372,7 +359,7 @@ impl Harness for Opencode {
     }
 
     fn app_tools(&self) -> AppTools {
-        AppTools::OpenCodeConfig
+        AppTools::AcpHttp
     }
 
     fn mcp_status(&self) -> McpStatus {

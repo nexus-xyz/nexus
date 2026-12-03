@@ -25,6 +25,12 @@ pub const MESSAGE: &str = "message_session";
 pub const REPORT: &str = "report_to_parent";
 pub const WAIT: &str = "wait_sessions";
 pub const LIST: &str = "list_sessions";
+
+/// Deliver a result or arrange its delivery within the grant's session scope.
+#[cfg(feature = "opencode")]
+pub(crate) fn delivers_result(tool: &str) -> bool {
+    matches!(tool, WAIT | SUBSCRIBE | REPORT)
+}
 pub const SUBSCRIBE: &str = "subscribe_session";
 pub const STOP: &str = "stop_session";
 pub const HANDOFF: &str = "handoff_session";

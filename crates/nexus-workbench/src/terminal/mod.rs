@@ -2,6 +2,8 @@
 //! Each command gets its own PTY; terminal input addresses that process, never an unrelated provider-owned shell.
 mod api;
 pub(crate) mod leftover;
+#[cfg(feature = "opencode")]
+pub(crate) use api::stages_command_tool;
 mod observe;
 #[cfg(all(test, unix))]
 mod pager_tests;

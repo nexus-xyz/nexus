@@ -5352,7 +5352,8 @@ impl Workbench {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
         if record.summary.provider.is_none() && !launch.session_mcp.cloud_without_tools {
-            launch.session_mcp.app_servers.session_tools = self.arm(&record, &live, &mut launch.spawn).await;
+            self.arm(&record, &live, &mut launch.spawn, &mut launch.session_mcp)
+                .await;
         }
         // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
         #[cfg(feature = "opencode")]

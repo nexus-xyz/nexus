@@ -91,7 +91,7 @@ impl Workbench {
             ));
         }
 
-        if matches!(op, "run" | "request_user" | "open" | "stage_shell") {
+        if stages_command(op) || op == "stage_shell" {
             if op == "stage_shell" && !human {
                 return Err("terminal_user_action_required".into());
             }
@@ -393,4 +393,14 @@ impl Workbench {
             state.info.for_agent()
         }))
     }
+}
+
+fn stages_command(op: &str) -> bool {
+    matches!(op, "run" | "request_user" | "open")
+}
+
+/// Command requests already apply the mode here, including a person's approval when required.
+#[cfg(feature = "opencode")]
+pub(crate) fn stages_command_tool(tool: &str) -> bool {
+    tool.strip_prefix("terminal_").is_some_and(stages_command)
 }

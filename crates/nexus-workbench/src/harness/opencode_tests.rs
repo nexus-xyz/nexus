@@ -18,77 +18,86 @@ fn delivered(names: &[&str], app_servers: crate::mcp_servers::AppServers) -> Ses
 
 #[cfg(feature = "opencode")]
 #[test]
-fn each_modes_serialized_rules_put_reads_after_the_server_wildcards() {
-    let mcp = delivered(
-        &["nexus", "nexus_browser", "Nexus-extra", "Notes.Cloud"],
-        crate::mcp_servers::AppServers {
-            nexus: true,
-            browser: true,
-            ..Default::default()
-        },
-    );
-    let snapshot = include_str!("../../tests/fixtures/opencode-mcp-read-allows.txt");
-    let expected_reads: Vec<_> = snapshot.lines().collect();
-    let wildcards = ["nexus_*", "nexus_browser_*", "Nexus-extra_*", "Notes_Cloud_*"];
-    let check_mcp_rules = |rules: &Map<String, Value>, effect, allow_reads| {
-        let mut rules = rules.iter();
-        for key in wildcards {
-            assert_eq!(
-                rules.next().map(|(k, v)| (k.as_str(), v.as_str())),
-                Some((key, Some(effect)))
-            );
-        }
-        let reads: Vec<_> = rules
-            .map(|(key, value)| {
-                assert_eq!(value, "allow");
-                key.as_str()
-            })
-            .collect();
-        assert_eq!(reads, if allow_reads { expected_reads.as_slice() } else { &[] });
-    };
-    assert_eq!(
-        crate::harness::opencode_read_actions().collect::<Vec<_>>(),
-        expected_reads
-    );
-    for (mode, agent, edit, rest, mcp_effect) in [
-        (PermissionMode::Default, "build", "ask", "ask", "ask"),
-        (PermissionMode::AcceptEdits, "build", "allow", "ask", "ask"),
-        (PermissionMode::Plan, "plan", "ask", "ask", "deny"),
-        (PermissionMode::BypassPermissions, "build", "allow", "allow", "allow"),
-    ] {
-        for allow_reads in [false, true] {
+fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() {
+    use crate::orchestra::{SERVER, Toolsets};
+
+    for terminal in [false, true] {
+        let mcp = delivered(
+            &["nexus", "nexus_browser", "db", SERVER],
+            crate::mcp_servers::AppServers {
+                nexus: true,
+                browser: true,
+                session_tools: Some(Toolsets {
+                    crew: true,
+                    report: true,
+                    terminal,
+                    ..Default::default()
+                }),
+            },
+        );
+        let builtin_reads = include_str!("../../tests/fixtures/opencode-mcp-read-allows.txt");
+        let check_rules = |rules: &Map<String, Value>, effect, native: &[(&str, &str)]| {
+            let mut expected = native.to_vec();
+            expected.extend(["nexus_*", "nexus_browser_*", "db_*", "nexus_app_*"].map(|key| (key, effect)));
+            expected.extend(builtin_reads.lines().map(|key| (key, "allow")));
+            for key in [
+                "nexus_app_wait_sessions",
+                "nexus_app_list_sessions",
+                "nexus_app_list_projects",
+                "nexus_app_subscribe_session",
+                "nexus_app_list_schedules",
+                "nexus_app_report_to_parent",
+            ] {
+                expected.push((key, "allow"));
+            }
+            if terminal {
+                if effect != "deny" {
+                    expected.extend(
+                        [
+                            "nexus_app_terminal_open",
+                            "nexus_app_terminal_run",
+                            "nexus_app_terminal_request_user",
+                        ]
+                        .map(|key| (key, "allow")),
+                    );
+                }
+                expected.extend(["nexus_app_terminal_read", "nexus_app_terminal_list"].map(|key| (key, "allow")));
+                if native.is_empty() {
+                    expected.push(("bash", "deny"));
+                }
+            }
+            let actual: Vec<_> = rules
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str().expect("permission effect")))
+                .collect();
+            assert_eq!(actual, expected);
+        };
+        for (mode, agent, edit, rest, effect) in [
+            (PermissionMode::Default, "build", "ask", "ask", "ask"),
+            (PermissionMode::AcceptEdits, "build", "allow", "ask", "ask"),
+            (PermissionMode::Plan, "plan", "ask", "ask", "deny"),
+            (PermissionMode::BypassPermissions, "build", "allow", "allow", "allow"),
+        ] {
             let mut env = HashMap::new();
-            with_mode(&mut env, mode, &mcp, allow_reads);
+            with_mode(&mut env, mode, &mcp);
             let config = config(&env);
             assert_eq!(config["default_agent"], agent);
-            let mut permission = config["permission"].as_object().expect("permission map").clone();
-            for (action, effect) in [
-                ("edit", edit),
-                ("bash", rest),
-                ("webfetch", rest),
-                ("external_directory", rest),
-            ] {
-                assert_eq!(permission.shift_remove(action), Some(json!(effect)));
-            }
-            check_mcp_rules(&permission, mcp_effect, allow_reads);
-            check_mcp_rules(
-                config["agent"]["plan"]["permission"]
-                    .as_object()
-                    .expect("plan permission map"),
-                "deny",
-                allow_reads,
+            check_rules(
+                config["permission"].as_object().unwrap(),
+                effect,
+                &[
+                    ("edit", edit),
+                    ("bash", if terminal { "deny" } else { rest }),
+                    ("webfetch", rest),
+                    ("external_directory", rest),
+                ],
             );
-            let build_effect = if mode == PermissionMode::Plan {
-                "ask"
-            } else {
-                mcp_effect
-            };
-            check_mcp_rules(
-                config["agent"]["build"]["permission"]
-                    .as_object()
-                    .expect("build permission map"),
+            check_rules(config["agent"]["plan"]["permission"].as_object().unwrap(), "deny", &[]);
+            let build_effect = if mode == PermissionMode::Plan { "ask" } else { effect };
+            check_rules(
+                config["agent"]["build"]["permission"].as_object().unwrap(),
                 build_effect,
-                allow_reads,
+                &[],
             );
         }
     }
@@ -201,8 +210,9 @@ fn the_app_server_uses_a_run_grant_without_embedding_its_token() {
     };
     let mut grant = orchestra::Grant::new();
     grant.toolsets.crew = true;
-    orchestra::inject(&mut spawn, SessionAgent::Opencode, &grant, 1234);
+    let entry = orchestra::inject(&mut spawn, SessionAgent::Opencode, &grant, 1234).expect("ACP server entry");
     let mcp = SessionMcp {
+        servers: vec![entry.clone()],
         app_servers: crate::mcp_servers::AppServers {
             session_tools: Some(grant.toolsets),
             ..Default::default()
@@ -213,79 +223,16 @@ fn the_app_server_uses_a_run_grant_without_embedding_its_token() {
 
     assert_eq!(spawn.args, ["acp"]);
     assert!(!spawn.env[CONFIG_VAR].contains(&grant.token));
-    assert!(spawn.env.get(TOKEN_VAR) == Some(&grant.token));
+    assert!(!spawn.env.contains_key(TOKEN_VAR));
     assert_eq!(spawn.env["NO_PROXY"], "127.0.0.1");
     let config = config(&spawn.env);
     assert_eq!(config["model"], "nexus/model");
     assert_eq!(config["mcp"]["other"], json!({"enabled": false}));
-    assert_eq!(
-        config["mcp"][SERVER],
-        json!({
-            "type": "remote",
-            "url": format!("http://127.0.0.1:1234/mcp/{}", grant.agent_id),
-            "enabled": true,
-            "oauth": false,
-            "timeout": 660000,
-            "headers": {"Authorization": format!("Bearer {{env:{TOKEN_VAR}}}")},
-        })
-    );
-    assert_eq!(mcp.names(), [SERVER]);
-    assert!(mcp.servers.is_empty());
-}
-
-#[cfg(feature = "opencode")]
-#[test]
-fn app_tool_rules_apply_in_every_mode_and_keep_native_bash_off_with_terminal() {
-    for terminal in [false, true] {
-        let mcp = SessionMcp {
-            app_servers: crate::mcp_servers::AppServers {
-                session_tools: Some(crate::orchestra::Toolsets {
-                    crew: true,
-                    terminal,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        for (mode, effect, build_effect, native_bash) in [
-            (PermissionMode::Default, "ask", "ask", "ask"),
-            (PermissionMode::AcceptEdits, "ask", "ask", "ask"),
-            (PermissionMode::Plan, "deny", "ask", "ask"),
-            (PermissionMode::BypassPermissions, "allow", "allow", "allow"),
-        ] {
-            let mut env = HashMap::new();
-            with_mode(&mut env, mode, &mcp);
-            let config = config(&env);
-            assert_eq!(
-                config["permission"]["bash"],
-                if terminal { "deny" } else { native_bash }
-            );
-            for (rules, effect) in [
-                (&config["permission"], effect),
-                (&config["agent"]["build"]["permission"], build_effect),
-                (&config["agent"]["plan"]["permission"], "deny"),
-            ] {
-                assert_eq!(rules["nexus_app_*"], effect);
-                assert_eq!(rules["nexus_app_list_sessions"], "allow");
-                assert!(rules.get("nexus_app_wait_sessions").is_none());
-                assert!(rules.get("nexus_app_start_session").is_none());
-                assert!(rules.get("nexus_app_terminal_run").is_none());
-                assert_eq!(
-                    rules.get("nexus_app_terminal_read").and_then(Value::as_str),
-                    terminal.then_some("allow")
-                );
-                if terminal {
-                    assert_eq!(rules["bash"], "deny");
-                }
-                let keys = rules.as_object().expect("permission map");
-                let mut keys = keys.keys().filter(|key| key.starts_with("nexus_app_"));
-                assert_eq!(keys.next().map(String::as_str), Some("nexus_app_*"));
-            }
-            if !terminal {
-                assert!(config["agent"]["plan"]["permission"].get("bash").is_none());
-                assert!(config["agent"]["build"]["permission"].get("bash").is_none());
-            }
-        }
-    }
+    assert!(config["mcp"].get(SERVER).is_none());
+    assert_eq!(entry["type"], "http");
+    assert_eq!(entry["name"], SERVER);
+    assert_eq!(entry["url"], format!("http://127.0.0.1:1234/mcp/{}", grant.agent_id));
+    assert_eq!(entry["headers"][0]["name"], "Authorization");
+    assert!(entry["headers"][0]["value"] == format!("Bearer {}", grant.token));
+    assert!(entry.get("command").is_none());
 }

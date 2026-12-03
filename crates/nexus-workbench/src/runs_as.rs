@@ -27,6 +27,7 @@ impl Workbench {
             sandbox: self.inner.host.antigravity_sandbox(),
             auto_offered: self.agy_auto(),
             opencode_mcp_reads: None,
+            app_tools: None,
         }
     }
 
@@ -36,6 +37,10 @@ impl Workbench {
     pub fn runs_as(&self, thread: &ThreadSummary) -> Value {
         let mut facts = self.run_facts();
         facts.opencode_mcp_reads = self.live_opencode_mcp_reads(&thread.id);
+        facts.app_tools = self.live(&thread.id).and_then(|live| {
+            let tools = live.state().grant.as_ref()?.toolsets;
+            (tools.crew || tools.report || tools.terminal).then_some(tools)
+        });
         runs_as(thread.agent, thread.permission_mode, &facts)
     }
 
@@ -101,6 +106,7 @@ mod tests {
                 sandbox: true,
                 auto_offered: offered,
                 opencode_mcp_reads: None,
+                app_tools: None,
             };
             assert_eq!(wb.run_facts(), facts, "{offered:?}");
             let ModeSettings(expected) = harness(SessionAgent::Antigravity).mode_settings(PermissionMode::Auto, &facts);

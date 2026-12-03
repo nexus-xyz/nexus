@@ -14,6 +14,7 @@ fn runs() -> Vec<RunFacts> {
                     sandbox,
                     auto_offered,
                     opencode_mcp_reads,
+                    app_tools: None,
                 });
             }
         }
@@ -123,7 +124,6 @@ fn every_agents_mode_settings() {
         ] {
             let mut expected = vec![
                 ("edit", edit),
-                ("bash", rest),
                 ("webfetch", rest),
                 ("external_directory", rest),
                 ("MCP tools", mcp),

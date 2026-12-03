@@ -67,7 +67,8 @@ fn opencode_configs(s: &Setup) -> Vec<serde_json::Value> {
 
 #[tokio::test]
 async fn opencode_gets_the_app_server_only_on_a_host_with_app_tools() {
-    use nexus_workbench::orchestra::SERVER;
+    use nexus_workbench::{mcp_servers::SessionMcp, orchestra::SERVER};
+    use serde_json::json;
 
     for (name, cloud_without_tools) in [("opencode-app-tools", false), ("opencode-cloud-tools", true)] {
         let s = setup_with(name, Default::default(), true, |mut config| {
@@ -98,12 +99,15 @@ async fn opencode_gets_the_app_server_only_on_a_host_with_app_tools() {
                 "This agent does not receive Nexus tools on cloud machines.")),
             cloud_without_tools
         );
+        let entry = std::fs::read_to_string(s.host.memory.join("mcp_servers")).expect("ACP server list");
+        let servers: serde_json::Value = serde_json::from_str(&entry).expect("one ACP open");
+        assert!(config["mcp"].get(SERVER).is_none());
         if cloud_without_tools {
-            assert!(config["mcp"].get(SERVER).is_none());
+            assert_eq!(servers, json!([]));
             assert!(config["permission"].get("nexus_app_*").is_none());
             assert_eq!(config["permission"]["bash"], "ask");
         } else {
-            assert_eq!(config["mcp"][SERVER]["type"], "remote");
+            assert_eq!(servers, json!([{"name":SERVER, "type":"http"}]));
             assert_eq!(config["permission"]["nexus_app_*"], "ask");
             assert_eq!(config["permission"]["nexus_app_terminal_list"], "allow");
             assert_eq!(config["permission"]["bash"], "deny");
@@ -143,7 +147,10 @@ async fn settled(workbench: &nexus_workbench::Workbench, id: &str) -> nexus_work
 /// and Ask first live, but not to a mode with other rules, which OpenCode reads only as it starts.
 #[tokio::test]
 async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
-    let s = setup("opencode-modes", Default::default());
+    let s = setup_with("opencode-modes", Default::default(), true, |mut config| {
+        config.terminal = true;
+        config
+    });
     let session = s
         .workbench
         .create_thread(NewThread {
@@ -159,9 +166,17 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
     wait_for(&s.workbench, &session.id, |events| turn_ends(events).len() == 1).await;
     let config = &opencode_configs(&s)[0];
     assert_eq!(config["default_agent"], "plan");
+    assert_eq!(config["permission"]["edit"], "ask");
+    assert_eq!(config["permission"]["bash"], "deny");
+    assert_eq!(config["agent"]["plan"]["permission"]["nexus_app_*"], "deny");
+    assert!(
+        config["agent"]["plan"]["permission"]
+            .get("nexus_app_terminal_run")
+            .is_none()
+    );
     assert_eq!(
-        config["permission"],
-        serde_json::json!({"edit": "ask", "bash": "ask", "webfetch": "ask", "external_directory": "ask"})
+        config["agent"]["build"]["permission"]["nexus_app_terminal_run"],
+        "allow"
     );
     assert_eq!(modes_taken(&s), ["plan"]);
 
@@ -182,6 +197,24 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
     let switched = settled(&s.workbench, &session.id).await;
     assert_eq!(switched.permission_mode, PermissionMode::Default);
     assert_eq!(modes_taken(&s), ["plan", "build"]);
+    let shown = s.workbench.runs_as(&switched);
+    assert_eq!(shown["bash"], "deny");
+    assert!(
+        shown["nexus_app tools allowed unasked"]
+            .as_str()
+            .unwrap()
+            .contains("terminal_run")
+    );
+
+    s.workbench
+        .update(&session.id, patch(PermissionMode::Plan))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let switched_back = settled(&s.workbench, &session.id).await;
+    assert_eq!(switched_back.permission_mode, PermissionMode::Plan);
+    assert_eq!(modes_taken(&s), ["plan", "build", "plan"]);
+    let shown = s.workbench.runs_as(&switched_back);
+    assert_eq!(shown["bash"], "deny");
+    assert_eq!(shown["nexus_app tools allowed unasked"], "terminal_read, terminal_list");
 
     // Stopped, the session takes any mode, and its next start sends that mode's rules.
     s.workbench.stop(&session.id).unwrap_or_else(|e| panic!("{e}"));
@@ -196,7 +229,8 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
     wait_for(&s.workbench, &session.id, |events| turn_ends(events).len() == 2).await;
     let config = &opencode_configs(&s)[1];
     assert_eq!(config["default_agent"], "build");
-    assert_eq!(config["permission"]["bash"], "allow");
+    assert_eq!(config["permission"]["bash"], "deny");
+    assert_eq!(config["permission"]["nexus_app_*"], "allow");
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

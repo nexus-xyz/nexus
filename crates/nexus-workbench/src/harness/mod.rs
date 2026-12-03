@@ -65,6 +65,9 @@ pub struct RunFacts {
     /// The live OpenCode run's read-only opt-in, when it received the built-in Nexus server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_mcp_reads: Option<bool>,
+    /// The app tools delivered to this run, when reporting a particular live session.
+    #[serde(skip)]
+    pub app_tools: Option<crate::orchestra::Toolsets>,
 }
 
 /// A plan read's executable, subscription environment, and login.
@@ -126,7 +129,7 @@ pub enum AppTools {
         disallow_native_shell: bool,
     },
     CodexOverride,
-    OpenCodeConfig,
+    AcpHttp,
     NotOffered,
 }
 

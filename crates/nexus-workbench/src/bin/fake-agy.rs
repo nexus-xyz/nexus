@@ -178,6 +178,13 @@ fn main() {
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "Authentication required" } }),
             ),
             Some(method @ ("session/new" | "session/load")) => {
+                if let Some(servers) = params.get("mcpServers").and_then(Value::as_array) {
+                    let names_and_types: Vec<_> = servers
+                        .iter()
+                        .map(|server| json!({"name": server["name"], "type": server["type"]}))
+                        .collect();
+                    append("mcp_servers", &json!(names_and_types).to_string());
+                }
                 let session = params["sessionId"].as_str().unwrap_or("fake-agy-session");
                 if method == "session/load" {
                     append("loads", session);

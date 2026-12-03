@@ -452,6 +452,7 @@ pub fn args(agent: SessionAgent, start: &Start, sandbox: bool, auto: Option<bool
         sandbox,
         auto_offered: auto,
         opencode_mcp_reads: None,
+        app_tools: None,
     };
     harness(agent).args(start, &run)
 }

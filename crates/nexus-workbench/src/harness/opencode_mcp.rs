@@ -13,6 +13,8 @@ use crate::acp::{McpTool, tool_content_text};
 use crate::mcp_servers::{BUILTIN, SessionMcp, nexus_tools_safe_without_approval};
 #[cfg(feature = "opencode")]
 use crate::orchestra::{self, SERVER, Toolsets};
+#[cfg(feature = "opencode")]
+use crate::{event::PermissionMode, terminal};
 
 #[cfg(feature = "opencode")]
 static NEXUS_READS: LazyLock<std::collections::BTreeSet<String>> = LazyLock::new(nexus_tools_safe_without_approval);
@@ -26,7 +28,8 @@ pub fn opencode_read_actions() -> impl Iterator<Item = String> {
 /// OpenCode matches the last rule and keeps case and hyphens in MCP actions.
 /// See https://opencode.ai/docs/permissions/#actions.
 #[cfg(feature = "opencode")]
-pub(super) fn permissions(mcp: &SessionMcp, effect: &str, allow_reads: bool) -> Map<String, Value> {
+pub(super) fn permissions(mcp: &SessionMcp, mode: PermissionMode) -> Map<String, Value> {
+    let effect = super::opencode::mcp_effect(mode);
     let names = mcp.names();
     let mut rules = Map::new();
     let prefix = |server: &str| format!("{}_", sanitize(server));
@@ -51,20 +54,24 @@ pub(super) fn permissions(mcp: &SessionMcp, effect: &str, allow_reads: bool) -> 
         }
     }
     if let Some(toolsets) = app_tools {
-        allow_app_reads(toolsets, &mut |tool| allow(SERVER, tool));
+        for tool in app_allows(toolsets, mode) {
+            allow(SERVER, &tool);
+        }
     }
     rules
 }
 
 #[cfg(feature = "opencode")]
-fn allow_app_reads(toolsets: Toolsets, allow: &mut impl FnMut(&str)) {
-    for tool in orchestra::definitions(toolsets, false) {
-        if tool["annotations"]["readOnlyHint"] == true
-            && let Some(name) = tool["name"].as_str()
-        {
-            allow(name);
-        }
-    }
+pub(super) fn app_allows(toolsets: Toolsets, mode: PermissionMode) -> impl Iterator<Item = String> {
+    orchestra::definitions(toolsets, false)
+        .into_iter()
+        .filter_map(move |tool| {
+            let name = tool["name"].as_str()?;
+            (tool["annotations"]["readOnlyHint"] == true
+                || orchestra::tools::delivers_result(name)
+                || mode != PermissionMode::Plan && terminal::stages_command_tool(name))
+            .then(|| name.to_owned())
+        })
 }
 
 #[cfg(feature = "opencode")]

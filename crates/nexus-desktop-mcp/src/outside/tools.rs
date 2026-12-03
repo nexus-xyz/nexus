@@ -526,6 +526,7 @@ mod tests {
             sandbox: true,
             auto_offered: Some(false),
             opencode_mcp_reads: None,
+            app_tools: None,
         };
         let shown = summary(&agy, &[], Some(&facts));
         assert_eq!(shown["permissionMode"], "auto");

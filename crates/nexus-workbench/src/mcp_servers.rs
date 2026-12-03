@@ -210,14 +210,14 @@ pub fn launch_arg(name: &str) -> String {
 pub struct AppServers {
     pub nexus: bool,
     pub browser: bool,
-    /// The app's loopback server, delivered through OpenCode's config.
+    /// The toolsets granted to the app's loopback server in this ACP session.
     pub session_tools: Option<crate::orchestra::Toolsets>,
 }
 
 /// What a session-protocol agent gets for its MCP servers at launch ([`crate::Launch::session_mcp`]).
 #[derive(Clone, Default, PartialEq)]
 pub struct SessionMcp {
-    /// ACP's stdio servers: `{name, command, args, env: [{name, value}]}`.
+    /// The stdio and HTTP server entries sent to the agent over ACP.
     pub servers: Vec<serde_json::Value>,
     /// Configured servers that use a remote transport.
     pub remote: Vec<String>,
@@ -264,7 +264,6 @@ impl SessionMcp {
         self.servers
             .iter()
             .filter_map(|server| server["name"].as_str().map(String::from))
-            .chain(self.app_servers.session_tools.map(|_| crate::orchestra::SERVER.into()))
             .collect()
     }
 }
