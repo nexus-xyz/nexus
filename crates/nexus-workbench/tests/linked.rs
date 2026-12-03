@@ -900,7 +900,23 @@ async fn raising_a_childs_effort_above_its_parent_is_refused() {
         .unwrap_or_default();
     assert!(error.contains("high effort"), "{error}");
     // The model's default may be higher too.
-    assert!(s.workbench.update(&done.id, effort(None)).is_err());
+    let default = s
+        .workbench
+        .update(
+            &done.id,
+            ThreadPatch {
+                model: Some(Some("plain".into())),
+                ..effort(None)
+            },
+        )
+        .err()
+        .unwrap_or_else(|| panic!("the ancestor's effort must prevent this update"));
+    assert_eq!(
+        default,
+        "This session can't use the model's default level while a session it was started under runs at high \
+         effort. Set its ancestors to Default, or pick a model that offers high effort or lower."
+    );
+    assert_eq!(thread(&s.workbench, &done.id).model, done.model);
     assert_eq!(thread(&s.workbench, &done.id).effort, Some(Effort::High));
     s.workbench
         .update(&done.id, effort(Some(Effort::Low)))

@@ -1180,8 +1180,19 @@ impl Workbench {
         let record = self.record(thread_id)?;
         let ancestors = self.ancestors(&record)?;
         let agent = record.summary.agent;
-        if self.effort_under_all(agent, effort, &ancestors) == effort {
+        let allowed = self.effort_under_all(agent, effort, &ancestors);
+        if allowed == effort {
             return Ok(());
+        }
+        if effort.is_none()
+            && let Some(top) = allowed
+        {
+            return Err(format!(
+                "This session can't use the model's default level while a session it was started under runs at {} \
+                 effort. Set its ancestors to Default, or pick a model that offers {} effort or lower.",
+                top.as_str(),
+                top.as_str(),
+            ));
         }
         Err(match self.effort_under_all(agent, Some(Effort::Max), &ancestors) {
             Some(top) => format!(
