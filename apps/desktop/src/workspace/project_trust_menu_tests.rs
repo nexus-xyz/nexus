@@ -365,7 +365,7 @@ fn the_label_reflects_the_answers() {
 }
 
 #[gpui_kit::test]
-fn sidebar_memory_menu_shows_three_choices_and_hides_failed_reads(cx: &mut TestAppContext) {
+fn sidebar_memory_row_opens_its_choices_and_hides_failed_reads(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx);
     let rpc = Rpc::default();
     let calls = rpc.0.clone();
@@ -393,14 +393,43 @@ fn sidebar_memory_menu_shows_three_choices_and_hides_failed_reads(cx: &mut TestA
         workspace.run_fixtures.insert("local".into(), runs);
     });
 
+    let answer_read = |rpc: &Rpc, reply: Result<Value, String>| {
+        assert_eq!(rpc.0.lock().unwrap()[0].name, "wb_project_memory_sharing");
+        rpc.0.lock().unwrap().remove(0).reply.send(reply).unwrap();
+    };
+
+    // One row with the value; the choices are not in the menu itself.
     open_memory(cx);
     rpc.assert_calls("wb_project_memory_sharing", &["local"], None);
-    rpc.0.lock().unwrap().remove(0).reply.send(Ok(json!("shared"))).unwrap();
-    drawn(cx, "project-memory-shared").expect("Shared");
-    drawn(cx, "project-memory-repository").expect("This repository only");
-    drawn(cx, "project-memory-off").expect("Off");
-    click(cx, "project-memory-shared");
+    answer_read(&rpc, Ok(json!("shared")));
+    let trust = drawn(cx, "project-trust").expect("Trust");
+    let memory = drawn(cx, "project-memory").expect("the Memory row");
+    assert!(memory.top() >= trust.bottom(), "Memory follows Trust");
+    drawn(cx, "project-memory-value").expect("its value");
+    assert_eq!(drawn(cx, "project-memory-off"), None);
+
+    // The row opens the choices in the menu's place, least reach first, the current one marked.
+    click(cx, "project-memory");
+    assert_eq!(drawn(cx, "project-archive"), None);
+    drawn(cx, "project-memory-back").expect("a way back");
+    let off = drawn(cx, "project-memory-off").expect("Off");
+    let repository = drawn(cx, "project-memory-repository").expect("This repository only");
+    let shared = drawn(cx, "project-memory-shared-selected").expect("Shared, chosen");
+    assert!(off.top() < repository.top() && repository.top() < shared.top());
+
+    // Back returns to the menu; picking the current choice only closes it.
+    click(cx, "project-memory-back");
+    drawn(cx, "project-archive").expect("the menu again");
+    click(cx, "project-memory");
+    click(cx, "project-memory-shared-selected");
     assert!(rpc.0.lock().unwrap().is_empty());
+    workspace.read_with(cx, |workspace, _| assert!(workspace.overlay.project_menu().is_none()));
+
+    // Reopened, the menu starts on its rows; another choice saves.
+    open_memory(cx);
+    answer_read(&rpc, Ok(json!("shared")));
+    drawn(cx, "project-archive").expect("the menu's rows");
+    click(cx, "project-memory");
     click(cx, "project-memory-off");
     let request = rpc.0.lock().unwrap().remove(0);
     assert_eq!(request.name, "wb_project_memory_sharing_set");
@@ -409,13 +438,6 @@ fn sidebar_memory_menu_shows_three_choices_and_hides_failed_reads(cx: &mut TestA
     cx.run_until_parked();
 
     open_memory(cx);
-    rpc.assert_calls("wb_project_memory_sharing", &["local"], None);
-    rpc.0
-        .lock()
-        .unwrap()
-        .remove(0)
-        .reply
-        .send(Err("Request failed".into()))
-        .unwrap();
-    assert_eq!(drawn(cx, "project-memory-off"), None);
+    answer_read(&rpc, Err("Request failed".into()));
+    assert_eq!(drawn(cx, "project-memory"), None);
 }
