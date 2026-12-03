@@ -99,7 +99,7 @@ async fn linked_tools_resolve_aliases_or_return_the_model_ids() {
         let args = json!({"agent":agent,"prompt":"Check the build","model":model,"every_minutes":30});
         let (error, data) = tool_answer(&post(&lead.at, &tool_call("schedule_session", &args)).await);
         assert!(!error, "{data}");
-        assert_eq!(data["schedule"]["model"], expected);
+        assert_eq!(data["model"], expected);
     }
 
     let (error, data) = tool_answer(&post(&lead.at, &tool_call("handoff_session", &args)).await);
