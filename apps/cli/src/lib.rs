@@ -61,6 +61,7 @@ pub mod provider_keys;
 pub mod recipes;
 pub mod recordings;
 pub mod routines;
+pub mod runner;
 pub mod safe_text;
 pub mod search;
 pub mod service_accounts;

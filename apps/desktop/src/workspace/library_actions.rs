@@ -236,7 +236,7 @@ impl Workspace {
             return;
         };
         let Some(id) = row.artifact_id() else { return };
-        let request = account_gateway.text(format!("/v1/artifacts/{}.md", nexus_client::url::enc(id)));
+        let request = account_gateway.text(nexus_client::library::artifact_markdown(id));
         let name = super::super::chat_menu::markdown_filename(&row.title);
         cx.spawn(async move |this, cx| {
             let markdown = match request.await {

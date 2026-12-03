@@ -926,6 +926,7 @@ impl DevicesPage {
                 ("Can't control now", p.steel())
             };
             let mut detail = vec![format!("Added {}", ui::day(&device.created_at))];
+            detail.extend(last_used(controller.last_used, now_ms()));
             if controller.connected_here {
                 detail.push("Connected here".into());
             }
@@ -1333,6 +1334,11 @@ fn controller_rows<'a>(
         .collect()
 }
 
+/// "Last used 2 min ago": when this computer last ran something a controller sent. None before it ever did.
+fn last_used(at: Option<i64>, now: i64) -> Option<String> {
+    at.map(|at| format!("Last used {}", nexus_workbench::session_sync::control::ago(at, now)))
+}
+
 /// All devices in three groups, each newest first: active (trusted, or waiting within the pairing window), expired
 /// pairings, and revoked. Only the first group counts as active: an expired pairing can never be approved.
 fn table_groups(devices: &[Device], now: i64) -> [Vec<&Device>; 3] {
@@ -1352,7 +1358,25 @@ fn table_groups(devices: &[Device], now: i64) -> [Vec<&Device>; 3] {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lucide, controller_rows, device_icon, short_code, table_groups, time_left};
+    use super::{Lucide, controller_rows, device_icon, last_used, short_code, table_groups, time_left};
+
+    #[test]
+    fn a_controller_says_when_it_was_last_used_here() {
+        let now = 50 * 60 * 60_000;
+        assert_eq!(last_used(None, now), None, "never used: nothing to say");
+        assert_eq!(
+            last_used(Some(now - 20_000), now).as_deref(),
+            Some("Last used just now")
+        );
+        assert_eq!(
+            last_used(Some(now - 7 * 60_000), now).as_deref(),
+            Some("Last used 7 min ago")
+        );
+        assert_eq!(
+            last_used(Some(now - 5 * 60 * 60_000), now).as_deref(),
+            Some("Last used 5 h ago")
+        );
+    }
 
     #[test]
     fn lists_each_controller_gateway_lists_as_trusted_in_the_runners_order() {
@@ -1370,6 +1394,7 @@ mod tests {
             device_id: id.into(),
             connected_here: id == "phone",
             allowed: true,
+            last_used: None,
         };
         let controllers = [
             controller("phone"),

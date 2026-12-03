@@ -3,7 +3,8 @@
 #   release    a tag `mobile-v<MAJOR.MINOR.PATCH>` on main, equal to apps/mobile/VERSION. Android: a Play App Bundle
 #              signed with the release key, uploaded to Google Play's internal testing track as a completed release
 #              (a draft when Play refuses that). iOS: a build on EAS, which EAS Submit uploads to TestFlight. Every
-#              job that reads a secret runs in the `mobile-release` environment, which asks a second person to approve.
+#              job that reads a secret runs in the `mobile-release` environment. It has no reviewer: anyone with
+#              write access releases, and nothing waits for an approval. It takes only `mobile-v*` tags.
 #   rehearsal  a run by hand (Actions → mobile-release → Run workflow), or a tag `mobile-v<version>-rehearsal.<n>`.
 #              No environment and no secret: an Android release build with no release key (Expo's template signs it
 #              with its debug key) and a placeholder application id, and the iOS project generated without Xcode.
@@ -11,7 +12,7 @@
 #   request    a run by hand from main with `dry_run` off, by anyone with write access: no admin pushes the tag.
 #              The run refuses a version whose tag exists. Else it makes the tag `mobile-v<apps/mobile/VERSION>` at
 #              the commit it ran on, with this run's own token, and starts this workflow on that tag. That second run
-#              is the release above, in the `mobile-release` environment, with its approval. A run by hand on an
+#              is the release above, in the `mobile-release` environment. A run by hand on an
 #              existing `mobile-v<version>` tag with `dry_run` off starts the same release again, until the tag has
 #              a GitHub release. apps/mobile/README.md, "Releases", says which setting a request needs.
 #
@@ -169,8 +170,8 @@ jobs:
 
   # A request: the tag, and the release run on it. The tag is made with this run's token, so the ruleset on
   # `mobile-v*` tags must let that token create one; else this job fails and nothing is built. GitHub starts no run
-  # for a tag that a run's token pushes, so this job starts it. That run is on the tag: the `mobile-release`
-  # environment takes it, and asks for its approval, as it does for a tag an admin pushed.
+  # for a tag that a run's token pushes, so this job starts it. That run is on the tag, so the `mobile-release`
+  # environment takes it, as it does for a tag a person pushed.
   tag:
     needs: plan
     if: needs.plan.outputs.mode == 'request'
@@ -199,7 +200,7 @@ jobs:
             echo "$GITHUB_ACTOR asked for Nexus for Android and iPhone **$VERSION**, track **$TRACK**."
             echo
             echo "The tag \`$tag\` is at ${GITHUB_SHA::10}. Its release is a new run of this workflow on that tag."
-            echo "It waits for an approval in the \`mobile-release\` environment."
+            echo "It runs in the \`mobile-release\` environment."
           } >> "$GITHUB_STEP_SUMMARY"
 
   android:
@@ -415,10 +416,10 @@ jobs:
   # The Play uploader gets the checked bundle on its own runner, with no signing credential. Workload Identity
   # Federation trusts this workflow in the `mobile-release` environment only.
   #
-  # Every job that enters the environment waits for its own approval when it starts. So this job needs only `plan`:
-  # it waits for approval together with `android` and `ios`, and one approval starts all three. It then waits for
-  # the `android` job's result before it downloads the bundle. A failed Android build fails this job too, so "Re-run
-  # failed jobs" runs both again, under one approval.
+  # This job needs only `plan`, and waits for the `android` job's result before it downloads the bundle. If the
+  # environment gets reviewers again, every job that enters it waits for its own approval when it starts, so this job
+  # waits together with `android` and `ios`, and one approval starts all three. A failed Android build fails this job
+  # too, so "Re-run failed jobs" runs both again.
   play-upload:
     needs: plan
     if: needs.plan.outputs.mode == 'release'
@@ -429,7 +430,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
-      # The wait reads how the android job ends. The Slack notice reads who approved the run and how ios ended.
+      # The wait reads how the android job ends. The Slack notice reads who approved the run, if anyone did, and how
+      # ios ended.
       actions: read
     concurrency:
       group: mobile-release-play-internal
@@ -509,9 +511,9 @@ jobs:
         run: |
           if [ -n "$CREDENTIALS_FILE" ]; then rm -f "$CREDENTIALS_FILE"; fi
       # One notice per release, from a Slack app that can only post. It is this job's last step because this job is
-      # already in the `mobile-release` environment: a job of its own there would wait for one more approval. It also
-      # posts when the Android build fails. Without the token or the channel it posts nothing. A Slack failure is a
-      # warning: the notice never fails the release.
+      # already in the `mobile-release` environment: with reviewers, a job of its own there would wait for one more
+      # approval. It also posts when the Android build fails. Without the token or the channel it posts nothing. A
+      # Slack failure is a warning: the notice never fails the release.
       - name: Post the release notice to Slack
         if: ${{ !cancelled() }}
         continue-on-error: true

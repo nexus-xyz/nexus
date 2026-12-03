@@ -20,6 +20,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
+use crate::ui::format::{compact_with_billions, share_percent};
+
 use super::{Ctx, Load, Verb, fetch, palette, ui};
 use super::{billing, download, read, usage_caps, usage_export};
 use crate::library::chrono_lite;
@@ -60,6 +62,9 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
 
 mod breakdown;
 mod calls;
+#[cfg(test)]
+#[path = "usage/crumbs_tests.rs"]
+mod crumbs_tests;
 mod format;
 mod head;
 mod limits;
@@ -71,12 +76,12 @@ mod parts;
 mod tests;
 
 use self::format::{
-    NUM_W, calls_filter, cell, cents_signed, compact, day_number, error_text, is_refusal, loading_or_failed, long_date,
+    NUM_W, calls_filter, cell, cents_signed, day_number, error_text, is_refusal, loading_or_failed, long_date,
     members_of, number, pricing_of, refusal_text, right, sparkline, text_of,
 };
 pub(super) use self::format::{
-    amount, budget_text, card_head, cents, encode, hue, iso_day, kpi, load_of, meter, month_name, next_month, percent,
-    query, share, short_date, today,
+    amount, budget_text, card_head, cents, encode, hue, iso_day, kpi, load_of, meter, month_name, next_month, query,
+    share, short_date, today,
 };
 #[cfg(test)]
 use self::model::span;

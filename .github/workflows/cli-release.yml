@@ -13,15 +13,16 @@
 # Each Gateway's installer and `nexus update` read `cli/stable/<the Gateway's own version>/latest.json`
 # (NEXUS_CLI_DOWNLOADS). So a Gateway offers this CLI only when its version is the same as VERSION here.
 #
-# Who can release: a tag ruleset limits who pushes `cli-v*` tags. The `cli-release` environment allows only `cli-v*`
-# tags, waits for a reviewer who did not push the tag, and holds the publisher's settings. Only the `release` job uses
-# it. The bucket's identity accepts only that environment on a `cli-v*` tag of this repository.
+# Who can release: anyone with write access, by pushing a `cli-v*` tag. The tag ruleset blocks updates, deletions and
+# force pushes, not creation. The `cli-release` environment allows only `cli-v*` tags, has no reviewer, and holds the
+# publisher's settings. Only the `release` job uses it. The bucket's identity accepts only that environment on a
+# `cli-v*` tag of this repository.
 #
 # Rehearsals publish nothing:
 #   - A manual run (workflow_dispatch) on any branch builds every binary and stages the files, with no environment
 #     and no credential. The files stay as the `rehearsal` artifact for three days.
-#   - A `cli-v0.0.0-test.<N>` tag on main also runs the `release` job: the environment, its approval, the bucket
-#     identity and the signing key. It signs and checks every binary, then uploads nothing, attests nothing and
+#   - A `cli-v0.0.0-test.<N>` tag on main also runs the `release` job: the environment, the bucket identity and the
+#     signing key. It signs and checks every binary, then uploads nothing, attests nothing and
 #     moves no pointer. Use it after a change to the environment, the identity or the key.
 #
 # Unsigned on macOS and Windows: curl sets no quarantine flag, so Gatekeeper does not check the binary, and the
@@ -241,7 +242,7 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-  # Signs and publishes. The only job with an environment or a credential; it waits for the environment's reviewer.
+  # Signs and publishes. The only job with an environment or a credential.
   release:
     needs: [plan, build]
     if: github.event_name == 'push'

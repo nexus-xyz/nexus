@@ -736,6 +736,7 @@ impl CodeRunner {
         };
         std::fs::create_dir_all(&data).map_err(|error| format!("Could not open {}: {error}", data.display()))?;
         // On disk, or in memory when the organization keeps nothing here.
+        // The one writing open in this build: the runner owns the store.
         let store = nexus_workbench::app_store::open(&data, loops.local_cache)?;
         let kept = crate::local_store::keep(&data, &store)?;
         let runtime = runtime();
@@ -977,7 +978,10 @@ impl CodeRunner {
         // The service passes its agents' `request_secret` calls here (`ServiceSink`): their cards open in this build.
         let sessions: crate::secret_request::Threads = {
             let (data, scope) = (data.clone(), scope_now.clone());
-            Arc::new(move || nexus_workbench::reader::summaries_in(&data, &scope()))
+            Arc::new(move || {
+                let store = crate::local_store::open_in(&data)?.ok_or("No Code sessions on this computer yet.")?;
+                nexus_workbench::reader::summaries(&store, &scope())
+            })
         };
         let secrets = GpuiSecrets::reading(
             workbench,

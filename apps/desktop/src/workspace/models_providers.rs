@@ -6,6 +6,7 @@
 //! (`GET /v1/models?status=all`). `PROFILES` adds only the text the Gateway does not serve: who each provider is, as
 //! the web tab's `explorer/providers.ts`. Change the two together.
 
+use crate::ui::format;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -374,10 +375,10 @@ fn section(provider: &Provider, models: &[&CatalogModel], palette: Palette) -> D
                                     ),
                             ),
                     )
-                    .child(number(&catalog::usd(model.input)))
-                    .child(number(&catalog::usd(model.output)))
-                    .child(number(&catalog::tokens(model.context)))
-                    .child(number(&catalog::tokens(model.max_output)))
+                    .child(number(&format::usd_per_million(model.input)))
+                    .child(number(&format::usd_per_million(model.output)))
+                    .child(number(&format::context_window(model.context)))
+                    .child(number(&format::context_window(model.max_output)))
             }))
             .child(
                 div()

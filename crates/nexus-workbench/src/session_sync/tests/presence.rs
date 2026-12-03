@@ -77,6 +77,7 @@ fn the_devices_page_lists_the_devices_that_can_control_this_computer() {
         device_id: id.into(),
         connected_here,
         allowed,
+        last_used: None,
     };
     // Remote control off: listed, and neither can control this computer.
     assert_eq!(

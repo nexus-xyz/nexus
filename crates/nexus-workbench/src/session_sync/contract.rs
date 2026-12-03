@@ -101,6 +101,10 @@ pub trait Backend: Send + Sync {
     fn controllers(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The name Gateway's device list gave one of [`Backend::controllers`] at the last verified directory read.
+    fn device_name(&self, _device_id: &str) -> Option<String> {
+        None
+    }
     /// Advertise the computer's local opt-in. Legacy backends never receive remote commands.
     fn supports_control(&self) -> bool {
         false

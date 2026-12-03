@@ -5,7 +5,8 @@
 //! A check reads the server over SSH ([`Probe`]). Checking again keeps the last answer on screen, dimmed, with when it
 //! was read: the list never turns into placeholders, so it does not jump.
 
-use std::time::{Duration, Instant};
+use crate::ui::format::ago_words;
+use std::time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
@@ -525,7 +526,7 @@ fn summary(status: &Status, last: Option<&(ServerCheck, Instant)>) -> String {
         _ => None,
     };
     let system = last.map(|(check, _)| format!("{} {}", check.os, check.arch));
-    let when = last.map(|(_, at)| format!("checked {}", ago(at.elapsed())));
+    let when = last.map(|(_, at)| format!("checked {}", ago_words(at.elapsed())));
     let parts: Vec<String> = [host, system, when].into_iter().flatten().collect();
     if parts.is_empty() {
         "Not checked yet".into()
@@ -534,27 +535,10 @@ fn summary(status: &Status, last: Option<&(ServerCheck, Instant)>) -> String {
     }
 }
 
-/// "just now", "4 min ago", "2 h ago".
-fn ago(elapsed: Duration) -> String {
-    let secs = elapsed.as_secs();
-    match secs {
-        0..60 => "just now".into(),
-        60..3600 => format!("{} min ago", secs / 60),
-        _ => format!("{} h ago", secs / 3600),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-
-    #[test]
-    fn says_how_long_ago_a_check_ran() {
-        assert_eq!(ago(Duration::from_secs(5)), "just now");
-        assert_eq!(ago(Duration::from_secs(150)), "2 min ago");
-        assert_eq!(ago(Duration::from_secs(7300)), "2 h ago");
-    }
 
     #[test]
     fn the_summary_names_what_it_knows() {
