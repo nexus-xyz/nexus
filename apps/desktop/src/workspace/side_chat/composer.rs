@@ -207,15 +207,11 @@ impl SideChat {
         );
     }
 
-    /// The reasoning levels the side thread's model takes: its own when the agent reported them, else the agent's usual
-    /// ones (`Harness::usual_efforts`).
+    /// The reasoning levels the side composer offers, the same list as the session dock (`effort::options`).
+    /// A model the catalog lists with no levels offers none. With no model selected, the catalog's default entry,
+    /// or else its first model, supplies the list.
     pub(super) fn efforts(&self) -> Vec<(Effort, &'static str)> {
-        let reported = self
-            .models
-            .iter()
-            .find(|m| Some(m.id.as_str()) == self.summary.model.as_deref())
-            .filter(|m| !m.efforts.is_empty());
-        side_efforts(self.summary.agent, reported.map(|model| model.efforts.as_slice()))
+        side_efforts(self.summary.agent, &self.models, self.summary.model.as_deref())
     }
 
     fn update_thread(&mut self, args: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -489,27 +485,54 @@ impl SideChat {
     }
 }
 
-/// The levels the side composer offers `agent`: the model's `reported` ones, else the agent's usual ones.
-fn side_efforts(agent: SessionAgent, reported: Option<&[Effort]>) -> Vec<(Effort, &'static str)> {
-    let usual = nexus_workbench::harness::harness(agent).usual_efforts();
-    code_dock::EFFORTS
+/// The levels the side composer offers, by `effort::options`.
+fn side_efforts(agent: SessionAgent, models: &[Choice], selected: Option<&str>) -> Vec<(Effort, &'static str)> {
+    let models: Vec<nexus_workbench::agent_models::Model> = models
         .iter()
-        .copied()
-        .filter(|(effort, _)| reported.unwrap_or(usual).contains(effort))
-        .collect()
+        .map(|choice| nexus_workbench::agent_models::Model {
+            id: choice.id.clone(),
+            name: choice.name.clone(),
+            efforts: choice.efforts.clone(),
+            resolved_id: None,
+            fast: false,
+        })
+        .collect();
+    super::super::code_dock::effort::options(agent, &models, selected)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{catalog, kept_rewrite, side_efforts};
+    use super::{Choice, catalog, kept_rewrite, side_efforts};
+    use nexus_workbench::agent_models::Model;
     use nexus_workbench::event::{Effort, SessionAgent};
     use serde_json::json;
+
+    fn choice(id: &str, efforts: &[Effort]) -> Choice {
+        Choice {
+            id: id.into(),
+            name: id.into(),
+            efforts: efforts.to_vec(),
+        }
+    }
+
+    fn rows(models: &[Choice]) -> Vec<Model> {
+        models
+            .iter()
+            .map(|choice| Model {
+                id: choice.id.clone(),
+                name: choice.name.clone(),
+                efforts: choice.efforts.clone(),
+                resolved_id: None,
+                fast: false,
+            })
+            .collect()
+    }
 
     /// With the model's list unknown, each agent gets its usual levels; a reported list wins.
     #[test]
     fn side_efforts_follow_the_agents_usual_levels() {
         let levels = |agent| -> Vec<Effort> {
-            side_efforts(agent, None)
+            side_efforts(agent, &[], None)
                 .into_iter()
                 .map(|(effort, _)| effort)
                 .collect()
@@ -518,11 +541,38 @@ mod tests {
         assert_eq!(levels(SessionAgent::Claude), [Low, Medium, High, Xhigh, Max]);
         assert_eq!(levels(SessionAgent::Codex), [Low, Medium, High, Xhigh, Max, Ultra]);
         assert_eq!(levels(SessionAgent::Antigravity), [Low, Medium, High]);
-        #[cfg(feature = "grok")]
-        assert_eq!(levels(SessionAgent::Grok), [Low, Medium, High]);
         assert!(levels(SessionAgent::Nexus).is_empty());
         assert!(levels(SessionAgent::Cursor).is_empty());
-        assert_eq!(side_efforts(SessionAgent::Nexus, Some(&[High])), [(High, "High")]);
+        assert_eq!(
+            side_efforts(SessionAgent::Nexus, &[choice("n", &[High])], Some("n")),
+            [(High, "High")]
+        );
+    }
+
+    /// A known model with no levels offers none. With no model selected, the catalog's default entry supplies the list.
+    #[test]
+    fn side_efforts_match_the_dock_for_a_known_model_and_the_default_entry() {
+        use Effort::{High, Low, Medium, Xhigh};
+        let models = [
+            choice("default", &[High]),
+            choice("plain", &[]),
+            choice("wide", &[Low, Medium, High, Xhigh]),
+        ];
+        let listed = rows(&models);
+        let mut agents = vec![SessionAgent::Antigravity, SessionAgent::Codex, SessionAgent::Nexus];
+        #[cfg(feature = "grok")]
+        agents.push(SessionAgent::Grok);
+        for agent in agents {
+            for selected in [None, Some("plain"), Some("wide"), Some("default"), Some("missing")] {
+                assert_eq!(
+                    side_efforts(agent, &models, selected),
+                    super::super::super::code_dock::effort::options(agent, &listed, selected),
+                    "{agent:?} {selected:?}"
+                );
+            }
+        }
+        assert!(side_efforts(SessionAgent::Antigravity, &models, Some("plain")).is_empty());
+        assert_eq!(side_efforts(SessionAgent::Antigravity, &models, None), [(High, "High")]);
     }
     #[test]
     fn a_consumed_queue_keeps_new_edits_without_replacing_the_composer() {
