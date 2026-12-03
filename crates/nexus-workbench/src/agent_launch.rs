@@ -1384,15 +1384,5 @@ pub(crate) mod tests {
             with_effort(nexus_agents::Agent::Codex, &codex_picked, Effort::High),
             codex_picked
         );
-        // Grok sets `reasoning_effort` on the open session, not on its command line.
-        #[cfg(feature = "grok")]
-        assert_eq!(
-            with_effort(
-                nexus_agents::Agent::Grok,
-                &args(&["agent", "--no-leader", "stdio"]),
-                Effort::High
-            ),
-            args(&["agent", "--no-leader", "stdio"])
-        );
     }
 }

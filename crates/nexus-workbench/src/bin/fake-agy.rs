@@ -255,7 +255,7 @@ fn main() {
                         );
                     }
                 }
-                // The same option `session/new` lists. A value the model does not list is the error Grok returns.
+                // The same option `session/new` lists. A value outside low, medium, high, and xhigh is the error Grok returns.
                 Some("reasoning_effort") => {
                     let level = params["value"].as_str().unwrap_or_default();
                     append("efforts", level);
@@ -267,7 +267,10 @@ fn main() {
                         );
                     }
                 }
-                _ => say(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Invalid params"}})),
+                _ => panic!(
+                    "Grok stand-in got configId {}, which session/new does not list",
+                    params["configId"]
+                ),
             },
             Some("session/set_config_option") => say(answer(json!({}))),
             Some("session/prompt") => {

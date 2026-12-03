@@ -2,7 +2,7 @@
 #![cfg(feature = "grok")]
 mod support;
 
-use nexus_workbench::event::{Decision, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
+use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
 use nexus_workbench::{NewThread, StartChild, ThreadPatch};
 use support::*;
 
@@ -363,6 +363,28 @@ async fn grok_shows_a_notice_when_it_rejects_the_picked_model() {
             if text == "Grok did not take this session's model: Model refused by stand-in"
     )));
     assert_eq!(prompts(&s), ["hello"]);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn grok_records_the_reasoning_effort_it_opens_with() {
+    let s = setup("grok-effort", Default::default());
+    let mut request = grok(&s, PermissionMode::Default, "hello");
+    request.effort = Some(Effort::Medium);
+    let opened = s
+        .workbench
+        .create_thread(request)
+        .await
+        .expect("create the Grok thread");
+    let events = wait_for(&s.workbench, &opened.id, |events| !turn_ends(events).is_empty()).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
+    assert_eq!(
+        std::fs::read_to_string(s.host.memory.join("efforts"))
+            .expect("recorded efforts")
+            .trim(),
+        "medium"
+    );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
