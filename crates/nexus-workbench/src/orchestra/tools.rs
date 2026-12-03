@@ -734,7 +734,19 @@ mod tests {
             );
         }
         let start = tools[0]["description"].as_str().expect("start description");
-        assert!(!start.contains("Antigravity always runs"), "{start}");
+        assert!(!start.contains("Antigravity"), "{start}");
+        // Cursor, OpenCode and Grok also run only on the person's own sign-in, when their features are on. With all
+        // such agents off, the route sentence ends cleanly.
+        let gateway_only = SessionAgent::ALL
+            .into_iter()
+            .fold(SubsessionAgents::all(), |on, agent| {
+                on.with(
+                    agent,
+                    crate::linked::child_via(agent, crate::event::Via::Nexus) != crate::event::Via::Subscription,
+                )
+            });
+        let tools = list(gateway_only);
+        let start = tools[0]["description"].as_str().expect("start description");
         assert!(start.contains("which must be signed in. Nexus first asks"), "{start}");
     }
 
