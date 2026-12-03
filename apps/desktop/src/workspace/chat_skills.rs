@@ -26,7 +26,7 @@ impl Workspace {
         if !matches!(self.view, View::Chat) || self.chat_turns.asking.is_some() {
             return None;
         }
-        let input = self.composer.read(cx);
+        let input = self.composer.text.read(cx);
         if !input.selected_range().is_empty() {
             return None;
         }
@@ -104,7 +104,7 @@ impl Workspace {
     }
 
     fn chat_skill_rows(&self, cx: &App) -> Option<(Token, Vec<Skill>)> {
-        if !self.composer_focused {
+        if !self.composer.focused {
             return None;
         }
         let token = self.chat_skill_token(cx)?;
@@ -171,19 +171,19 @@ impl Workspace {
     }
 
     fn pick_chat_skill(&mut self, token: &Token, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).value().to_string();
+        let text = self.composer.text.read(cx).value().to_string();
         let (text, caret) = model::choose(&text, token, name);
         let prefix = &text[..caret];
         let position = Position {
             line: prefix.bytes().filter(|b| *b == b'\n').count() as u32,
             character: prefix.rsplit('\n').next().unwrap_or("").encode_utf16().count() as u32,
         };
-        self.composer.update(cx, |input, cx| {
+        self.composer.text.update(cx, |input, cx| {
             input.set_value(text, window, cx);
             input.set_cursor_position(position, window, cx);
             input.focus(window, cx);
         });
-        self.composer_empty = false;
+        self.composer.empty = false;
         cx.notify();
     }
 

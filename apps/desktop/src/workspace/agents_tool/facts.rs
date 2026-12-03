@@ -11,7 +11,8 @@ impl Workspace {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        use crate::workspace::code_title::code_meter::{compact, permissions, usd};
+        use crate::ui::format::{compact_caps, usd_rounded_cents};
+        use crate::workspace::code_title::code_meter::permissions;
         let state = self.side.agents.as_ref().unwrap();
         let Some(summary) = &state.summary else {
             return body;
@@ -30,7 +31,7 @@ impl Workspace {
             ));
             if state.facts_open.contains("Context usage") {
                 body = body
-                    .child(format!("{} / {} tokens", compact(used), compact(capacity)))
+                    .child(format!("{} / {} tokens", compact_caps(used), compact_caps(capacity)))
                     .child(
                         div()
                             .w_full()
@@ -56,7 +57,7 @@ impl Workspace {
                                 .justify_between()
                                 .gap_2()
                                 .child(div().flex_1().child(part.label))
-                                .child(compact(part.tokens)),
+                                .child(compact_caps(part.tokens)),
                         );
                     }
                 }
@@ -125,7 +126,11 @@ impl Workspace {
         }
         body = body.child(self.agent_fact_heading(
             "Session",
-            format!("{} · {}", crew_fold::agent_name(summary.agent), usd(summary.cost_usd)),
+            format!(
+                "{} · {}",
+                crew_fold::agent_name(summary.agent),
+                usd_rounded_cents(summary.cost_usd)
+            ),
             p,
             cx,
         ));

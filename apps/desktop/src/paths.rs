@@ -91,6 +91,10 @@ pub struct AppSettings {
 
 /// Where this build keeps its own settings: `nexus-desktop-gpui/settings.json` in the config folder.
 pub(crate) fn app_settings_file() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(file) = TEST_APP_SETTINGS.with_borrow(|dir| dir.as_ref().map(|dir| dir.path().join("settings.json"))) {
+        return Some(file);
+    }
     let base = person_dir("config", || {
         if cfg!(target_os = "macos") {
             home().map(|home| home.join("Library/Application Support"))
@@ -101,6 +105,33 @@ pub(crate) fn app_settings_file() -> Option<PathBuf> {
         }
     });
     base.map(|base| base.join("nexus-desktop-gpui").join("settings.json"))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_APP_SETTINGS: std::cell::RefCell<Option<tempfile::TempDir>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+/// Keep app settings in a temporary directory for the current test thread.
+pub(crate) struct IsolatedAppSettings(std::marker::PhantomData<std::rc::Rc<()>>);
+
+#[cfg(test)]
+impl IsolatedAppSettings {
+    pub(crate) fn new() -> Self {
+        TEST_APP_SETTINGS.with_borrow_mut(|dir| {
+            assert!(dir.is_none());
+            *dir = Some(tempfile::tempdir().expect("test app settings directory"));
+        });
+        Self(std::marker::PhantomData)
+    }
+}
+
+#[cfg(test)]
+impl Drop for IsolatedAppSettings {
+    fn drop(&mut self) {
+        TEST_APP_SETTINGS.with_borrow_mut(|dir| *dir = None);
+    }
 }
 
 /// Where this build keeps its prompt stash (`workspace/stash.rs`), beside its settings. The Nexus app keeps its own in

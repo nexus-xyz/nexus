@@ -1,8 +1,8 @@
-//! Composer drafts: each Code session, each chat and each New session target keeps its own unsent prompt, across
-//! switches and restarts.
+//! Composer drafts: each Code session, each chat and New session keep their own unsent prompt, across switches and
+//! restarts.
 //!
-//! A session's draft is keyed by its id; New session's by [`new_session_key`], so each organization,
-//! machine, project and window has its own. A draft never expires and has no cap: it lasts until it is sent or emptied. Sending takes the sent text and attachments out, so an empty draft is dropped.
+//! A session's draft is keyed by its id; New session's by [`new_session_key`], so each organization and window has its
+//! own. Picking a project or a machine on New session keeps what is typed. A draft never expires and has no cap: it lasts until it is sent or emptied. Sending takes the sent text and attachments out, so an empty draft is dropped.
 //!
 //! No I/O or screen code lives here. Native storage writes full snapshots; legacy JSON helpers cover text only.
 
@@ -15,20 +15,16 @@ use sha2::{Digest, Sha256};
 pub const SAVE_DELAY_MS: u64 = 300;
 /// And at most this long (ms) after the first unsaved key, so steady typing still saves (`SAVE_MAX_WAIT`).
 pub const SAVE_MAX_WAIT_MS: u64 = 1_000;
-/// New session's machine when it starts on Nexus Cloud (`new-session.tsx`'s `CLOUD`).
-pub const CLOUD: &str = "cloud";
-/// New session's project when No project is picked: a plain chat (`new-session.tsx`'s `PLAIN_DRAFT`).
-pub const PLAIN_DRAFT: &str = ":plain";
 /// The app's main window: its New session keys leave the window out (`newSessionDraftKey`'s default).
 pub const MAIN_WINDOW: &str = "main";
 
-/// New session's draft key: one for each organization, machine, project and app window (`newSessionDraftKey`).
-/// `machine` is `None` for this computer.
-pub fn new_session_key(org: &str, machine: Option<&str>, project: Option<&str>, window: &str) -> String {
+/// New session's draft key: one for each organization and app window. The project and the machine are left out, so
+/// picking them never swaps the typed prompt away.
+pub fn new_session_key(org: &str, window: &str) -> String {
     let parts = if window == MAIN_WINDOW {
-        vec![Some(org), machine, project]
+        vec![org]
     } else {
-        vec![Some(org), machine, project, Some(window)]
+        vec![org, window]
     };
     format!("new:{}", serde_json::to_string(&parts).unwrap_or_default())
 }
@@ -263,27 +259,11 @@ mod tests {
         assert_eq!(after_send_text("sent", "sent"), "");
     }
 
-    // draft-store.test.ts: "separates new-session drafts by org, machine, project and window".
     #[test]
-    fn separates_new_session_drafts_by_org_machine_project_and_window() {
-        assert_eq!(new_session_key("o", None, None, MAIN_WINDOW), r#"new:["o",null,null]"#);
-        assert_eq!(
-            new_session_key("o", Some("m"), Some("p"), MAIN_WINDOW),
-            r#"new:["o","m","p"]"#
-        );
-        assert_eq!(
-            new_session_key("o", Some("m"), Some("p"), "w2"),
-            r#"new:["o","m","p","w2"]"#
-        );
-        let keys = [
-            new_session_key("o", None, Some("p"), MAIN_WINDOW),
-            new_session_key("o2", None, Some("p"), MAIN_WINDOW),
-            new_session_key("o", Some(CLOUD), Some("p"), MAIN_WINDOW),
-            new_session_key("o", None, Some("p2"), MAIN_WINDOW),
-            new_session_key("o", None, Some(PLAIN_DRAFT), MAIN_WINDOW),
-        ];
-        let unique: std::collections::HashSet<_> = keys.iter().collect();
-        assert_eq!(unique.len(), keys.len());
+    fn separates_new_session_drafts_by_org_and_window_only() {
+        assert_eq!(new_session_key("o", MAIN_WINDOW), r#"new:["o"]"#);
+        assert_eq!(new_session_key("o", "w2"), r#"new:["o","w2"]"#);
+        assert_ne!(new_session_key("o", MAIN_WINDOW), new_session_key("o2", MAIN_WINDOW));
     }
 
     // draft-store.test.ts: "batches typing but saves within SAVE_MAX_WAIT".

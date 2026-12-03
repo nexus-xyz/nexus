@@ -87,6 +87,21 @@ In `nexus-workbench`:
 3. Give unsupported capabilities explicit values. Test the agent's offered modes and launch behavior.
 4. Leave `Harness::syncs` off until the server side accepts the agent's synced sessions (step 6).
 
+#### Nexus tools
+
+Until you choose a delivery, return `McpDelivery::NotOffered` from `mcp_servers`.
+Return `None` from `mcp_launcher`.
+Return `AppTools::NotOffered` from `app_tools`.
+
+- Set `Harness::mcp_servers` to choose how configured MCP servers reach the agent.
+- Set `Harness::mcp_launcher` when the agent needs arguments and variables for the shared launcher.
+- Set `Harness::app_tools` to choose whether the agent receives the app's session tools.
+- For ACP agents that receive servers in the session, use the shared `mcp_servers::session_servers` helper.
+- Set the ACP `Profile` hooks `mcp_tool_name` and `mcp_tool_output` when the agent wraps or renames tool calls.
+- Pass `ToolNames::ServerQualified` in `Instructions::SessionTools` when the agent calls tools as `<server>__<tool>`.
+  Pass `ToolNames::Bare` when the agent uses the tool's own name.
+- Update the [MCP delivery guard test](../nexus-workbench/src/harness/mcp_delivery_tests.rs) with the agent's delivery, launcher and app tool choices.
+
 ### 4. Cloud and desktop
 
 1. Implement `CloudAgent` in `nexus-workbench`'s `src/cloud_agent/<agent>.rs`, and add its dispatch.

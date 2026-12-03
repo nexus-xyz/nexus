@@ -81,8 +81,8 @@ impl Workspace {
         if self.code_form.project.is_none() {
             return;
         }
-        if self.composer_note.as_deref() == Some(NO_PROJECT) {
-            self.composer_note = None;
+        if self.composer.note.as_deref() == Some(NO_PROJECT) {
+            self.composer.note = None;
         }
         if self.link_note.as_ref().is_some_and(|note| note.missing.is_some()) {
             self.link_note = self.link_note.take().and_then(LinkNote::without_missing);

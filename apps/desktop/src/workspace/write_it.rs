@@ -58,7 +58,7 @@ impl Workspace {
             async move {
                 let context = context.await.unwrap_or_else(|_| Err("It was cancelled.".into()));
                 draft_from(context, asked, |body| {
-                    gateway.request(Verb::Post, "/v1/chat/completions".into(), Some(body))
+                    gateway.request(Verb::Post, nexus_client::chat::COMPLETIONS.into(), Some(body))
                 })
                 .await
             }

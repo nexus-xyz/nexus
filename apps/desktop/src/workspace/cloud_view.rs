@@ -17,7 +17,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::code_dock::text_button;
-use super::code_view::{ASLEEP_UNREAD, CodeView, elapsed};
+use super::code_view::{ASLEEP_UNREAD, CodeView};
 use super::new_code::LaunchMenu;
 use super::{SettingsSection, View, Workspace, glyph};
 use crate::cloud::setup_line::{self, Blocker};
@@ -29,6 +29,7 @@ use crate::machines::{CloudView, HistoryRead, NOT_HERE};
 use crate::pages::PageId;
 use crate::pages::ui;
 use crate::palette::Palette;
+use crate::ui::format::elapsed_clock;
 
 /// Why a cloud session cannot start while it has no repository.
 const PICK_FIRST: &str = "Pick a repository first.";
@@ -531,8 +532,8 @@ impl Workspace {
     pub(super) fn pick_repo(&mut self, repo: CloudRepo, window: &mut Window, cx: &mut Context<Self>) {
         self.cloud_ui.repo = Some(repo);
         self.overlay.close_launch_menu();
-        if self.composer_note.as_ref().is_some_and(|note| note == PICK_FIRST) {
-            self.composer_note = None;
+        if self.composer.note.as_ref().is_some_and(|note| note == PICK_FIRST) {
+            self.composer.note = None;
         }
         self.focus_composer(window, cx);
         cx.notify();
@@ -550,7 +551,7 @@ impl Workspace {
             {
                 self.toggle_launch_menu(LaunchMenu::Project, window, cx);
             }
-            self.composer_note = Some(blocker);
+            self.composer.note = Some(blocker);
             cx.notify();
             return false;
         }
@@ -675,11 +676,12 @@ impl Workspace {
         });
         self.draft.images.extend(kept.attachments.images);
         self.draft.files.extend(kept.attachments.files);
-        let typed = self.composer.read(cx).value().to_string();
+        let typed = self.composer.text.read(cx).value().to_string();
         let text = super::code_view::restored_draft(&typed, &kept.text);
         self.composer
+            .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer_empty = text.trim().is_empty();
+        self.composer.empty = text.trim().is_empty();
     }
 
     /// The open view's cloud session while it starts.
@@ -712,7 +714,7 @@ impl Workspace {
             // `submit_code` stops a full queue before the composer is cleared; this is its backstop.
             Push::Full(message) => {
                 self.draft = message.attachments;
-                self.composer_note = Some(waiting_full_note().into());
+                self.composer.note = Some(waiting_full_note().into());
             }
             Push::Queued => {}
         }
@@ -722,12 +724,13 @@ impl Workspace {
     pub(super) fn take_back_waiting(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let taken = self.starting_cloud().and_then(|start| start.waiting.take_back(id));
         if let Some(message) = taken
-            && self.composer_empty
+            && self.composer.empty
         {
             self.draft = message.attachments;
             self.composer
+                .text
                 .update(cx, |state, cx| state.set_value(message.text.clone(), window, cx));
-            self.composer_empty = message.text.trim().is_empty();
+            self.composer.empty = message.text.trim().is_empty();
         }
         self.focus_composer(window, cx);
         cx.notify();
@@ -784,7 +787,7 @@ impl Workspace {
             && let Some(cloud) = crate::cloud::get()
             && let Err(error) = cloud.wake(&id)
         {
-            self.composer_note = Some(error.into());
+            self.composer.note = Some(error.into());
         }
     }
 
@@ -925,7 +928,7 @@ impl Workspace {
                     .child(div().min_w(px(0.)).truncate().child(text))
                     .children(
                         view.working_since
-                            .map(|since| div().text_color(palette.faint).child(elapsed(since.elapsed()))),
+                            .map(|since| div().text_color(palette.faint).child(elapsed_clock(since.elapsed()))),
                     )
                     .child(div().flex_1())
                     .children(end)
@@ -961,7 +964,7 @@ impl Workspace {
         if let Some(cloud) = crate::cloud::get()
             && let Err(error) = cloud.retry(machine)
         {
-            self.composer_note = Some(error.into());
+            self.composer.note = Some(error.into());
         }
         cx.notify();
     }
@@ -978,7 +981,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(cloud) = crate::cloud::get() else {
-            self.composer_note = Some(NOT_HERE.into());
+            self.composer.note = Some(NOT_HERE.into());
             cx.notify();
             return;
         };
@@ -1016,7 +1019,7 @@ impl Workspace {
                     if open.is_some() || matches!(&this.view, View::Code(open) if open.id == session) {
                         this.open_new_code(window, cx);
                     }
-                    this.composer_note = Some(words::ended_text(&title, end).into());
+                    this.composer.note = Some(words::ended_text(&title, end).into());
                     this.machines_changed(cx);
                 }
                 Ok(crate::cloud::Ended::Unpushed(unpushed)) => {
@@ -1031,7 +1034,7 @@ impl Workspace {
                         End::Archive => "archive",
                         End::Delete => "delete",
                     };
-                    this.composer_note = Some(format!("Couldn\u{2019}t {doing}: {error}").into());
+                    this.composer.note = Some(format!("Couldn\u{2019}t {doing}: {error}").into());
                 }
             },
         );
@@ -1211,7 +1214,7 @@ mod tests {
             workspace.open_new_code(window, cx);
             assert!(workspace.cloud_ui.kept.is_none(), "the kept start is taken");
             assert!(workspace.cloud_ui.on);
-            assert_eq!(workspace.composer.read(cx).value().as_ref(), "first\n\nsecond");
+            assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "first\n\nsecond");
         });
     }
 

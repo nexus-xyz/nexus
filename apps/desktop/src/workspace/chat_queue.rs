@@ -298,13 +298,14 @@ impl Workspace {
         {
             self.edit_queued_chat(seq, text, window, cx);
         } else if !text.trim().is_empty() {
-            let current = self.composer.read(cx).value().to_string();
+            let current = self.composer.text.read(cx).value().to_string();
             let merged = if current.is_empty() {
                 text
             } else {
                 format!("{current}\n\n{text}")
             };
             self.composer
+                .text
                 .update(cx, |input, cx| input.set_value(merged, window, cx));
         }
     }

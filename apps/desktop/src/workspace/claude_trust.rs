@@ -196,7 +196,7 @@ impl Workspace {
                                 .replace("{total}", &total.to_string()),
                         );
                     }
-                    this.composer_note = Some(errors.join(" ").into());
+                    this.composer.note = Some(errors.join(" ").into());
                 }
                 cx.notify();
             })

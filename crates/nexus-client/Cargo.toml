@@ -36,7 +36,7 @@ futures.workspace = true
 bytes.workspace = true
 tokio = { workspace = true, features = ["time"] }
 # End-to-end encryption (`e2e`): AES-256-GCM for events, its round keys wiped on drop; HPKE for content keys; ring
-# (already in the tree through rustls) for Ed25519 and SHA-256, as Gateway verifies them; base64url as Gateway reads it.
+# for Ed25519 and SHA-256, as Gateway verifies them; base64url as Gateway reads it.
 aes-gcm = { workspace = true, features = ["zeroize"] }
 hpke.workspace = true
 # Not used directly: only its `precomputed-tables` feature. hpke's x25519-dalek turns dalek's default features off. Then
@@ -50,9 +50,9 @@ base64.workspace = true
 # `qr`: a QR code in a terminal.
 qrcodegen.workspace = true
 
-# `runner`. The WebSocket and its TLS (ring, the system's roots), as nexus-remote's relay dials Gateway; the same versions.
+# `runner`. The WebSocket and its TLS (aws-lc-rs, the system's roots), as nexus-remote's relay dials Gateway; the same versions.
 tokio-tungstenite = { workspace = true, optional = true }
-tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12", "logging"], optional = true }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"], optional = true }
 rustls-platform-verifier = { version = "=0.7.1", optional = true }
 
 # `runner`: SIGTERM and SIGKILL to a job's process group.

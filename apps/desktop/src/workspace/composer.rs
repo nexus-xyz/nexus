@@ -8,6 +8,7 @@
 //! toolbar (a breathing dot, what happens and for how long) and an arc turning on Stop's ring while there is something
 //! to stop (`Activity`). The box itself stays neutral.
 
+use crate::ui::format;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -277,8 +278,13 @@ pub(super) fn send_circle(id: impl Into<ElementId>, enabled: bool, palette: Pale
         )
 }
 
-/// Queue beside Send while a turn runs: a hairline 28px pill with the list glyph.
-pub(super) fn queue_pill(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
+/// A hairline 28px pill beside Send while a turn runs, with its glyph and label.
+pub(super) fn queue_pill(
+    id: impl Into<ElementId>,
+    icon: Lucide,
+    label: SharedString,
+    palette: Palette,
+) -> Stateful<Div> {
     h_flex()
         .id(id)
         .h(px(28.))
@@ -295,8 +301,8 @@ pub(super) fn queue_pill(id: impl Into<ElementId>, palette: Palette) -> Stateful
         .cursor_pointer()
         .hover(|style| style.bg(palette.raised))
         .active(|style| style.opacity(0.72))
-        .child(Icon::new(Lucide::ListOrdered).size(px(14.)))
-        .child(tr("Queue"))
+        .child(Icon::new(icon).size(px(14.)))
+        .child(label)
 }
 
 /// Stop: a 28px ring with a square, and an arc in `tone` turning on it while the work goes on (still when `still`).
@@ -352,6 +358,48 @@ pub(super) fn stop_ring(id: &'static str, tone: Hsla, still: bool, palette: Pale
         )
 }
 
+/// What the composer holds: its text, whether that is empty and focused, the note over it, its measured layout, the
+/// conversation it serves, its placeholder, the attaches still being read and the model panel it opens. `Workspace`
+/// has one, `composer`.
+pub(super) struct ComposerState {
+    /// The text box.
+    pub(super) text: Entity<gpui_kit::component::input::TextareaState>,
+    pub(super) empty: bool,
+    /// Whether the text box has focus.
+    pub(super) focused: bool,
+    /// A line over the text: a failed send, a budget, a bad attachment, or what this build lacks.
+    pub(super) note: Option<SharedString>,
+    pub(super) layout: ComposerLayout,
+    /// Which conversation the composer serves, by the times it changed hands (`reset_chat`): the id of the rows over
+    /// its text, so each conversation's rows draw at rest when it opens and animate only for its own changes.
+    pub(super) owner: u64,
+    /// The placeholder as last set, to set it only when it changes.
+    pub(super) placeholder: SharedString,
+    /// How many attaches are still being read.
+    pub(super) attaching: usize,
+    /// The model panel the composer's model chip opens (`model_menu.rs`).
+    pub(super) picker: super::model_menu::ModelPicker,
+}
+
+impl ComposerState {
+    pub(super) fn new(
+        text: Entity<gpui_kit::component::input::TextareaState>,
+        search: Entity<gpui_kit::component::input::InputState>,
+    ) -> Self {
+        ComposerState {
+            text,
+            empty: true,
+            focused: false,
+            note: None,
+            layout: ComposerLayout::default(),
+            owner: 0,
+            placeholder: PLACEHOLDER.into(),
+            attaching: 0,
+            picker: super::model_menu::ModelPicker::new(search),
+        }
+    }
+}
+
 /// Container breakpoints, based on this composer's measured width.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct ComposerLayout {
@@ -388,11 +436,11 @@ impl Workspace {
     pub(super) fn render_composer(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         // Dragged files go to the side chat while it shows: its composer draws the outline then (`show_file_drag`).
         let dragging = self.file_drag && !self.side_chat_takes_drop();
-        let focused = self.composer_focused || dragging;
+        let focused = self.composer.focused || dragging;
         // Focused, or with files dragged over the window, the ring turns from the hairline to a neutral ink.
         let note = self
             .composer_mic_note()
-            .or_else(|| self.composer_note.clone())
+            .or_else(|| self.composer.note.clone())
             .or_else(|| self.draft_problem(cx));
         // A Code session's agent and model are the session's own: no attach or chat model chip, but the session's own
         // model and effort chips (`code_dock.rs`), and Stop while it runs. Enter still queues a message then.
@@ -425,7 +473,7 @@ impl Workspace {
         let remove: Rc<dyn Fn(u64, &mut Window, &mut App)> = Rc::new(move |id, _, cx| {
             let _ = workspace.update(cx, |this, cx| {
                 this.draft.remove(id);
-                this.composer_note = None;
+                this.composer.note = None;
                 cx.notify();
             });
         });
@@ -454,7 +502,7 @@ impl Workspace {
         };
         // On a new session's background the box is frosted glass over the art (`backdrop.rs`).
         let frosted = self.frosted();
-        let layout = self.composer_layout;
+        let layout = self.composer.layout;
         let measured_workspace = cx.weak_entity();
         let box_ = composer_shell(frosted, palette)
             .child(
@@ -465,8 +513,8 @@ impl Workspace {
                             let workspace = measured_workspace.clone();
                             cx.defer(move |cx| {
                                 let _ = workspace.update(cx, |this, cx| {
-                                    if this.composer_layout != next {
-                                        this.composer_layout = next;
+                                    if this.composer.layout != next {
+                                        this.composer.layout = next;
                                         cx.notify();
                                     }
                                 });
@@ -494,7 +542,7 @@ impl Workspace {
             // passes to another one, a session opens with its rows at rest, not opening or closing from the last one's.
             .child(
                 v_flex()
-                    .id(ElementId::NamedInteger("composer-rows".into(), self.composer_owner))
+                    .id(ElementId::NamedInteger("composer-rows".into(), self.composer.owner))
                     .w_full()
                     .child(section("composer-plans-off", self.render_plans_off(palette, cx)))
                     .child(section(
@@ -550,7 +598,7 @@ impl Workspace {
                     ))
                     .child(motion::reveal(
                         "composer-attaching",
-                        self.attaching > 0,
+                        self.composer.attaching > 0,
                         Some(
                             div()
                                 .pt(px(10.))
@@ -565,7 +613,7 @@ impl Workspace {
             // The text sits 16px in and 14px down, as the Nexus app's: the text area keeps 10px and 8px of its own, so
             // 6px here. 62px tall at least puts the toolbar's middle 90px down, where the Nexus app's is.
             .child(
-                composer_input(Textarea::new(&self.composer).appearance(false).on_paste(paste))
+                composer_input(Textarea::new(&self.composer.text).appearance(false).on_paste(paste))
                     .id("composer-text")
                     .when_some(
                         match &self.view {
@@ -640,8 +688,8 @@ impl Workspace {
                             arriving(self.render_queue(palette, cx).into_any_element()),
                         ))
                     })
-                    // A Code turn takes a message while it runs: once there is one, Queue (after the turn) and Send
-                    // (into it now) stand beside Stop.
+                    // A Code turn takes a message while it runs: once there is one, Send now (into the turn) and Send
+                    // (queued for after it) stand beside Stop.
                     .when(session, |bar| {
                         bar.child(toolbar_slot(
                             "code-queue-slot",
@@ -666,6 +714,12 @@ impl Workspace {
         // The "@" and "#" menu (`mention.rs`), in the same place; it stays closed while the slash menu is open.
         let mention = self.render_mention_menu(below, palette, cx);
         let composer = composer_frame(box_, focused, palette)
+            // Send now (Ctrl+Enter) in a Code session: the message goes next and stops the turn (`send_now.rs`).
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if super::send_now::is_force(&event.keystroke) && this.submit_forced(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             // Up, Down, Enter, Tab and Esc go to the slash or mention menu while one is open, before the text takes them.
             // With no menu open, they walk through the session's sent messages (`prompt_history.rs`).
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
@@ -688,7 +742,7 @@ impl Workspace {
             }))
             .capture_action(cx.listener(|this, action: &Enter, window, cx| {
                 if action.shift && !action.secondary && matches!(this.view, View::Code(_) | View::NewCode) {
-                    let composer = this.composer.read(cx);
+                    let composer = this.composer.text.read(cx);
                     let range = composer.selected_range();
                     let at = if range.is_empty() {
                         composer.cursor()..composer.cursor()
@@ -698,7 +752,7 @@ impl Workspace {
                     if let Some(edit) =
                         nexus_workbench::markdown_newline::markdown_newline(&composer.value(), at.start, at.end)
                     {
-                        this.composer.update(cx, |state, cx| {
+                        this.composer.text.update(cx, |state, cx| {
                             state.set_selected_range(edit.range, cx);
                             state.replace(edit.insert, window, cx);
                             state.set_selected_range(edit.caret..edit.caret, cx);
@@ -818,7 +872,7 @@ impl Workspace {
             )
             .into_any_element()
         };
-        let narrow = self.composer_layout.control_icons;
+        let narrow = self.composer.layout.control_icons;
         // The label stays English in `Activity` (it is `Copy`, and tests read it); it is translated here, where shown.
         let label = tr(activity.label);
         let tip = label.clone();
@@ -838,7 +892,7 @@ impl Workspace {
                     div()
                         .font_features(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
                         .text_color(palette.faint)
-                        .child(super::code_view::elapsed(since.elapsed())),
+                        .child(format::elapsed_clock(since.elapsed())),
                 )
             });
         status.into_any_element()
@@ -887,7 +941,7 @@ impl Workspace {
         let (taken, after, folders) = attachments::take(target, files);
         // The draft they were dropped on, even if another session is open when they are read.
         let owner = self.draft_owner(cx);
-        self.attaching += 1;
+        self.composer.attaching += 1;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let mut prepared = cx
@@ -896,9 +950,9 @@ impl Workspace {
                 .await;
             prepared.errors.extend(folders);
             let _ = this.update(cx, |this, cx| {
-                this.attaching -= 1;
+                this.composer.attaching -= 1;
                 let problem = this.merge_attachments(owner, prepared, cx).or(after);
-                this.composer_note = problem.map(Into::into);
+                this.composer.note = problem.map(Into::into);
                 cx.notify();
             });
         })
@@ -912,8 +966,8 @@ impl Workspace {
                 PLACEHOLDER.into()
             } else if matches!(self.view, View::Code(_)) {
                 if self.code_running() {
-                    tr("Enter sends into this turn · {keys} queues for after it")
-                        .replace("{keys}", queue_keys())
+                    tr("Enter queues for after this turn · {now} sends now")
+                        .replace("{now}", super::send_now::force_keys())
                         .into()
                 } else {
                     tr("Reply to the agent")
@@ -928,9 +982,10 @@ impl Workspace {
                 PLACEHOLDER.into()
             }
         });
-        if self.placeholder != placeholder {
-            self.placeholder = placeholder.clone();
+        if self.composer.placeholder != placeholder {
+            self.composer.placeholder = placeholder.clone();
             self.composer
+                .text
                 .update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
         }
     }
@@ -1023,7 +1078,7 @@ impl Workspace {
             .map(|item| attachments::pasted(&item).files)
             .unwrap_or_default();
         if files.is_empty() {
-            self.composer_note = Some(tr("The clipboard has no images or files to attach"));
+            self.composer.note = Some(tr("The clipboard has no images or files to attach"));
             cx.notify();
         } else {
             self.attach(files, cx);
@@ -1031,11 +1086,11 @@ impl Workspace {
     }
 
     pub(super) fn composer_send_enabled(&self) -> bool {
-        (!self.composer_empty
+        (!self.composer.empty
             || !self.draft.is_empty()
             || !self.pending_diff_comments().is_empty()
             || !self.pending_replies().is_empty())
-            && self.attaching == 0
+            && self.composer.attaching == 0
             && !self.start_blocked()
             && self.budget_line().is_none()
     }
@@ -1047,7 +1102,7 @@ impl Workspace {
             .budget_line()
             .unwrap_or_else(|| {
                 if self.code_running() {
-                    tr("Send now: the agent reads it at its next step (Enter)").to_string()
+                    tr("Queue: sent when this turn ends ({keys})").replace("{keys}", "Enter")
                 } else {
                     tr("Send").to_string()
                 }
@@ -1058,21 +1113,24 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
     }
 
-    /// A running Code session's Queue: a hairline 28px pill with the list glyph, beside Send. It holds the message
-    /// until the turn ends, where it waits as a chip that can be rewritten, sent now or taken back.
+    /// A running Code session's Send now: a hairline 28px pill with the bolt glyph, beside Send (which queues). The
+    /// message goes into the turn under way, and the agent reads it at its next step (`send_now.rs`).
     fn render_code_queue(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let title: SharedString = tr("Queue: sent when this turn ends ({keys})")
-            .replace("{keys}", queue_keys())
+        let title: SharedString = tr("Send now: the agent reads it at its next step ({keys})")
+            .replace("{keys}", super::send_now::force_keys())
             .into();
-        queue_pill("code-queue", palette)
+        queue_pill("code-queue", Lucide::Zap, tr("Send now"), palette)
             .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
-            .on_click(cx.listener(|this, _, window, cx| this.submit_now(true, window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.submit_forced(window, cx);
+            }))
     }
 
     /// Queue (`.wb-composer-queue`): a filled 28px pill with the list glyph, faded while there is nothing to queue.
     fn render_queue(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let enabled =
-            (!self.composer_empty || !self.draft.is_empty()) && self.attaching == 0 && self.budget_line().is_none();
+        let enabled = (!self.composer.empty || !self.draft.is_empty())
+            && self.composer.attaching == 0
+            && self.budget_line().is_none();
         let now = if cfg!(target_os = "macos") {
             "⌘↩"
         } else {
@@ -1278,7 +1336,7 @@ pub(super) fn artifact_chips(
                             div()
                                 .flex_none()
                                 .text_color(palette.muted)
-                                .child(attachments::size_label(attachment.size())),
+                                .child(format::attachment_size(attachment.size())),
                         )
                         .when_some(open, |name, open| {
                             name.cursor_pointer()
@@ -1291,7 +1349,7 @@ pub(super) fn artifact_chips(
                         div()
                             .flex_none()
                             .text_color(palette.muted)
-                            .child(format!("{}%", attachments::percent(share))),
+                            .child(format!("{}%", format::percent_floor(share))),
                     )
                     .child(
                         div()
@@ -1562,7 +1620,7 @@ mod activity_tests {
     }
 }
 
-/// The keys that queue a Code session's message behind its running turn (and send a chat's next message now).
+/// Cmd+Enter: the keys that send a Code session's message into its running turn (and a chat's next message now).
 pub(super) fn queue_keys() -> &'static str {
     if cfg!(target_os = "macos") {
         "⌘↩"

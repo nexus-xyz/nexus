@@ -250,7 +250,7 @@ impl RetainedPrivateTerminals {
         {
             return false;
         }
-        match crate::code::CodeStore::open_reading_in(&origin.data, origin.scope.clone()) {
+        match crate::code::CodeStore::open_in(&origin.data, origin.scope.clone()) {
             Ok(Some(code)) => code.summary(&key.session).map_or(true, |summary| summary.is_some()),
             _ => true,
         }
@@ -1248,17 +1248,17 @@ impl Workspace {
 
     /// Text from the browser for the message: after what is typed, on its own lines.
     fn add_to_composer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.composer.read(cx).value().to_string();
+        let typed = self.composer.text.read(cx).value().to_string();
         let value = if typed.trim().is_empty() {
             text.to_string()
         } else {
             format!("{}\n\n{text}", typed.trim_end())
         };
-        self.composer.update(cx, |state, cx| {
+        self.composer.text.update(cx, |state, cx| {
             state.set_value(value.clone(), window, cx);
             state.focus(window, cx);
         });
-        self.composer_empty = value.trim().is_empty();
+        self.composer.empty = value.trim().is_empty();
         cx.notify();
     }
 
@@ -1601,7 +1601,11 @@ impl Workspace {
             }
             ChangesEvent::Comment(comment) => {
                 let Some(thread) = thread else { return };
-                self.diff_comments.entry(thread).or_default().push(comment.clone());
+                self.code_state
+                    .diff_comments
+                    .entry(thread)
+                    .or_default()
+                    .push(comment.clone());
                 self.save_diff_comments();
                 cx.notify();
             }
@@ -1820,7 +1824,7 @@ impl Workspace {
         self.side.open = false;
         self.side.maximized = false;
         self.side.plus_menu = false;
-        self.composer.update(cx, |input, cx| input.focus(window, cx));
+        self.composer.text.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -1941,7 +1945,7 @@ impl Workspace {
                 };
                 let key = self.side.browser_key();
                 if self.side.parked_browsers.iter().any(|saved| saved.session == key) {
-                    self.composer_note = Some("This browser is waiting for its original local source.".into());
+                    self.composer.note = Some("This browser is waiting for its original local source.".into());
                 } else {
                     let _ = self.make_browser(key, url, window, cx);
                 }
@@ -2623,6 +2627,7 @@ impl Workspace {
             .on_drag(Resize, |_, _, _, cx| cx.new(|_| Resize));
         let pane = v_flex()
             .id("side-pane")
+            .debug_selector(|| "side-pane".into())
             .relative()
             .when(drawer_layout, |pane| {
                 pane.absolute()
@@ -2675,6 +2680,7 @@ impl Workspace {
         let title_head = title_head.map(|head| {
             let slot = h_flex()
                 .id("side-head")
+                .debug_selector(|| "side-head".into())
                 .relative()
                 .h_full()
                 // Maximized, the head takes the room the Workbench's toggle leaves, not the content area's width: a
@@ -3090,6 +3096,8 @@ mod home_tests;
 #[cfg(test)]
 mod install_terminal_tests;
 
+#[cfg(test)]
+mod head_rule_tests;
 #[cfg(test)]
 mod maximized_head_tests;
 

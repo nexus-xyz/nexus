@@ -1,4 +1,4 @@
-//! Headless production-path tests. No credentials, settings writes, or agent processes are used.
+//! Headless model picker tests with isolated settings and no agent processes.
 
 use super::{CodeForm, LaunchMenu, LaunchRow, PanelPick};
 use crate::model::ModelChoice;
@@ -10,6 +10,9 @@ use nexus_workbench::{
     event::{Effort, PermissionMode, SessionAgent},
 };
 use std::sync::Arc;
+
+#[path = "model_picker_update_tests.rs"]
+mod updates;
 
 fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
@@ -82,12 +85,21 @@ fn agent(agent: SessionAgent, models: &[&str]) -> AgentInfo {
     }
 }
 
+fn codex_effort_catalog() -> AgentInfo {
+    let mut info = agent(SessionAgent::Codex, &["wide", "narrow", "plain"]);
+    let models = info.models.as_mut().unwrap();
+    models[0].efforts = vec![Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh];
+    models[1].efforts = vec![Effort::Low, Effort::Medium, Effort::High];
+    info
+}
+
 #[gpui_kit::test]
-fn code_picks_switch_agents_and_clear_effort_only_for_changed_models(cx: &mut TestAppContext) {
+fn code_picks_switch_agents_and_keep_supported_effort_for_default(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.view = View::NewCode;
+        workspace.code_agents[1].models.as_mut().unwrap()[0].efforts = vec![Effort::High];
         workspace.code_form.agent = SessionAgent::Claude;
         workspace.code_form.model = Some("sonnet".into());
         workspace.code_form.effort = Some(Effort::High);
@@ -95,16 +107,18 @@ fn code_picks_switch_agents_and_clear_effort_only_for_changed_models(cx: &mut Te
         workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
         workspace.prepare_model_search(window, cx);
         // Default, then Auto, then the agent's models: the cursor starts on the saved model.
-        assert_eq!(workspace.model_cursor, 2);
+        assert_eq!(workspace.composer.picker.cursor, 2);
         assert_eq!(
             workspace.launch_rows()[1].model.as_deref(),
             Some(crate::workspace::code_picker::AUTO)
         );
         assert_eq!(
-            workspace.launch_rows()[workspace.model_cursor].model.as_deref(),
+            workspace.launch_rows()[workspace.composer.picker.cursor]
+                .model
+                .as_deref(),
             Some("sonnet")
         );
-        workspace.model_query = "gpt-5".into();
+        workspace.composer.picker.query = "gpt-5".into();
         let row = LaunchRow {
             agent: SessionAgent::Codex,
             model: Some("gpt-5".into()),
@@ -114,13 +128,13 @@ fn code_picks_switch_agents_and_clear_effort_only_for_changed_models(cx: &mut Te
         assert_eq!(workspace.code_form.model.as_deref(), Some("gpt-5"));
         assert_eq!(workspace.code_form.effort, None);
         assert_eq!(workspace.overlay.launch_menu(), None);
-        assert!(workspace.composer.read(cx).focus_handle(cx).is_focused(window));
+        assert!(workspace.composer.text.read(cx).focus_handle(cx).is_focused(window));
         workspace.code_form.effort = Some(Effort::High);
         workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
         workspace.pick_model_row(row, window, cx);
         assert_eq!(workspace.code_form.effort, Some(Effort::High));
         workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
-        workspace.model_query.clear();
+        workspace.composer.picker.query.clear();
         workspace.pick_model_row(
             LaunchRow {
                 agent: SessionAgent::Codex,
@@ -129,7 +143,7 @@ fn code_picks_switch_agents_and_clear_effort_only_for_changed_models(cx: &mut Te
             window,
             cx,
         );
-        assert_eq!(workspace.code_form.effort, None);
+        assert_eq!(workspace.code_form.effort, Some(Effort::High));
         assert_eq!(workspace.code_form.model, None);
     });
 }
@@ -142,7 +156,7 @@ fn code_search_empty_results_stale_rows_and_missing_agents_cannot_commit(cx: &mu
         workspace.view = View::NewCode;
         workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
         workspace.prepare_model_search(window, cx);
-        workspace.model_query = "no matching model".into();
+        workspace.composer.picker.query = "no matching model".into();
         assert!(workspace.launch_rows().is_empty());
         workspace.on_keystroke(&Keystroke::parse("enter").unwrap(), window, cx);
         assert_eq!(workspace.overlay.launch_menu(), Some(LaunchMenu::Model));
@@ -161,7 +175,7 @@ fn code_search_empty_results_stale_rows_and_missing_agents_cannot_commit(cx: &mu
             SessionAgent::Claude,
             "a stale click cannot activate hidden search results"
         );
-        workspace.model_query.clear();
+        workspace.composer.picker.query.clear();
         workspace.pick_model_row(
             LaunchRow {
                 agent: SessionAgent::Claude,
@@ -184,7 +198,7 @@ fn code_search_empty_results_stale_rows_and_missing_agents_cannot_commit(cx: &mu
         assert_eq!(workspace.overlay.launch_menu(), Some(LaunchMenu::Model));
         workspace.dismiss_code_model_menu(window, cx);
         assert_eq!(workspace.overlay.launch_menu(), None);
-        assert!(workspace.composer.read(cx).focus_handle(cx).is_focused(window));
+        assert!(workspace.composer.text.read(cx).focus_handle(cx).is_focused(window));
     });
 }
 
@@ -230,7 +244,7 @@ fn favorites_removal_reconciles_the_actual_picker_cursor(cx: &mut TestAppContext
         assert!(workspace.launch_panel().calm);
         assert_eq!(workspace.launch_rows(), [first.clone(), last.clone()]);
         workspace.sync_model_rows();
-        workspace.model_cursor = 2;
+        workspace.composer.picker.cursor = 2;
         assert!(workspace.cursor_on_all_models());
         workspace.on_keystroke(&Keystroke::parse("enter").unwrap(), window, cx);
         assert!(!workspace.launch_panel().calm);
@@ -239,12 +253,12 @@ fn favorites_removal_reconciles_the_actual_picker_cursor(cx: &mut TestAppContext
         assert_eq!(workspace.launch_rows()[..2], [first.clone(), last.clone()]);
         assert_eq!(workspace.launch_rows().iter().filter(|row| **row == last).count(), 1);
         workspace.sync_model_rows();
-        workspace.model_cursor = 1;
+        workspace.composer.picker.cursor = 1;
         workspace.code_form.toggle_favorite(&last);
         workspace.sync_model_rows();
         // Unstarred, the row moves back under its agent, and the cursor follows it.
         assert_eq!(workspace.launch_panel().starred, 1);
-        assert_eq!(workspace.launch_rows()[workspace.model_cursor], last);
+        assert_eq!(workspace.launch_rows()[workspace.composer.picker.cursor], last);
         workspace.on_keystroke(&Keystroke::parse("enter").unwrap(), window, cx);
         assert_eq!(workspace.code_form.model.as_deref(), Some("gpt-5"));
         assert_eq!(workspace.overlay.launch_menu(), None);
@@ -264,15 +278,17 @@ fn code_open_waits_for_the_catalog_before_restoring_the_picked_row(cx: &mut Test
         workspace.prepare_model_search(window, cx);
         workspace.sync_model_rows();
         assert!(workspace.launch_rows().is_empty());
-        assert_eq!(workspace.model_cursor, 0);
+        assert_eq!(workspace.composer.picker.cursor, 0);
         workspace.code_agents = catalog;
         workspace.sync_model_rows();
         assert_eq!(
-            workspace.model_cursor, 3,
+            workspace.composer.picker.cursor, 3,
             "ready catalog restores the saved model, not Default or Auto"
         );
         assert_eq!(
-            workspace.launch_rows()[workspace.model_cursor].model.as_deref(),
+            workspace.launch_rows()[workspace.composer.picker.cursor]
+                .model
+                .as_deref(),
             Some("opus")
         );
     });
@@ -320,7 +336,7 @@ fn an_existing_code_session_offers_both_agents_without_applying_an_unconfirmed_s
         assert_eq!(rows.len(), 6);
         assert!(rows.iter().any(|row| row.agent == SessionAgent::Claude));
         assert!(rows.iter().any(|row| row.agent == SessionAgent::Codex));
-        workspace.model_query = "SONNET".into();
+        workspace.composer.picker.query = "SONNET".into();
         assert_eq!(
             workspace.launch_rows(),
             [LaunchRow {
@@ -366,7 +382,7 @@ fn an_existing_code_session_offers_both_agents_without_applying_an_unconfirmed_s
         );
         workspace.dismiss_code_model_menu(window, cx);
         assert!(workspace.session_pick().is_none());
-        assert!(workspace.composer.read(cx).focus_handle(cx).is_focused(window));
+        assert!(workspace.composer.text.read(cx).focus_handle(cx).is_focused(window));
         if let View::Code(view) = &mut workspace.view {
             view.dock.menu = Some(crate::workspace::code_dock::Menu::Model);
         }
@@ -393,7 +409,7 @@ fn an_existing_code_session_offers_both_agents_without_applying_an_unconfirmed_s
             view.dock.menu, None,
             "Escape closes even after the session summary disappears"
         );
-        assert!(workspace.composer.read(cx).focus_handle(cx).is_focused(window));
+        assert!(workspace.composer.text.read(cx).focus_handle(cx).is_focused(window));
     });
 }
 
@@ -496,7 +512,7 @@ fn saved_server_model_selection_controls_send_and_catalog_picks_clear_it(cx: &mu
         workspace.auth = Auth::Local;
         workspace.view = View::NewCode;
         workspace.code_form.local_subscription = true;
-        workspace.composer_empty = false;
+        workspace.composer.empty = false;
         workspace.code_agents = vec![agent(SessionAgent::Opencode, &["zai/glm-5.3"])];
         let id = nexus_workbench::provider::InstanceId::new("server:test".into());
         workspace.code_form.agent = SessionAgent::Opencode;
@@ -510,7 +526,7 @@ fn saved_server_model_selection_controls_send_and_catalog_picks_clear_it(cx: &mu
         assert!(!workspace.composer_send_enabled(), "server with no models");
         workspace.code_form.providers[0].server_models = Some(vec!["team/model".into(), "team/other".into()]);
         assert!(!workspace.composer_send_enabled(), "server model has not been picked");
-        workspace.code_form.pick_server_model("team/model");
+        workspace.code_form.pick_server_model("team/model", &[]);
         assert!(workspace.composer_send_enabled(), "a saved model is picked");
 
         workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
@@ -574,6 +590,8 @@ fn permissions_keep_an_open_sessions_model_and_reasoning_moves_it(cx: &mut TestA
             agent(SessionAgent::Claude, &["opus", "sonnet"]),
             agent(SessionAgent::Codex, &["gpt-5", "gpt-6"]),
         ];
+        workspace.code_agents[0].models.as_mut().unwrap()[0].efforts = vec![Effort::Low];
+        workspace.code_agents[1].models.as_mut().unwrap()[0].efforts = vec![Effort::High];
         let thread = serde_json::from_value(serde_json::json!({
             "id": "panel-session", "projectId": "local-project", "title": "Fixture", "agent": "claude",
             "model": "sonnet", "permissionMode": "default", "effort": "high", "via": "nexus",
@@ -591,16 +609,21 @@ fn permissions_keep_an_open_sessions_model_and_reasoning_moves_it(cx: &mut TestA
             agent: SessionAgent::Claude,
             model: Some("sonnet".into()),
         };
-        assert_eq!(workspace.panel_session_model(&sonnet), (None, None));
-        // Another highlighted model: the session moves to it with the mode, and its effort clears.
+        assert_eq!(workspace.panel_session_model(&sonnet), None);
         let opus = LaunchRow {
             agent: SessionAgent::Claude,
             model: Some("opus".into()),
         };
+        assert_eq!(workspace.panel_session_model(&opus), Some(Some("opus".into())));
         assert_eq!(
-            workspace.panel_session_model(&opus),
-            (Some(Some("opus".into())), Some(None))
+            workspace.panel_session_effort(&opus, Some(Effort::Low)),
+            Some(Effort::Low)
         );
+        let codex = LaunchRow {
+            agent: SessionAgent::Codex,
+            model: Some("gpt-5".into()),
+        };
+        assert_eq!(workspace.panel_session_effort(&codex, Some(Effort::High)), None);
         // Permissions on it: the mode is the session's, so it goes alone and the model stays.
         assert_eq!(
             workspace.panel_session_update(&opus, PanelPick::Mode(PermissionMode::Plan)),
@@ -625,8 +648,10 @@ fn reasoning_for_an_unpicked_row_shows_what_picking_it_keeps(cx: &mut TestAppCon
     let (workspace, cx) = fixture(cx);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.view = View::NewCode;
+        workspace.code_agents[0].models.as_mut().unwrap()[0].efforts = vec![Effort::High];
+        workspace.code_agents[1] = codex_effort_catalog();
         workspace.code_form.agent = SessionAgent::Codex;
-        workspace.code_form.model = Some("gpt-5".into());
+        workspace.code_form.model = Some("wide".into());
         workspace.code_form.effort = Some(Effort::Low);
         workspace.code_form.remember_model();
         workspace.code_form.take_agent(SessionAgent::Claude);
@@ -645,13 +670,18 @@ fn reasoning_for_an_unpicked_row_shows_what_picking_it_keeps(cx: &mut TestAppCon
         );
         assert_eq!(workspace.launch_row_effort(&row(SessionAgent::Claude, "opus")), None);
         assert_eq!(
-            workspace.launch_row_effort(&row(SessionAgent::Codex, "gpt-5")),
+            workspace.launch_row_effort(&row(SessionAgent::Codex, "narrow")),
             Some(Effort::Low)
         );
-        assert_eq!(workspace.launch_row_effort(&row(SessionAgent::Codex, "gpt-6")), None);
-        // Picking the Codex row keeps exactly what it showed.
-        assert!(workspace.select_launch_row(row(SessionAgent::Codex, "gpt-5")));
+        assert_eq!(workspace.launch_row_effort(&row(SessionAgent::Codex, "plain")), None);
+        assert!(workspace.select_launch_row(row(SessionAgent::Codex, "narrow")));
         assert_eq!(workspace.code_form.effort, Some(Effort::Low));
+        assert!(workspace.select_launch_row(row(SessionAgent::Codex, "plain")));
+        assert_eq!(workspace.code_form.effort, None);
+        assert_eq!(
+            workspace.code_form.saved_pair(SessionAgent::Codex),
+            (Some("plain".into()), None)
+        );
     });
 }
 
@@ -825,6 +855,7 @@ fn cross_agent_confirmation_cancel_and_confirm_use_the_same_session_and_original
     };
     workspace.update_in(cx, |workspace, window, cx| {
         workspace
+            .code_state
             .run_fixtures
             .insert("switch-ui-session".into(), transport.clone());
         workspace.code_error = None;

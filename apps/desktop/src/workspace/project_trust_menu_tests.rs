@@ -153,7 +153,7 @@ fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> Option<Bounds<Pi
 fn install(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, rpc: &Rpc) {
     workspace.update_in(cx, |workspace, _, _| {
         for id in ["local", "remote"] {
-            workspace.run_fixtures.insert(id.into(), rpc.runner());
+            workspace.code_state.run_fixtures.insert(id.into(), rpc.runner());
         }
     });
 }
@@ -299,7 +299,7 @@ fn a_copy_that_refused_the_read_does_not_get_a_write(cx: &mut TestAppContext) {
     rpc.assert_calls(SET, &["remote"], Some(true));
     rpc.answer("remote", Ok(answer(Some(true))));
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| assert!(workspace.composer_note.is_none()));
+    workspace.read_with(cx, |workspace, _| assert!(workspace.composer.note.is_none()));
 }
 
 #[gpui_kit::test]
@@ -310,13 +310,13 @@ fn a_missing_runner_for_an_answered_copy_prevents_every_write(cx: &mut TestAppCo
     open(&workspace, cx);
     rpc.reads(Ok(None), Ok(None));
     workspace.update_in(cx, |workspace, _, _| {
-        workspace.run_fixtures.remove("local");
+        workspace.code_state.run_fixtures.remove("local");
     });
     click(cx, "project-trust");
     rpc.assert_calls(SET, &[], None);
     workspace.read_with(cx, |workspace, _| {
         assert!(workspace.overlay.project_menu().is_none());
-        assert_eq!(workspace.composer_note.as_ref(), Some(&workspace.read_only_note()));
+        assert_eq!(workspace.composer.note.as_ref(), Some(&workspace.read_only_note()));
     });
 }
 
@@ -331,12 +331,12 @@ fn a_partial_write_reports_the_total_and_place_after_all_replies(cx: &mut TestAp
     rpc.assert_calls(SET, &["local", "remote"], Some(true));
     rpc.answer("remote", Err("Timed out."));
     cx.run_until_parked();
-    workspace.read_with(cx, |workspace, _| assert!(workspace.composer_note.is_none()));
+    workspace.read_with(cx, |workspace, _| assert!(workspace.composer.note.is_none()));
     rpc.answer("local", Ok(answer(Some(true))));
     cx.run_until_parked();
     workspace.read_with(cx, |workspace, _| {
         assert_eq!(
-            workspace.composer_note.as_deref(),
+            workspace.composer.note.as_deref(),
             Some("Trusted 1 of 2 copies. Build server did not answer: Timed out.")
         );
         assert_eq!(workspace.claude_trust.read["local"].trusted, Some(true));
@@ -390,7 +390,7 @@ fn sidebar_memory_row_opens_its_choices_and_hides_failed_reads(cx: &mut TestAppC
         });
     };
     workspace.update_in(cx, |workspace, _, _| {
-        workspace.run_fixtures.insert("local".into(), runs);
+        workspace.code_state.run_fixtures.insert("local".into(), runs);
     });
 
     let answer_read = |rpc: &Rpc, reply: Result<Value, String>| {

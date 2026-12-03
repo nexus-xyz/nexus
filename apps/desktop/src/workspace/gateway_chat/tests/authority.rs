@@ -64,11 +64,12 @@ fn signed_in_aba_is_sticky_even_when_latest_credential_fingerprint_matches_again
     workspace.update_in(cx, |workspace, window, cx| {
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("keep this draft", window, cx));
         workspace.submit_now(false, window, cx);
     });
     workspace.read_with(cx, |workspace, cx| {
-        assert_eq!(workspace.composer.read(cx).value().as_ref(), "keep this draft");
+        assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "keep this draft");
         assert!(workspace.chat_turns.asking.is_none());
         assert!(workspace.entries.last().expect("stopped answer").stopped);
     });
