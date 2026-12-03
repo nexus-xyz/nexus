@@ -48,39 +48,30 @@ impl Workbench {
         match model_alias::resolve(&models, name) {
             Ok(id) => Ok(Some(id.into())),
             Err(UnknownModel::NoMatch(_)) if !complete => Ok(None),
-            Err(error) => {
-                let label = harness(agent).label();
-                let (problem, ids) = match error {
-                    UnknownModel::NoMatch(ids) => (format!("{label} has no model named {name:?}."), ids),
-                    UnknownModel::Ambiguous(ids) => (format!("{name:?} matches several {label} models."), ids),
-                };
-                Err(model_refusal(agent, tool, &problem, ids))
-            }
+            Err(error) => Err(model_refusal(agent, tool, name, error)),
         }
     }
 }
 
-fn model_refusal(agent: SessionAgent, tool: &str, problem: &str, ids: Vec<&str>) -> OrchError {
-    use std::fmt::Write as _;
-
+fn model_refusal(agent: SessionAgent, tool: &str, name: &str, error: UnknownModel<'_>) -> OrchError {
     const MAX_SHOWN: usize = 10;
-    let mut message = problem.to_string();
-    if let Some((first, others)) = ids.split_first() {
-        let _ = write!(
-            message,
-            " Call {tool} with agent {:?} and model {first:?}.",
-            agent.as_str()
-        );
-        let shown = others.len().min(MAX_SHOWN - 1);
-        if shown != 0 {
-            let _ = write!(message, " Other IDs: {}", others[..shown].join(", "));
-            let more = others.len() - shown;
-            if more != 0 {
-                let _ = write!(message, ", and {more} more");
-            }
-            message.push('.');
-        }
-    }
+    let label = harness(agent).label();
+    let (problem, ids) = match error {
+        UnknownModel::NoMatch(ids) => (format!("{label} has no model named {name:?}. Available models"), ids),
+        UnknownModel::Ambiguous(ids) => (format!("{name:?} matches several {label} models"), ids),
+    };
+    let shown = ids.len().min(MAX_SHOWN);
+    let choices = ids[..shown].join(", ");
+    let more = ids.len() - shown;
+    let remaining = if more == 0 {
+        String::new()
+    } else {
+        format!(", and {more} more")
+    };
+    let message = format!(
+        "{problem}: {choices}{remaining}. Call {tool} with agent {:?} and one of these as model.",
+        agent.as_str()
+    );
     let mut error = OrchError::new(OrchCode::UnknownModel, message);
     error.candidates = Some(ids.into_iter().map(String::from).collect());
     error
@@ -91,16 +82,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refusal_shows_ten_ids_and_keeps_every_candidate() {
+    fn ambiguous_refusal_leaves_the_model_choice_to_the_caller() {
+        let refusal = model_refusal(
+            SessionAgent::Antigravity,
+            crate::orchestra::tools::START,
+            "neon",
+            UnknownModel::Ambiguous(vec!["gemini-4-neon", "gemini-pro-orchestrator-neon"]),
+        );
+        assert_eq!(
+            refusal.message,
+            "\"neon\" matches several Antigravity models: gemini-4-neon, gemini-pro-orchestrator-neon. \
+             Call start_session with agent \"antigravity\" and one of these as model."
+        );
+    }
+
+    #[test]
+    fn unknown_name_refusal_shows_ten_ids_and_keeps_every_candidate() {
         let ids: Vec<_> = (0..12).map(|number| format!("model-{number:02}")).collect();
         let refusal = model_refusal(
             SessionAgent::Antigravity,
             crate::orchestra::tools::START,
-            "No model named neon.",
-            ids.iter().map(String::as_str).collect(),
+            "neon",
+            UnknownModel::NoMatch(ids.iter().map(String::as_str).collect()),
         );
         assert_eq!(refusal.candidates.as_ref(), Some(&ids));
-        assert!(refusal.message.contains("model-09, and 2 more."));
-        assert!(!refusal.message.contains("model-10"));
+        assert_eq!(
+            refusal.message,
+            "Antigravity has no model named \"neon\". Available models: model-00, model-01, model-02, model-03, \
+             model-04, model-05, model-06, model-07, model-08, model-09, and 2 more. \
+             Call start_session with agent \"antigravity\" and one of these as model."
+        );
     }
 }
