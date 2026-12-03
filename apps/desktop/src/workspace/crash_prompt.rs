@@ -22,7 +22,7 @@ use crate::palette::Palette;
 /// How long the "report went" note stays.
 const SENT_NOTE_FOR: Duration = Duration::from_secs(6);
 const SENT_NOTE: &str = "Nexus quit unexpectedly last time. A crash report went to the Nexus team.";
-const ENDPOINT: &str = "/v1/diagnostics/feedback";
+const ENDPOINT: &str = nexus_client::diagnostics::FEEDBACK;
 
 /// A crash waiting for the person's answer.
 pub struct Open {
