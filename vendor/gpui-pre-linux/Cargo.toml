@@ -94,6 +94,7 @@ version = "1.0.86"
 version = "1"
 optional = true
 
+# Nexus: Use ashpd's zbus API for system notifications.
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.ashpd]
 version = "0.13"
 features = [
@@ -153,9 +154,6 @@ version = "0.2"
 version = "0.4"
 features = ["std"]
 default-features = false
-
-[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.notify-rust]
-version = "4"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.oo7]
 version = "0.6"
