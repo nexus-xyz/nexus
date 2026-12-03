@@ -34,6 +34,11 @@ function Probe({ ready }: { ready: boolean }) {
   return null;
 }
 
+function Later() {
+  useFocusOnOpen(input, true, 1600);
+  return null;
+}
+
 const render = (ready: boolean) => act(() => root.render(createElement(Probe, { ready })));
 const wait = (ms: number) => act(async () => {
   await vi.advanceTimersByTimeAsync(ms);
@@ -67,6 +72,14 @@ describe("a new chat's message field on open", () => {
     expect(field.focus).toHaveBeenCalledTimes(1);
   });
 
+  it("waits longer when asked, for the app's opening to end", async () => {
+    act(() => root.render(createElement(Later)));
+    await wait(FOCUS_AFTER);
+    expect(field.focus).not.toHaveBeenCalled();
+    await wait(1600 - FOCUS_AFTER);
+    expect(field.focus).toHaveBeenCalledTimes(1);
+  });
+
   it("only once, not each time it is ready again", async () => {
     render(true);
     await wait(FOCUS_AFTER);
@@ -91,6 +104,21 @@ describe("a new chat's message field on open", () => {
     render(true);
     await wait(FOCUS_AFTER);
     expect(field.focus).not.toHaveBeenCalled();
+  });
+
+  it("does not focus a field whose screen went while the screen reader was asked", async () => {
+    let answer: (reader: boolean) => void = () => undefined;
+    const { AccessibilityInfo } = await import("react-native");
+    const ask = vi.spyOn(AccessibilityInfo, "isScreenReaderEnabled").mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    render(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(FOCUS_AFTER);
+    });
+    act(() => root.unmount());
+    root = createRoot(document.createElement("div"));
+    await act(async () => answer(false));
+    expect(field.focus).not.toHaveBeenCalled();
+    ask.mockRestore();
   });
 
   it("does not raise the keyboard under an open sidebar", async () => {

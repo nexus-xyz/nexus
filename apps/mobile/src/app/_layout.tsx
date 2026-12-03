@@ -13,6 +13,7 @@ import { LogBox, Platform, StyleSheet, useColorScheme } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 // Included in Expo Go for SDK 58 and linked automatically in development builds.
 import { KeyboardProvider } from "react-native-keyboard-controller";
+import { revealApp } from "@/app-reveal";
 import { connectionIntent } from "@/connection-intent";
 import { AuthProvider, useAuth } from "@/auth";
 import { installDeviceTrust } from "@/device-trust";
@@ -65,7 +66,7 @@ function Screens() {
           // The index only redirects. Reveal the first destination after its view commits.
           if (route.name === "index" || revealed.current) return;
           revealed.current = true;
-          requestAnimationFrame(SplashScreen.hide);
+          requestAnimationFrame(revealApp);
         },
       })}
     >

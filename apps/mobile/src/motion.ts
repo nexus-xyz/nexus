@@ -76,23 +76,32 @@ export const SWAP = { from: 0.3, duration: 350, dampingRatio: 1 } as const;
  */
 export const FOLLOW = { out: 120, in: 220, after: 90, rise: 4 } as const;
 
-/** The working halo's breath: from 15 % to full and back, 3 s each way, on a sine. */
-export const BREATH = { low: 0.15, half: 3000, easing: Easing.bezier(0.37, 0, 0.63, 1) } as const;
 /**
- * A new chat's glow (`home-glow.tsx`), ice light behind the empty screen. It is ambient, not UI motion, so it runs past
- * 300 ms. On open it rises 64 pt into view at full strength over 1.1 s, then settles to 75 % over 1.6 s. While the chat
- * stays empty, its light keeps drifting: each pool crosses in 9 to 11 s, and the base breathes 6 % bigger every 6 s, on
- * a sine. Under Reduce Motion it just fades in to rest, and nothing drifts.
+ * The app's opening (`opening.tsx`), once a launch, on a new chat: a brand moment, so it runs past 300 ms, 1.6 s in
+ * all, in milliseconds from the first frame. The Nexus mark assembles large where the greeting's mark sits: its eleven
+ * layers light from the core out, 70 ms apart and 280 ms each, as the desktop's breathing mark ripples, while it turns
+ * forward a sixth (60°) and settles over 1.1 s on the desktop's `settle` curve, `cubic-bezier(0, 0, 0.2, 1)`. At 1 s it
+ * glides into its place over 500 ms on the brand's curve, from 3 times its size. The greeting rises 8 pt into view
+ * from 1.15 s and the composer 24 pt from 1.2 s, each over 400 ms; the keyboard comes up at the end. Under Reduce
+ * Motion all of it is there at once.
  */
-export const GLOW = {
-  rise: 64,
-  bloom: 1100,
-  settle: 1600,
-  rest: 0.75,
-  breathe: 6000,
-  grow: 1.06,
-  drift: [9000, 11000],
-  easing: Easing.bezier(0.37, 0, 0.63, 1),
+export const OPENING = {
+  /** After the splash screen goes, so the opening is not under the splash's own fade. */
+  afterSplash: 200,
+  total: 1600,
+  layerStagger: 70,
+  layerRise: 280,
+  turnFrom: -60,
+  turn: 1100,
+  glideAt: 1000,
+  glide: 500,
+  scale: 3,
+  textAt: 1150,
+  text: 400,
+  textRise: 8,
+  dockAt: 1200,
+  dock: 400,
+  dockRise: 24,
 } as const;
 /** "Thinking" and the dictation's dot: from full to 35 % and back, 700 ms each way. Stops on the first word. */
 export const PULSE = { low: 0.35, half: 700, easing: Easing.linear } as const;

@@ -271,8 +271,8 @@ a build shows Expo's default.
 Color is brand v4's, with Nexus UI's light and dark values.
 `src/theme.ts` names the source of each value. Text is in the metals and clears 4.5:1 in both themes. The primary button
 is Black on light and White on dark. The phone shows no route hue, because it shows no routed work yet.
-The one accent is Nexus UI's ice blue, on a new chat's composer (`src/composer-halo.ts`).
-While an answer comes in, a soft glow breathes around the composer, as in Nexus UI's chat.
+The composer is the desktop's frame: a neutral hairline ring that strengthens with the focus and a soft shadow, with
+no hue and no glow (`src/conversation-composer.tsx`).
 Import `Switch` and `TextInput` from `@/controls`, not from React Native, which draws them iOS green and blue.
 
 Not yet: one token file shared with Nexus UI (`src/theme.ts`

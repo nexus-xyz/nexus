@@ -5,7 +5,9 @@ import { ActivityIndicator, Alert, Keyboard, Pressable, ScrollView, StyleSheet, 
 import { ScreenKeyboardAvoidingView } from "./screen-keyboard";
 import { useScreenFocused } from "./screen-focus";
 import { useFocusOnOpen } from "./focus-on-open";
-import { HomeGlow } from "./home-glow";
+import Reanimated from "react-native-reanimated";
+import { OPENING } from "./motion";
+import { OpeningMark, useArrival, useOpening } from "./opening";
 import { availableBranches, projectEffortUnknown, projectRoutes, replacesProjectEffort, validSelection, type ComputerSession } from "./computer-session";
 import { useAuth, useCore } from "./auth";
 import { useComputerSession, useComputerState } from "./computers";
@@ -26,7 +28,6 @@ import { issueText } from "./computer-status";
 import { greeting } from "./greeting";
 import { haptic } from "./haptics";
 import { Blank } from "./list";
-import { NexusMark } from "./nexus-mark";
 import { RunOn } from "./run-on";
 import { Sheet, SheetTitle } from "./sheet";
 import { SidebarButton, TopBar } from "./top-bar";
@@ -122,22 +123,26 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
       ? `Confirm the project to start a session in ${startProject}.`
       : `${startProject} isn't in this computer's saved projects. Choose a project to continue.`
     : null;
-  // Ready to type as it opens, as a new chat is, once the computer's draft has loaded and no sheet is open.
-  useFocusOnOpen(input, state.loaded && !state.unreadable && !busy && picker === null && screenFocused);
+  // The first new session or chat a launch shows plays the app's opening. Ready to type as it opens, after the opening,
+  // as a new chat is, once the computer's draft has loaded and no sheet is open.
+  const opening = useOpening(true);
+  const wordsArrive = useArrival(opening, OPENING.textAt, OPENING.text, OPENING.textRise);
+  const dockArrives = useArrival(opening, OPENING.dockAt, OPENING.dock, OPENING.dockRise);
+  useFocusOnOpen(input, state.loaded && !state.unreadable && !busy && picker === null && screenFocused, opening.playing ? OPENING.afterSplash + OPENING.total : undefined);
   const payerKind = route?.payer ?? project?.payer?.kind;
   const payerText = payerKind === "plan" ? "Plan" : payerKind === "apiKey" ? "API key" : payerKind === "gateway" ? "Nexus" : "Who pays";
   return <ScreenKeyboardAvoidingView style={[styles.screen, { backgroundColor: theme.screen }]} behavior="padding">
     <NativeSessionHeader title="New session" origin={computer?.name ?? "Computer"} status={reachText} onSidebar={() => navigation.dispatch(DrawerActions.openDrawer())} onDetails={() => { Keyboard.dismiss(); setPicker("summary"); }} />
-    {/* The body in its own frame, which the keyboard shortens, so the glow rises with the composer. */}
-    <View style={styles.screen}>
-    <HomeGlow visible={!busy} active={screenFocused} />
     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
-      <View style={styles.mark}><NexusMark size={40} /></View>
-      <Text style={[styles.title, { color: theme.foreground }]} accessibilityRole="header">{greeting(name)}</Text>
-      <Text style={[styles.description, { color: theme.muted }]}>{computer?.name ?? "Your computer"} · {reachText}</Text>
+      {/* Assembled 40 pt under its place, the middle of the mark and the words under it. */}
+      <View style={styles.mark}><OpeningMark opening={opening} size={40} lift={40} /></View>
+      <Reanimated.View style={wordsArrive}>
+        <Text style={[styles.title, { color: theme.foreground }]} accessibilityRole="header">{greeting(name)}</Text>
+        <Text style={[styles.description, { color: theme.muted }]}>{computer?.name ?? "Your computer"} · {reachText}</Text>
+      </Reanimated.View>
       <HistorySuggestions />
     </ScrollView>
-    <View>
+    <Reanimated.View style={dockArrives}>
       {notice || projectNotice ? <View style={styles.status}><Text accessibilityLiveRegion="polite" numberOfLines={2} style={[styles.notice, { color: state.error ? theme.danger : theme.muted }]}>{notice ?? projectNotice}</Text></View> : null}
       {state.unreadable ? <View style={styles.actions}><Pressable onPress={discard} style={styles.action} accessibilityRole="button"><Text style={[styles.label, { color: theme.foreground }]}>Discard saved draft</Text></Pressable></View> : null}
       {state.created && !state.created.ready ? <View style={styles.actions}>
@@ -151,7 +156,7 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
         {pending.state !== "uncertain" ? <Pressable onPress={() => void session.retry()} style={styles.action} accessibilityRole="button"><Text style={[styles.label, { color: theme.foreground }]}>Check request</Text></Pressable> : null}
         {pending.state === "uncertain" || session.now() >= pending.envelope.expiresAt ? <Pressable onPress={dismiss} style={styles.action} accessibilityRole="button"><Text style={[styles.label, { color: theme.muted }]}>Stop checking</Text></Pressable> : null}
       </View> : null}
-      <Composer theme={theme} halo={busy ? "working" : "waiting"} focused={focused} box={lines > 1} fade={false}>
+      <Composer theme={theme} focused={focused} box={lines > 1}>
         <View style={styles.sourceRow}><View style={styles.destination}><RunOn computerId={computerId} draft={state.draft} disabled={busy} /></View><SettingsChip label="Project" value={prefilling ? (startProject ?? "Choose project") : (project?.name ?? "Choose project")} disabled={busy} onPress={() => setPicker("project")} /></View>
         <TextInput ref={input} editable={state.loaded && !state.preparing && pending?.kind !== "startSession" && !state.created} value={state.draft} onChangeText={(value) => session.setDraft(value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           onContentSizeChange={(event) => setLines(linesOf(event.nativeEvent.contentSize.height - INPUT_PAD))}
@@ -165,8 +170,7 @@ function Compose({ session, computerId, startProject }: { session: ComputerSessi
           <ComposerSend theme={theme} onPress={() => { haptic("send"); void session.start(); }} disabled={disabled} loading={busy} label="Start session" />
         </View>
       </Composer>
-    </View>
-    </View>
+    </Reanimated.View>
     <Sheet visible={picker !== null} onClose={() => setPicker(null)}><SheetTitle>{picker === "project" ? "Saved project" : picker === "branch" ? "Starting branch" : picker === "model" ? "Model" : picker === "effort" ? "Reasoning effort" : picker === "payer" ? "Who pays" : "New session settings"}</SheetTitle>
       <ScrollView key={picker} style={{ maxHeight: height * 0.7 }} keyboardShouldPersistTaps="handled">
       {picker === "summary" ? <><SessionDetails title="New session" origin={computer?.name ?? "Computer"} project={project?.name} agent={settings ? agentName(settings.agent) : undefined} />
