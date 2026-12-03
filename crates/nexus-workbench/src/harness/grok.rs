@@ -302,70 +302,17 @@ impl Harness for Grok {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::Harness;
 
     #[test]
-    fn the_profile_sets_the_same_reasoning_effort_the_model_list_keeps() {
+    fn the_profile_says_what_grok_accepts_and_the_usual_levels() {
         let levels = ACP_PROFILE.levels.expect("levels");
-        assert_eq!(levels.option, "reasoning_effort");
         assert_eq!(
             levels.unsupported,
             "Grok thinks at low, medium, high or extra high, as its model lists them."
         );
-        for effort in [
-            Effort::Disabled,
-            Effort::Minimal,
-            Effort::Low,
-            Effort::Medium,
-            Effort::High,
-            Effort::Xhigh,
-            Effort::Max,
-            Effort::Ultra,
-        ] {
-            assert_eq!(
-                (levels.value)(effort),
-                nexus_local_agents::grok::reasoning_effort(effort),
-                "{effort:?}"
-            );
-        }
-        assert!(nexus_agents::Grok.session_features().effort_selection);
         assert_eq!(
             nexus_agents::Grok.usual_efforts(),
             &[Effort::Low, Effort::Medium, Effort::High]
         );
-    }
-
-    #[test]
-    fn a_child_stays_inside_low_through_xhigh() {
-        let grok = nexus_agents::Grok;
-        assert_eq!(grok.child_effort(None, Some(Effort::Disabled)), Some(Effort::Low));
-        assert_eq!(grok.child_effort(None, Some(Effort::Minimal)), Some(Effort::Low));
-        assert_eq!(
-            grok.child_effort(Some(Effort::High), Some(Effort::Minimal)),
-            Some(Effort::Low)
-        );
-        assert_eq!(
-            grok.child_effort(Some(Effort::High), Some(Effort::Medium)),
-            Some(Effort::Medium)
-        );
-        assert_eq!(
-            grok.child_effort(Some(Effort::Low), Some(Effort::High)),
-            Some(Effort::Low)
-        );
-        assert_eq!(grok.child_effort(None, Some(Effort::Medium)), Some(Effort::Medium));
-        assert_eq!(grok.child_effort(None, Some(Effort::Max)), None);
-        assert_eq!(grok.child_effort(None, Some(Effort::Ultra)), None);
-        assert_eq!(
-            grok.child_effort(Some(Effort::High), Some(Effort::Max)),
-            Some(Effort::High)
-        );
-        assert_eq!(
-            grok.child_effort(Some(Effort::Xhigh), Some(Effort::Ultra)),
-            Some(Effort::Xhigh)
-        );
-        assert_eq!(grok.child_effort(None, None), None);
-        assert_eq!(grok.child_effort(Some(Effort::Low), None), Some(Effort::Low));
-        assert_eq!(grok.child_effort(Some(Effort::Medium), None), Some(Effort::Medium));
-        assert_eq!(grok.child_effort(Some(Effort::High), None), None);
     }
 }

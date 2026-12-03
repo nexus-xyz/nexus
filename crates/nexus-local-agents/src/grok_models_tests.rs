@@ -44,12 +44,12 @@ async fn lists_visible_models_in_cache_file_order() {
 
     assert_eq!(
         models,
-        [listed("zeta", "Zeta", &[]), listed("alpha", "alpha", &[Effort::High]),]
+        [listed("zeta", "Zeta", &[]), listed("alpha", "alpha", &[Effort::High])]
     );
 }
 
 #[tokio::test]
-async fn reads_each_models_reasoning_levels_and_hides_a_model_with_none() {
+async fn reads_each_models_reasoning_levels_and_keeps_a_model_with_no_levels() {
     let profile = tempfile::tempdir().expect("temporary directory");
     write_cache(
         profile.path(),
@@ -93,6 +93,37 @@ async fn reads_each_models_reasoning_levels_and_hides_a_model_with_none() {
                 "name": "Off",
                 "supports_reasoning_effort": false,
                 "reasoning_efforts": [{"value": "high"}, {"value": "xhigh"}]
+            }},
+            "bad-value": {"info": {
+                "id": "bad-value",
+                "name": "Bad value",
+                "reasoning_efforts": [{"value": 1, "id": "low"}, {"value": true}]
+            }},
+            "bad-id": {"info": {
+                "id": "bad-id",
+                "name": "Bad id",
+                "reasoning_efforts": [{"id": 2}, {"value": "", "id": false}]
+            }},
+            "not-objects": {"info": {
+                "id": "not-objects",
+                "name": "Not objects",
+                "reasoning_efforts": ["high", 1, null, {"value": "medium"}]
+            }},
+            "not-array": {"info": {
+                "id": "not-array",
+                "name": "Not array",
+                "reasoning_efforts": {"value": "high"}
+            }},
+            "empty-list": {"info": {
+                "id": "empty-list",
+                "name": "Empty list",
+                "reasoning_efforts": []
+            }},
+            "not-bool": {"info": {
+                "id": "not-bool",
+                "name": "Not bool",
+                "supports_reasoning_effort": "yes",
+                "reasoning_efforts": [{"value": "high"}]
             }}
         }
     }"#,
@@ -107,7 +138,19 @@ async fn reads_each_models_reasoning_levels_and_hides_a_model_with_none() {
     };
     assert_eq!(
         models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(),
-        ["grok-4.7", "grok-4.5", "from-id", "plain", "off"]
+        [
+            "grok-4.7",
+            "grok-4.5",
+            "from-id",
+            "plain",
+            "off",
+            "bad-value",
+            "bad-id",
+            "not-objects",
+            "not-array",
+            "empty-list",
+            "not-bool"
+        ]
     );
     assert_eq!(
         efforts("grok-4.7"),
@@ -120,9 +163,15 @@ async fn reads_each_models_reasoning_levels_and_hides_a_model_with_none() {
     assert_eq!(efforts("from-id"), Some([Effort::Low, Effort::Medium].as_slice()));
     assert_eq!(efforts("plain"), Some([].as_slice()));
     assert_eq!(efforts("off"), Some([].as_slice()));
+    assert_eq!(efforts("bad-value"), Some([Effort::Low].as_slice()));
+    assert_eq!(efforts("bad-id"), Some([].as_slice()));
+    assert_eq!(efforts("not-objects"), Some([Effort::Medium].as_slice()));
+    assert_eq!(efforts("not-array"), Some([].as_slice()));
+    assert_eq!(efforts("empty-list"), Some([].as_slice()));
+    assert_eq!(efforts("not-bool"), Some([Effort::High].as_slice()));
 }
 
-/// The levels a cache entry keeps are the levels `grok::reasoning_effort` maps, and no others.
+/// Low, medium, high, and xhigh keep their wire ids. Every other level is none, and a cache entry keeps only those.
 #[test]
 fn kept_levels_are_exactly_the_ones_the_session_can_set() {
     use Effort::{Disabled, High, Low, Max, Medium, Minimal, Ultra, Xhigh};
@@ -139,13 +188,15 @@ fn kept_levels_are_exactly_the_ones_the_session_can_set() {
             {"value": "ultra-think"}
         ]
     });
-    let kept = efforts_of(&info);
-    let mapped: Vec<Effort> = [Disabled, Minimal, Low, Medium, High, Xhigh, Max, Ultra]
-        .into_iter()
-        .filter(|effort| crate::grok::reasoning_effort(*effort).is_some())
-        .collect();
-    assert_eq!(kept, mapped);
-    assert_eq!(mapped, vec![Low, Medium, High, Xhigh]);
+    assert_eq!(efforts_of(&info), vec![Low, Medium, High, Xhigh]);
+    assert_eq!(crate::grok::reasoning_effort(Low), Some("low"));
+    assert_eq!(crate::grok::reasoning_effort(Medium), Some("medium"));
+    assert_eq!(crate::grok::reasoning_effort(High), Some("high"));
+    assert_eq!(crate::grok::reasoning_effort(Xhigh), Some("xhigh"));
+    assert_eq!(crate::grok::reasoning_effort(Disabled), None);
+    assert_eq!(crate::grok::reasoning_effort(Minimal), None);
+    assert_eq!(crate::grok::reasoning_effort(Max), None);
+    assert_eq!(crate::grok::reasoning_effort(Ultra), None);
 }
 
 #[tokio::test]
