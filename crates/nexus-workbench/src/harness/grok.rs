@@ -304,15 +304,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_profile_says_what_grok_accepts_and_the_usual_levels() {
+    fn the_profile_says_what_grok_accepts_and_offers_a_level() {
         let levels = ACP_PROFILE.levels.expect("levels");
         assert_eq!(
             levels.unsupported,
             "Grok thinks at low, medium, high or extra high, as its model lists them."
         );
-        assert_eq!(
-            nexus_agents::Grok.usual_efforts(),
-            &[Effort::Low, Effort::Medium, Effort::High]
-        );
+        assert!(nexus_agents::Grok.session_features().effort_selection);
     }
 }

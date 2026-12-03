@@ -1028,7 +1028,7 @@ fn settings_apply_as_the_conversation_opens_and_after() {
             .to_string(),
     );
     let notice = "Antigravity did not take this session's thinking level: \
-                  Antigravity thinks at low, medium, high or extra high.";
+                  Antigravity thinks at low, medium, high or extra high. This session uses its default.";
     assert!(matches!(
         &refused[..],
         [Out::Event(WbEvent::Notice { text }), Out::Reply(_)] if text == notice

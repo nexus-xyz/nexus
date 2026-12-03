@@ -1,4 +1,5 @@
-//! Subscription preflight shared by the native Grok launcher and the ACP workbench.
+//! Subscription preflight shared by the native Grok launcher and the ACP workbench, and the reasoning
+//! levels a Grok session can set.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -6,7 +7,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 /// The `reasoning_effort` value Grok sets.
-/// Low, medium, high, and xhigh are kept. It sets no `none`, `minimal`, `max`, or `ultra`.
+/// Low, medium, high and xhigh map to themselves. It sets no `none`, `minimal`, `max`, or `ultra`.
 pub fn reasoning_effort(effort: crate::models::Effort) -> Option<&'static str> {
     use crate::models::Effort;
     match effort {

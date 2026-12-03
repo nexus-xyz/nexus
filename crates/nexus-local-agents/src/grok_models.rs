@@ -1,6 +1,7 @@
 //! Model discovery from Grok's local cache.
 //!
-//! A visible model's reasoning levels are its `reasoning_efforts`: each `value`, or `id` when `value` is missing.
+//! A visible model's reasoning levels are its `reasoning_efforts`: each `value`, or `id` when
+//! `value` is missing or empty.
 //! Only low, medium, high, and xhigh are kept ([`crate::grok::reasoning_effort`]). An explicit
 //! `supports_reasoning_effort: false`, or no list, leaves that model with no levels.
 //! A missing field does not drop the model.
