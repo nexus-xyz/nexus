@@ -2,7 +2,7 @@
 //! Nexus GPUI checks its feed with these and verifies the bytes with [`crate::verify`].
 //!
 //! The client is the host's: it must not follow redirects, so a credential never leaves the URL it was meant for.
-//! TLS is reqwest's `rustls-no-provider` with ring installed by [`install_tls`].
+//! TLS is reqwest's `rustls-no-provider` with aws-lc-rs installed by [`install_tls`].
 use std::time::Duration;
 
 use reqwest::header::{AUTHORIZATION, HeaderValue};
@@ -19,13 +19,13 @@ pub const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(10 * 60);
 /// The largest update file accepted, as the cache's limit.
 pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
-/// rustls' ring provider for the process, once, before the first client: reqwest is built with
+/// rustls' aws-lc-rs provider for the process, once, before the first client: reqwest is built with
 /// `rustls-no-provider` (the apps' pin), which has none of its own. The same call as nexus-client's `install_tls`;
 /// whichever runs first wins and the others are no-ops.
 pub fn install_tls() {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 

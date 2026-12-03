@@ -99,11 +99,15 @@ pub const CLI_VERSION_HEADER: &str = "x-nexus-cli-version";
 /// `x-nexus-client: <surface>/<version>` (`cli/0.5.0+abc1234`, `desktop/0.5.0+abc1234`): the audit log's surface.
 pub const CLIENT_HEADER: &str = "x-nexus-client";
 
-/// The crypto provider rustls uses (ring, as the gateway's sqlx), installed once per process. reqwest panics building
+/// The crypto provider rustls uses (aws-lc-rs, with the hybrid post-quantum key exchange offered first), installed once
+/// per process. reqwest panics building
 /// a client without one, so every client constructor calls this first.
 pub fn install_tls() {
     static INSTALL: std::sync::Once = std::sync::Once::new();
     INSTALL.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
+
+#[cfg(test)]
+mod tls_tests;
