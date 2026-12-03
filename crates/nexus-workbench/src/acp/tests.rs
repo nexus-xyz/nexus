@@ -122,7 +122,7 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
     assert_eq!(new["params"]["mcpServers"], json!(mcp().servers));
     assert_eq!(
         notices(&out),
-        ["Antigravity takes only local MCP servers, so it can't use these servers from Settings: docs, jira."]
+        ["Remote MCP servers are unavailable in Antigravity sessions in Nexus: docs, jira."]
     );
 
     let mut resumed = antigravity(&Start {
@@ -150,6 +150,7 @@ fn launched_servers_go_in_every_open_and_skipped_ones_are_named_once() {
 /// the tool rows see agy's calls as they see Claude Code's. A server name with an underscore keeps it.
 #[test]
 fn session_server_tools_take_the_apps_mcp_names() {
+    let mcp_tool_name = ACP_PROFILE.mcp_tool_name.expect("Antigravity's MCP tool names");
     let servers = ["nexus".to_string(), "nexus_browser".to_string()];
     assert_eq!(
         mcp_tool_name("mcp_nexus_createPage", &servers).as_deref(),

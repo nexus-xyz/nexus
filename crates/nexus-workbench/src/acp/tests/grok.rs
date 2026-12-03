@@ -2,6 +2,10 @@ use super::*;
 use PermissionMode::{Auto, Default, Plan};
 
 fn open(mode: PermissionMode, resume: bool) -> (Driver, Value) {
+    open_with_mcp(mode, resume, SessionMcp::default())
+}
+
+fn open_with_mcp(mode: PermissionMode, resume: bool, mcp: SessionMcp) -> (Driver, Value) {
     let mut driver = Driver::new(
         &Start {
             mode,
@@ -10,6 +14,7 @@ fn open(mode: PermissionMode, resume: bool) -> (Driver, Value) {
         },
         crate::harness::grok::ACP_PROFILE,
     );
+    driver.session_mcp(mcp);
     let id = sent(&driver.open())[0]["id"].clone();
     let out = driver.read(
         &json!({
@@ -27,6 +32,59 @@ fn open(mode: PermissionMode, resume: bool) -> (Driver, Value) {
     (driver, request)
 }
 
+#[test]
+fn grok_opens_with_session_servers_and_reports_qualified_mcp_calls() {
+    let servers = vec![
+        json!({"name":"nexus","command":"/app","args":["--mcp-launch=nexus"],"env":[]}),
+        json!({"name":"nexus_browser","command":"/app","args":["--mcp-launch=nexus_browser"],"env":[]}),
+    ];
+    for resume in [false, true] {
+        let mcp = SessionMcp {
+            servers: servers.clone(),
+            skipped: vec![],
+        };
+        let (mut driver, open) = open_with_mcp(Default, resume, mcp);
+        assert_eq!(open["params"]["mcpServers"], json!(servers));
+        let id = answer_open(&mut driver, &open["id"], Default);
+        driver.read(&reply(&id, None));
+
+        let input = json!({"title":"Draft"});
+        let page = json!({"page":{"id":"pag_draft","title":"Draft"}});
+        let call = json!({
+            "jsonrpc":"2.0", "method":"session/update", "params":{
+                "sessionId":SESSION, "update":{
+                    "sessionUpdate":"tool_call", "toolCallId":"page", "name":"nexus__createPage",
+                    "kind":"other", "status":"completed", "rawInput":input, "rawOutput":page,
+                }
+            }
+        });
+        let out = driver.read(&call.to_string());
+        assert!(out.iter().any(
+            |out| matches!(out, Out::Event(WbEvent::Tool { name, input: actual, .. })
+            if name == "mcp__nexus__createPage" && *actual == input)
+        ));
+        assert!(
+            out.iter()
+                .any(|out| matches!(out, Out::Event(WbEvent::ToolResult { output, .. })
+            if output == &page.to_string()))
+        );
+
+        let input = json!({"url":"http://localhost:3000"});
+        let approval = json!({
+            "jsonrpc":"2.0", "id":0, "method":"session/request_permission", "params":{
+                "sessionId":SESSION, "toolCall":{
+                    "toolCallId":"browser", "title":"nexus_browser__browser_open", "kind":"read", "rawInput":input,
+                }, "options":[]
+            }
+        });
+        let out = driver.read(&approval.to_string());
+        assert!(out.iter().any(
+            |out| matches!(out, Out::Event(WbEvent::Approval { tool, input: actual, .. })
+            if tool == "mcp__nexus_browser__browser_open" && *actual == input)
+        ));
+    }
+}
+
 fn answer_open(driver: &mut Driver, id: &Value, mode: PermissionMode) -> Value {
     let out = driver.read(&json!({"jsonrpc":"2.0","id":id,"result":{"sessionId":SESSION}}).to_string());
     let [request]: [Value; 1] = sent(&out).try_into().expect("one set_mode request");
@@ -36,13 +94,16 @@ fn answer_open(driver: &mut Driver, id: &Value, mode: PermissionMode) -> Value {
 }
 
 #[test]
-fn auto_is_the_only_mode_that_sends_the_opening_flag() {
+fn auto_sets_the_opening_flag_and_only_new_sessions_get_tool_rules() {
     for resume in [false, true] {
-        for (mode, meta) in [
+        for (mode, mut meta) in [
             (Default, json!({})),
             (Plan, json!({})),
             (Auto, json!({"autoMode":true})),
         ] {
+            if !resume {
+                meta["rules"] = json!(crate::driver::session_tool_instructions());
+            }
             let (_, request) = open(mode, resume);
             assert_eq!(request["params"]["_meta"], meta, "{mode:?}, resume={resume}");
         }

@@ -44,7 +44,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     plan_usage: None,
     sign_in_help: Cow::Borrowed("Configure a provider with `opencode auth login` in a terminal"),
     gateway_provider: Some("nexus"),
-    meta: |_| json!({}),
+    meta: |_, _| json!({}),
     modes: Some(ModeMapping {
         native: agent_of,
         observed: |id| match id {
@@ -70,6 +70,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         unsupported: Cow::Borrowed("OpenCode takes only the reasoning levels its model lists."),
     }),
     tool_presentation: None,
+    mcp_tool_name: None,
     own_turn_quiet: Duration::from_secs(30),
 };
 

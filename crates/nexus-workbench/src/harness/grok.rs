@@ -10,10 +10,14 @@ use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
     PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
 };
-use crate::acp::{Driver, ModeMapping, Profile};
+use crate::acp::{Driver, ModeMapping, Profile, SessionOpen};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
-use crate::mcp_servers::{McpServer, Values};
+use crate::mcp_servers::{McpServer, Values, session_servers};
+
+#[cfg(all(test, feature = "grok"))]
+#[path = "grok_tests.rs"]
+mod tests;
 
 pub(crate) const AUTH: crate::acp::SubscriptionAuth = crate::acp::SubscriptionAuth {
     required: "grok.com",
@@ -32,9 +36,15 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     plan_usage: Some(crate::plans::grok::from_acp),
     sign_in_help: Cow::Borrowed("Run `grok login` in a terminal"),
     gateway_provider: None,
-    meta: |mode| match auto_setting(mode) {
-        Some((key, enabled)) => json!({key: enabled}),
-        None => json!({}),
+    meta: |mode, open| {
+        let mut meta = json!({});
+        if let SessionOpen::New = open {
+            meta["rules"] = json!(Grok.instructions().text());
+        }
+        if let Some((key, enabled)) = auto_setting(mode) {
+            meta[key] = json!(enabled);
+        }
+        meta
     },
     modes: Some(ModeMapping {
         native: mode_id,
@@ -58,6 +68,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     reports_auto_offered: false,
     levels: None,
     tool_presentation: None,
+    mcp_tool_name: Some(mcp_tool_name),
     own_turn_quiet: Duration::from_secs(30),
 };
 
@@ -77,6 +88,12 @@ fn auto_setting(mode: PermissionMode) -> Option<(&'static str, bool)> {
 
 fn mode_requires_restart(started: PermissionMode, mode: PermissionMode) -> bool {
     auto_setting(started) != auto_setting(mode)
+}
+
+/// Grok's MCP catalog qualifies tools as `server__tool`.
+fn mcp_tool_name(name: &str, servers: &[String]) -> Option<String> {
+    let (server, tool) = name.split_once("__")?;
+    (!tool.is_empty() && servers.iter().any(|launched| launched == server)).then(|| format!("mcp__{name}"))
 }
 
 impl Harness for Grok {
@@ -241,8 +258,8 @@ impl Harness for Grok {
         false
     }
 
-    fn mcp_servers(&self, _servers: &[McpServer], _values: &Values) -> McpDelivery {
-        McpDelivery::NotOffered
+    fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
+        McpDelivery::Session(session_servers(servers, values))
     }
 
     fn mcp_launcher(
@@ -263,7 +280,7 @@ impl Harness for Grok {
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::OwnPrompt
+        Instructions::SessionTools
     }
 
     fn accounts(&self) -> Option<AccountFolders> {

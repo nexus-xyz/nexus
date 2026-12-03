@@ -41,15 +41,22 @@ pub struct Profile {
     /// The provider id a Gateway launch locks the agent to (OpenCode's `nexus`). A sign-in error on a model under it is
     /// Gateway's refusal, not the agent's missing login, so the agent's own sign-in help would mislead.
     pub gateway_provider: Option<&'static str>,
-    pub meta: fn(PermissionMode) -> Value,
+    pub meta: fn(PermissionMode, SessionOpen) -> Value,
     pub modes: Option<ModeMapping>,
     pub auto: Option<AutoMode>,
     /// Whether mode evidence updates the workbench's launch settings.
     pub reports_auto_offered: bool,
     pub levels: Option<ThinkingLevels>,
     pub tool_presentation: Option<ToolPresentation>,
+    pub mcp_tool_name: Option<McpToolName>,
     /// A quiet period ends a turn the agent started without a prompt request.
     pub own_turn_quiet: Duration,
+}
+
+#[derive(Clone, Copy)]
+pub enum SessionOpen {
+    New,
+    Load,
 }
 
 #[cfg(feature = "grok")]
@@ -120,19 +127,8 @@ pub struct ThinkingLevels {
     pub unsupported: Cow<'static, str>,
 }
 
-/// agy names a tool of a session's MCP server `mcp_<server>_<tool>` (agy 1.5.15: `mcp_nexus_createPage`); the app reads
-/// Claude Code's `mcp__<server>__<tool>` (page links, browser routing, the tool rows). The longest launched server
-/// name that fits decides where the server ends, so `nexus_browser` wins over `nexus`. None for any other tool,
-/// including those of servers the agent configured itself.
-fn mcp_tool_name(name: &str, servers: &[String]) -> Option<String> {
-    let rest = name.strip_prefix("mcp_")?;
-    servers
-        .iter()
-        .filter_map(|server| Some((server, rest.strip_prefix(server.as_str())?.strip_prefix('_')?)))
-        .filter(|(_, tool)| !tool.is_empty())
-        .max_by_key(|(server, _)| server.len())
-        .map(|(server, tool)| format!("mcp__{server}__{tool}"))
-}
+/// Maps a launched server's tool to `mcp__<server>__<tool>` for tool rows and page links.
+type McpToolName = fn(&str, &[String]) -> Option<String>;
 
 /// JSON-RPC's code for a method the client does not offer.
 const NO_SUCH_METHOD: i64 = -32601;
@@ -350,13 +346,14 @@ impl Driver {
 
     /// A load takes the servers again: an ACP agent starts a conversation's servers each time it opens it.
     fn open_session(&mut self) -> Out {
-        let meta = (self.profile.meta)(self.started_mode);
         let servers = &self.mcp.servers;
         if self.resume {
             self.loading = true;
+            let meta = (self.profile.meta)(self.started_mode, SessionOpen::Load);
             let params = json!({ "sessionId": self.native_id, "cwd": self.cwd, "mcpServers": servers, "_meta": meta });
             self.request(Asked::Open, "session/load", params)
         } else {
+            let meta = (self.profile.meta)(self.started_mode, SessionOpen::New);
             let params = json!({ "cwd": self.cwd, "mcpServers": servers, "_meta": meta });
             self.request(Asked::Open, "session/new", params)
         }
@@ -369,14 +366,9 @@ impl Driver {
             return None;
         }
         let names = skipped.join(", ");
-        let them = if skipped.len() == 1 {
-            "this server"
-        } else {
-            "these servers"
-        };
         Some(Out::Event(WbEvent::Notice {
             text: format!(
-                "{} takes only local MCP servers, so it can't use {them} from Settings: {names}.",
+                "Remote MCP servers are unavailable in {} sessions in Nexus: {names}.",
                 self.profile.name
             ),
         }))
@@ -1098,6 +1090,9 @@ impl Driver {
 
     /// What the call shows as: a known tool name where the kind says enough, else the agent's own name and input.
     fn shown_as(call: &Call, profile: &Profile) -> (String, Value) {
+        if call.name.starts_with("mcp__") {
+            return (call.name.clone(), call.raw_input.clone());
+        }
         let diff = call
             .content
             .iter()
@@ -1154,15 +1149,20 @@ impl Driver {
         };
         let mut out = self.end_text();
         let text = |key: &str| update.get(key).and_then(Value::as_str).map(String::from);
-        let name = text("name").map(|name| mcp_tool_name(&name, &self.mcp.names()).unwrap_or(name));
+        let title = text("title");
+        let name = text("name");
+        let mcp_name = self
+            .profile
+            .mcp_tool_name
+            .and_then(|normalize| normalize(name.as_deref().or(title.as_deref())?, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
         if let Some(kind) = text("kind") {
             call.kind = kind;
         }
-        if let Some(title) = text("title") {
+        if let Some(title) = title {
             call.title = title;
         }
-        if let Some(name) = name {
+        if let Some(name) = mcp_name.or(name) {
             call.name = name;
         }
         if let Some(status) = text("status") {

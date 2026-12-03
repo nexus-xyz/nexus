@@ -77,7 +77,7 @@ async fn grok_auto_starts_and_picks_up_mode_changes_after_stop() {
     assert_eq!(
         meta,
         [
-            serde_json::json!({"autoMode": true}),
+            serde_json::json!({"autoMode": true, "rules": nexus_workbench::driver::session_tool_instructions()}),
             serde_json::json!({}),
             serde_json::json!({"autoMode": true})
         ]
@@ -154,7 +154,17 @@ async fn grok_auto_child_restarts_without_halting_when_its_parent_lowers_the_cei
     answered(&s.workbench, &reviewer.id, "Check the result").await;
     assert_eq!(launches_of(&s, &reviewer.id).len(), 1);
     let meta = std::fs::read_to_string(s.host.memory.join("session-meta")).expect("read the recorded metadata");
-    assert_eq!(meta.lines().collect::<Vec<_>>(), [r#"{"autoMode":true}"#, "{}"]);
+    let meta: Vec<serde_json::Value> = meta
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("parse the recorded metadata"))
+        .collect();
+    assert_eq!(
+        meta,
+        [
+            serde_json::json!({"autoMode": true, "rules": nexus_workbench::driver::session_tool_instructions()}),
+            serde_json::json!({}),
+        ]
+    );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
