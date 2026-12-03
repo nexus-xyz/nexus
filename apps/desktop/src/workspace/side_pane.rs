@@ -67,19 +67,6 @@ actions!(
 );
 
 const DEFAULT_WIDTH: f32 = nexus_desktop_core::pane_resize::DEFAULT;
-
-/// The width of the window's own controls at the title bar's right end. GPUI Kit's bar draws them on Windows, and on
-/// Linux only under client-side decorations; macOS's traffic lights sit at the left.
-fn window_controls(window: &Window) -> f32 {
-    let drawn = if cfg!(target_os = "windows") {
-        true
-    } else if cfg!(target_os = "linux") {
-        matches!(window.window_decorations(), Decorations::Client { .. })
-    } else {
-        false
-    };
-    if drawn { 102. } else { 0. }
-}
 type TerminalSetFactory = fn(PathBuf, &mut Context<TerminalSet>) -> TerminalSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2420,7 +2407,12 @@ impl Workspace {
         // Keep the close button at the Workbench's far right, including when its head sits in the title bar.
         // The session head shows the open button only while the Workbench is closed.
         let close = true;
-        let window_controls = if in_title { window_controls(window) } else { 0. };
+        // The window's buttons sit at the bar's right end, over the Workbench's column: its head leaves them their room.
+        let window_controls = if in_title {
+            crate::title_bar::window_controls_width(window)
+        } else {
+            0.
+        };
         // The page's header has its own Full view, the same state as maximizing on Artifacts: one control, not two.
         let maximize = !empty
             && match self.side.tool {
@@ -2695,11 +2687,11 @@ impl Workspace {
                 // Maximized, the head takes the room the Workbench's toggle leaves, not the content area's width: a
                 // fixed `full` ran past the bar by the toggle's width and clipped the restore button off its end.
                 .when(settled_full || growing, |slot| slot.flex_1().min_w(px(0.)))
-                // Outside macOS the window's controls end the bar, right of the head: the head leaves them their
-                // width, so its left edge, and the divider's hairline on it, stays over the pane's.
+                // Docked, the head ends where the window's buttons start, so its left edge, and the divider's hairline
+                // in it, stay over the pane's.
                 .when(!settled_full && !growing, |slot| {
-                    let pane = frame.slide_width(width, full).unwrap_or(width);
-                    slot.w(px((pane - window_controls).max(0.))).flex_none()
+                    let slot_width = frame.slide_width(width, full).unwrap_or(width) - window_controls;
+                    slot.w(px(slot_width.max(0.))).flex_none()
                 })
                 .child(head)
                 .when(!settled_full, |slot| slot.child(super::hairline(palette).left_0()))

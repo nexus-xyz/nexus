@@ -68,6 +68,9 @@ mod project_import_run;
 #[cfg(test)]
 mod project_import_tests;
 mod project_import_view;
+mod project_page;
+#[cfg(test)]
+mod project_page_tests;
 mod project_ui;
 mod projects_mode;
 mod render_sync;
@@ -4497,6 +4500,9 @@ impl Workspace {
     ) -> AnyElement {
         if self.connection_open() {
             return self.render_first_connection(palette, cx);
+        }
+        if let Some(page) = self.render_project_page(cx) {
+            return page;
         }
         self.follow_session_start(window, cx);
         self.refresh_code_find(cx);
