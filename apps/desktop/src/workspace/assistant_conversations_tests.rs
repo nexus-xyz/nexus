@@ -6,7 +6,7 @@ use super::super::overlay::OverlaySlot as _;
 use super::super::{Auth, NewErrand, View, Workspace, machine_source::MachineSource};
 use super::ListState;
 use crate::agent::{Call, Chunk, Entry};
-use crate::gateway::Account;
+use crate::gateway::{Account, Verb};
 use crate::pages::PageId;
 use crate::pages::agent::AgentPage;
 use chrono::{Duration, Utc};
@@ -320,4 +320,89 @@ fn a_list_that_fails_says_so_and_opens(cx: &mut TestAppContext) {
         assert!(workspace.overlay.conversation_list());
         assert!(workspace.conversation_list_on());
     });
+}
+
+/// Done when: an answer that ends makes the page read the conversation's children from Gateway, the cards hold what
+/// the shared fixture says, and Stop reaches that session's own route, once. A failed read keeps the cards. Leaving
+/// the conversation drops them.
+#[gpui_kit::test]
+fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut TestAppContext) {
+    use nexus_client::agent_routes;
+    use nexus_desktop_core::agent_children::Lifecycle;
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let fixture_body: Value = serde_json::from_str(include_str!(
+        "../../../../crates/nexus-desktop-core/tests/fixtures/assistant_children.json"
+    ))
+    .expect("the shared fixture is JSON");
+    backend.answers.lock().expect("answers").push((
+        Verb::Get,
+        agent_routes::conversation_children("c_1"),
+        fixture_body,
+    ));
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, cx);
+    answer(
+        &backend,
+        is_list,
+        json_reply(200, json!({ "conversations": [], "next": null })),
+        cx,
+    );
+    assert!(
+        page.read_with(cx, |page, _| page.child_list().is_empty()),
+        "no conversation, no children"
+    );
+
+    ask(&workspace, &backend, "Fix the decoder tests", "c_1", true, cx);
+    cx.run_until_parked();
+    let reads = backend.reads.lock().expect("reads").clone();
+    assert!(
+        reads
+            .iter()
+            .any(|path| *path == agent_routes::conversation_children("c_1")),
+        "{reads:?}"
+    );
+    let states: Vec<_> = page.read_with(cx, |page, _| {
+        page.child_list().iter().map(|child| child.lifecycle).collect()
+    });
+    assert_eq!(states, [Some(Lifecycle::NeedsYou), Some(Lifecycle::Failed), None]);
+
+    let id = "cs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    // Only what Stop sends: the shell may have written before (presence).
+    let from = backend.sent.lock().expect("sent").len();
+    page.update(cx, |page, cx| page.stop_child(id, cx));
+    cx.run_until_parked();
+    let writes: Vec<_> = backend.sent.lock().expect("sent")[from..]
+        .iter()
+        .filter(|(verb, _, _)| *verb != Verb::Get)
+        .map(|(_, path, body)| (path.clone(), body.clone()))
+        .collect();
+    assert_eq!(writes, [(agent_routes::session_stop(id), None)]);
+
+    // A body that is not a list keeps the cards as they were.
+    *backend.answers.lock().expect("answers") = vec![(
+        Verb::Get,
+        agent_routes::conversation_children("c_1"),
+        json!({ "error": "down" }),
+    )];
+    page.update(cx, |page, cx| page.read_children(cx));
+    cx.run_until_parked();
+    assert_eq!(page.read_with(cx, |page, _| page.child_list().len()), 3);
+
+    // A new conversation drops the cards of the one left, so Stop and Tell it… cannot reach its sessions.
+    page.update_in(cx, |page, window, cx| page.start_over(window, cx));
+    assert!(page.read_with(cx, |page, _| page.child_list().is_empty()));
+
+    // Opening another conversation reads its own children at once, beside its read-back.
+    backend.reads.lock().expect("reads").clear();
+    let opened = page.update_in(cx, |page, window, cx| page.open_conversation("c_2", window, cx));
+    assert!(opened);
+    assert!(page.read_with(cx, |page, _| page.child_list().is_empty()));
+    let reads = backend.reads.lock().expect("reads").clone();
+    assert!(
+        reads
+            .iter()
+            .any(|path| *path == agent_routes::conversation_children("c_2")),
+        "{reads:?}"
+    );
 }

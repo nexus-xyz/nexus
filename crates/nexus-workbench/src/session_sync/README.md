@@ -131,8 +131,17 @@ directory's refusal, an unreachable Gateway or Gateway's status and code, or tha
 Remote control off. A change in the outcome is logged with the backend's fixed text. A presence that goes out clears it.
 It lists the person's other trusted devices whose signed commands this computer opens, as the last verified directory
 read named them (`Settings::controllers`, `Backend::controllers`): whether each was connected here with a connection
-code, and whether it can control this computer now. No command's sender or time is kept, so nothing says when one was
-last used.
+code, whether it can control this computer now, and when it was last used here (`Controller::last_used`).
+
+Who controls this computer is local. When a verified command passes its checks, just before it runs, the runner keeps
+its sender and the time: the device's last use (`code_control_devices`, the 64 most recent per account) and the
+thread's last sender (`code_control_thread_senders`, one row per thread, dropped after 30 days). A request to the
+computer (`computer/worker.rs`) that passes its checks counts as the device's use too, and a session it starts names
+its sender. A rejected or refused command counts for nothing, and no content is kept. `controlled_from(thread)`
+(`wb_control_recent`) gives the thread's sender for 10 minutes, with its name from the last verified directory read
+(`Backend::device_name`): the desktop's session bar says "Controlled from iPhone · 2 min ago". Each store keeps its own
+runners' record: a `nexus claude` run's commands are in the CLI's session log, not the desktop's store.
+`nexus devices list` reads all three local files for its "Last used here" column.
 When this device's trust does not verify, its lease still goes out, disabled, signed by its own key for its own id.
 The phone then reads "Remote control off" and not "offline". An enabled lease always needs a verified directory.
 

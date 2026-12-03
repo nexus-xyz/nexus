@@ -950,6 +950,7 @@ impl Workspace {
             MenuPage::Fork => {
                 let busy = self.fork_in_progress(&id);
                 let points = self
+                    .code_state
                     .fork_points
                     .as_ref()
                     .filter(|open| open.id == id)

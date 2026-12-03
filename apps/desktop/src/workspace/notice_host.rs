@@ -363,12 +363,15 @@ pub(super) struct Prompts {
     /// The one offline strip under the title bar (`offline_strip.rs`).
     pub(super) offline_strip: super::offline_strip::OfflineStrip,
     pub(super) update_restart: super::update_restart::UpdateRestart,
-    /// The prompt after a crash (`crash_prompt.rs`).
-    pub(super) crash_prompt: super::crash_prompt::CrashPrompt,
-    /// The first start's question about usage data (`usage_prompt.rs`).
-    pub(super) usage_prompt: super::usage_prompt::UsagePrompt,
+    /// The prompt after a crash, its own view (`crash_prompt.rs`), and the send or the read of the crash in flight.
+    pub(super) crash_prompt: Entity<super::crash_prompt::CrashPrompt>,
+    pub(super) crash_task: Option<Task<()>>,
+    /// The first start's question about usage data, its own view (`usage_prompt.rs`).
+    pub(super) usage_prompt: Entity<super::usage_prompt::UsagePrompt>,
+    /// The prompt for a client that asks for outside access, its own view (`outside_prompt.rs`).
+    pub(super) outside_prompt: Entity<super::outside_prompt::OutsidePrompt>,
     /// Send Feedback… (`feedback_dialog.rs`).
-    pub(super) feedback: super::feedback_dialog::FeedbackDialog,
+    pub(super) feedback: super::feedback_dialog::FeedbackSlot,
 }
 
 impl Prompts {
@@ -376,14 +379,19 @@ impl Prompts {
         update_toast: super::update_toast::UpdateToast,
         revoked_notice: super::revoked_notice::RevokedNotice,
         offline_strip: super::offline_strip::OfflineStrip,
+        crash_prompt: Entity<super::crash_prompt::CrashPrompt>,
+        usage_prompt: Entity<super::usage_prompt::UsagePrompt>,
+        outside_prompt: Entity<super::outside_prompt::OutsidePrompt>,
     ) -> Self {
         Self {
             update_toast,
             revoked_notice,
             offline_strip,
             update_restart: Default::default(),
-            crash_prompt: Default::default(),
-            usage_prompt: Default::default(),
+            crash_prompt,
+            crash_task: None,
+            usage_prompt,
+            outside_prompt,
             feedback: Default::default(),
         }
     }
@@ -482,7 +490,7 @@ mod tests {
                     receive
                 }),
             );
-            workspace.run_fixtures.insert("dirty".into(), runs);
+            workspace.code_state.run_fixtures.insert("dirty".into(), runs);
             workspace.show_delete_warning("dirty".into(), "Dirty worktree".into(), cx);
             let warning = workspace.notices.read(cx).current().unwrap().clone();
             let first = warning.id;

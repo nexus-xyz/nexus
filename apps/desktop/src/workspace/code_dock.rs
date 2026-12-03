@@ -1504,7 +1504,7 @@ impl Workspace {
                 })
                 .on_drop(cx.listener(move |this, drag: &QueuedDrag, _, cx| this.drop_queued(drag, seq, cx)))
                 .child(
-                    icon_button(("queued-steer", ix), Lucide::ArrowUp, palette)
+                    text_button(("queued-steer", ix), tr("Send now"), false, palette)
                         .tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(send_now.clone()).build(window, cx)
                         })

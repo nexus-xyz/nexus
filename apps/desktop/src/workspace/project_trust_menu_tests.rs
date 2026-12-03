@@ -153,7 +153,7 @@ fn drawn(cx: &mut VisualTestContext, selector: &'static str) -> Option<Bounds<Pi
 fn install(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, rpc: &Rpc) {
     workspace.update_in(cx, |workspace, _, _| {
         for id in ["local", "remote"] {
-            workspace.run_fixtures.insert(id.into(), rpc.runner());
+            workspace.code_state.run_fixtures.insert(id.into(), rpc.runner());
         }
     });
 }
@@ -310,7 +310,7 @@ fn a_missing_runner_for_an_answered_copy_prevents_every_write(cx: &mut TestAppCo
     open(&workspace, cx);
     rpc.reads(Ok(None), Ok(None));
     workspace.update_in(cx, |workspace, _, _| {
-        workspace.run_fixtures.remove("local");
+        workspace.code_state.run_fixtures.remove("local");
     });
     click(cx, "project-trust");
     rpc.assert_calls(SET, &[], None);
@@ -390,7 +390,7 @@ fn sidebar_memory_row_opens_its_choices_and_hides_failed_reads(cx: &mut TestAppC
         });
     };
     workspace.update_in(cx, |workspace, _, _| {
-        workspace.run_fixtures.insert("local".into(), runs);
+        workspace.code_state.run_fixtures.insert("local".into(), runs);
     });
 
     let answer_read = |rpc: &Rpc, reply: Result<Value, String>| {

@@ -31,17 +31,6 @@ pub(super) fn decimal(text: &str) -> Option<(bool, &str, &str)> {
         .then_some((negative, whole, fraction))
 }
 
-pub(super) fn thousands(whole: &str) -> String {
-    let mut out = String::new();
-    for (ix, digit) in whole.chars().enumerate() {
-        if ix > 0 && (whole.len() - ix) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
 /// Money as the page shows it: thousands split, cents only when there are some (`$1,180`, `$184.20`, `$0.000042`).
 pub(super) fn money(text: &str) -> String {
     let Some((negative, whole, fraction)) = decimal(text) else {
@@ -54,7 +43,7 @@ pub(super) fn money(text: &str) -> String {
     } else {
         format!(".{fraction:0<2}")
     };
-    format!("{sign}${}{fraction}", thousands(whole))
+    format!("{sign}${}{fraction}", crate::ui::format::thousands(whole))
 }
 
 /// Money to the cent, for a receipt or what is owed: `$184.20`. Sub-cent digits are cut, not rounded.
@@ -64,7 +53,7 @@ pub(super) fn cents(text: &str) -> String {
     };
     let sign = if negative { "-" } else { "" };
     let fraction = format!("{fraction:0<2}");
-    format!("{sign}${}.{}", thousands(whole), &fraction[..2])
+    format!("{sign}${}.{}", crate::ui::format::thousands(whole), &fraction[..2])
 }
 
 pub(super) fn number(text: &str) -> f64 {

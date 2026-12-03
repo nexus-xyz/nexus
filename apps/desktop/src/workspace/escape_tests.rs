@@ -117,7 +117,7 @@ fn every_overlay(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Works
             cx,
         )),
         Overlay::ImageViewer(ImageViewer::sample()),
-        Overlay::Feedback,
+        Overlay::Feedback(crate::workspace::feedback_dialog::FeedbackOpen::sample(window, cx)),
         Overlay::AssistantMenu,
         Overlay::ConversationList,
         Overlay::CardMenu(crate::workspace::page_card_menu::CardMenu {
@@ -155,7 +155,7 @@ fn kind(overlay: &Overlay) -> usize {
         Overlay::CodeTop(_) => 15,
         Overlay::Palette(_) => 16,
         Overlay::ImageViewer(_) => 17,
-        Overlay::Feedback => 18,
+        Overlay::Feedback(_) => 18,
         Overlay::AssistantMenu => 19,
         Overlay::TeamSharing => 20,
         Overlay::ConversationList => 21,
@@ -213,7 +213,7 @@ fn opening_an_overlay_closes_the_one_before_it(cx: &mut TestAppContext) {
         assert!(workspace.overlay.palette().is_some());
         // Send Feedback… replaces the palette.
         workspace.open_feedback(window, cx);
-        assert!(workspace.overlay.feedback());
+        assert!(workspace.overlay.feedback().is_some());
         assert!(workspace.overlay.palette().is_none());
     });
 }

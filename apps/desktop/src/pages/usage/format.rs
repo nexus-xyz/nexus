@@ -60,37 +60,6 @@ pub(in crate::pages) fn budget_text(value: f64) -> String {
     }
 }
 
-/// A share 0 to 1 as "62%", or "0.4%" under 1%.
-pub(in crate::pages) fn percent(share: f64) -> String {
-    let value = share * 100.;
-    if value > 0. && value < 1. {
-        format!("{value:.1}%")
-    } else {
-        format!("{}%", value.round() as i64)
-    }
-}
-
-/// Tokens, short: "4.1M", "680K", "912".
-pub(super) fn compact(value: u64) -> String {
-    let value = value as f64;
-    let (unit, suffix) = if value >= 1e9 {
-        (1e9, "B")
-    } else if value >= 1e6 {
-        (1e6, "M")
-    } else if value >= 1e3 {
-        (1e3, "K")
-    } else {
-        return format!("{}", value.round());
-    };
-    let scaled = value / unit;
-    if scaled >= 100. {
-        format!("{}{suffix}", scaled.round())
-    } else {
-        let text = format!("{scaled:.1}");
-        format!("{}{suffix}", text.trim_end_matches(".0"))
-    }
-}
-
 /// `part` of `whole`, 0 when the whole is 0.
 pub(in crate::pages) fn share(part: f64, whole: f64) -> f64 {
     if whole > 0. { (part / whole).max(0.) } else { 0. }

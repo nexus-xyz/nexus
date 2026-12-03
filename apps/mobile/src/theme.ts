@@ -58,9 +58,6 @@ const light = {
   outline: "#c7c7cc",
   // Android only. Material's ripple, a pressed state layer: the text at 10%. iOS fills the row with rowPressed instead.
   ripple: "rgba(28,28,30,0.1)",
-  // Nexus ice blue, Nexus UI's one accent (--nx-ice): the composer's halo while a new chat waits for its first message
-  // (`composer-halo.ts`). Never text.
-  ice: "#5ac8f0",
   // A commented passage's mark (P20 Comment): the bar beside its quote. Never text on its own.
   mark: "#c79a00",
   // Brand v5's amber status dot (P73·H, `--nx-status-waiting`): someone must act on a payment. Never text.
@@ -107,7 +104,6 @@ const dark: typeof light = {
   selection: "rgba(236,236,236,0.2)",
   outline: "#3a3a3c",
   ripple: "rgba(236,236,236,0.1)",
-  ice: "#68ccf5", // --nx-ice in dark.
   mark: "#ffd60a",
   waiting: "#ffd60a",
   working: "#68ccf5",
