@@ -1100,6 +1100,12 @@ impl Workspace {
             |this, _, event: &sidebar::SidebarEvent, window, cx| this.on_sidebar_event(event, window, cx),
         ));
         let transcripts = pane::Transcripts::new(&this, &center_pane, cx);
+        let code_transcript = cx.new(|cx| code_view::CodeTranscript::new(&this, cx));
+        subscriptions.push(
+            cx.subscribe(&code_transcript, |this, _, event: &code_view::CodeViewEvent, cx| {
+                this.on_code_view_event(event, cx)
+            }),
+        );
         let mut workspace = Workspace {
             #[cfg(test)]
             browser_detach_runs: None,
@@ -1143,7 +1149,7 @@ impl Workspace {
             code_refresh: None,
             code_refresh_again: false,
             projects: Vec::new(),
-            code_state: code_session::CodeSessionState::default(),
+            code_state: code_session::CodeSessionState::new(code_transcript),
             peek: session_peek::Peek::default(),
             code_error: None,
             code_overview_loaded: false,
@@ -2383,7 +2389,7 @@ impl Workspace {
             chat.update(cx, |chat, cx| chat.sync_stream(cx));
         }
         if self.stream_changed(cx) {
-            self.notify_main(cx);
+            self.notify_code_view(cx);
         }
     }
 
@@ -2620,46 +2626,63 @@ impl Workspace {
                 if this.code_scope != scope {
                     return;
                 }
-                let View::Code(view) = &mut this.view else { return };
-                // The task belongs to this view. Replacing the view drops it and cancels this callback.
-                view.reading = None;
-                let again = std::mem::take(&mut view.read_again);
-                let cloud_session = this
-                    .cloud_machines
-                    .iter()
-                    .any(|machine| machine.info.session_id.as_deref() == Some(view.id.as_str()));
-                let mut preview = None;
-                match result {
-                    Some(Ok((Some(read), commands)))
-                        if !view.loaded || (read.last, read.start) != (view.last_seq, view.start) =>
-                    {
-                        if local_preview {
-                            preview = view
-                                .auto_browser
-                                .observe(&read.signals, read.last)
-                                .map(|offer| (view.id.clone(), offer));
-                        }
-                        view.commands = commands;
-                        view.set(read, cx);
-                        this.note_inbox_completion_seen(cx);
-                    }
-                    Some(Err(_)) if view.pending.is_some() || cloud_session => {}
-                    Some(Err(error)) => view.error = Some(error.into()),
-                    _ => {}
-                }
-                this.auto_open_code_page(cx);
-                this.load_answer_files(cx);
-                if let Some((thread, offer)) = preview {
-                    this.check_preview(thread, offer, cx);
-                }
-                this.stream_changed(cx);
+                this.land_code_transcript(result, local_preview, cx);
+                // The working line's clock, as the read left the session (`code_view.rs`).
                 this.sync_working();
-                if again {
-                    this.read_code_transcript(cx);
-                }
-                cx.notify();
             });
         }));
+    }
+
+    /// The open session's transcript read landed. What it changes shows in the Code view: it draws again, and not
+    /// the views that observe the Workspace. A page or a preview it opens is the Workspace's.
+    pub(super) fn land_code_transcript(
+        &mut self,
+        result: Option<Result<(Option<crate::code::Transcript>, Option<Vec<String>>), String>>,
+        local_preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let View::Code(view) = &mut self.view else { return };
+        // The task belongs to this view. Replacing the view drops it and cancels this callback.
+        view.reading = None;
+        let again = std::mem::take(&mut view.read_again);
+        let cloud_session = self
+            .cloud_machines
+            .iter()
+            .any(|machine| machine.info.session_id.as_deref() == Some(view.id.as_str()));
+        let mut preview = None;
+        match result {
+            Some(Ok((Some(read), commands)))
+                if !view.loaded || (read.last, read.start) != (view.last_seq, view.start) =>
+            {
+                if local_preview {
+                    preview = view
+                        .auto_browser
+                        .observe(&read.signals, read.last)
+                        .map(|offer| (view.id.clone(), offer));
+                }
+                view.commands = commands;
+                view.set(read, cx);
+                self.note_inbox_completion_seen(cx);
+            }
+            Some(Err(_)) if view.pending.is_some() || cloud_session => {}
+            Some(Err(error)) => view.error = Some(error.into()),
+            _ => {}
+        }
+        let offered = self.auto_open_code_page(cx);
+        self.load_answer_files(cx);
+        let previewed = preview.is_some();
+        if let Some((thread, offer)) = preview {
+            self.check_preview(thread, offer, cx);
+        }
+        self.stream_changed(cx);
+        if again {
+            self.read_code_transcript(cx);
+        }
+        if offered || previewed {
+            cx.notify();
+        } else {
+            self.notify_code_view(cx);
+        }
     }
 
     /// What this build's Code sessions report: read the store again, open a new session, or show a problem.

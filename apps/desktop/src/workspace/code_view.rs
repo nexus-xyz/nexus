@@ -4640,7 +4640,48 @@ pub(super) fn moved_on(id: &str, moved: MovedFrom) -> Vec<MovedOnCall> {
     ]
 }
 
+impl Workspace {
+    /// The transcript's view, cached, where the transcript's area was.
+    pub(in crate::workspace) fn render_code_transcript(&self) -> AnyElement {
+        self.code_state
+            .transcript
+            .clone()
+            .cached(super::pane::transcript_style())
+            .into_any_element()
+    }
+
+    /// Draw the open Code session's transcript again, and not the views that observe the Workspace.
+    pub(in crate::workspace) fn notify_code_view(&self, cx: &mut Context<Self>) {
+        self.code_state.transcript.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Send `event` as the Code view does. The Workspace answers it in [`Workspace::on_code_view_event`].
+    pub(in crate::workspace) fn emit_code_view(&self, event: CodeViewEvent, cx: &mut Context<Self>) {
+        self.code_state.transcript.update(cx, |_, cx| cx.emit(event));
+    }
+
+    pub(in crate::workspace) fn on_code_view_event(&mut self, event: &CodeViewEvent, cx: &mut Context<Self>) {
+        match event.clone() {
+            CodeViewEvent::OpenFile { call, path, line } => self.open_tool_file(call, path, line, cx),
+            CodeViewEvent::Approve { request } => {
+                self.answer_tool_request(request, nexus_workbench::event::Decision::Allow, None, cx)
+            }
+            CodeViewEvent::Deny { request } => {
+                self.answer_tool_request(request, nexus_workbench::event::Decision::Deny, None, cx)
+            }
+            CodeViewEvent::Stop { thread } => {
+                if let Some(runs) = self.runs(&thread) {
+                    runs.stop(thread);
+                }
+                cx.notify();
+            }
+        }
+    }
+}
+
 mod sync;
+mod transcript_view;
+pub(super) use transcript_view::{CodeTranscript, CodeViewEvent};
 
 #[cfg(test)]
 mod tests;
@@ -4700,6 +4741,10 @@ mod watched_row_tests;
 #[cfg(test)]
 #[path = "code_view_scroll_tests.rs"]
 mod scroll_tests;
+
+#[cfg(test)]
+#[path = "code_view/transcript_view_tests.rs"]
+mod transcript_view_tests;
 
 #[cfg(test)]
 mod notice_tests {
