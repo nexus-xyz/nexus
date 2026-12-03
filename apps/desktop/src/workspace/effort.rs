@@ -109,6 +109,30 @@ mod tests {
         assert!(options(SessionAgent::Cursor, &[], None).is_empty());
     }
 
+    #[cfg(feature = "grok")]
+    #[test]
+    fn grok_offers_the_models_levels_and_the_usual_ones_when_none_are_known() {
+        assert_eq!(
+            options(SessionAgent::Grok, &[], None),
+            [(Effort::Low, "Low"), (Effort::Medium, "Medium"), (Effort::High, "High")]
+        );
+        let wide = [model(
+            "grok-4.7",
+            &[Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh],
+        )];
+        assert_eq!(
+            options(SessionAgent::Grok, &wide, Some("grok-4.7")),
+            [
+                (Effort::Low, "Low"),
+                (Effort::Medium, "Medium"),
+                (Effort::High, "High"),
+                (Effort::Xhigh, "XHigh"),
+            ]
+        );
+        let known = [model("grok-4.7", &[Effort::High]), model("plain", &[])];
+        assert!(options(SessionAgent::Grok, &known, Some("plain")).is_empty());
+    }
+
     #[test]
     fn fast_is_claudes_listed_models_and_codexs_priority_tier_on_its_plan() {
         let mut sol = model("gpt-6-sol", &[]);

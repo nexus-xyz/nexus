@@ -1,4 +1,5 @@
 //! Grok sessions use the shared ACP protocol on the person's Grok plan.
+//! The reasoning level is Grok's `reasoning_effort` option. The session sets it as it opens, and again when it changes.
 
 use std::borrow::Cow;
 use std::time::Duration;
@@ -10,7 +11,7 @@ use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
     PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
 };
-use crate::acp::{Driver, ModeMapping, Profile};
+use crate::acp::{Driver, ModeMapping, Profile, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{McpServer, Values};
@@ -56,7 +57,11 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     }),
     auto: None,
     reports_auto_offered: false,
-    levels: None,
+    levels: Some(ThinkingLevels {
+        option: "reasoning_effort",
+        value: reasoning_effort,
+        unsupported: Cow::Borrowed("Grok takes only the reasoning levels its model lists."),
+    }),
     tool_presentation: None,
     own_turn_quiet: Duration::from_secs(30),
 };
@@ -77,6 +82,18 @@ fn auto_setting(mode: PermissionMode) -> Option<(&'static str, bool)> {
 
 fn mode_requires_restart(started: PermissionMode, mode: PermissionMode) -> bool {
     auto_setting(started) != auto_setting(mode)
+}
+
+/// The `reasoning_effort` value Grok sets for a level.
+/// Its models list low, medium and high, and some list xhigh. Grok has no max, ultra, minimal or none.
+fn reasoning_effort(effort: Effort) -> Option<&'static str> {
+    match effort {
+        Effort::Low => Some("low"),
+        Effort::Medium => Some("medium"),
+        Effort::High => Some("high"),
+        Effort::Xhigh => Some("xhigh"),
+        _ => None,
+    }
 }
 
 impl Harness for Grok {
@@ -106,7 +123,7 @@ impl Harness for Grok {
             live_rename: false,
             reads_account: false,
             discovers_skills: false,
-            effort_selection: false,
+            effort_selection: true,
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: true,
@@ -128,13 +145,22 @@ impl Harness for Grok {
         }
     }
 
+    /// Grok's levels run from low to xhigh ([`reasoning_effort`]). A ceiling below them (`none` or `minimal`) becomes
+    /// low: no listed model takes anything lower. A ceiling above them (`max` or `ultra`) becomes xhigh, the highest
+    /// level Grok sets, so a child never asks for a level Grok refuses.
     fn child_effort(&self, effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
+        let ceiling = match ceiling {
+            Some(Effort::Disabled | Effort::Minimal) => Some(Effort::Low),
+            Some(Effort::Max | Effort::Ultra) => Some(Effort::Xhigh),
+            ceiling => ceiling,
+        };
         effort_under(effort, ceiling)
     }
 
-    /// Grok uses its own reasoning default.
+    /// Offered when the model's own list is unknown: low, medium and high, the levels every listed Grok model takes.
+    /// Only some models take xhigh.
     fn usual_efforts(&self) -> &'static [Effort] {
-        &[]
+        &[Effort::Low, Effort::Medium, Effort::High]
     }
 
     fn label(&self) -> &'static str {
@@ -283,5 +309,64 @@ impl Harness for Grok {
             Via::Nexus => Err(self.entry().route_unsupported()),
             Via::Subscription => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::Harness;
+
+    #[test]
+    fn reasoning_levels_are_groks_reasoning_effort() {
+        let levels = ACP_PROFILE.levels.expect("levels");
+        assert_eq!(levels.option, "reasoning_effort");
+        assert_eq!((levels.value)(Effort::Low), Some("low"));
+        assert_eq!((levels.value)(Effort::Medium), Some("medium"));
+        assert_eq!((levels.value)(Effort::High), Some("high"));
+        assert_eq!((levels.value)(Effort::Xhigh), Some("xhigh"));
+        assert_eq!((levels.value)(Effort::Max), None);
+        assert_eq!((levels.value)(Effort::Ultra), None);
+        assert_eq!((levels.value)(Effort::Disabled), None);
+        assert_eq!((levels.value)(Effort::Minimal), None);
+        assert!(nexus_agents::Grok.session_features().effort_selection);
+        assert_eq!(
+            nexus_agents::Grok.usual_efforts(),
+            &[Effort::Low, Effort::Medium, Effort::High]
+        );
+    }
+
+    #[test]
+    fn a_child_stays_inside_low_through_xhigh() {
+        let grok = nexus_agents::Grok;
+        assert_eq!(grok.child_effort(None, Some(Effort::Disabled)), Some(Effort::Low));
+        assert_eq!(grok.child_effort(None, Some(Effort::Minimal)), Some(Effort::Low));
+        assert_eq!(
+            grok.child_effort(Some(Effort::High), Some(Effort::Minimal)),
+            Some(Effort::Low)
+        );
+        assert_eq!(
+            grok.child_effort(Some(Effort::High), Some(Effort::Medium)),
+            Some(Effort::Medium)
+        );
+        assert_eq!(
+            grok.child_effort(Some(Effort::Low), Some(Effort::High)),
+            Some(Effort::Low)
+        );
+        assert_eq!(grok.child_effort(None, Some(Effort::Medium)), Some(Effort::Medium));
+        assert_eq!(grok.child_effort(None, Some(Effort::Max)), Some(Effort::Xhigh));
+        assert_eq!(grok.child_effort(None, Some(Effort::Ultra)), Some(Effort::Xhigh));
+        assert_eq!(
+            grok.child_effort(Some(Effort::High), Some(Effort::Max)),
+            Some(Effort::High)
+        );
+        assert_eq!(
+            grok.child_effort(Some(Effort::Xhigh), Some(Effort::Ultra)),
+            Some(Effort::Xhigh)
+        );
+        assert_eq!(grok.child_effort(None, None), None);
+        assert_eq!(grok.child_effort(Some(Effort::Low), None), Some(Effort::Low));
+        assert_eq!(grok.child_effort(Some(Effort::Medium), None), Some(Effort::Medium));
+        assert_eq!(grok.child_effort(Some(Effort::High), None), None);
     }
 }

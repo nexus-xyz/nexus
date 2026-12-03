@@ -518,6 +518,8 @@ mod tests {
         assert_eq!(levels(SessionAgent::Claude), [Low, Medium, High, Xhigh, Max]);
         assert_eq!(levels(SessionAgent::Codex), [Low, Medium, High, Xhigh, Max, Ultra]);
         assert_eq!(levels(SessionAgent::Antigravity), [Low, Medium, High]);
+        #[cfg(feature = "grok")]
+        assert_eq!(levels(SessionAgent::Grok), [Low, Medium, High]);
         assert!(levels(SessionAgent::Nexus).is_empty());
         assert!(levels(SessionAgent::Cursor).is_empty());
         assert_eq!(side_efforts(SessionAgent::Nexus, Some(&[High])), [(High, "High")]);

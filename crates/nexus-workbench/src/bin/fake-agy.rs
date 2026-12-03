@@ -243,16 +243,32 @@ fn main() {
                         "message": "Auto mode is not available: it needs the OS terminal sandbox and may not be rolled out to you yet" } }));
                 }
             }
-            Some("session/set_config_option") if grok => {
-                assert_eq!(params["configId"], "model");
-                let model = params["value"].as_str().expect("requested Grok model");
-                append("models", model);
-                if GROK_MODELS.iter().any(|(value, _)| *value == model) {
-                    say(answer(json!({})));
-                } else {
-                    say(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Model refused by stand-in"}}));
+            Some("session/set_config_option") if grok => match params["configId"].as_str() {
+                Some("model") => {
+                    let model = params["value"].as_str().unwrap_or_default();
+                    append("models", model);
+                    if GROK_MODELS.iter().any(|(value, _)| *value == model) {
+                        say(answer(json!({})));
+                    } else {
+                        say(
+                            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Model refused by stand-in"}}),
+                        );
+                    }
                 }
-            }
+                // The same option `session/new` lists. A value the model does not list is the error Grok returns.
+                Some("reasoning_effort") => {
+                    let level = params["value"].as_str().unwrap_or_default();
+                    append("efforts", level);
+                    if ["low", "medium", "high", "xhigh"].contains(&level) {
+                        say(answer(json!({})));
+                    } else {
+                        say(
+                            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Invalid params","data":"unknown reasoning_effort value"}}),
+                        );
+                    }
+                }
+                _ => say(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Invalid params"}})),
+            },
             Some("session/set_config_option") => say(answer(json!({}))),
             Some("session/prompt") => {
                 if cursor || grok {

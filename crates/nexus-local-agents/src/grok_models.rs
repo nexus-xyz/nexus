@@ -1,11 +1,15 @@
 //! Model discovery from Grok's local cache.
+//!
+//! A visible model's reasoning levels are its `reasoning_efforts`: each `value`, or `id` when `value` is missing.
+//! An explicit `supports_reasoning_effort: false`, or no list, leaves that model with no levels, so the picker stays
+//! hidden for it. A missing field does not drop the model.
 
 use std::collections::HashMap;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::models::Model;
+use crate::models::{Effort, Model};
 
 #[derive(Deserialize)]
 struct Cache {
@@ -40,22 +44,50 @@ pub(crate) async fn discover(env: Option<&HashMap<String, String>>) -> Option<Ve
     let models: Vec<_> = cache
         .models
         .into_values()
-        .filter_map(|value| serde_json::from_value::<Entry>(value).ok())
-        .map(|entry| entry.info)
-        .filter(|info| !info.hidden && !info.id.is_empty())
-        .map(|info| Model {
+        .filter_map(|value| {
+            let efforts = value.get("info").map(efforts_of).unwrap_or_default();
+            let info = serde_json::from_value::<Entry>(value).ok()?.info;
+            (!info.hidden && !info.id.is_empty()).then_some((info, efforts))
+        })
+        .map(|(info, efforts)| Model {
             name: info
                 .name
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| info.id.clone()),
             id: info.id,
-            // The Grok harness disables effort selection.
-            efforts: Vec::new(),
+            efforts,
             resolved_id: None,
             fast: false,
         })
         .collect();
     (!models.is_empty()).then_some(models)
+}
+
+/// The reasoning levels one cache `info` lists, lowest first.
+/// An explicit `supports_reasoning_effort: false`, or no list, means none.
+/// Unknown ids are skipped. `ultra` is skipped: Grok does not offer it.
+fn efforts_of(info: &Value) -> Vec<Effort> {
+    if info.get("supports_reasoning_effort").and_then(Value::as_bool) == Some(false) {
+        return Vec::new();
+    }
+    let mut efforts: Vec<Effort> = info
+        .get("reasoning_efforts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(level_token)
+        .filter_map(Effort::parse)
+        .filter(|effort| *effort != Effort::Ultra)
+        .collect();
+    efforts.sort();
+    efforts.dedup();
+    efforts
+}
+
+/// A level's wire id: `value`, or `id` when `value` is missing or empty.
+fn level_token(level: &Value) -> Option<&str> {
+    let text = |key: &str| level.get(key).and_then(Value::as_str).filter(|text| !text.is_empty());
+    text("value").or_else(|| text("id"))
 }
 
 #[cfg(test)]
@@ -96,14 +128,89 @@ mod tests {
 
         assert_eq!(
             models,
-            [("zeta", "Zeta"), ("alpha", "alpha")].map(|(id, name)| Model {
-                id: id.into(),
-                name: name.into(),
-                efforts: Vec::new(),
-                resolved_id: None,
-                fast: false,
-            })
+            [listed("zeta", "Zeta", &[]), listed("alpha", "alpha", &[Effort::High]),]
         );
+    }
+
+    fn listed(id: &str, name: &str, efforts: &[Effort]) -> Model {
+        Model {
+            id: id.into(),
+            name: name.into(),
+            efforts: efforts.to_vec(),
+            resolved_id: None,
+            fast: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_each_models_reasoning_levels_and_hides_a_model_with_none() {
+        let profile = tempfile::tempdir().expect("temporary directory");
+        write_cache(
+            profile.path(),
+            r#"{
+            "models": {
+                "wide": {"info": {
+                    "id": "grok-4.7",
+                    "name": "Grok 4.7",
+                    "supports_reasoning_effort": true,
+                    "reasoning_effort": "high",
+                    "reasoning_efforts": [
+                        {"id": "xhigh", "value": "xhigh", "label": "Extra high"},
+                        {"id": "low", "value": "low"},
+                        {"id": "high", "value": "high"},
+                        {"id": "medium", "value": "medium"},
+                        {"id": "again", "value": "high"},
+                        {"id": "ultra", "value": "ultra"},
+                        {"id": "weird", "value": "ultra-think"}
+                    ]
+                }},
+                "narrow": {"info": {
+                    "id": "grok-4.5",
+                    "name": "Grok 4.5",
+                    "reasoning_efforts": [
+                        {"id": "high", "value": "high"},
+                        {"id": "low", "value": "low"},
+                        {"id": "medium", "value": "medium"}
+                    ]
+                }},
+                "from-id": {"info": {
+                    "id": "from-id",
+                    "name": "From id",
+                    "reasoning_efforts": [{"id": "medium"}, {"value": "", "id": "low"}]
+                }},
+                "plain": {"info": {"id": "plain", "name": "Plain"}},
+                "off": {"info": {
+                    "id": "off",
+                    "name": "Off",
+                    "supports_reasoning_effort": false,
+                    "reasoning_efforts": [{"value": "high"}, {"value": "xhigh"}]
+                }}
+            }
+        }"#,
+        );
+        let env = fixture_env("GROK_HOME", profile.path());
+        let models = discover(Some(&env)).await.expect("visible models");
+        let efforts = |id: &str| {
+            models
+                .iter()
+                .find(|model| model.id == id)
+                .map(|model| model.efforts.as_slice())
+        };
+        assert_eq!(
+            models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(),
+            ["grok-4.7", "grok-4.5", "from-id", "plain", "off"]
+        );
+        assert_eq!(
+            efforts("grok-4.7"),
+            Some([Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh].as_slice())
+        );
+        assert_eq!(
+            efforts("grok-4.5"),
+            Some([Effort::Low, Effort::Medium, Effort::High].as_slice())
+        );
+        assert_eq!(efforts("from-id"), Some([Effort::Low, Effort::Medium].as_slice()));
+        assert_eq!(efforts("plain"), Some([].as_slice()));
+        assert_eq!(efforts("off"), Some([].as_slice()));
     }
 
     #[tokio::test]
