@@ -404,7 +404,7 @@ impl Render for FeedbackDialog {
                         )
                         .child(if can_send {
                             ui::primary_button("feedback-send", send_label, palette)
-                                .on_click(cx.listener(|this, _, window, cx| this.send(cx)))
+                                .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
                         } else {
                             ui::disabled_button("feedback-send", send_label, palette)
                         }),
