@@ -108,6 +108,8 @@ mod cross_project;
 mod diff_comments;
 mod drafts;
 pub(crate) mod files_detach;
+#[cfg(test)]
+mod frame_cost_tests;
 mod send_now;
 /// Write every window's composer drafts now (`drafts.rs`): the app is quitting.
 pub(crate) use drafts::flush as flush_composer_drafts;
@@ -912,6 +914,9 @@ impl Workspace {
         stash::init(cx);
         drafts::init(cx);
         subscriptions.push(cx.observe_global::<drafts::ComposerDrafts>(|_, cx| cx.notify()));
+        // A caret moved onto a `/skill` token, with no list read yet, reads it. Typing reads it as it types
+        // (`chat_skills_typed`); a blink or any other change finds the list read, or no token, and does nothing.
+        subscriptions.push(cx.observe(&composer.text, |this, _, cx| this.chat_skills_caret(cx)));
         subscriptions.push(cx.observe_global::<stash::PromptStash>(|_, cx| cx.notify()));
         // A notify on the Workspace is what makes `render` bring its derived state up to date (`render_sync.rs`).
         let render_sync_observer = cx.observe_self(|this, _| this.render_sync.changed());
@@ -4221,9 +4226,8 @@ impl Render for Workspace {
         if due {
             self.sync_team_presence(window, cx);
         }
-        // Also follows the composer's caret, which moves without notifying the Workspace.
-        self.sync_chat_skills(cx);
         if due {
+            self.read_chat_skills(cx);
             self.cite_window_changed(window);
             self.prepare_question_fields(window, cx);
             self.focus_approval(window, cx);
@@ -4287,9 +4291,9 @@ impl Render for Workspace {
         if due {
             self.sync_auto_preview(window, cx);
         }
-        // Also follows the shared terminals' registry, which changes without notifying the Workspace.
-        self.sync_workbench_navigation(window, cx);
         if due {
+            // The shared terminals' registry notifies the Workspace when it changes (`SharedTerminalsEvent::Registry`).
+            self.sync_workbench_navigation(window, cx);
             self.sync_chat_column(window, cx);
             self.sync_title_fit(window);
         }
