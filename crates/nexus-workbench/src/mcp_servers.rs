@@ -84,6 +84,11 @@ pub fn in_session(agent: SessionAgent) -> bool {
     matches!(harness(agent).mcp_servers(&[], &Values::new()), McpDelivery::Session(_))
 }
 
+/// Whether the runner fence goes directly to the built-in Nexus launcher instead of the agent.
+pub fn launcher_strips_fence(agent: SessionAgent) -> bool {
+    session(agent, &[], &Values::new()).is_some_and(|servers| servers.strip_inherited_fence)
+}
+
 /// The enabled servers for an agent that takes them in its session; None for any other agent.
 pub fn session(agent: SessionAgent, servers: &[McpServer], values: &Values) -> Option<SessionServers> {
     match harness(agent).mcp_servers(servers, values) {
@@ -132,7 +137,8 @@ pub enum InheritedEnv {
 pub struct SessionServers {
     pub launchable: crate::app_socket::Launchables,
     pub remote: Vec<String>,
-    pub left_out: Vec<String>,
+    pub invalid_names: Vec<String>,
+    pub strip_inherited_fence: bool,
 }
 
 impl SessionServers {
@@ -213,6 +219,8 @@ pub struct SessionMcp {
     pub servers: Vec<serde_json::Value>,
     /// Configured servers that use a remote transport.
     pub remote: Vec<String>,
+    /// Local servers with names the agent cannot use.
+    pub invalid_names: Vec<String>,
     /// Servers that could not start for this run.
     pub left_out: Vec<String>,
     pub app_servers: AppServers,
@@ -224,7 +232,8 @@ impl SessionMcp {
     pub fn unstarted(servers: &SessionServers) -> Self {
         Self {
             remote: servers.remote.clone(),
-            left_out: servers.launchable.keys().chain(&servers.left_out).cloned().collect(),
+            invalid_names: servers.invalid_names.clone(),
+            left_out: servers.launchable.keys().cloned().collect(),
             ..Self::default()
         }
     }
@@ -266,7 +275,7 @@ pub fn session_entries(program: &str, address: &str, token: &str, servers: &Sess
             .map(|name| serde_json::json!({"name": name, "command": program, "args": [launch_arg(name)], "env": env}))
             .collect(),
         remote: servers.remote.clone(),
-        left_out: servers.left_out.clone(),
+        invalid_names: servers.invalid_names.clone(),
         ..SessionMcp::default()
     }
 }
@@ -775,6 +784,7 @@ impl std::fmt::Debug for SessionMcp {
         f.debug_struct("SessionMcp")
             .field("servers", &self.names())
             .field("remote", &self.remote)
+            .field("invalid_names", &self.invalid_names)
             .field("left_out", &self.left_out)
             .finish()
     }

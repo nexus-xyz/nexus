@@ -372,7 +372,7 @@ impl AppTools {
         if let Some((mut server, mut own)) = mcp_servers::builtin(&servers, &program, gateway, token) {
             let credential = relay.grant(thread, scope, run, &sign_in);
             mcp_servers::with_app_tools(&mut server, &mut own, &address, &credential);
-            if in_session {
+            if mcp_servers::launcher_strips_fence(agent) {
                 mcp_servers::with_fence(&mut server, &mut own, fence);
             }
             if self.local_memory {
@@ -587,6 +587,11 @@ mod tests {
                    {"name": "docs", "url": "https://mcp.example.test"}]),
             json!({"db": {"DB_TOKEN": "fixture-secret"}}),
         ));
+        let fence = [
+            (nexus_client::fence::SESSION_VAR.into(), "cs_test".into()),
+            (nexus_client::fence::TOKEN_VAR.into(), "5".into()),
+        ];
+        assert!(!mcp_servers::launcher_strips_fence(SessionAgent::Antigravity));
         let launch = tools.launch(
             SessionAgent::Antigravity,
             "thread",
@@ -595,7 +600,7 @@ mod tests {
             "https://gw",
             "test-token",
             Default::default(),
-            &[],
+            &fence,
         );
         assert!(launch.args.is_empty() && launch.env.is_empty());
         assert_eq!(launch.session.remote, ["docs"]);
@@ -617,10 +622,25 @@ mod tests {
             let reply = app_socket::relay(&tools_relay.address(), &request, REPLY_WAIT).expect("reply");
             serde_json::from_str::<Value>(&reply).expect("json")
         };
-        assert_eq!(ask("db")["result"]["env"]["DB_TOKEN"], "fixture-secret");
+        let db = ask("db");
+        assert_eq!(db["result"]["env"]["DB_TOKEN"], "fixture-secret");
         let nexus = ask("nexus");
         assert_eq!(nexus["result"]["args"], json!(["--mcp"]));
         assert_eq!(nexus["result"]["env"]["NEXUS_MCP_TOKEN"], "test-token");
+        for reply in [db, nexus] {
+            let server = nexus_workbench::mcp_launch::answer(&reply.to_string()).expect("launchable");
+            let command = nexus_workbench::mcp_launch::command(
+                &server,
+                fence.iter().map(|(name, value)| (name.into(), value.into())),
+            );
+            for (name, _) in &fence {
+                assert!(!server.env.contains_key(name));
+                assert!(
+                    command.get_envs().all(|(key, _)| key != std::ffi::OsStr::new(name)),
+                    "{name} must pass through from the agent's environment"
+                );
+            }
+        }
         tools_relay.end_run("run");
         assert_eq!(ask("db")["error"]["message"], INVALID);
     }

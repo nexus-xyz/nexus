@@ -160,7 +160,10 @@ fn opencode_skips_non_ascii_server_names() {
     values.extend(browser_values);
     let unicode = serde_json::from_value(json!({"name":"a😀b","command":"custom-server"})).expect("Settings server");
 
-    let McpDelivery::Session(servers) = Opencode.mcp_servers(&[nexus, browser, unicode], &values) else {
+    let remote = serde_json::from_value(json!({"name":"docs😀","url":"https://mcp.example.test"}))
+        .expect("remote Settings server");
+
+    let McpDelivery::Session(servers) = Opencode.mcp_servers(&[nexus, browser, unicode, remote], &values) else {
         panic!("OpenCode should deliver its servers through ACP");
     };
     assert!(
@@ -173,14 +176,12 @@ fn opencode_skips_non_ascii_server_names() {
 
     let entries = session_entries("/app", "127.0.0.1:1234", "launch-token", &servers);
     assert_eq!(entries.names(), [BUILTIN, BROWSER]);
-    assert_eq!(entries.left_out, ["a😀b"]);
-    assert!(
-        entries
-            .unavailable_notice()
-            .is_some_and(|notice| notice.contains("a😀b"))
-    );
-    assert_eq!(
-        crate::mcp_servers::SessionMcp::unstarted(&servers).left_out,
-        [BUILTIN, BROWSER, "a😀b"]
-    );
+    assert_eq!(entries.invalid_names, ["a😀b"]);
+    assert_eq!(entries.remote, ["docs😀"]);
+    assert!(entries.left_out.is_empty());
+
+    let unstarted = crate::mcp_servers::SessionMcp::unstarted(&servers);
+    assert_eq!(unstarted.invalid_names, entries.invalid_names);
+    assert_eq!(unstarted.remote, entries.remote);
+    assert_eq!(unstarted.left_out, [BUILTIN, BROWSER]);
 }

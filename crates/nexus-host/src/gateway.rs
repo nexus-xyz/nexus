@@ -749,8 +749,8 @@ impl Host for HeadlessHost {
             {
                 env.insert(variable.into(), dir.to_string_lossy().into_owned());
             }
-            // Before the files: with it, Codex hands the fence to the person's own MCP servers too.
-            if !in_session_mcp {
+            // Agents that inherit the fence need it before the files so Codex can pass it to its MCP servers.
+            if !nexus_workbench::mcp_servers::launcher_strips_fence(request.agent) {
                 env.extend(fence_env.iter().cloned());
             }
             // The person's tokens and tools for this machine, read now: a token replaced since the last session applies.

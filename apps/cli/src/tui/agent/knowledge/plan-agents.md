@@ -59,9 +59,9 @@ Nexus configures OpenCode's provider. You configure nothing.
 OpenCode never runs on a personal plan.
 On Linux, Nexus Desktop can also start OpenCode locally with the provider configured in OpenCode.
 Signed-in sessions on this computer or a remote server linked to Desktop can use Nexus tools and the Browser tab.
-On this computer the Nexus tools include shared memory.
-Ask first and Accept edits ask before all Settings tools and browser tools that do more than read.
-They also ask before Nexus tools that change data or spend model budget.
+Nexus tools include shared memory locally.
+Ask first and Accept edits ask before Settings tools, unless your OpenCode config allows them.
+They ask before browser tools that do more than read. They also ask before Nexus tools that change data or spend model budget.
 Plan only blocks those tools. Full access allows them.
 OpenCode can switch live into Plan only.
 OpenCode sessions on cloud machines have no Nexus tools.

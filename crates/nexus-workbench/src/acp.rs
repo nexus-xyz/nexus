@@ -406,8 +406,16 @@ impl Driver {
                 self.mcp.remote.join(", ")
             )
         });
+        let invalid_names = (!self.mcp.invalid_names.is_empty()).then(|| {
+            format!(
+                "{} takes only ASCII MCP server names. Skipped: {}. Rename these servers in Settings to use them.",
+                self.profile.name,
+                self.mcp.invalid_names.join(", ")
+            )
+        });
         remote
             .into_iter()
+            .chain(invalid_names)
             .chain(self.mcp.unavailable_notice())
             .map(|text| Out::Event(WbEvent::Notice { text }))
             .collect()

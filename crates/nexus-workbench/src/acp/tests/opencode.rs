@@ -116,6 +116,8 @@ fn another_error_on_a_thinking_level_keeps_the_message() {
 fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
     let mcp = crate::mcp_servers::SessionMcp {
         servers: vec![json!({"name":"nexus","command":"/app","args":["--mcp-launch=nexus"],"env":[]})],
+        remote: vec!["docs😀".into()],
+        invalid_names: vec!["a😀b".into()],
         left_out: vec!["nexus_browser".into()],
         ..Default::default()
     };
@@ -152,9 +154,14 @@ fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
         })
         .to_string(),
     );
-    assert!(
-        out.iter()
-            .any(|event| matches!(event, Out::Event(WbEvent::Notice { text }) if text.contains("nexus_browser")))
+    assert_eq!(
+        notices(&out),
+        [
+            "OpenCode sessions in Nexus take only local MCP servers. Skipped: docs😀. \
+             To use one, add it in Settings as a Local command.",
+            "OpenCode takes only ASCII MCP server names. Skipped: a😀b. Rename these servers in Settings to use them.",
+            "These MCP servers did not start in this session: nexus_browser. Start the session again to try them again.",
+        ]
     );
 
     let pending = update(

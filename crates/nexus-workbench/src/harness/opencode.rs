@@ -136,8 +136,8 @@ fn mode_config(mode: PermissionMode, mcp: &SessionMcp) -> Map<String, Value> {
 }
 
 /// Puts `mode`'s config into the launch's `OPENCODE_CONFIG_CONTENT`, keeping what the launch already put there (Gateway's
-/// provider). A narrower rule from the person's or project's config can still match after a wildcard here.
-/// For example, `db_query` can override `db_*`.
+/// provider). A narrower rule in the person's or project's config can override a wildcard here if their config lists
+/// the same wildcard first, for example `db_*` followed by `db_query`.
 #[cfg(feature = "opencode")]
 pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &SessionMcp) {
     let mut config = env
@@ -307,20 +307,14 @@ impl Harness for Opencode {
 
     fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
         let mut session = session_servers(servers, values);
+        session.strip_inherited_fence = true;
         // Code Mode and permission rules must use the same server name. Limit launch names to ASCII.
         session.launchable.retain(|name, server| {
             if !name.is_ascii() {
-                session.left_out.push(name.clone());
+                session.invalid_names.push(name.clone());
                 return false;
             }
             server.inherited = InheritedEnv::NoCredentialsOrFence;
-            true
-        });
-        session.remote.retain(|name| {
-            if !name.is_ascii() {
-                session.left_out.push(name.clone());
-                return false;
-            }
             true
         });
         McpDelivery::Session(session)
