@@ -2,6 +2,9 @@
 
 use std::sync::LazyLock;
 
+/// The built-in server also publishes this local tool.
+pub const ASK_TOOL_NAME: &str = "ask";
+
 static TOOL_NAMES: LazyLock<Vec<String>> =
     LazyLock::new(|| serde_json::from_str(include_str!("../contract/mcp-tools.json")).expect("mcp-tools.json"));
 

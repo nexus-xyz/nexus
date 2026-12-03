@@ -113,7 +113,7 @@ pub struct LauncherDelivery {
 }
 
 /// How the app's session-scoped server reaches the agent.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppTools {
     ClaudeOptions {
         reads_project_mcp: bool,
