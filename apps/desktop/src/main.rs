@@ -60,7 +60,6 @@ mod record;
 mod revoked;
 mod rich_text;
 mod selection;
-mod server_notice;
 mod service;
 mod settings;
 mod settings_fields;
@@ -261,8 +260,8 @@ fn main() {
     nexus_client::install_tls();
     // Checks wait for the workspace to say who is signed in (`updates::session`).
     updates::start();
-    // Nexus's notice for desktop users, read apart from the updater (`server_notice.rs`).
-    server_notice::start();
+    // Nexus's notice for desktop users, read apart from the updater (`services/server_notice.rs`).
+    services::server_notice::start();
     // The new session's background, built while the saved sign-in is read, so the first screen draws it at once. Not
     // for a launch that starts in the tray: its window may never open.
     if !(nexus_desktop_core::prefs::menu_bar_only(&desktop_settings::load()) || prefs::autostarted()) {

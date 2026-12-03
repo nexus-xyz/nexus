@@ -3,8 +3,8 @@
 //! (`nexus_desktop_core::notice`). It stays over the foot of whichever page is open, so it outlives the menu or the
 //! session that raised it.
 //!
-//! Under those, the notice Nexus posts for desktop users (`server_notice.rs`): it shows while the window has no notice
-//! of its own, with Download and Dismiss. Dismiss hides it until it changes or the app restarts.
+//! Under those, the notice Nexus posts for desktop users (`services/server_notice.rs`): it shows while the window has
+//! no notice of its own, with Download and Dismiss. Dismiss hides it until it changes or the app restarts.
 
 use crate::workspace::glass::FloatingGround;
 use std::time::Duration;
@@ -61,7 +61,7 @@ pub(super) struct NoticeHost {
     motion: crate::command_tray::Motion,
     /// The notice on screen, kept through its exit after it is dismissed.
     closing: Option<Notice<NoticeDo>>,
-    /// Nexus's notice for this build, if it has one (`server_notice.rs`).
+    /// Nexus's notice for this build, if it has one (`services/server_notice.rs`).
     server: Option<nexus_desktop_updates::notice::Shown>,
     /// The server notice that Dismiss hid. A changed notice shows again.
     server_dismissed: Option<nexus_desktop_updates::notice::Shown>,
@@ -98,13 +98,13 @@ impl NoticeHost {
 
     /// Show Nexus's notice for this build as it changes.
     fn follow_server_notice(&mut self, cx: &mut Context<Self>) {
-        let mut changes = crate::server_notice::subscribe();
+        let mut changes = crate::services::server_notice::subscribe();
         let now = changes.borrow_and_update().clone();
-        self.set_server(now.as_ref().and_then(crate::server_notice::shown), cx);
+        self.set_server(now.as_ref().and_then(crate::services::server_notice::shown), cx);
         self._server_watch = Some(cx.spawn(async move |this, cx| {
             while changes.changed().await.is_ok() {
                 let notice = changes.borrow_and_update().clone();
-                let shown = notice.as_ref().and_then(crate::server_notice::shown);
+                let shown = notice.as_ref().and_then(crate::services::server_notice::shown);
                 if this.update(cx, |this, cx| this.set_server(shown, cx)).is_err() {
                     break;
                 }
