@@ -181,9 +181,7 @@ mod tests {
 
     #[test]
     fn folds_the_recorded_gemini_four_thinking_levels() {
-        let listed =
-            crate::read_antigravity_models(include_str!("../../nexus-client/tests/fixtures/agy-1.5.23-models.txt"))
-                .expect("model list");
+        let listed = crate::read_antigravity_models(crate::tests::GEMINI_FOUR_MODELS).expect("model list");
         let models = fold(&listed, false);
         let gemini_four: Vec<_> = models
             .iter()

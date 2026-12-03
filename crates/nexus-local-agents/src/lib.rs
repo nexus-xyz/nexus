@@ -1040,10 +1040,16 @@ mod tests {
     /// `/usage` on agy 1.5.11 signed in through Google Cloud (a Gemini Enterprise license), as recorded on 2026-11-18.
     const CLOUD_USAGE: &str = include_str!("../../nexus-client/tests/fixtures/agy-1.5.11-usage-google-cloud.json");
 
+    /// `/usage` on agy 1.5.23 with a personal Google AI plan, recorded on 2026-12-03.
+    const GEMINI_FOUR_USAGE: &str = include_str!("../../nexus-client/tests/fixtures/agy-1.5.23-usage.json");
+
+    /// `agy models` on agy 1.5.23 with a personal Google AI plan, recorded on 2026-12-03.
+    pub(super) const GEMINI_FOUR_MODELS: &str =
+        include_str!("../../nexus-client/tests/fixtures/agy-1.5.23-models.stdout");
+
     #[test]
-    fn gemini_four_models_share_the_recorded_quota_group() {
-        let groups = read_antigravity_usage(include_str!("../../nexus-client/tests/fixtures/agy-1.5.23-usage.json"))
-            .expect("quota groups");
+    fn matches_recorded_model_ids_to_quota_groups() {
+        let groups = read_antigravity_usage(GEMINI_FOUR_USAGE).expect("quota groups");
         assert_eq!(groups.len(), 2);
         let gemini = &groups[0];
         assert_eq!(gemini.name, "Gemini Models");
@@ -1068,8 +1074,11 @@ mod tests {
             assert_eq!(bucket.resets_at.as_deref(), Some(reset));
         }
 
-        let listed = read_antigravity_models(include_str!("../../nexus-client/tests/fixtures/agy-1.5.23-models.txt"))
-            .expect("model list");
+        let claude = &groups[1];
+        assert_eq!(claude.name, "Claude and GPT models");
+        assert_eq!(claude.models, ["Claude Opus 5.5", "Claude Sonnet 5.5"]);
+
+        let listed = read_antigravity_models(GEMINI_FOUR_MODELS).expect("model list");
         let gemini_four = listed.iter().filter(|(id, _)| id.starts_with("gemini-4-"));
         assert_eq!(gemini_four.clone().count(), 11);
         for (id, _) in gemini_four {
@@ -1077,6 +1086,23 @@ mod tests {
         }
         for id in ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"] {
             assert_eq!(quota_group_of(&groups, id), Some(gemini), "{id}");
+        }
+
+        for prefix in ["claude-opus-5-5-", "claude-sonnet-5-5-"] {
+            let variants = listed.iter().filter(|(id, _)| id.starts_with(prefix));
+            assert_eq!(variants.clone().count(), 3, "{prefix}");
+            for (id, _) in variants {
+                assert_eq!(quota_group_of(&groups, id), Some(claude), "{id}");
+            }
+        }
+
+        // agy's usage group lists labels like "Orchestrator (Neon)". The ids lack those prefixes and match no group.
+        let orchestrators = listed
+            .iter()
+            .filter(|(id, _)| id.starts_with("gemini-pro-orchestrator"));
+        assert_eq!(orchestrators.clone().count(), 3);
+        for (id, _) in orchestrators {
+            assert_eq!(quota_group_of(&groups, id), None, "{id}");
         }
     }
 
@@ -1258,7 +1284,7 @@ mod tests {
                 "{model}"
             );
         }
-        // This recording predates Hydrogen and lists Flash as its only Gemini model.
+        // The older fixture lists only Flash in its Gemini group, so Hydrogen matches no group.
         assert_eq!(quota_group_of(&groups, "gemini-4-hydrogen"), None);
         assert_eq!(quota_group_of(&groups, ""), None);
         assert_eq!(version_triple("1.5.8"), Some((1, 5, 8)));
