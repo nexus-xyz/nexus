@@ -931,7 +931,10 @@ jobs:
             [[ "$out" == "$COMMIT" ]] || { echo "::error::The tag $TAG is on $out, not on $COMMIT. Nothing was uploaded."; exit 1; }
             echo "- The tag $TAG was already on $COMMIT." >> "$GITHUB_STEP_SUMMARY"
           elif grep -qiE 'no commit found|not found|422' <<< "$out"; then
-            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null
+            if ! made="$(gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" 2>&1)"; then
+              echo "::error title=Tag refused::Could not create $TAG: $made. The ruleset \"release tags\" must let this workflow create v* tags (ON-DEMAND-RELEASE.md, \"Settings\"). Nothing was uploaded."
+              exit 1
+            fi
             echo "- Created the tag $TAG on $COMMIT." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::error::Could not read the tag $TAG: $out"

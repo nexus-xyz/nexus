@@ -188,7 +188,7 @@ gets a higher run number. It is refused only when that commit's app version is l
 
 ## Settings
 
-The first four turn the internal channel on. The next two let a request publish beta and stable.
+The first four turn the internal channel on. The next three let a request publish beta and stable.
 
 | Setting | Value | Without it |
 | --- | --- | --- |
@@ -198,4 +198,5 @@ The first four turn the internal channel on. The next two let a request publish 
 | Repository variable `DESKTOP_INTERNAL_RELEASES` | `true`, set last | Requests for internal are refused, and the daily build does nothing |
 | Ruleset "release tags" | Remove "restrict creations" | Only an admin pushes a tag, and a request stops at "Create the tag" after its approval |
 | `release` deployment branches | Add the branch `main` | A requested beta or stable run stops when its first job enters `release`, before it builds |
+| The beta and stable publishers | The identity provider lets them sign in from `release` on a run of `main`, not only on a `v*` tag. Check its condition first | A requested beta or stable run stops at "Sign in to the downloads bucket", before the tag |
 | Optional: reviewers of `release` | Add the app's owner | The owner starts stable releases, and cannot approve one that another person starts |
