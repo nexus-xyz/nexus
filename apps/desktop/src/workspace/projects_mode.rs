@@ -4,7 +4,6 @@
 //! Each part takes the window's [`Cloud`] (`Workspace::project_cloud`, `org_scope.rs`): `None` draws nothing.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -123,25 +122,6 @@ pub(super) fn cloud_default_row(cloud: Option<Cloud>, palette: Palette) -> Optio
     Some(match off {
         Some(line) => v_flex().child(row).child(note(line, palette)).into_any_element(),
         None => row.into_any_element(),
-    })
-}
-
-/// A project row's status chip slot, the size of the chip it will hold. Greyed, with the line as its tooltip, in Local
-/// mode.
-pub(super) fn status_slot(cloud: Option<Cloud>, project: &str, palette: Palette) -> Option<AnyElement> {
-    let off = cloud?.unavailable();
-    let slot = h_flex()
-        .id(SharedString::from(format!("project-status-{project}")))
-        .debug_selector(|| "project-status-slot".into())
-        .flex_none()
-        .size(px(16.))
-        .justify_center()
-        .child(Icon::new(Lucide::Cloud).size(px(12.)).text_color(palette.icon));
-    Some(match off {
-        Some(line) => unavailable(slot)
-            .tooltip(move |window, cx| Tooltip::new(line.clone()).build(window, cx))
-            .into_any_element(),
-        None => slot.into_any_element(),
     })
 }
 

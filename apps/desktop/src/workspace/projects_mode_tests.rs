@@ -3,7 +3,7 @@
 mod test_backend;
 
 use super::super::{Auth, Workspace, machine_source::MachineSource};
-use super::{Cloud, cloud_default_row, cloud_parts, status_slot};
+use super::{Cloud, cloud_default_row, cloud_parts};
 use crate::gateway::Account;
 use crate::models::projects_mode::{Mode, PROBE_DEADLINE};
 use futures::channel::mpsc;
@@ -218,7 +218,6 @@ fn every_part_builds_in_both_modes(cx: &mut TestAppContext) {
         workspace.update(cx, |workspace, cx| {
             assert!(cloud_parts(workspace.project_cloud(cx), palette).is_some());
             assert!(cloud_default_row(workspace.project_cloud(cx), palette).is_some());
-            assert!(status_slot(workspace.project_cloud(cx), "p", palette).is_some());
         });
     };
     assert_eq!(mode(&workspace, cx), Mode::Local);
