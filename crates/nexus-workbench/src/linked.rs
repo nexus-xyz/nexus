@@ -1419,6 +1419,25 @@ mod tests {
         assert_eq!(effort_across(Codex, Some(Low), None), Some(Low));
     }
 
+    /// Grok's levels are low to xhigh: a ceiling below them is low, and one above them is no ceiling.
+    #[cfg(feature = "grok")]
+    #[test]
+    fn a_grok_subsession_takes_the_nearest_level_it_has() {
+        use Effort::*;
+        use SessionAgent::Grok;
+        for shared in [Low, Medium, High, Xhigh] {
+            assert_eq!(effort_across(Grok, None, Some(shared)), Some(shared));
+            assert_eq!(effort_across(Grok, Some(Xhigh), Some(shared)), Some(shared));
+        }
+        assert_eq!(effort_across(Grok, None, Some(Disabled)), Some(Low));
+        assert_eq!(effort_across(Grok, Some(High), Some(Minimal)), Some(Low));
+        for above in [Max, Ultra] {
+            assert_eq!(effort_across(Grok, None, Some(above)), None);
+            assert_eq!(effort_across(Grok, Some(High), Some(above)), Some(High));
+            assert_eq!(effort_across(Grok, Some(Xhigh), Some(above)), Some(Xhigh));
+        }
+    }
+
     /// Antigravity's levels are low to xhigh: a ceiling below them is low, and one above them is no ceiling.
     #[test]
     fn an_antigravity_subsession_takes_the_nearest_level_it_has() {
