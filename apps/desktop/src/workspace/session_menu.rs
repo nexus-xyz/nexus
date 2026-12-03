@@ -325,8 +325,7 @@ impl Workspace {
                 Some(_) if mark == crate::code::Status::Idle && gateway_here.is_none() => {
                     Some(super::sidebar_machines::cloud_glyph(palette))
                 }
-                _ => super::sidebar::row_mark(mark, pull_merged(&session.id))
-                    .map(|mark| super::sidebar::status_mark(&session.id, mark, palette)),
+                _ => super::sidebar::row_mark(mark).map(|mark| super::sidebar::status_mark(&session.id, mark, palette)),
             })
         };
         let state = if actions_open {
@@ -1495,13 +1494,6 @@ fn pull_icon_of(thread_id: &str, palette: Palette) -> Option<AnyElement> {
         badge => pull_icon(badge),
     };
     Some(glyph(icon, palette.icon).size(px(14.)).flex_none().into_any_element())
-}
-
-/// Whether the session's pull request merged: the session is done, and its row drops its mark (`sidebar::row_mark`).
-fn pull_merged(thread_id: &str) -> bool {
-    crate::pr_watch::known(thread_id)
-        .and_then(|watch| watch.status.clone())
-        .is_some_and(|pull| nexus_pull_requests::badge::Badge::of(&pull) == nexus_pull_requests::badge::Badge::Merged)
 }
 
 /// Each state's icon, as the Nexus app's `pull-badge.tsx` has them; the top bar's chip uses them too.
