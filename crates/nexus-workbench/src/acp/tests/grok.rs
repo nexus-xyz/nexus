@@ -1,15 +1,8 @@
 use super::*;
 use PermissionMode::{Auto, Default, Plan};
 
-fn open(mode: PermissionMode, resume: bool) -> (Driver, Value) {
-    let mut driver = Driver::new(
-        &Start {
-            mode,
-            resume,
-            ..start()
-        },
-        crate::harness::grok::ACP_PROFILE,
-    );
+fn start_session(spec: Start) -> (Driver, Value) {
+    let mut driver = Driver::new(&spec, crate::harness::grok::ACP_PROFILE);
     let id = sent(&driver.open())[0]["id"].clone();
     let out = driver.read(
         &json!({
@@ -23,8 +16,19 @@ fn open(mode: PermissionMode, resume: bool) -> (Driver, Value) {
         .to_string(),
     );
     let [request]: [Value; 1] = sent(&out).try_into().expect("one session request");
-    assert_eq!(request["method"], if resume { "session/load" } else { "session/new" });
+    assert_eq!(
+        request["method"],
+        if spec.resume { "session/load" } else { "session/new" }
+    );
     (driver, request)
+}
+
+fn open(mode: PermissionMode, resume: bool) -> (Driver, Value) {
+    start_session(Start {
+        mode,
+        resume,
+        ..start()
+    })
 }
 
 fn answer_open(driver: &mut Driver, id: &Value, mode: PermissionMode) -> Value {
@@ -127,25 +131,6 @@ fn session_options() -> Value {
     })
 }
 
-fn open_level(effort: Option<Effort>) -> (Driver, Value) {
-    let mut driver = Driver::new(&Start { effort, ..start() }, crate::harness::grok::ACP_PROFILE);
-    let id = sent(&driver.open())[0]["id"].clone();
-    let out = driver.read(
-        &json!({
-            "jsonrpc":"2.0", "id":id,
-            "result":{
-                "protocolVersion":1,
-                "authMethods":[{"id":"grok.com"}],
-                "agentCapabilities":{"loadSession":true}
-            }
-        })
-        .to_string(),
-    );
-    let [request]: [Value; 1] = sent(&out).try_into().expect("one session request");
-    assert_eq!(request["method"], "session/new");
-    (driver, request)
-}
-
 fn config_set(requests: &[Value]) -> &Value {
     requests
         .iter()
@@ -157,7 +142,10 @@ fn config_set(requests: &[Value]) -> &Value {
 /// the `currentValue` the session reported when it opened.
 #[test]
 fn high_is_set_before_the_first_prompt_and_again_when_it_changes() {
-    let (mut driver, new) = open_level(Some(Effort::High));
+    let (mut driver, new) = start_session(Start {
+        effort: Some(Effort::High),
+        ..start()
+    });
     assert!(sent(&driver.prompt("hello".into(), vec![])).is_empty());
     let out = driver.read(&json!({"jsonrpc":"2.0","id":new["id"],"result":session_options()}).to_string());
     let requests = sent(&out);
@@ -212,7 +200,7 @@ fn high_is_set_before_the_first_prompt_and_again_when_it_changes() {
         })
         .to_string(),
     );
-    assert!(sent(&update).is_empty());
+    assert!(update.is_empty());
 
     let back = sent(&driver.say(Say::Effort {
         request: "default".into(),
@@ -225,7 +213,7 @@ fn high_is_set_before_the_first_prompt_and_again_when_it_changes() {
 /// A level the running model refuses is an error on the request. The session stays open.
 #[test]
 fn a_refused_reasoning_effort_acks_the_error() {
-    let (mut driver, new) = open_level(None);
+    let (mut driver, new) = open(Default, false);
     let out = driver.read(&json!({"jsonrpc":"2.0","id":new["id"],"result":session_options()}).to_string());
     let mode_id = sent(&out)
         .iter()
@@ -251,7 +239,7 @@ fn a_refused_reasoning_effort_acks_the_error() {
         refused,
         [Out::Ack {
             request_id: "x".into(),
-            error: Some("Invalid params: unknown reasoning_effort value".into())
+            error: Some("Grok thinks at low, medium, high or extra high, as its model lists them.".into())
         }]
     );
     let again = sent(&driver.say(Say::Effort {

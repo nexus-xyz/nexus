@@ -844,24 +844,16 @@ impl Driver {
         Out::PlanReply(reply)
     }
 
-    /// A JSON-RPC error as text: its `message`, plus a string `data` that the message does not already contain.
-    /// Grok reports a refused reasoning level as `Invalid params` and puts the reason in `data`.
-    fn rpc_error_text(error: &Value) -> String {
-        let message = error
-            .get("message")
-            .and_then(Value::as_str)
-            .map_or_else(|| error.to_string(), String::from);
-        match error.get("data").and_then(Value::as_str) {
-            Some(detail) if !detail.is_empty() && !message.contains(detail) => format!("{message}: {detail}"),
-            _ => message,
-        }
-    }
-
     fn answered(&mut self, id: u64, message: &Value) -> Vec<Out> {
         let Some(asked) = self.asked.remove(&id) else {
             return Vec::new();
         };
-        let error = message.get("error").map(Self::rpc_error_text);
+        let error = message.get("error").map(|error| {
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .map_or_else(|| error.to_string(), String::from)
+        });
         let code = message.pointer("/error/code").and_then(Value::as_i64);
         let signed_out = code == Some(AUTH_REQUIRED);
         let result = message.get("result").cloned().unwrap_or(Value::Null);
@@ -935,7 +927,12 @@ impl Driver {
             }
             (Asked::Prompt, Some(error)) if signed_out => self.end_turn(Some(&result), Some(self.sign_in(&error))),
             (Asked::Prompt, error) => self.end_turn(Some(&result), error),
-            (Asked::Ack(request_id), error) => vec![Out::Ack { request_id, error }],
+            // Only `set_level` asks with Ack. A refusal names the levels this agent accepts. The RPC
+            // message is often "Invalid params", and its `data` is not bounded.
+            (Asked::Ack(request_id), error) => vec![Out::Ack {
+                request_id,
+                error: error.map(|_| self.unsupported_level().to_string()),
+            }],
             (Asked::Model { request, model }, error) => {
                 let mut out = Vec::new();
                 match (request, error) {
@@ -1075,6 +1072,18 @@ impl Driver {
                 out
             }
             (Asked::Setting(_), None) => self.settled(),
+            // The opening level uses the same sentence as a live refusal, not the raw RPC text.
+            (Asked::Setting("thinking level"), Some(_)) => {
+                let mut out = vec![Out::Event(WbEvent::Notice {
+                    text: format!(
+                        "{} did not take this session's thinking level: {}",
+                        self.profile.name,
+                        self.unsupported_level()
+                    ),
+                })];
+                out.extend(self.settled());
+                out
+            }
             (Asked::Setting(what), Some(error)) => {
                 let mut out = vec![Out::Event(WbEvent::Notice {
                     text: format!("{} did not take this session's {what}: {error}", self.profile.name),

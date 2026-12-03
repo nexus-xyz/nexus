@@ -1027,9 +1027,12 @@ fn settings_apply_as_the_conversation_opens_and_after() {
         &json!({ "jsonrpc": "2.0", "id": messages[3]["id"], "error": { "code": -32602, "message": "no such level" } })
             .to_string(),
     );
-    assert!(
-        matches!(&refused[..], [Out::Event(WbEvent::Notice { text }), Out::Reply(_)] if text.contains("thinking level"))
-    );
+    let notice = "Antigravity did not take this session's thinking level: \
+                  Antigravity thinks at low, medium, high or extra high.";
+    assert!(matches!(
+        &refused[..],
+        [Out::Event(WbEvent::Notice { text }), Out::Reply(_)] if text == notice
+    ));
     assert_eq!(methods(&refused), ["session/prompt"]);
 
     // A model counts once agy takes it.
@@ -1779,6 +1782,7 @@ fn full_access_on_a_conversation_left_in_agys_auto_is_set_to_accept_edits() {
 }
 
 mod cursor;
+mod opencode;
 
 /// OpenCode on Nexus's route asks for no sign-in of its own: a sign-in error on a `nexus/` model is Gateway's refusal,
 /// and its advice is not `opencode auth login`. A model of its own provider keeps the sign-in advice.
