@@ -36,21 +36,18 @@ pub(crate) fn gap(error: &str) -> Option<Gap> {
 
 /// The anchor of the agent's section in Settings › Coding agents (`pages/agents.rs`).
 pub(crate) fn anchor(agent: SessionAgent) -> &'static str {
-    match agent {
-        SessionAgent::Claude => "agent-claude",
-        SessionAgent::Codex => "agent-codex",
-        SessionAgent::Nexus => "agent-nexus",
-        SessionAgent::Antigravity => "agent-antigravity",
-        SessionAgent::Cursor => "agent-cursor",
-        SessionAgent::Opencode => "agent-opencode",
-        #[cfg(feature = "grok")]
-        SessionAgent::Grok => "agent-grok",
-    }
+    super::ui(agent).settings_anchor()
 }
 
-/// The vendor's install command, for a coding agent.
-pub(crate) fn install_command(agent: SessionAgent) -> Option<&'static str> {
-    agent.coding().map(|coding| coding.entry().install.command)
+/// The vendor's install command for this computer or a server.
+pub(crate) fn install_command(agent: SessionAgent, here: bool) -> Option<&'static str> {
+    agent.coding().map(|coding| {
+        if here {
+            coding.local_install_command()
+        } else {
+            coding.entry().install.command
+        }
+    })
 }
 
 /// The agent's own sign-in command, run in a terminal (`agy`, `codex login`).
@@ -144,6 +141,19 @@ pub(crate) fn resumes(fix: &Fix) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "grok")]
+    #[test]
+    fn grok_install_uses_the_destinations_shell() {
+        let server = Some("curl -fsSL https://x.ai/cli/install.sh | bash");
+        let local = if cfg!(windows) {
+            Some("irm https://x.ai/cli/install.ps1 | iex")
+        } else {
+            server
+        };
+        assert_eq!(install_command(crate::agents::grok_for_test(), true), local);
+        assert_eq!(install_command(crate::agents::grok_for_test(), false), server);
+    }
+
     #[test]
     fn the_errors_name_what_the_agent_lacks() {
         assert_eq!(
@@ -195,14 +205,14 @@ mod tests {
 
     #[test]
     fn install_runs_the_vendor_command_in_a_named_tab() {
-        let command = install_command(SessionAgent::Codex).expect("Codex installs with its vendor's command");
+        let command = install_command(SessionAgent::Codex, true).expect("Codex installs with its vendor's command");
         let Fix::RunInTerminal(step) = install_fix(SessionAgent::Codex, command) else {
             panic!("install runs in the terminal");
         };
         assert_eq!(step.command, command);
         assert_eq!(step.name.as_deref(), Some("Install Codex"));
         assert_eq!(step.cwd, None);
-        assert!(install_command(SessionAgent::Nexus).is_none());
+        assert!(install_command(SessionAgent::Nexus, true).is_none());
     }
 
     #[test]

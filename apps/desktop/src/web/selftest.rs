@@ -52,7 +52,7 @@ enum Mode {
 fn mode() -> Option<Mode> {
     static MODE: OnceLock<Option<Mode>> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = match std::env::var("NEXUS_WEB_SELFTEST").ok()?.as_str() {
+        let mode = match crate::services::config::web_selftest()?.as_str() {
             "surface" => Mode::Gpu,
             "surface-cpu" => Mode::Cpu,
             _ => return None,
@@ -70,7 +70,7 @@ fn mode() -> Option<Mode> {
 
 fn traced() -> bool {
     static TRACED: OnceLock<bool> = OnceLock::new();
-    *TRACED.get_or_init(|| std::env::var("NEXUS_WEB_TRACE").is_ok_and(|value| !value.is_empty() && value != "0"))
+    *TRACED.get_or_init(|| crate::services::config::web_trace_unless_off())
 }
 
 /// Whether the self-test is on: a web view then opens no page.

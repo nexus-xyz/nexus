@@ -19,6 +19,7 @@ import {
   SIGN_IN_STEP_MS,
   withDeadline,
 } from "./app-sign-in";
+import { forgetAssistantNames } from "./assistant-name";
 import { BUILD_HOSTS } from "./build-hosts";
 import { forgetImages } from "./chat-images";
 import { forgetDeviceKey } from "./device-key";
@@ -26,11 +27,19 @@ import { DEVELOPMENT_GATEWAY, DEVELOPMENT_NAMESPACE } from "./development";
 import { DEFAULT_GATEWAY, movedSignIn, uiOrigin, uiPage } from "./links";
 import { useManagedConfig } from "./managed";
 import { needsManagedSwitch } from "./managed-config";
+import { revokePushDevice } from "./push-device";
 import { accountKey, shareInbox } from "./share-inbox-native";
 import { forgetAll, forgetCaches, load, remove, save } from "./store";
+import { tokenWatch } from "./token-watch";
+import { setSignedInUi } from "./web-links";
 
 const uiOf = (saved: Saved) => saved.ui ?? saved.gateway;
-const CLIENT = "mobile/0.1.1";
+const CLIENT = "mobile/0.1.2";
+/**
+ * The Assistant's `x-nexus-client`, with the phone's OS as build metadata (`mobile/0.1.2+ios`), the form Gateway
+ * already reads (`cli/0.5.0+abc1234`). The agent API can then answer an iPhone with no way to buy (App Review 3.1.1).
+ */
+const AGENT_CLIENT = `${CLIENT}+${Platform.OS}`;
 /** What a sign-in calls the app: its token's label, and what Nexus UI's device page shows. */
 const LABEL = Platform.OS === "android" ? "Nexus for Android" : Platform.OS === "ios" && Platform.isPad ? "Nexus for iPad" : "Nexus for iPhone";
 const KEY = `nexus.auth${DEVELOPMENT_NAMESPACE}`;
@@ -147,14 +156,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // goes with the sign-in.
     forgetAll();
     forgetImages();
+    forgetAssistantNames();
     await shareInbox.setAccount(null);
     await shareInbox.clear();
     setSaved(null);
     setNotice(why);
   }, []);
-  // A ref, so the client (memoised on `saved`) always reaches the current `forget`.
-  const unauthorized = useRef(() => {});
-  unauthorized.current = () => void forget(EXPIRED);
+  // A 401 signs out only on a token the app still uses: not on one an organization switch or a sign-out gave up.
+  const [watch] = useState(() => tokenWatch(() => void forget(EXPIRED)));
 
   /**
    * Keeps a new sign-in, first moved to the organization device management pins, when it is another. When
@@ -190,7 +199,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!saved || (saved.org && saved.orgName !== undefined && saved.name !== undefined && saved.user !== undefined)) return;
     let current = true;
     connect(saved.gateway, saved.token, () => {
-      if (current) unauthorized.current();
+      if (current) watch.unauthorized(saved.token);
     })
       .me()
       .then((me) => {
@@ -198,7 +207,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => undefined);
     return () => { current = false; };
-  }, [saved, keep]);
+  }, [saved, keep, watch]);
 
   // The Share extension records who was signed in with each import; signed out, it records no one.
   const [shareAccount, setShareAccount] = useState<string>();
@@ -227,22 +236,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signedGateway = saved?.gateway;
   const signedToken = saved?.token;
   const core = useMemo(
-    () => (!loaded ? undefined : signedGateway && signedToken ? connect(signedGateway, signedToken, () => unauthorized.current()) : null),
-    [loaded, signedGateway, signedToken],
+    () => (!loaded ? undefined : signedGateway && signedToken ? connect(signedGateway, signedToken, () => watch.unauthorized(signedToken)) : null),
+    [loaded, signedGateway, signedToken, watch],
   );
   const artifacts = useMemo(
     () =>
       !loaded
         ? undefined
         : signedGateway && signedToken
-          ? createArtifactsClient({ baseUrl: signedGateway, apiKey: signedToken, ifMatch: true, fetch: watching(() => unauthorized.current()) })
+          ? createArtifactsClient({ baseUrl: signedGateway, apiKey: signedToken, ifMatch: true, fetch: watching(() => watch.unauthorized(signedToken)) })
           : null,
-    [loaded, signedGateway, signedToken],
+    [loaded, signedGateway, signedToken, watch],
   );
 
   const agent = useMemo(() => {
     const target = agentTarget(AGENT_VIA_GATEWAY, AGENTS_API_URL, signedGateway);
-    return signedToken && target ? createAgentClient({ ...target, apiKey: signedToken, client: CLIENT }) : null;
+    return signedToken && target ? createAgentClient({ ...target, apiKey: signedToken, client: AGENT_CLIENT }) : null;
   }, [signedToken, signedGateway]);
 
   const connectDevelopment = useCallback(async (deviceCode: string) => {
@@ -303,6 +312,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [keepSignIn]);
 
+  // The current sign-in, for an action a screen kept from an earlier render: the switch toast's Undo runs after the
+  // switch it undoes, and its `switchOrg` must not ask with the token that switch revoked.
+  const latest = useRef({ saved, core });
+  latest.current = { saved, core };
+  // Every web link, Markdown's too, counts this sign-in's Nexus UI as Nexus's own: its purchase pages never open.
+  setSignedInUi(saved ? uiOf(saved) : undefined);
+
   const value = useMemo<Auth>(
     () => ({
       connectDevelopment,
@@ -321,13 +337,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInStatus,
       signIn,
       async signOut() {
-        // Revoke the token on the Gateway; sign out locally even when it cannot be reached.
+        const { saved } = latest.current;
+        // Revoke the token on the Gateway; sign out locally even when it cannot be reached. A request still in flight
+        // on it then gets a 401, which must not say "Your sign-in expired" on the sign-in screen.
+        if (saved) watch.retire(saved.token);
+        // This phone takes no more push for this sign-in, while its token still works.
+        await revokePushDevice();
         await (saved && connect(saved.gateway, saved.token).logout().catch(() => undefined));
         // The device key for synced sessions goes too: the next person to sign in here pairs the phone afresh.
         await forgetDeviceKey().catch(() => undefined);
         await forget(null);
       },
       async switchOrg(key) {
+        const { saved, core } = latest.current;
         if (!saved || !core) return;
         const answer = await core.switchOrg(key);
         forgetCaches();
@@ -340,11 +362,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           orgName: answer.tenant.kind === "personal" ? "Personal" : answer.tenant.name,
           expiresAt: answer.expiresAt,
         });
-        // The old token would stay valid until it expires; nothing uses it any more.
+        // The old token would stay valid until it expires; nothing uses it any more. A request that was in flight on
+        // it gets a 401 once it is revoked: that must not sign the person out of the organization they just chose.
+        watch.retire(saved.token);
         await connect(saved.gateway, saved.token).logout().catch(() => undefined);
       },
     }),
-    [core, artifacts, agent, saved, notice, shareAccount, signInStatus, signIn, keep, forget, connectDevelopment],
+    [core, artifacts, agent, saved, notice, shareAccount, signInStatus, signIn, keep, forget, connectDevelopment, watch],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

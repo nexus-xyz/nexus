@@ -1,0 +1,22 @@
+# The nexus-host sources that run at a cloud machine's boot, before any app connects. Paths are relative to the
+# repository root. cloud-image-boot-hash.sh hashes them into IMAGE_HOST_BOOT, part of cloud-image.sh's inputs hash:
+# when one of these changes, the next build makes a new image even on the same release line.
+#
+# Why: a new machine boots the host baked into the image. The host updates itself when an app connects, but the boot
+# setup runs before that, on the image's host. A change to that setup (for example, .agents/setup as its own OS user)
+# can land without a new release line, and the image would keep the old host.
+#
+# What runs at boot with no app (nexus-host.service, `nexus-host serve`): cloud::begin_setup reads cloud.json, then
+# cloud_setup::run clones and runs .agents/setup through clone::agents_setup and setup_user.
+#
+# Kept narrow on purpose: every change here costs a builder and a snapshot. Left out:
+#   - nexus-workbench/src/api.rs: its begin_cloud_setup and run_cloud_setup are boot code too, but the file changes
+#     almost every day, so hashing it would rebuild almost every night. A boot change there needs a forced build, or
+#     the code moved into cloud_setup.rs.
+#   - relay, heartbeat and history (nexus-host/src/lib.rs, relay.rs): they keep a protocol that every host, old ones
+#     too, already speaks, and the app updates the host over them.
+# A missing path fails the hash, so a move or a rename shows up in the build, never as a silent skip.
+crates/nexus-host/src/cloud.rs
+crates/nexus-workbench/src/cloud_setup.rs
+crates/nexus-workbench/src/clone.rs
+crates/nexus-workbench/src/setup_user.rs

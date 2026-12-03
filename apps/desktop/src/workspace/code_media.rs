@@ -270,7 +270,7 @@ fn tool_images(ix: usize, images: Vec<ToolImage>, palette: Palette, cx: &mut Con
         .gap(px(8.))
         .pt(px(8.))
         .pb(px(4.))
-        .pl(px(30.))
+        .pl(px(28.))
         .children(shared.iter().enumerate().map(|(n, image)| {
             let all = shared.clone();
             div()

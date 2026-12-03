@@ -103,7 +103,7 @@ impl Workspace {
         self.sync_gateway_chat(window, cx);
         self.refresh_gateway_queues(cx);
         let key = self.queue_key();
-        if self.asking.is_some() || self.chat_busy() {
+        if self.chat_turns.asking.is_some() || self.chat_busy() {
             self.chat_queue.queues.send_now(&key, seq);
             self.commit_gateway_queues(cx);
             self.stop(window, cx);
@@ -157,7 +157,7 @@ impl Workspace {
             self.chat_queue.editing = None;
         }
         if self.try_ask(item.text.clone(), item.payload.clone(), cx) {
-            self.chat_queue.sent = Some((self.turn, item));
+            self.chat_queue.sent = Some((self.chat_turns.turn, item));
             self.commit_gateway_queues(cx);
         } else if self.chat_binding_current(cx) {
             // Same authorized owner, refused admission: preserve the exact item, held, without retrying.
@@ -274,7 +274,7 @@ impl Workspace {
         }
         self.chat_queue.queues.update(&key, |queue| queue.set_editing(None));
         self.commit_gateway_queues(cx);
-        if self.asking.is_none() && !self.chat_busy() {
+        if self.chat_turns.asking.is_none() && !self.chat_busy() {
             self.send_first_queued(false, cx);
         }
     }
@@ -298,13 +298,14 @@ impl Workspace {
         {
             self.edit_queued_chat(seq, text, window, cx);
         } else if !text.trim().is_empty() {
-            let current = self.composer.read(cx).value().to_string();
+            let current = self.composer.text.read(cx).value().to_string();
             let merged = if current.is_empty() {
                 text
             } else {
                 format!("{current}\n\n{text}")
             };
             self.composer
+                .text
                 .update(cx, |input, cx| input.set_value(merged, window, cx));
         }
     }
@@ -322,7 +323,7 @@ impl Workspace {
         let held = queue.held();
         // A rewrite pauses the queue: it stays on screen after the answer ends, waiting for Save or Cancel.
         let paused = queue.editing().is_some();
-        if !held && !paused && self.asking.is_none() && !self.chat_busy() {
+        if !held && !paused && self.chat_turns.asking.is_none() && !self.chat_busy() {
             return None;
         }
         let count = queue.items().len();
@@ -435,7 +436,7 @@ impl Workspace {
                             // The message being rewritten went: its pause goes with it, and the queue goes on.
                             if this.chat_queue.editing == Some(seq) {
                                 this.chat_queue.editing = None;
-                                if this.asking.is_none() && !this.chat_busy() {
+                                if this.chat_turns.asking.is_none() && !this.chat_busy() {
                                     this.send_first_queued(false, cx);
                                 }
                             }

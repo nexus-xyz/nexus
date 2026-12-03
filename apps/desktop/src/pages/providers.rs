@@ -309,7 +309,7 @@ impl ProvidersPage {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.permissions = Load::Loading;
-        let request = self.ctx.gateway.query("/v1/tenants/me".into());
+        let request = self.ctx.gateway.query(nexus_client::account::TENANT.into());
         super::read(cx, request, |this, answer, cx| {
             this.permissions = match answer {
                 Ok(value) => Load::Ready(permissions(&value)),
@@ -323,7 +323,7 @@ impl ProvidersPage {
 
     fn load_lists(&mut self, cx: &mut Context<Self>) {
         self.providers = Load::Loading;
-        let request = self.ctx.gateway.query("/v1/providers".into());
+        let request = self.ctx.gateway.query(nexus_client::providers::PROVIDERS.into());
         super::read(cx, request, |this, answer, _| {
             this.providers = match answer {
                 Ok(value) => Load::Ready(parse_providers(&value)),
@@ -339,7 +339,7 @@ impl ProvidersPage {
     }
 
     fn load_keys(&mut self, cx: &mut Context<Self>) {
-        let request = self.ctx.gateway.query("/v1/keys/providers".into());
+        let request = self.ctx.gateway.query(nexus_client::providers::KEYS.into());
         super::read(cx, request, |this, answer, _| {
             // Without the key list the rows still show what `/v1/providers` says.
             this.keys = match answer {
@@ -350,7 +350,7 @@ impl ProvidersPage {
     }
 
     fn load_rule(&mut self, cx: &mut Context<Self>) {
-        let request = self.ctx.gateway.query("/v1/policies/organization".into());
+        let request = self.ctx.gateway.query(nexus_client::policies::ORGANIZATION.into());
         super::read(cx, request, |this, answer, _| {
             this.rule = match answer {
                 Ok(value) => Load::Ready(value.get("rule").cloned().unwrap_or_else(|| json!({}))),
@@ -361,7 +361,7 @@ impl ProvidersPage {
 
     /// Refresh the providers and the keys after a change, without the loading state.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let request = self.ctx.gateway.query("/v1/providers".into());
+        let request = self.ctx.gateway.query(nexus_client::providers::PROVIDERS.into());
         super::read(cx, request, |this, answer, _| {
             if let Ok(value) = answer {
                 this.providers = Load::Ready(parse_providers(&value));
@@ -415,10 +415,10 @@ impl ProvidersPage {
         }
         // A rejected key is replaced on its own route; anything else is added, which also replaces a stored one.
         let (path, body) = if matches!(row.key, KeyCell::Rejected(_)) {
-            (format!("/v1/keys/providers/{}/replace", row.id), json!({ "key": key }))
+            (nexus_client::providers::replace_key(&row.id), json!({ "key": key }))
         } else {
             (
-                "/v1/keys/providers".to_string(),
+                nexus_client::providers::KEYS.to_string(),
                 json!({ "provider": row.id, "key": key }),
             )
         };
@@ -475,7 +475,7 @@ impl ProvidersPage {
         self.confirm_remove = None;
         self.removing = true;
         self.message = None;
-        let path = format!("/v1/keys/providers/{}/remove", row.id);
+        let path = nexus_client::providers::remove_key(&row.id);
         let request = self.ctx.gateway.request(Verb::Post, path, Some(json!({})));
         fetch(cx, request, move |this, answer, cx| {
             this.removing = false;
@@ -510,7 +510,7 @@ impl ProvidersPage {
         let request = self
             .ctx
             .gateway
-            .request(Verb::Put, "/v1/policies/organization".into(), Some(body));
+            .request(Verb::Put, nexus_client::policies::ORGANIZATION.into(), Some(body));
         fetch(cx, request, move |this, answer, cx| {
             this.toggling = None;
             match answer {

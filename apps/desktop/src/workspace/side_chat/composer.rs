@@ -2,13 +2,14 @@
 //! composer's (`code_dock.rs`).
 use super::*;
 use crate::palette::Palette;
-use crate::workspace::code_dock::{self, MODES, menu_box, menu_label, menu_row};
+use crate::workspace::code_dock::{self, MODES, effort, menu_box, menu_label, menu_row};
 use crate::workspace::queue_drag::{QueuedDrag, drop_before, grip};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use nexus_workbench::event::{Effort, SessionAgent};
+use nexus_workbench::picker_values::Values;
 
 /// The composer menu that is open: the model's, or reasoning and permissions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -17,11 +18,6 @@ pub(super) enum Section {
     Effort,
 }
 
-pub(super) struct Choice {
-    pub(super) id: String,
-    pub(super) name: String,
-    efforts: Vec<Effort>,
-}
 pub(super) struct Rewrite {
     pub seq: i64,
     pub from: String,
@@ -43,7 +39,7 @@ impl Rewrite {
     }
 }
 
-fn catalog(value: &Value, agent: SessionAgent) -> Vec<Choice> {
+fn catalog(value: &Value, agent: SessionAgent) -> Vec<Model> {
     let agent = serde_json::to_value(agent).unwrap_or(Value::Null);
     value
         .as_array()
@@ -52,10 +48,12 @@ fn catalog(value: &Value, agent: SessionAgent) -> Vec<Choice> {
         .filter(|row| row["agent"] == agent)
         .flat_map(|row| row["models"].as_array().into_iter().flatten())
         .filter_map(|row| {
-            Some(Choice {
+            Some(Model {
                 id: row["id"].as_str()?.into(),
                 name: row["name"].as_str()?.into(),
                 efforts: serde_json::from_value(row["efforts"].clone()).unwrap_or_default(),
+                resolved_id: row["resolvedId"].as_str().map(String::from),
+                fast: row["fast"].as_bool().unwrap_or_default(),
             })
         })
         .collect()
@@ -83,9 +81,9 @@ impl SideChat {
             return;
         }
         self.settings = Some(section);
-        self.model_input.update(cx, |input, cx| {
-            input.set_value(self.summary.model.clone().unwrap_or_default(), window, cx)
-        });
+        let model = self.picker_values().model.unwrap_or_default();
+        self.model_input
+            .update(cx, |input, cx| input.set_value(model, window, cx));
         // Focus stays in the side chat, so Esc closes the menu.
         match section {
             Section::Model => self.model_input.focus_handle(cx).focus(window, cx),
@@ -127,10 +125,12 @@ impl SideChat {
             self.models = models
                 .iter()
                 .filter(|m| m.usable)
-                .map(|m| Choice {
+                .map(|m| Model {
                     id: m.id.clone(),
                     name: m.name.clone(),
                     efforts: vec![],
+                    resolved_id: None,
+                    fast: false,
                 })
                 .collect();
         }
@@ -207,15 +207,39 @@ impl SideChat {
         );
     }
 
-    /// The reasoning levels the side thread's model takes: its own when the agent reported them, else the agent's usual
-    /// ones (`Harness::usual_efforts`).
+    /// The reasoning choices for the model shown in the composer.
     pub(super) fn efforts(&self) -> Vec<(Effort, &'static str)> {
-        let reported = self
-            .models
-            .iter()
-            .find(|m| Some(m.id.as_str()) == self.summary.model.as_deref())
-            .filter(|m| !m.efforts.is_empty());
-        side_efforts(self.summary.agent, reported.map(|model| model.efforts.as_slice()))
+        effort::options(self.summary.agent, &self.models, self.picker_values().model.as_deref())
+    }
+
+    fn picker_values(&self) -> Values {
+        Values::with_pending(
+            self.summary.model.as_deref(),
+            self.summary.effort,
+            self.summary.permission_mode,
+            self.summary.pending.as_ref(),
+        )
+    }
+
+    pub(super) fn pick_model(&mut self, model: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.picker_values().effort;
+        let next = effort::effort_after_model_change(
+            self.summary.agent,
+            &self.models,
+            model,
+            effort::ModelEffort::for_session(self.summary.parent_thread_id.as_deref(), current),
+        );
+        let mut args = json!({"model":model.unwrap_or_default()});
+        if let Some(next) = effort::model_effort_update(
+            next,
+            effort::EffortState {
+                confirmed: self.summary.effort,
+                shown: current,
+            },
+        ) {
+            args["effort"] = json!(next.map_or("", Effort::as_str));
+        }
+        self.update_thread(args, window, cx);
     }
 
     fn update_thread(&mut self, args: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -239,12 +263,13 @@ impl SideChat {
 
     /// The model menu: Default, the agent's models, and a model by its identifier.
     pub(super) fn render_model_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let selected = self.summary.model.as_deref();
+        let values = self.picker_values();
+        let selected = values.model.as_deref();
         self.side_menu("side-model-menu", 280., p, cx)
             .child(menu_label("Model", p))
             .child(
                 menu_row("side-model-default", "Default".into(), None, selected.is_none(), p)
-                    .on_click(cx.listener(|this, _, window, cx| this.update_thread(json!({"model":""}), window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_model(None, window, cx))),
             )
             .children(self.models.iter().map(|model| {
                 let id = model.id.clone();
@@ -255,7 +280,7 @@ impl SideChat {
                     selected == Some(id.as_str()),
                     p,
                 )
-                .on_click(cx.listener(move |this, _, window, cx| this.update_thread(json!({"model":id}), window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick_model(Some(&id), window, cx)))
             }))
             .when(self.models_loading, |menu| {
                 menu.child(
@@ -287,7 +312,7 @@ impl SideChat {
                         code_dock::answer_button("side-custom-model", "Use", false, !self.sending, p).on_click(
                             cx.listener(|this, _, window, cx| {
                                 let model = this.model_input.read(cx).value().trim().to_owned();
-                                this.update_thread(json!({"model":model}), window, cx);
+                                this.pick_model((!model.is_empty()).then_some(model.as_str()), window, cx);
                             }),
                         ),
                     ),
@@ -298,26 +323,22 @@ impl SideChat {
     /// Reasoning and permissions, as the session's effort menu.
     pub(super) fn render_effort_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let efforts = self.efforts();
+        let current = self.picker_values().effort;
         let mut menu = self.side_menu("side-effort-menu", 300., p, cx);
         if !efforts.is_empty() {
             menu = menu
                 .child(menu_label("Reasoning", p))
                 .child(
-                    menu_row(
-                        "side-effort-default",
-                        "Default".into(),
-                        None,
-                        self.summary.effort.is_none(),
-                        p,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.update_thread(json!({"effort":""}), window, cx))),
+                    menu_row("side-effort-default", "Default".into(), None, current.is_none(), p).on_click(
+                        cx.listener(|this, _, window, cx| this.update_thread(json!({"effort":""}), window, cx)),
+                    ),
                 )
                 .children(efforts.into_iter().map(|(effort, label)| {
                     menu_row(
                         SharedString::from(format!("side-effort-{}", effort.as_str())),
                         label.into(),
                         None,
-                        self.summary.effort == Some(effort),
+                        current == Some(effort),
                         p,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -489,39 +510,12 @@ impl SideChat {
     }
 }
 
-/// The levels the side composer offers `agent`: the model's `reported` ones, else the agent's usual ones.
-fn side_efforts(agent: SessionAgent, reported: Option<&[Effort]>) -> Vec<(Effort, &'static str)> {
-    let usual = nexus_workbench::harness::harness(agent).usual_efforts();
-    code_dock::EFFORTS
-        .iter()
-        .copied()
-        .filter(|(effort, _)| reported.unwrap_or(usual).contains(effort))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{catalog, kept_rewrite, side_efforts};
+    use super::{catalog, kept_rewrite};
     use nexus_workbench::event::{Effort, SessionAgent};
     use serde_json::json;
 
-    /// With the model's list unknown, each agent gets its usual levels; a reported list wins.
-    #[test]
-    fn side_efforts_follow_the_agents_usual_levels() {
-        let levels = |agent| -> Vec<Effort> {
-            side_efforts(agent, None)
-                .into_iter()
-                .map(|(effort, _)| effort)
-                .collect()
-        };
-        use Effort::{High, Low, Max, Medium, Ultra, Xhigh};
-        assert_eq!(levels(SessionAgent::Claude), [Low, Medium, High, Xhigh, Max]);
-        assert_eq!(levels(SessionAgent::Codex), [Low, Medium, High, Xhigh, Max, Ultra]);
-        assert_eq!(levels(SessionAgent::Antigravity), [Low, Medium, High]);
-        assert!(levels(SessionAgent::Nexus).is_empty());
-        assert!(levels(SessionAgent::Cursor).is_empty());
-        assert_eq!(side_efforts(SessionAgent::Nexus, Some(&[High])), [(High, "High")]);
-    }
     #[test]
     fn a_consumed_queue_keeps_new_edits_without_replacing_the_composer() {
         assert_eq!(kept_rewrite("next", "old", "rewritten"), Some("next\nrewritten".into()));

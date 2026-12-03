@@ -11,7 +11,7 @@ import { font, useTheme } from "@/theme";
 export function ProviderMark({ model, size = 16 }: { model: string; size?: number }) {
   const theme = useTheme();
   const p = provider(providerOf(model));
-  if (p.id === "nexus") return <NexusMark size={size} />;
+  if (p.id === "nexus") return <NexusMark size={size} icon />;
   if (p.path) {
     return (
       <Svg width={size} height={size} viewBox="0 0 24 24" accessibilityElementsHidden importantForAccessibility="no">

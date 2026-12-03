@@ -29,7 +29,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let scope = self.account.as_ref().map(|account| {
+        let scope = self.org_scope.account.as_ref().map(|account| {
             (
                 self.gateway.url().to_string(),
                 account.org.clone(),
@@ -107,6 +107,20 @@ impl Workspace {
         super::files_detach::identity_changed(identity.as_ref(), cx);
         super::commands_detach::identity_changed(identity.as_ref(), cx);
         self.terminal_identity = identity;
+    }
+
+    /// Every change of the main view goes through here. A native page left behind stops with it, and so do
+    /// Settings' views: their refresh timers end with the view. The checks run on every change, so a move
+    /// between two pages or two Settings sections keeps what the caller just built.
+    pub(super) fn set_view(&mut self, next: View) {
+        self.view = next;
+        if !matches!(self.view, View::Page(_)) {
+            self.native_page = None;
+        }
+        if !matches!(self.view, View::Settings(_)) {
+            self.settings.shell.account_ctx = None;
+            self.settings.shell.views.clear();
+        }
     }
 
     pub(super) fn cancel_navigation_restore(&mut self) {
@@ -230,7 +244,7 @@ impl Workspace {
                     .is_some_and(|id| form.source.as_ref() != self.route_source(&Place::Code(id.clone())).as_ref())
                 {
                     self.code_form.project = None;
-                    self.composer_note =
+                    self.composer.note =
                         Some("The previous project's source changed. Select its project again before sending.".into());
                 } else {
                     self.code_form.project = form.project;
@@ -256,13 +270,13 @@ impl Workspace {
             && self.navigation_sources.get(&self.history_at) != self.route_source(&place).as_ref()
         {
             self.reset_chat();
-            self.composer_note =
+            self.composer.note =
                 Some("Reconnect to this session's original source, then open it from the sidebar.".into());
             return;
         }
         if matches!(place, Place::Code(_) | Place::Pull(_)) && !self.navigation_sources.contains_key(&self.history_at) {
             self.reset_chat();
-            self.composer_note = Some("Open this session from the sidebar after its source reconnects.".into());
+            self.composer.note = Some("Open this session from the sidebar after its source reconnects.".into());
             return;
         }
         self.open_place(place, window, cx);

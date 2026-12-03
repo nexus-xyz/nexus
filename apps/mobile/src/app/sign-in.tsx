@@ -41,6 +41,8 @@ const LABELS: Record<Provider, string> = {
   google: "Continue with Google",
   email: "Sign in with email",
 };
+/** Nexus is by invitation: a new account needs an invitation code from an organization or from Nexus. */
+const INVITE_ONLY = "Nexus is by invitation. Sign in with the account your organization invited, or enter an invitation code when asked.";
 const METHODS: Provider[] = Platform.OS === "ios" ? ["apple", "google", "email"] : ["google", "email"];
 
 export default function SignIn() {
@@ -103,6 +105,8 @@ export default function SignIn() {
             />
           ))}
         </View>
+        {/* Said before the sheet asks a new account for an invitation code (App Review 2.1 and 5.6). */}
+        <Text style={[styles.consent, { color: theme.muted }]}>{INVITE_ONLY}</Text>
         <Text style={[styles.consent, { color: theme.muted }]}>
           By continuing, you agree to the{" "}
           <Text accessibilityRole="link" style={[styles.underline, { color: theme.foreground }]} onPress={() => open(SITE_PAGES.terms)}>

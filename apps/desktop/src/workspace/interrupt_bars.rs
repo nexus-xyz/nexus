@@ -104,10 +104,7 @@ impl Workspace {
                             gpui_kit::component::tooltip::Tooltip::new(interrupt::STOP_ALL_HINT).build(window, cx)
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(runs) = this.runs(&id) {
-                                runs.stop(id.clone());
-                            }
-                            cx.notify();
+                            this.emit_code_view(super::code_view::CodeViewEvent::Stop { thread: id.clone() }, cx);
                         })),
                 )
                 .into_any_element(),

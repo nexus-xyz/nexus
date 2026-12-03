@@ -1,8 +1,11 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/nexus-xyz/nexus-apps/blob/main/SECURITY.md
+    url: https://github.com/nexus-xyz/nexus/blob/main/SECURITY.md
     about: Do not open a public issue. Follow SECURITY.md to report in private.
   - name: Ask a question
-    url: https://github.com/nexus-xyz/nexus-apps/discussions
+    url: https://github.com/nexus-xyz/nexus/discussions
     about: Ask for help or share an idea in Discussions.
+  - name: Support options
+    url: https://github.com/nexus-xyz/nexus/blob/main/SUPPORT.md
+    about: Read where to get help, and what response to expect.

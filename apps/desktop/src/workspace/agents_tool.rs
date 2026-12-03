@@ -7,11 +7,13 @@ mod facts;
 
 mod crew_status;
 
+mod commands;
 mod loading;
 #[path = "crew_map.rs"]
 mod map;
 mod mini_map;
 mod model;
+mod needs_card;
 mod render;
 mod rows;
 mod side_chats;
@@ -36,10 +38,6 @@ pub(super) struct AgentsTool {
     crew: Option<Crew>,
     events: Arc<Vec<StoredEvent>>,
     folds: Arc<std::sync::Mutex<CrewFolder>>,
-    /// The session's plan, folded with its events (`nexus_workbench::plan_steps`).
-    plans: Arc<std::sync::Mutex<nexus_workbench::plan_steps::PlanFolder>>,
-    /// The plan has a step: the tab shows it, not "Nothing open" (`side_pane/nothing_open.rs`).
-    has_plan: bool,
     pub(super) summary: Option<ThreadSummary>,
     facts_open: std::collections::HashSet<&'static str>,
     side_chats: Vec<ThreadSummary>,
@@ -52,6 +50,8 @@ pub(super) struct AgentsTool {
     cursor: Option<String>,
     pub(super) focus: FocusHandle,
     show_finished: bool,
+    /// Every background command shows, not the first few (`commands.rs`).
+    show_all_commands: bool,
     collapsed: std::collections::HashSet<String>,
     arriving: std::collections::HashMap<String, Instant>,
     loading: bool,
@@ -64,6 +64,8 @@ pub(super) struct AgentsTool {
     detail_limit: usize,
     /// Agent details inside the pane leave the conversation and panel geometry unchanged.
     detail_in_pane: bool,
+    /// Open conversation opened the selected agent's view in the main area too, while its detail stays in the pane.
+    main_view: bool,
     overview_scroll: ScrollHandle,
     mini_scroll: ScrollHandle,
     map: Option<map::MapState>,
@@ -92,8 +94,6 @@ impl AgentsTool {
             crew: None,
             events: Arc::new(vec![]),
             folds: Arc::new(std::sync::Mutex::new(CrewFolder::new(provider))),
-            plans: Default::default(),
-            has_plan: false,
             summary: None,
             facts_open: Default::default(),
             side_chats: vec![],
@@ -104,6 +104,7 @@ impl AgentsTool {
             cursor: None,
             focus: cx.focus_handle(),
             show_finished: false,
+            show_all_commands: false,
             collapsed: Default::default(),
             arriving: Default::default(),
             loading: false,
@@ -115,6 +116,7 @@ impl AgentsTool {
             generation: 0,
             detail_limit: 200,
             detail_in_pane: false,
+            main_view: false,
             overview_scroll: ScrollHandle::new(),
             mini_scroll: ScrollHandle::new(),
             map: None,
@@ -248,7 +250,6 @@ impl Workspace {
         state.loading = true;
         let old = state.events.clone();
         let folds = state.folds.clone();
-        let plans = state.plans.clone();
         let selected = state.selected.clone();
         let generation = state.generation;
         let epoch = state.epoch;
@@ -292,11 +293,6 @@ impl Workspace {
                     folds.crew().clone()
                 };
                 let crew = crew.with_linked_sessions(summary.as_ref(), &summaries);
-                let has_plan = {
-                    let mut plans = plans.lock().map_err(|_| "The plan could not be read.".to_string())?;
-                    plans.push(&new);
-                    !plans.plan().steps.is_empty()
-                };
                 let events = if new.is_empty() {
                     old
                 } else {
@@ -312,7 +308,7 @@ impl Workspace {
                     ),
                     None => None,
                 };
-                Ok::<_, String>((events, crew, has_plan, summary, side_chats, output))
+                Ok::<_, String>((events, crew, summary, side_chats, output))
             };
             read.await
         });
@@ -325,8 +321,7 @@ impl Workspace {
                 state.loading = false;
                 state.next = Instant::now() + every;
                 match result {
-                    Ok((events, crew, has_plan, summary, side_chats, output)) => {
-                        state.has_plan = has_plan;
+                    Ok((events, crew, summary, side_chats, output)) => {
                         let changed = !Arc::ptr_eq(&state.events, &events);
                         state.events = events;
                         let now = Instant::now();
@@ -396,7 +391,26 @@ impl Workspace {
         self.select_agent(id, cx);
     }
 
+    /// The detail's Open conversation. A sub-agent's or a command's view opens in the main area, in place of the
+    /// conversation, and its detail stays in the pane. A linked session opens itself. The lead is the conversation.
     fn open_agent_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = self
+            .side
+            .agents
+            .as_ref()
+            .and_then(|state| state.crew.as_ref()?.resolve(state.selected.as_deref()?))
+            .map(|node| node.kind);
+        if matches!(kind, Some(AgentKind::Subagent | AgentKind::Shell)) {
+            if let Some(state) = &mut self.side.agents {
+                state.main_view = true;
+                state.map = None;
+            }
+            self.side.maximized = false;
+            let _ = self.sync_agent_focus();
+            self.focus_composer(window, cx);
+            cx.notify();
+            return;
+        }
         let linked = self.side.agents.as_ref().and_then(|state| {
             let node = state.crew.as_ref()?.resolve(state.selected.as_deref()?)?;
             (node.kind == AgentKind::Linked)
@@ -562,10 +576,12 @@ impl Workspace {
             }
         } else if ["up", "down", "home", "end"].contains(&key) {
             let rows = model::folded_rows(crew, state.show_finished, state.cursor.as_deref(), &state.collapsed);
+            // The keys walk the rows on screen: a command folded under "N more" is skipped.
+            let commands = model::shown_commands(&rows.commands, state.show_all_commands, state.cursor.as_deref());
             let ids: Vec<_> = rows
                 .agents
                 .iter()
-                .chain(rows.commands.iter())
+                .chain(commands.shown.iter())
                 .map(|n| n.id.as_str())
                 .collect();
             let next = model::step(&ids, state.cursor.as_deref(), key);
@@ -613,6 +629,7 @@ impl Workspace {
         if let Some(state) = &mut self.side.agents {
             state.selected = None;
             state.detail_in_pane = false;
+            state.main_view = false;
             state.live = None;
             state.output = None;
             state.action_error = None;
@@ -623,6 +640,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The open session's transcript shows only the sub-agent whose view is open (`CodeView::focus_agent`), once its
+    /// row is in the transcript; else the whole session. True when that changed: the transcript draws again.
+    pub(super) fn sync_agent_focus(&mut self) -> bool {
+        let open = self.agent_view_open();
+        let View::Code(view) = &mut self.view else {
+            return false;
+        };
+        let call = self
+            .side
+            .agents
+            .as_ref()
+            .filter(|_| open)
+            .and_then(|state| state.crew.as_ref()?.resolve(state.selected.as_deref()?))
+            .filter(|node| node.kind == AgentKind::Subagent)
+            .and_then(|node| node.call_id.clone())
+            .filter(|call| view.agents.contains_key(call));
+        view.focus_agent(call)
+    }
+
     /// Whether the main area shows an agent's view instead of the open Code session's conversation.
     pub(super) fn agent_view_open(&self) -> bool {
         let View::Code(view) = &self.view else {
@@ -630,7 +666,7 @@ impl Workspace {
         };
         self.side.agents.as_ref().is_some_and(|state| {
             state.id == view.id
-                && !state.detail_in_pane
+                && (!state.detail_in_pane || state.main_view)
                 && state.selected.as_deref().is_some_and(|id| match &state.crew {
                     Some(crew) => crew.resolve(id).is_some_and(|node| node.kind != AgentKind::Lead),
                     None => id != crew_fold::LEAD_ID,
@@ -718,7 +754,7 @@ mod navigation_tests;
 mod compact_tab_tests;
 
 #[cfg(test)]
-mod nothing_open_tests;
+mod overview_layout_tests;
 
 #[cfg(test)]
 mod overview_count_tests;

@@ -43,7 +43,7 @@ export default function Skills() {
   return (
     <Page>
       <Stack.Screen options={{ headerTitle: "", headerBackButtonDisplayMode: "default" }} />
-      {customize ? <CustomizeTabs active="/skills" /> : <LargeTitle>Skills</LargeTitle>}
+      {customize ? <CustomizeTabs /> : <LargeTitle>Skills</LargeTitle>}
       {!skills && !error ? <Loading /> : null}
       {error ? <Footnote tone="danger">{error}</Footnote> : null}
       <Section title="Yours">

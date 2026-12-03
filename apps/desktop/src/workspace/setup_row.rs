@@ -146,7 +146,7 @@ impl Workspace {
                                                         if let View::Code(view) = &mut this.view {
                                                             view.moving.remove(&stop_key);
                                                         }
-                                                        this.composer_note = Some(error.into());
+                                                        this.composer.note = Some(error.into());
                                                     }
                                                     cx.notify();
                                                 });

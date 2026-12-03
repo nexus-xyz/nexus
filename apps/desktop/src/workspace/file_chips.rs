@@ -70,6 +70,12 @@ impl FileChips {
             local,
         }
     }
+
+    /// The same chips drawn in `palette`: a side chat draws in its own palette.
+    pub(super) fn in_palette(mut self, palette: Palette) -> Self {
+        self.palette = palette;
+        self
+    }
 }
 
 impl MarkdownPlugin for FileChips {

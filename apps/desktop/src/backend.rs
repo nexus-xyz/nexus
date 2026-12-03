@@ -139,11 +139,16 @@ pub trait Backend: Send + Sync {
     fn request(&self, verb: Verb, path: String, body: Option<Value>) -> Request;
     /// The readiness caller bounds this read; Gateway also cancels its HTTP call at the deadline.
     fn start_budget_snapshot(&self) -> Request {
-        self.request(Verb::Get, "/v1/spend".into(), None)
+        self.request(Verb::Get, nexus_client::spend::SPEND.into(), None)
     }
     /// `request` with Gateway's typed error (its `code`): the same cache and account guards.
     fn request_typed(&self, verb: Verb, path: String, body: Option<Value>) -> DetailedRequest {
         self.request_detailed(verb, path, body)
+    }
+    /// `request_typed` for a write sent with `key` as its `Idempotency-Key`, kept by the caller across tries, so a step
+    /// tried again later is applied once. A backend with no keys of its own sends it as `request_typed` does.
+    fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, _key: String) -> DetailedRequest {
+        self.request_typed(verb, path, body)
     }
     fn request_detailed(&self, verb: Verb, path: String, body: Option<Value>) -> DetailedRequest {
         let request = self.request(verb, path, body);
@@ -152,6 +157,19 @@ pub trait Backend: Send + Sync {
                 .await
                 .map_err(|message| nexus_client::error::Transport::Other(message).into())
         })
+    }
+
+    /// Whether this Gateway has projects on for the organization (`models/projects_mode.rs`): one read of the projects
+    /// list, with its status kept, so a 404 tells Local mode from a failure. The Gateway's reads go through the same
+    /// account and read-version guards as `request_typed`.
+    fn projects_probe(&self) -> DetailedRequest {
+        self.request_typed(Verb::Get, nexus_client::projects::LIST.into(), None)
+    }
+
+    /// The answer to `path` this account last read, and when (ms since 1970), from the saved reads (`warm_cache.rs`).
+    /// None with nothing saved, with local caching off, or for another account: its key names the account.
+    fn saved(&self, _path: &str) -> Option<(Value, i64)> {
+        None
     }
 
     /// A read that can show the scoped saved answer before it refreshes.
@@ -165,8 +183,8 @@ pub trait Backend: Send + Sync {
     }
     /// Chat's personal and library skill lists. A missing optional library is represented by null.
     fn skill_catalog(&self) -> Request {
-        let own = self.request(Verb::Get, "/v1/skills".into(), None);
-        let library = self.request(Verb::Get, "/v1/skill-library".into(), None);
+        let own = self.request(Verb::Get, nexus_client::skills::SKILLS.into(), None);
+        let library = self.request(Verb::Get, nexus_client::skills::LIBRARY.into(), None);
         Box::pin(async move {
             let (own, library) = futures::join!(own, library);
             Ok(serde_json::json!({"own":own?,"library":library?}))
@@ -327,6 +345,10 @@ pub trait Backend: Send + Sync {
     fn load_notification_settings(&self);
     /// `NotificationSettings`: every setting, after the change.
     fn set_notification_setting(&self, group: String, channel: String, on: bool);
+    /// `MonthReport`.
+    fn load_month_report(&self);
+    /// `MonthReportSaved`: the switch, after the change.
+    fn set_month_report(&self, on: bool);
     /// `Tokens`.
     fn list_tokens(&self);
     /// `TokenCreated`, then `Tokens`.
@@ -373,8 +395,14 @@ impl Backend for Gateway {
     fn query(&self, path: String) -> Query {
         Gateway::query(self, path)
     }
+    fn saved(&self, path: &str) -> Option<(Value, i64)> {
+        Gateway::saved(self, path)
+    }
     fn request(&self, verb: Verb, path: String, body: Option<Value>) -> Request {
         Box::pin(Gateway::request(self, verb, path, body))
+    }
+    fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest {
+        Box::pin(Gateway::write_keyed(self, verb, path, body, key))
     }
     fn start_budget_snapshot(&self) -> Request {
         Box::pin(Gateway::start_budget_snapshot(self))
@@ -553,6 +581,12 @@ impl Backend for Gateway {
     }
     fn set_notification_setting(&self, group: String, channel: String, on: bool) {
         Gateway::set_notification_setting(self, group, channel, on)
+    }
+    fn load_month_report(&self) {
+        Gateway::load_month_report(self)
+    }
+    fn set_month_report(&self, on: bool) {
+        Gateway::set_month_report(self, on)
     }
     fn list_tokens(&self) {
         Gateway::list_tokens(self)

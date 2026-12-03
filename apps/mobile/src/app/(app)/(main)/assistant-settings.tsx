@@ -1,17 +1,17 @@
 import type { Href } from "expo-router";
-import * as WebBrowser from "expo-web-browser";
 import { useState } from "react";
 import { assistantFooter, assistantSections } from "@/assistant-settings";
 import { assistantSoundsOn, setAssistantSounds } from "@/assistant-sounds";
 import { useAuth } from "@/auth";
 import { Blank, Footnote, Page, Row, Section } from "@/list";
 import { Switch } from "@/switch";
+import { openWeb } from "@/web-links";
 
 /**
  * Account › Assistant (A4·B): the Assistant's settings as a list under Account, under the scope's name, one row per
  * section with no icon, each opening its page (`assistant-settings.ts`). A section with no page yet stays in its
- * place, dimmed. Approvals opens Nexus UI's Assistant page in the in-app browser, as the app opens other
- * pages that live only on the web. Under them, the chat's send and receive sounds, kept on this phone
+ * place, dimmed. Approvals opens Nexus UI's Assistant page in Safari, as the app opens other Nexus
+ * pages that live only on the web (`web-links.ts`). Under them, the chat's send and receive sounds, kept on this phone
  * (`assistant-sounds.ts`).
  */
 export default function AssistantSettings() {
@@ -20,13 +20,9 @@ export default function AssistantSettings() {
   const [sounds, setSounds] = useState(assistantSoundsOn);
   if (!agent) return <Blank title="Nexus is not available here" body="This build of the app is not connected to the agent service." />;
   const sections = assistantSections(uiLink);
-  const openWeb = async (url: string, label: string) => {
+  const openPage = async (url: string, label: string) => {
     setProblem(undefined);
-    try {
-      await WebBrowser.openBrowserAsync(url);
-    } catch {
-      setProblem(`${label} could not be opened. Try again.`);
-    }
+    if (!(await openWeb(url))) setProblem(`${label} could not be opened. Try again.`);
   };
   return (
     <Page>
@@ -45,9 +41,9 @@ export default function AssistantSettings() {
               detail={section.detail}
               detailTone="tertiary"
               chevron
-              onPress={() => void openWeb(section.url, section.label)}
+              onPress={() => void openPage(section.url, section.label)}
               accessibilityRole="link"
-              accessibilityHint="Opens it in Nexus on the web"
+              accessibilityHint="Opens Nexus on the web in Safari"
             />
           ) : (
             <Row key={section.label} label={section.label} detail={section.detail} detailTone="tertiary" disabled />

@@ -10,7 +10,7 @@ TestFlight ("TestFlight" below).
   On iOS, the gear shows Settings inside the drawer. Search settings finds pages by name and shows their section.
   Settings lists You, then the organization with your role. Members see People and Rules in the organization section.
   Close a settings page to return to the drawer. More holds Inbox, archived sessions and Help.
-  Search and Customize have their own rows. Customize opens Integrations and Skills.
+  Search and Customize have their own rows. Customize is one page with Connectors, Skills, Models and Agents tabs. A tab changes the page in place.
   The organization switcher opens as a sheet, with Personal first. Undo returns to the previous organization.
   Artifacts, Inbox and settings pages share a native sheet. Links within it use native push and Back.
   On Android, Settings opens as a page in the native stack.
@@ -25,6 +25,8 @@ TestFlight ("TestFlight" below).
   The full Sessions list puts sessions that need a reply first, followed by running sessions and completed work by day.
   The phone reads "Needs you" from the session's latest event, so a sub-agent that runs on after a request reads as
   Working.
+  Cloud sessions sit in the same groups (`src/cloud-sessions.ts`, `src/use-cloud-rows.ts`). A session that needs you
+  comes first in its project and in Recent, so the five rows a project shows always include it.
 
 - **Android:** Material 3, not iOS's controls. The switch and the bottom sheet are Jetpack Compose's, from
   `@expo/ui`, in `*.android.tsx` files next to the iOS ones. The pickers are the app's own: a pill whose thumb slides
@@ -49,7 +51,7 @@ TestFlight ("TestFlight" below).
   Nexus by default, in its bar, its profile header, the first open and the chat's labels (`src/use-assistant-name.ts`).
   "Sent using Nexus" and "Review in Nexus" name the product and stay. The approval card shows an email's subject, the
   body and its signature apart (A7·a), and a written result with a title gets its own row with Open (A7·f).
-- **Voice mode** (Assistant A18 and A25): a build with `EXPO_PUBLIC_NEXUS_AGENT_VOICE=on` (set in `eas.json`) shows a voice
+- **Voice mode** (Assistant A18 and A25): a build with `EXPO_PUBLIC_NEXUS_AGENT_VOICE=on` (the release workflow sets it from the `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE`) shows a voice
   button in the Assistant. Tap Talk to talk and tap again to send, or hold it while you talk. The words go as a normal
   ask, and Nexus says the answer. The Nexus mark shows the state (`src/voice-mark.tsx`), and `src/voice.ts` runs
   the turns. The phone's own recognizer makes the words (expo-speech-recognition), on the phone when it can. When it
@@ -129,8 +131,10 @@ TestFlight ("TestFlight" below).
   - Android: native crashes and ANRs from `ApplicationExitInfo` (Android 11 and later), and Java crashes
     from an uncaught-exception handler, as a name and a message with no frames. The first start of a build with the
     module reports no crash from before it. A fatal JavaScript error is reported once, by the JavaScript side.
-  - To test it on a store or TestFlight build, open `nexus://diagnostics/test-crash?kind=js` or `?kind=native`
+  - To test it on a development build, open `nexus://diagnostics/test-crash?kind=js` or `?kind=native`
     from Notes, Safari or Chrome. The app asks first, then crashes. Open the app again to send the report.
+    A store or TestFlight build opens its start screen for this link: App Review rejected 0.1.1 build 13 under
+    guideline 5.6 for features no screen reaches.
     On Android, `native` sends the app SIGABRT, which Android records as a native crash.
   - The JavaScript error's message is `Forced test error`. On iOS, a fatal JavaScript error in a release
     build is also reported by MetricKit as a crash.
@@ -156,7 +160,9 @@ TestFlight ("TestFlight" below).
   A queued command says it is waiting until the computer confirms it. A failed or expired send keeps the draft.
   Stop has its own command, so you can stop a run while a message still waits for the computer.
   To deny a tool, you can add a note that tells the agent what to do instead.
-  A sleeping computer shows as offline; a Gateway without command support asks for an update. Control and delivery
+  A sleeping computer shows as offline. A computer that is online while the session takes no commands says so, and
+  points to Settings › Devices on that computer, which says why. When the computer rejects a command, the session
+  says why in fixed words. A Gateway without command support asks for an update. Control and delivery
   are checked only while this screen is open and the app is active. The composer opens when this phone holds the
   session's current key. The unsent message is saved per session, encrypted to this phone's key, and is removed
   when the computer confirms the send. The live stream reconnects when the app returns to the foreground.
@@ -169,6 +175,49 @@ TestFlight ("TestFlight" below).
     desktop's is (`src/code-timeline.ts`).
   - Hermes has no WebCrypto, so the kit's end-to-end code runs on the app's own subset, on noble (`src/subtle.ts`).
     `src/subtle.test.ts` runs the kit's e2e, pairing and synced-session tests against it.
+- **Cloud sessions**: the phone steers a cloud session and does not review its code.
+  - The list has the sessions Gateway started (`GET /v1/sessions`) and each desktop session's cloud machine
+    (`GET /v1/cloud/machines`). A Gateway session goes under its repository's name. A desktop session has no project
+    that Gateway names, so it sits in Recent.
+  - A row reads the latest event of a live session's history. An open request is "Needs you".
+  - A working session opens on its transcript, from Gateway's history of its machine, read again every 5 s while it is on
+    screen (`src/use-cloud-session.ts`). The head of the transcript is `src/cloud-session-header.tsx`.
+  - A finished or paused session with output opens on its Summary. A control under the head switches Summary and
+    Transcript. The screen goes back to the transcript when the agent starts again.
+    - The Summary (`src/session-output-summary.tsx`) shows what changed in plain words, the preview, the agent's
+      screenshots and the pull request. It shows no diff.
+    - It reads the session's events (`src/session-output.ts`). No event says the summary, preview or pull request,
+      so it uses what the agent did:
+      - what changed: the agent's last answer in the latest turn that edited files, cut to four sentences;
+      - the preview: a dev server address, found by the desktop's rules (`auto_preview.rs`);
+      - screenshots: images from screenshot, browser and computer-use tools, and from images read in
+        `.nexus/artifacts/`;
+      - the pull request: what `gh pr` commands and GitHub tools printed, as the agent last read it.
+    - Tap a screenshot to open it full screen. Swipe to go between screenshots.
+    - Open preview opens the machine's port link (`POST /v1/cloud/machines/{id}/links`) in the in-app browser. A
+      sleeping machine wakes first (`src/session-preview.ts`).
+    - The pull request row opens GitHub, in its app when installed. Ask to fix and Ask for a pull request only fill
+      the composer.
+    - Computer sessions do not show the Summary yet.
+  - The composer is always there. While the agent works and the box is empty, the button is Stop. Stop asks nothing.
+  - The agent's requests stack above the composer, with Allow, Deny and a note, as on a computer session.
+  - A message to a Gateway session goes through Gateway (`POST /v1/sessions/{id}/messages`). A desktop session's
+    message, an answer and Stop go to the machine's host over its stream (`GET /v1/cloud/machines/{id}/connect`), as
+    the desktop sends them (`src/cloud-steer.ts`, `kit/src/cloud-relay.ts`). A sleeping machine wakes first.
+- **Push**: the phone registers as the sign-in's push device after the person allows notifications. It asks
+  once, on a cloud session. Sign-out revokes the device (`src/use-push.ts`, `src/push-device.ts`).
+  - A tap on a push opens the session it names. "A session needs you" opens it with its requests in a sheet. A push that
+    names only its inbox item opens that item's session (`src/push.ts`).
+  - Push needs a native build: `expo-notifications` is a native module. iOS needs the App ID's Push Notifications
+    capability and an APNs key on Gateway. Android needs the Firebase project's `google-services.json`, named by
+    `NEXUS_MOBILE_GOOGLE_SERVICES_FILE` at build time (`app.config.ts`), and its FCM credentials on Gateway. Without
+    the file, the build works and the phone registers no token.
+  - Gateway sends `sessions.needs_you` to the inbox only by default. Turn on Push for Your sessions in Settings ›
+    Notifications to get it on the phone.
+  - Not yet: Gateway's push sender is Web Push only (`notify_push.rs` refuses a device that is not `web`), so no
+    phone gets a push today. Until a phone sender exists, the store build never asks for notifications (it asks
+    only on a cloud session, which it leaves out), and Notification settings says Push goes to browsers. When the
+    APNs sender lands, its iOS payload uses titles with no call to pay, built in Gateway's APNs delivery.
 - **Agent activity**: Agents shows each run's reported person, usually an email, in both the list and detail.
   Owners and admins can see their organization's runs. Members see their own runs.
   Direct links fetch the authorized run by ID, including runs outside the recent list.
@@ -213,17 +262,17 @@ The store accounts are not in `app.json` (open-source export, B12): `app.config.
 from the environment, and falls back to the `production` profile's `env` in an `eas.json` beside it, when there is one. Unset, a setting is
 left out, so a fork builds under its own accounts. Nexus's release workflow sets Nexus's from repository variables.
 
-The icon and splash images in `assets/` are neutral stand-ins, a white ring on grey (`python3 -I assets/make_stand_ins.py`
-draws them). Nexus's own icon and splash come from the Nexus mark, which is not in this repository (TRADEMARKS.md): a
-store release copies them from the private `nexus-xyz/nexus-brand` repository and stops when any image is still a
-stand-in (`.github/workflows/mobile-release.yml`). A rehearsal, and a fork, builds with the stand-ins. Without an image
-file, `app.config.ts` leaves its setting out, and a build shows Expo's default.
+The icon and splash images in `assets/` are Nexus's own, drawn from the Nexus mark. TRADEMARKS.md says what a fork
+must do with them: rename the app and replace them. `python3 -I assets/make_stand_ins.py` draws neutral stand-ins (a
+white ring on grey) over them for that. A store release copies Nexus's icons from the private `nexus-xyz/nexus-brand`
+repository (`.github/workflows/mobile-release.yml`). Without an image file, `app.config.ts` leaves its setting out, and
+a build shows Expo's default.
 
 Color is brand v4's, with Nexus UI's light and dark values.
 `src/theme.ts` names the source of each value. Text is in the metals and clears 4.5:1 in both themes. The primary button
 is Black on light and White on dark. The phone shows no route hue, because it shows no routed work yet.
-The one accent is Nexus UI's ice blue, on a new chat's composer (`src/composer-halo.ts`).
-While an answer comes in, a soft glow breathes around the composer, as in Nexus UI's chat.
+The composer is the desktop's frame: a neutral hairline ring that strengthens with the focus and a soft shadow, with
+no hue and no glow (`src/conversation-composer.tsx`).
 Import `Switch` and `TextInput` from `@/controls`, not from React Native, which draws them iOS green and blue.
 
 Not yet: one token file shared with Nexus UI (`src/theme.ts`
@@ -272,9 +321,51 @@ patch or delete it.
 
 ## Releases
 
-`.github/workflows/mobile-release.yml` builds Nexus's release builds from a `mobile-v*` tag, in the `mobile-release`
-environment, with Nexus's signing keys and store accounts. A run by hand with `rehearsal` builds an unsigned Android
+`.github/workflows/mobile-release.yml` builds Nexus's release builds, in the `mobile-release` environment, with
+Nexus's signing keys and store accounts. Every run starts by hand. A run with `dry_run` on builds an unsigned Android
 release and publishes nothing. Pull requests build an unsigned debug APK (`.github/workflows/mobile.yml`).
+
+### Release
+
+Anyone with write access releases. Nothing waits for an approval.
+
+1. Raise `VERSION` and `app.json`'s version in a pull request, and merge it.
+2. Open Actions → mobile-release → Run workflow, on `main`. Keep `track` at `internal`. Turn `dry_run` off.
+3. The run makes the tag `mobile-v<VERSION>` on its commit of `main`, then builds and uploads in the same run.
+
+With `dry_run` on, which is the default, the run is the rehearsal: no tag, no secret, nothing published. A
+rehearsal runs on any branch. A release runs only on `main`.
+
+A version is released once, so raise `VERSION` for the next one. The run refuses a version whose tag is at another
+commit, or whose tag has a GitHub release, which the last job of a release makes.
+
+When a release fails:
+
+1. Use "Re-run failed jobs" on the failed run. It repeats only the failed jobs, at the same commit, with no new tag.
+2. If the run stopped on a missing secret or variable, it made no tag. Set it, then start a new release.
+3. A new run at the same commit also releases, while `main` is still at that commit. It uploads to Play and builds on
+   EAS again, even when only the GitHub release failed. So re-run first.
+4. Once `main` has moved on, a new run refuses the version, and the ruleset keeps its tag. Re-run the failed jobs, or
+   raise `VERSION` and release the next version.
+
+Releases and rehearsals queue apart. A rehearsal never replaces a pending release.
+
+No run starts on a tag push. The `mobile-release` environment takes only the branch `main` and has no reviewer. So
+a release always runs `main`'s copy of the workflow, and a changed copy at a tag never reads the signing keys.
+
+The ruleset "mobile release tags" covers `refs/tags/mobile-v*`. It restricts updates and deletions and blocks force
+pushes. It has no creation rule, so the run's token can create the tag. Repository admins can bypass the ruleset.
+
+### Release notice
+
+Each release posts one notice in Slack, from the last step of the Play upload job.
+It names who started the run, who approved if anyone did, the version and the track, where each build went, and
+the run.
+
+The notice needs two settings of the `mobile-release` environment. The secret `RELEASE_SLACK_TOKEN` is the token
+of a Slack app that can only post (`chat:write`). The variable `RELEASE_SLACK_CHANNEL_ID` is the release channel.
+Without either, the run posts nothing and says so in a notice. A Slack failure is a warning, never a failed release.
+A run whose Android build fails also posts, and says nothing was uploaded.
 
 ## Checks
 
@@ -328,16 +419,64 @@ What the App Store build declares, and what it shows in each storefront:
 - `package.json` builds `expo-image-manipulator` from source on iOS so CocoaPods includes SDWebImage's privacy manifest.
 - `app.json` sets `supportsTablet: false`. The App Store build is for iPhone only, so it needs no iPad screenshots.
   An iPad runs it at iPhone size.
-- The first App Store launch excludes all EU storefronts and China mainland. Outside the US, Apple forbids any text that points to a purchase outside the
-  app. So no notice says where to choose a plan or buy credits (`src/plan.ts`), on Android too.
-- Billing follows the store (`src/storefront.ts`). In every storefront, an owner turns auto top-up off and
-  lowers the usage limit in the app. Neither buys anything. With no way to pay, Billing meters the free start and
-  lists what stays free: the organization's own provider keys, and people's own Claude or ChatGPT plans.
-- On the US App Store storefront only, Billing has rows that open Nexus UI's Billing in Safari. Guideline 3.1.1(a)
-  allows this there with no entitlement, if the link opens outside the app.
-- The storefront comes from StoreKit (`modules/store-country`), not the device region. Expo Go, Android and an
-  unknown storefront show no link.
-- Android has no link: a US link-out on Google Play needs Play's external content links program, its APIs and its fees.
+- The first App Store launch excludes all EU storefronts and China mainland.
+- The app sells nothing and has no link, button or text that points to a purchase outside the app. No notice says
+  where to choose a plan or buy credits (`src/plan.ts`), and a refusal from the Assistant has no billing link.
+- The app behaves the same in every storefront, region and platform. It reads no storefront, country or region to
+  show or hide a feature. App Review rejected 0.1.1 build 13 under guideline 5.6 ("features that appear to have been
+  intentionally hidden during the review process"): that build showed web billing links only on the US storefront.
+  Do not bring back a storefront or region check without a note in the App Review notes and Apple's agreement first.
+- In Billing, an owner turns auto top-up off and lowers the usage limit. Neither buys anything. With no way to pay,
+  Billing meters the free start and lists what stays free: the organization's own provider keys, and people's own
+  Claude or ChatGPT plans.
+- Release builds have no route that only a hidden link opens: the crash test (and the native `crash` function) and
+  the `dev/` routes work in development builds only. `app.json` turns off Expo Router's Sitemap, and a link to no
+  screen opens the app's start (`src/app/+not-found.tsx`), not Expo's "Unmatched Route" page.
+- A feature that a build switch turns off is not in the build at all (guideline 2.3.1(a), "hidden, dormant, or
+  undocumented features"): `metro.config.js` leaves its routes out of the bundle (`scripts/route-blocklist.js`):
+  errands and projects (`ERRANDS_ON`, `src/agent-errands.ts`), cloud sessions (`CLOUD_ON`, `src/cloud-on.ts`) and
+  guest mode, and in a production bundle the `dev/` and `diagnostics/` routes. No card, push, Inbox item, notification
+  group, memory section or sentence names them: a cloud session's Inbox item and push are not shown, and copy
+  that lists what the phone has leaves them out. Check after a change with `NODE_ENV=production npx expo export
+  --platform ios` and a search of the bundle for the screens' words.
+- Every screen opens from something the person can see. No route exists only for a link (Search's old route and
+  the `code/<id>` redirect are gone; the Android share target redirects on iOS), and Organizations is a row in
+  Settings, not only a Search result.
+- Nexus's site and Nexus UI open in Safari, never in the in-app browser, and pages that buy or price something
+  (billing, pricing, plans, credits, referrals) never open (`src/web-links.ts`). Every Nexus UI page has Buy credits in
+  its sidebar, so in the in-app browser a person could buy inside the app (guideline 3.1.1). Open web links with
+  `open()` from `src/markdown.tsx` or `openWeb`, never with `expo-web-browser` directly.
+  `webLinkKind` reads a link the way WebKit does before it decides: a backslash opens nothing, the host loses its
+  trailing dot and encoding, the path is decoded and its `.`, `..` and repeated slashes resolved, and a locale prefix
+  is allowed. Stripe's checkout, payment-link and customer-portal hosts never open; its receipts do. The signed-in
+  organization's own Nexus UI counts as Nexus's (`setSignedInUi`). Markdown opens no other scheme than http(s),
+  `mailto:`, `tel:`, `sms:` and `nexus:`.
+  On iOS a Nexus link carries `via=ios` (`markedLink`): Nexus UI keeps that for the browsing session and shows no
+  purchase button while it does. The app's sign-in sheet is known by its client id (`nxc_mobile`) the same way.
+  The Assistant's requests say the phone's OS (`x-nexus-client: mobile/<version>+ios`), so the agent API can answer
+  an iPhone with no way to buy.
+- No text tells a person to buy, add a card, pick a plan or pay: notices state the fact (`src/plan.ts`,
+  `src/phone-billing-words.ts`). An Assistant refusal whose words send the person to pay shows the phone's own words
+  (`refusalWords`), and so does every Gateway error the phone shows (`src/shown-error.ts`): Gateway writes for the CLI
+  and the web, and some of its errors say where to add credit.
+- Every permission the app asks for has a feature the reviewer reaches (see the notes). The store build asks for no
+  notifications: Gateway sends no push to phones yet, and Notification settings says Push goes to browsers. Dictation
+  and voice mode ask before the first audio goes to their speech providers, and Privacy withdraws either answer
+  (guideline 5.1.2(i)).
+- The Inbox shows Gateway's words for an item, except where they name what iOS leaves out: a referral reward reads as
+  the referral (`itemSubject`). An item's `title` and `detail`, which can say "Buy credits … in Billing", are never
+  shown.
+- What's new in Discover lists only lines about what the phone has for everyone (`PHONE_NEWS`,
+  `src/discover-words.ts`). Assistant settings shows no "Not available yet" placeholder.
+- A server switch that turns a feature off says so on its page, instead of drawing an empty account (Passwords and
+  payments, Proactivity, Privacy).
+- What the build tells Apple is true (guideline 5.6.2). Builds up to 0.1.1 (13) set `usesNonExemptEncryption: false`
+  in `app.json`, which claims an exemption the app's own encryption may not have. The key is gone, as `ENCRYPTION.md`
+  says, and `src/app-config.test.ts` keeps it out.
+- iOS shows no referral reward: Referrals keeps the link, the invitations and who joined, with no amount, condition
+  or progress (`referralOffer(…, rewards: false)`). The reward pays for a purchase on the web (guidelines 3.1.1 and
+  5.6.3).
+- The app asks for no review in a prompt of its own (5.6.1). If it ever asks, use `expo-store-review`, Apple's prompt.
 
 ## App Review notes
 
@@ -355,6 +494,29 @@ field when you submit a build. This text is the only copy: change it here first,
   sheet loads from production, so an old Nexus UI keeps the old sheet, whatever the build.
 - Submit only a build whose processing has finished, and check its number against the mobile release record.
 - Guideline 1.2 names apps that generate content with AI.
+- Guideline 5.6 rejected 0.1.1 build 13 for features that appear hidden during review. Before each submission, check
+  that the demo account and organization show every feature the notes, the description and the screenshots name:
+  - The demo account is an owner of the demo organization, and a member of no other company organization.
+  - The demo organization pays as it goes, with auto top-up on and the usage limit on, so Billing shows both
+    controls the notes name. App Review may turn them off: turn them on again before each submission.
+  - The demo organization has model access that will not run out during review (credits, or a provider key).
+  - The Assistant is on for the organization, no drawer place is hidden for members, and the agent service's
+    features are on as in production.
+  - A second account, a member that is not an owner, exists for App Review to delete. Put its email and password in
+    the Notes field in App Store Connect, after the quoted block, never in this file. Make a new one after each review.
+  - The store description and screenshots show nothing the store build leaves out (errands, cloud sessions, guest
+    mode, the Integrations accounts view) and nothing that needs the Nexus desktop app without saying so.
+  - Every permission the binary asks for has a step in the notes that reaches it with the demo account: Camera and
+    Photos (attach a photo in a chat), Microphone and Speech Recognition (dictation and voice mode, so the
+    `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE` is `on`), Contacts (a text card, see below). Try each step with the demo account on the selected build.
+  - The text card works with the demo account: in the Assistant, "Text Alex that I'm running late" shows a card that
+    asks for Contacts, then opens Messages. If the agent service no longer makes text cards, remove `expo-contacts`,
+    `expo-sms` and `src/text-card.tsx` from the build instead, so the binary declares no Contacts use.
+  - The demo organization has at least one product registered (Settings › Model access › Gateway), so Products shows a
+    product and its run form, not "No products are registered."
+  - Production's Gateway has speech-to-text set up, so dictation does not answer "Dictation isn't available here."
+  - Attach a short screen recording of Computers (pairing with the desktop app's QR code and controlling a session)
+    to App Review Information › Attachment. The reviewer has no Nexus desktop app to pair with.
 
 > Nexus is an AI gateway for companies. An organization's people use AI models from several providers under the
 > organization's own model policies and budgets. The iPhone app is a client for a Nexus account.
@@ -363,32 +525,64 @@ field when you submit a build. This text is the only copy: change it here first,
 > Tap Continue. If the sheet asks you to confirm the account, tap Continue again.
 > The sheet closes and the app opens the demo organization.
 >
-> Nexus is by invitation only. "Continue with Apple" and "Continue with Google" ask a new account for an invitation
-> code, so please use the demo account. If a sign-in step takes longer than 30 seconds, the sheet or the app shows a
-> message. Please send us that message, and we will answer the same day.
+> Nexus is by invitation only, as the sign-in screen says. "Continue with Apple" and "Continue with Google" ask a new
+> account for an invitation code, so please use the demo account. If a sign-in step takes longer than 30 seconds, the
+> sheet or the app shows a message. Please send us that message, and we will answer the same day.
+>
+> Settings: tap the sidebar button at the top left, then the gear at the bottom of the sidebar.
 >
 > AI providers: before the first message, the app says which provider receives it and asks for permission.
-> Settings › Privacy › AI providers withdraws that permission.
+> Dictation and voice mode ask the same way before the first audio goes to their speech providers. Settings › Privacy
+> withdraws each permission.
 >
 > Nexus answers with AI models from several providers. Each provider's own safety system filters the questions and
 > answers. An organization's owners and admins choose which models its members may use.
 >
-> To report an answer: under any answer in a chat, tap the More button (…), then Report, then a reason. The report
-> goes to the Nexus team with the answer, the model that wrote it, and the sender's name, email and organization.
-> Settings › Send feedback reaches the same team.
+> To report an answer: under any answer, in a chat or in the Assistant, tap the More button (…), then Report, then a
+> reason. The report goes to the Nexus team with the answer, the model that wrote it, and the sender's name, email
+> and organization. Settings › Send feedback reaches the same team.
 >
-> Contact: Settings › About › Support opens <https://nexus.inc/support>.
+> Contact: Settings › About › Support opens <https://nexus.inc/support> in Safari.
 >
 > People in Nexus belong to an organization. In Nexus on the web, its owners and admins remove a member, and the
 > member then loses access to the organization's chats and shared content.
 >
-> Account deletion: Settings › Account › Delete account on iOS. Please test it with a new account, not the
-> demo account, so the demo account stays usable.
+> Account deletion: Settings, at the bottom of the page, Delete account. The demo account owns its organization, so
+> the app asks it to transfer ownership first. Please test deletion with the second account below these notes, a
+> member, which deletes at once.
 >
-> Billing (Settings › Billing, owners only): the app sells nothing. On the United States storefront, Billing has
-> links that open the organization's billing page on the Nexus website in Safari, under guideline 3.1.1(a). On every
-> other storefront the app shows billing status only, with two controls that charge nothing: turning auto top-up off,
-> and lowering the monthly usage limit.
+> Billing (Settings › Billing, for an organization's owners; the demo account is an owner): the app sells nothing,
+> links to no purchase and opens no page where one is possible. It shows billing status, with two controls that charge
+> nothing: turning auto top-up off, and lowering the monthly usage limit.
+>
+> Links to Nexus on the web (Approvals, Integrations, Support) open in Safari, outside the app.
+>
+> The app works the same in every country and storefront. No feature depends on the storefront, the region, or a
+> hidden link. What a person sees depends on their role in their organization (owners and admins see more
+> settings) and on the organization's own settings, such as which models it allows. The demo account is an owner.
+>
+> Two parts of the app work with Nexus's desktop app on a Mac or PC, which a reviewer's iPhone alone does not have:
+> - Computers: the phone controls coding sessions that run on the person's own computer. Settings › Connections ›
+>   Computers shows "No computer paired" and how to connect one with the desktop app's QR code.
+> - Passwords and payments (Settings › Assistant): the logins live in the desktop app. With nothing linked, the page
+>   says so.
+> The attached screen recording shows Computers paired with the desktop app.
+>
+> Where each permission is used:
+> - Camera and Photos: in a chat, tap the Attach images button beside the message field. Camera also scans the
+>   desktop app's QR code in Settings › Connections › Computers.
+> - Microphone and Speech Recognition: tap the microphone in a chat's message field to dictate, or tap Talk in the
+>   Assistant for voice mode.
+> - Contacts: in the Assistant, ask "Text Alex that I'm running late". Nexus shows a text card, asks for Contacts to
+>   find Alex, and opens Messages with the text. Nothing sends until you tap Send in Messages.
+>
+> Share sheet: in another app, share text, a link or a photo to Nexus to add it to a chat.
+>
+> Products (Settings › Model access › Gateway) lists the tools the organization has registered on its Gateway, each with
+> a form that starts a run. The demo organization has one registered.
+>
+> Managed devices: a company that manages its iPhones may set the managed app configuration key `org` to open the
+> app in its organization. Without it, the app works as described above.
 
 The report reaches the channel that `NEXUS_FEEDBACK_SLACK_WEBHOOK_URL` names on the Gateway. Without it, a report
 fails with "Reports are not set up on this server yet."
@@ -422,6 +616,8 @@ App Store Connect does not count these as collected:
 - Location, device IDs, contacts and purchases. The app sells nothing.
 - The paired phone's device key. Pairing sends the Gateway the key's public halves and a fixed name ("iPhone"), a credential
   for synced sessions that the app makes at random, not an identifier of the device.
+- The push token (APNs or FCM). Gateway seals it and uses it only to send this phone its notifications. Check this
+  answer with the privacy policy before the first build with push goes to review.
 
 When a change sends a new kind of data from the phone, change `app.json`, the privacy policy
 (`ui/src/content/legal/privacy.md`) and the answers in App Store Connect and Google Play together.
@@ -492,6 +688,14 @@ Turn on **Remote control** to allow incoming commands from your trusted devices.
 The phone can also open the scanner from **Run on**.
 Opening the newly connected computer from there brings the unsent text draft.
 The phone controls the session. Files and tools stay on the computer, which runs the agent.
+
+A computer with only the `nexus` CLI answers the phone the same way while `nexus devices serve` runs.
+Its Phone control switch is `nexus devices control`. When Gateway trusts every device you sign in on, it needs no scan.
+When your organization approves new devices, run `nexus devices phone` on the computer, scan its QR code with
+**Connect a computer**, and approve the phone in the terminal by its code: only phones connected this way reach it.
+The phone starts sessions only in the folders added there with `nexus devices folders add`.
+`nexus devices serve --install` starts it at login on macOS and Linux. It waits while the desktop app answers the
+phone on that computer.
 
 Use **Copy connection link** if the phone cannot scan the QR code.
 For desktop-to-desktop linking, start both desktop apps with `NEXUS_REMOTE_PAIRING_PREVIEW=1` first.

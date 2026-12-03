@@ -45,8 +45,8 @@ pub(super) enum Family {
 impl Family {
     fn route(self) -> &'static str {
         match self {
-            Family::Usage => "/v1/analytics/usage/export",
-            Family::SpendCalls => "/v1/spend/calls/export",
+            Family::Usage => nexus_client::spend::USAGE_EXPORT,
+            Family::SpendCalls => nexus_client::spend::CALLS_EXPORT,
         }
     }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_TEXT_CHARS, AgentEventReader, agentProblem, agentWide, answerConnects, answerSuggestions, answerTexts, approvalsViewOf, connectLine, conversationListOf, createAgentClient, learningOf, memoryNoteOf, memoryViewOf, noteSourceText, readAgentStream, noticeErrand, safeUrl, type AgentEvent, type AgentMessage } from "./agent-chat";
+import { AGENT_TEXT_CHARS, AgentEventReader, agentProblem, agentWide, answerConnects, answerSuggestions, answerTexts, approvalsViewOf, connectLine, conversationListOf, createAgentClient, learningOf, memoryNoteOf, memoryViewOf, noteSourceText, readAgentStream, noticeErrand, rememberedNotes, safeUrl, type AgentEvent, type AgentMessage } from "./agent-chat";
 
 // The apps' side of the agent API (S2): its event stream, read in any pieces, the words for each failure, and the
 // client the phone app calls it with (S2.5), against a fake fetch.
@@ -571,5 +571,23 @@ describe("the errand an opened notice carries (A1)", () => {
     expect(noticeErrand(notice({ state: "list", errand: errand as never }))).toBeUndefined();
     expect(noticeErrand(notice({ errand: { ...errand, id: "x1" } as never }))).toBeUndefined();
     expect(noticeErrand(notice({}))).toBeUndefined();
+  });
+});
+
+describe("the notes a message says Nexus kept (P-156)", () => {
+  const answer = (remembered: unknown): AgentMessage => ({ kind: "answer", text: "Done.", model: "m", costUsd: 0, remembered } as AgentMessage);
+
+  it("reads a Remember that… notice's note and an answer's learned notes", () => {
+    const note = { id: "0b6f6c1e-3c1a-4d8e-9a43-1f1f4e0d2b11", text: "Prefers mornings" };
+    expect(rememberedNotes({ kind: "notice", topic: "memory", state: "remembered", text: "Remembered.", note })).toEqual([note]);
+    expect(rememberedNotes(answer([note]))).toEqual([note]);
+  });
+
+  it("reads strictly: a bad id, an empty text, a repeat or a fourth note is dropped, and other messages hold none", () => {
+    const good = (n: number) => ({ id: `n${n}`, text: `Note ${n}` });
+    expect(rememberedNotes(answer([{ id: "../x", text: "a" }, { id: "n0", text: " " }, good(1), good(1), good(2), good(3), good(4)]))).toEqual([good(1), good(2), good(3)]);
+    expect(rememberedNotes(answer("x"))).toEqual([]);
+    expect(rememberedNotes({ kind: "notice", topic: "tools", state: "remembered", text: "x", note: good(1) })).toEqual([]);
+    expect(rememberedNotes({ kind: "insight", text: "x", url: "https://ui.test" })).toEqual([]);
   });
 });

@@ -14,9 +14,11 @@ impl Workspace {
         self.item_menu(menu, row, &[], cx)
     }
 
-    /// The item's actions, less `skip`; its other shares keep all of theirs.
+    /// The item's actions, less `skip`; its other shares keep all of theirs. A page card's More is its own menu
+    /// (`page_card_menu.rs`).
     fn item_menu(&self, mut menu: PopupMenu, row: &Row, skip: &[Action], cx: &Context<Self>) -> PopupMenu {
         let admin = self
+            .org_scope
             .account
             .as_ref()
             .is_some_and(|a| matches!(a.role.as_str(), "owner" | "admin"));
@@ -96,7 +98,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The open page's title menu in the Artifacts header: the Library's menu for its item, without Open (it is open)
+    /// The open page's ⋯ menu in the Artifacts header: the Library's menu for its item, without Open (it is open)
     /// and Share (the header's own button). While the Library has no row for it, only Open in browser.
     pub(in crate::workspace) fn page_menu(&self, menu: PopupMenu, cx: &Context<Self>) -> PopupMenu {
         if let Some(row) = self.page_item() {
@@ -152,7 +154,13 @@ impl Workspace {
         }
     }
 
-    fn library_action(&mut self, action: Action, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn library_action(
+        &mut self,
+        action: Action,
+        row: &Row,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
@@ -163,6 +171,7 @@ impl Workspace {
             return;
         };
         let admin = self
+            .org_scope
             .account
             .as_ref()
             .is_some_and(|a| matches!(a.role.as_str(), "owner" | "admin"));
@@ -205,7 +214,7 @@ impl Workspace {
                         account_gateway.clone(),
                         row.clone(),
                         action,
-                        self.account.as_ref().map(|a| a.org_name.clone()),
+                        self.org_scope.account.as_ref().map(|a| a.org_name.clone()),
                         workspace,
                         fixer,
                         window,
@@ -227,7 +236,7 @@ impl Workspace {
             return;
         };
         let Some(id) = row.artifact_id() else { return };
-        let request = account_gateway.text(format!("/v1/artifacts/{}.md", nexus_client::url::enc(id)));
+        let request = account_gateway.text(nexus_client::library::artifact_markdown(id));
         let name = super::super::chat_menu::markdown_filename(&row.title);
         cx.spawn(async move |this, cx| {
             let markdown = match request.await {

@@ -14,10 +14,13 @@ use super::Workspace;
 use super::chat_menu::ChatMenu;
 use super::chat_rows::RowMenu;
 use super::code_title::TopPanel;
+use super::feedback_dialog::FeedbackOpen;
 use super::image_viewer::ImageViewer;
 use super::link_menu::LinkPopup;
 use super::new_code::LaunchMenu;
 use super::org_menu::OrgMenu;
+use super::page_card_menu::CardMenu;
+use super::search::PaletteOpen;
 use super::session_menu::SessionMenu;
 use gpui_kit::Context;
 
@@ -38,12 +41,12 @@ pub(super) enum Overlay {
     ChatMenu(ChatMenu),
     /// A chat row's menu.
     RowMenu(RowMenu),
+    /// A page card's More menu (`page_card_menu.rs`).
+    CardMenu(CardMenu),
     /// One of the new session's menus (project, workspace, machine, model, background).
     LaunchMenu(LaunchMenu),
     /// A link's right-click menu (`link_menu.rs`).
     LinkPopup(LinkPopup),
-    /// The chat composer's model menu.
-    ModelMenu,
     /// The composer's "+" menu.
     AttachMenu,
     /// The microphone menu (`mic.rs`).
@@ -52,6 +55,8 @@ pub(super) enum Overlay {
     TeamMenu,
     /// The sidebar's "+" menu over the groups (`sidebar_groups.rs`).
     AddGroupMenu,
+    /// The ⋯ menu of Gateway mode's "On this computer" head: Import (`project_import_view.rs`).
+    LocalHeadMenu,
     /// The prompt stash's menu (`stash.rs`).
     StashMenu,
     /// The usage popover over the composer's usage gauge (`usage_meter.rs`).
@@ -61,14 +66,16 @@ pub(super) enum Overlay {
     /// The open Code session's top bar panel: its meter, commands, git panel, pull request card, Cloud. Opening one
     /// also closes the pull request form (`pr_form`), as one top bar panel replaced another before.
     CodeTop(TopPanel),
-    /// The search palette, with the organizations its `@` scope lists once they are read.
-    Palette(Option<OrgMenu>),
+    /// The search palette: its own view, which owns the query, rows and the `@` scope's organizations.
+    Palette(PaletteOpen),
     /// An image shown full size over the window.
     ImageViewer(ImageViewer),
-    /// Send Feedback… (`feedback_dialog.rs`).
-    Feedback,
+    /// Send Feedback…: its own view, which owns the form (`feedback_dialog.rs`).
+    Feedback(FeedbackOpen),
     /// The Assistant's ⋯ in the title bar: New conversation and its views (A24·c, `assistant_title.rs`).
     AssistantMenu,
+    /// The Assistant's conversations, under the title over the thread (`assistant_conversations.rs`).
+    ConversationList,
 }
 
 impl Workspace {
@@ -209,16 +216,16 @@ slots! {
     unit {
         PersonMenu: person_menu, close_person_menu;
         PanelMenu: panel_menu, close_panel_menu;
-        ModelMenu: model_menu, close_model_menu;
         AttachMenu: attach_menu, close_attach_menu;
         MicMenu: mic_menu, close_mic_menu;
         TeamMenu: team_menu, close_team_menu;
         AddGroupMenu: add_group_menu, close_add_group_menu;
+        LocalHeadMenu: local_head_menu, close_local_head_menu;
         StashMenu: stash_menu, close_stash_menu;
         UsageMeter: usage_meter, close_usage_meter;
         TeamSharing: team_sharing, close_team_sharing;
-        Feedback: feedback, close_feedback;
         AssistantMenu: assistant_menu, close_assistant_menu;
+        ConversationList: conversation_list, close_conversation_list;
     }
     copy {
         LaunchMenu(LaunchMenu): launch_menu, close_launch_menu;
@@ -229,9 +236,11 @@ slots! {
         ProjectMenu(String): project_menu, project_menu_mut, close_project_menu;
         SessionMenu(SessionMenu): session_menu, session_menu_mut, close_session_menu;
         RowMenu(RowMenu): row_menu, row_menu_mut, close_row_menu;
+        CardMenu(CardMenu): card_menu, card_menu_mut, close_card_menu;
         LinkPopup(LinkPopup): link_popup, link_popup_mut, close_link_popup;
         ImageViewer(ImageViewer): image_viewer, image_viewer_mut, close_image_viewer;
         CodeTop(TopPanel): code_top, code_top_mut, close_code_top;
-        Palette(Option<OrgMenu>): palette, palette_mut, close_palette;
+        Palette(PaletteOpen): palette, palette_mut, close_palette;
+        Feedback(FeedbackOpen): feedback, feedback_mut, close_feedback;
     }
 }

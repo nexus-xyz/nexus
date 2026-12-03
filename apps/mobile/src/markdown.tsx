@@ -1,6 +1,5 @@
 import * as Clipboard from "expo-clipboard";
 import { router, type Href } from "expo-router";
-import * as WebBrowser from "expo-web-browser";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from "react-native";
 import { SvgXml } from "react-native-svg";
@@ -13,6 +12,7 @@ import MermaidRenderer from "@/mermaid-renderer";
 import { parseMarkdownInline, type MarkdownInline as Inline, type MarkdownList } from "@nexus/kit";
 import { pressedFill, ripple } from "@/press";
 import { font, mono, text, useTheme, type Theme } from "@/theme";
+import { openWeb } from "@/web-links";
 
 /**
  * Where links go: `cite`, where the n-th source opens, if the text has one (a run page); `base`, a
@@ -374,17 +374,25 @@ export function DiagramRenderer() {
 
 const OPENS = /^https?:\/\//i;
 
+/**
+ * The other schemes a link may hand to another app: mail, a call, a text and this app's own. No other, so
+ * `x-safari-https:` or a browser's scheme never opens a web page past `web-links.ts` (App Review 5.6).
+ */
+const HANDS_OFF = /^(?:mailto|tel|sms|nexus):/i;
+
 /** A relative path to a file (`src/index.ts`, `./README.md`), never a scheme (`javascript:`), as Nexus UI's. */
 const RELATIVE_FILE = /^(?:\.\/)?(?![a-z][a-z0-9+.-]*:)(?!\/)[\w@.-][\w@./-]*(?:#[\w-]*)?$/i;
 
 /**
- * Opens a link: one of the app's screens (`/run/…`) in the app, a web page in the in-app browser, as
- * Claude's and ChatGPT's apps do, anything else (mailto:) in its app. One that can't open is dropped rather than left
- * as an unhandled rejection.
+ * Opens a link: one of the app's screens (`/run/…`) in the app, a web page where `web-links.ts` says (Nexus's in
+ * Safari, someone else's in the in-app browser, a page that buys something nowhere), `mailto:`, `tel:`, `sms:` and
+ * `nexus:` in their app, and any other scheme nowhere. One that can't open is dropped rather than left as an
+ * unhandled rejection.
  */
 export function open(url: string) {
   if (/^\/(?!\/)/.test(url)) return router.push(url as Href);
-  void (OPENS.test(url) ? WebBrowser.openBrowserAsync(url) : Linking.openURL(url)).catch(() => undefined);
+  if (OPENS.test(url)) return void openWeb(url);
+  if (HANDS_OFF.test(url)) void Linking.openURL(url).catch(() => undefined);
 }
 
 /** The host a web link goes to. */
@@ -450,9 +458,10 @@ function Span({ part, theme, color, links }: { part: Inline; theme: Theme; color
       const href = resolved ?? (links?.base && RELATIVE_FILE.test(part.href) ? `${links.base}${part.href.replace(/^\.\//, "")}` : part.href);
       return resolved || OPENS.test(href) ? (
         <Text style={[styles.link, { color: theme.primary }]} onPress={() => open(href)} accessibilityRole="link">
-          {/* The label is Markdown too: [`/llms.txt`](…) shows, and VoiceOver reads, no backticks. */}
-          {inlineSpans(part.label, theme, color)}
-          {links?.hosts && !resolved && linkHost(href) ? <Text style={{ color: theme.muted }}>{` (${linkHost(href)})`}</Text> : null}
+          {/* The label is Markdown too: [`/llms.txt`](…) shows, and VoiceOver reads, no backticks. A bare URL's short
+              label is plain text, and it already starts with its host. */}
+          {part.bare ? part.label : inlineSpans(part.label, theme, color)}
+          {links?.hosts && !resolved && !part.bare && linkHost(href) ? <Text style={{ color: theme.muted }}>{` (${linkHost(href)})`}</Text> : null}
         </Text>
       ) : (
         <Text>{inlineSpans(part.label, theme, color)}</Text>

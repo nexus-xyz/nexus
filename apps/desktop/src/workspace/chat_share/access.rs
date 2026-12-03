@@ -11,10 +11,7 @@ impl ChatShare {
             return;
         }
         let id = word(current, "artifactId");
-        let path = format!(
-            "/v1/artifacts/{}/access",
-            url::form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()
-        );
+        let path = nexus_client::library::artifact_access_form(&id);
         let request = self.gateway.request(Verb::Get, path, None);
         fetch(cx, request, move |this, answer, _| {
             if word(&this.detail["sharing"], "artifactId") == id {
@@ -30,10 +27,7 @@ impl ChatShare {
         self.busy = true;
         self.problem = None;
         let id = word(&self.detail["sharing"], "artifactId");
-        let path = format!(
-            "/v1/artifacts/{}/access",
-            url::form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()
-        );
+        let path = nexus_client::library::artifact_access_form(&id);
         let mut body = json!({});
         body[action] = json!([email]);
         let request = self.gateway.request(Verb::Post, path, Some(body));

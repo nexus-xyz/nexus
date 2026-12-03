@@ -9,7 +9,7 @@
 import type { ApiError, ChatAttachmentRef, ChatMode, ChatSessionMessage, ChatSessionSummary, OrgSummary } from "./api";
 import { CoreError, newIdempotencyKey } from "./core-client";
 import { Etags, needsIfMatch, readPathOf } from "./if-match";
-import type { AskNexusOnPageBoardRequest, PageBoardAsk, PageBoardAsked, CreatePageCommentRequest, CreatePageRequest, PageComment, PageCommentAsked, PageComments, PageCommentsAsked, PageDetail, PageDoc, PageEvent, PageFile, PageFiles, PageFormat, PageFrame, PageList, PagePreviewEvent, PageRemixed, PageShareRole, PageStorageDeleted, PageStorageKeys, PageStorageScope, PageStorageValue, PageStorageWritten, PageVersion, PageWritten, PostPageDocRequest, SharePageRequest, SiteRoutes, WritePageVersionRequest, DesignSystem, DesignSystemDeleted, DesignSystemDetail, DesignSystemList, DesignSystemSaved, PageCheck, SaveDesignSystemRequest, PageQueryDeleted, PageQueryList, PageQueryResult, PageQuerySaved, SavePageQueryRequest } from "./pages";
+import type { AskNexusOnPageBoardRequest, PageBoardAsk, PageBoardAsked, CreatePageCommentRequest, CreatePageRequest, PageComment, PageCommentAsked, PageComments, PageCommentsAsked, PageDetail, PageDoc, PageEvent, PageFile, PageFiles, PageFormat, PageFrame, PageLink, PageList, PagePreviewEvent, PageRemixed, PageShareRole, PageStorageDeleted, PageStorageKeys, PageStorageScope, PageStorageValue, PageStorageWritten, PageVersion, PageWritten, PostPageDocRequest, SharePageRequest, SiteRoutes, WritePageVersionRequest, DesignSystem, DesignSystemDeleted, DesignSystemDetail, DesignSystemList, DesignSystemSaved, PageCheck, SaveDesignSystemRequest, PageQueryDeleted, PageQueryList, PageQueryResult, PageQuerySaved, SavePageQueryRequest } from "./pages";
 import type {
   CreateSkillRequest,
   DecideSkillPromotionRequest,
@@ -28,7 +28,7 @@ import type {
   WithdrawSkillPromotionRequest,
   WriteSkillVersionRequest,
 } from "./skills";
-import { parseAskOwners, parseCollectedNotifications, parseNotificationDevice, parseNotificationDevices, parseNotificationItem, parseNotificationKinds, parseNotificationPage, parseNotificationPushKey, parseNotificationSettings, type BillingBlock, type NotificationDevicePlatform, type NotificationSettingChange, type NotificationsQuery } from "./notifications";
+import { parseAskOwners, parseCollectedNotifications, parseMonthReportSetting, parseNotificationDevice,parseNotificationDevices, parseNotificationItem, parseNotificationKinds, parseNotificationPage, parseNotificationPushKey, parseNotificationSettings, type BillingBlock, type NotificationDevicePlatform, type NotificationSettingChange, type NotificationsQuery } from "./notifications";
 import type { SessionSnapshot, ShareAgentSessionRequest } from "./session-share";
 
 /**
@@ -526,6 +526,7 @@ export function createArtifactsClient(options: { baseUrl: string; apiKey?: strin
       await send("DELETE", `/v1/pages/${id(pageId)}/trash`);
     },
     page: (pageId: string) => json<PageDetail>("GET", `/v1/pages/${id(pageId)}`),
+    pageLink: (pageId: string) => json<PageLink>("GET", `/v1/pages/${id(pageId)}/link`),
     writePageVersion: (pageId: string, body: WritePageVersionRequest) => json<PageWritten>("POST", `/v1/pages/${id(pageId)}/versions`, body),
     restorePage: (pageId: string, body: { version: number; baseVersion?: number }) => json<PageWritten>("POST", `/v1/pages/${id(pageId)}/restore`, body),
     pageVersion: (pageId: string, version: number | "latest") => json<PageVersion>("GET", `/v1/pages/${id(pageId)}/versions/${version}`),
@@ -674,6 +675,10 @@ export function createArtifactsClient(options: { baseUrl: string; apiKey?: strin
     notificationSettings: async () => parseNotificationSettings(await json<unknown>("GET", "/v1/notifications/settings")),
     setNotificationSettings: async (settings: NotificationSettingChange[]) =>
       parseNotificationSettings(await json<unknown>("PUT", "/v1/notifications/settings", { settings })),
+    // The monthly usage report's email and push, for the caller in this organization; a PUT answers the new value.
+    monthReportSetting: async () => parseMonthReportSetting(await json<unknown>("GET", "/v1/notifications/settings/month-report")),
+    setMonthReportSetting: async (on: boolean) =>
+      parseMonthReportSetting(await json<unknown>("PUT", "/v1/notifications/settings/month-report", { on })),
     // A member asks the owners about a billing block: once per person, block and UTC day.
     askOwners: async (block: BillingBlock) => parseAskOwners(await json<unknown>("POST", "/v1/notifications/ask-owner", { block })),
     // Devices for push: the token goes in once and never comes back.

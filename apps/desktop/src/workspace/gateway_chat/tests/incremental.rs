@@ -106,8 +106,8 @@ fn a_changed_message_anywhere_in_the_run_reaches_its_entry(cx: &mut TestAppConte
     });
     // A historical answer replaced in the run, as any later change to an old message would be.
     workspace.update(cx, |workspace, cx| {
-        let binding = workspace.chat_execution.clone().expect("execution");
-        let key = workspace.chat_execution_at.expect("projected run");
+        let binding = workspace.chat_run.binding.clone().expect("execution");
+        let key = workspace.chat_run.at.expect("projected run");
         {
             let mut state = binding.state.borrow_mut();
             let message = &mut state.runs.get_mut(&key).expect("run").entries[1];
@@ -147,7 +147,7 @@ fn finishing_a_turn_settles_the_answer_and_copy_reads_its_final_text(cx: &mut Te
         let answer = &workspace.entries[5];
         assert_eq!(answer.streamed, "Final text");
         assert!(!answer.streaming);
-        assert!(workspace.asking.is_none());
+        assert!(workspace.chat_turns.asking.is_none());
         assert_eq!(answer_id(workspace, 5), streaming);
         let (question, answer) = (workspace.entries[4].id, workspace.entries[5].id);
         workspace.copy_entry(answer, cx);
@@ -248,6 +248,6 @@ fn queue_changes_reach_the_workspace_while_tokens_stream(cx: &mut TestAppContext
         assert!(!entries[5].streaming);
         assert_eq!(entries[6].text.as_ref(), "B");
         assert_eq!(entries[7].streamed, "b1");
-        assert_eq!(workspace.asking, Some(b.turn));
+        assert_eq!(workspace.chat_turns.asking, Some(b.turn));
     });
 }

@@ -73,6 +73,9 @@ impl Backend for ClaimFault {
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<crate::session_sync::control::Command>>> {
         self.inner.control_commands()
     }
+    fn control_thread_commands(&self, t: &str) -> BoxFuture<'_, Result<Vec<crate::session_sync::control::Command>>> {
+        self.inner.control_thread_commands(t)
+    }
     fn control_claim(&self, t: &str, id: &str) -> BoxFuture<'_, Result<bool>> {
         self.inner.control_claim(t, id)
     }
@@ -411,7 +414,15 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
     let receipt = client.post(&route, legacy_request).await.expect("legacy receipt");
     assert_eq!(receipt["state"], "finished");
     assert!(receipt.get("decision").is_none());
-    assert!(!stable.code_control().expect("stable control setting").enabled);
+    // Approving the phone turned Remote control on, for every trusted device: it scoped nothing.
+    assert!(stable.code_control().expect("stable control setting").enabled);
+    let stable_identity = fault.identity().clone();
+    assert!(
+        stable
+            .store()
+            .control_allows(&stable_identity, "another-trusted-phone")
+            .expect("allows")
+    );
     assert!(matches!(
         stable_api.computer_join_poll(legacy.invite_id).await,
         Err(message) if message == "Desktop-to-desktop control is unavailable."

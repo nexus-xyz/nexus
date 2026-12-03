@@ -1,0 +1,335 @@
+//! The account chip in the New session composer, beside the model chip, and its menu: which of the agent's plan
+//! accounts new sessions start on, what each has left, and whether sessions move to another account near a limit.
+//! A pick saves the agent's account, as the Settings radio does; running sessions keep theirs. The chip shows for any
+//! agent with two or more signed-in accounts, so an agent that gains accounts gets it with no change here.
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use nexus_workbench::event::{SessionAgent, Via};
+use nexus_workbench::plans::{Limit, PlanUsage};
+
+use super::code_dock::{menu_label, menu_row};
+use super::new_code::{DROP, LaunchMenu, menu_under_box, toolbar_chip};
+use super::overlay::OverlaySlot as _;
+use super::{MenuTrigger, Workspace, menu_item_hover};
+use crate::motion::{self, TweenExt as _};
+use crate::pages::subscriptions::{self, LOW_LEFT};
+use crate::palette::Palette;
+
+/// Wide enough for a long work email beside its plan, and two meters under it.
+const MENU_WIDTH: f32 = 320.;
+/// The chip's account name stops here and truncates, so the model chip keeps its room.
+const NAME_MAX: f32 = 180.;
+
+/// The accounts the chip offers: the agent's signed-in logins, one per email. Of two folders signed in to one
+/// email, the one new sessions start on stays, so the menu always checks a row.
+pub(super) fn account_choices(plans: &[PlanUsage], agent: SessionAgent) -> Vec<&PlanUsage> {
+    let mut choices: Vec<&PlanUsage> = Vec::new();
+    for plan in plans.iter().filter(|plan| plan.agent == agent && plan.signed_in) {
+        let same = |seen: &&PlanUsage| match (&seen.email, &plan.email) {
+            (Some(seen), Some(email)) => seen.eq_ignore_ascii_case(email),
+            _ => false,
+        };
+        match choices.iter().position(same) {
+            Some(at) if plan.active => choices[at] = plan,
+            Some(_) => {}
+            None => choices.push(plan),
+        }
+    }
+    choices
+}
+
+/// What is left (0 to 100) of the account's busiest limit, when one is known.
+pub(super) fn left(plan: &PlanUsage) -> Option<i64> {
+    plan.limits
+        .iter()
+        .map(|limit| 100 - subscriptions::used_pct(limit))
+        .min()
+}
+
+/// The two limits a row shows: the session's and the week's.
+fn row_limits(plan: &PlanUsage) -> impl Iterator<Item = &Limit> {
+    ["Session", "Weekly"]
+        .into_iter()
+        .filter_map(|label| plan.limits.iter().find(|limit| limit.label == label))
+}
+
+impl Workspace {
+    /// The chip's accounts: the session pays with the person's plan on this computer, and the agent has two or more.
+    fn chip_accounts(&self) -> Vec<&PlanUsage> {
+        let agent = self.code_form.agent;
+        let here = self.harness_machine().is_none() && !self.cloud_ui.on;
+        let has_accounts = nexus_workbench::harness::harness(agent).accounts().is_some();
+        if !here || !has_accounts || self.code_form.effective_via() != Via::Subscription {
+            return vec![];
+        }
+        let Some((_, Ok(plans))) = &self.plan_usage else {
+            return vec![];
+        };
+        let choices = account_choices(plans, agent);
+        if choices.len() > 1 { choices } else { vec![] }
+    }
+
+    /// "[dot] work@example.com ⌄" before the model chip, with its menu. None while the agent has one account here.
+    pub(super) fn render_account_chip(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let accounts = self.chip_accounts();
+        let current = accounts.iter().find(|plan| plan.active).or(accounts.first())?;
+        let compact = self.composer.layout.chat_icons;
+        let open = self.overlay.launch_menu() == Some(LaunchMenu::Account);
+        let name = subscriptions::login_name(current);
+        let low = left(current).filter(|left| *left <= LOW_LEFT);
+        let vendor = subscriptions::vendor(self.code_form.agent);
+        let tip = SharedString::from(match low {
+            Some(left) => format!("New sessions start on {name}'s {vendor} plan, which has {left}% left"),
+            None => format!("New sessions start on {name}'s {vendor} plan"),
+        });
+        let dot = div().flex_none().size(px(6.)).rounded_full().bg(if low.is_some() {
+            palette.warning
+        } else {
+            palette.live
+        });
+        let chip = toolbar_chip("launch-account", open, compact, palette)
+            .min_w_0()
+            .flex_shrink(1.)
+            .aria_label(tip.clone())
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .menu_trigger(
+                open,
+                cx,
+                |this| this.overlay.launch_menu() == Some(LaunchMenu::Account),
+                |this, window, cx| this.toggle_launch_menu(LaunchMenu::Account, window, cx),
+            )
+            .child(dot)
+            .when(!compact, |chip| {
+                chip.child(div().min_w_0().max_w(px(NAME_MAX)).truncate().child(name))
+                    .children(low.map(|left| {
+                        div()
+                            .flex_none()
+                            .text_color(palette.warning)
+                            .child(format!("{left}% left"))
+                    }))
+                    .child(
+                        Icon::new(Lucide::ChevronDown)
+                            .size(px(14.))
+                            .text_color(palette.faint)
+                            .with_tween(
+                                "launch-account-chevron",
+                                if open { 1. } else { 0. },
+                                motion::Tween::new(motion::COLLAPSE, motion::ease_out),
+                                |icon, turn| icon.rotate(radians(std::f32::consts::PI * turn)),
+                            ),
+                    )
+            });
+        // The menu opens as the model panel does: it drops from the chip on `MENU_IN`, and leaves faster on `MENU_OUT`.
+        let menu = motion::presence("launch-account-menu", open, cx).map(|phase| {
+            let menu = self.render_account_menu(&accounts, palette, cx);
+            menu_under_box(phase.menu("launch-account-menu", DROP, menu), true)
+        });
+        Some(div().relative().min_w_0().child(chip).children(menu).into_any_element())
+    }
+
+    fn render_account_menu(&self, accounts: &[&PlanUsage], palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let agent = self.code_form.agent;
+        let switching = subscriptions::switching(agent);
+        let rows: Vec<_> = accounts
+            .iter()
+            .enumerate()
+            .map(|(ix, plan)| {
+                let account = plan.account.clone();
+                account_row(ix, plan, palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_account(account.clone(), cx)))
+            })
+            .collect();
+        let rule = || div().h(px(1.)).mx(px(8.)).my(px(4.)).bg(palette.border.opacity(0.7));
+        self.launch_box("launch-account-menu", MENU_WIDTH, palette, cx)
+            .child(menu_label("New sessions start on", palette))
+            .children(rows)
+            .child(rule())
+            .child(
+                // The whole row toggles: a bigger target than the switch alone.
+                h_flex()
+                    .id("launch-account-switching")
+                    .w_full()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .gap(px(12.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|style| menu_item_hover(style, palette))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_size(px(13.5)).child("Switch accounts automatically"))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .line_height(px(17.))
+                                    .text_color(palette.muted)
+                                    .child("Near a limit, a session moves to the account with the most left"),
+                            ),
+                    )
+                    .child(crate::pages::ui::switch(
+                        "launch-account-switch",
+                        switching,
+                        false,
+                        palette,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_account_switching(!switching, cx))),
+            )
+            .child(rule())
+            .child(
+                menu_row(
+                    "launch-account-manage",
+                    "Add or manage accounts…".into(),
+                    None,
+                    false,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.overlay.close_launch_menu();
+                    this.open_settings(super::SettingsSection::Page(crate::pages::PageId::Agents), window, cx);
+                })),
+            )
+            .into_any_element()
+    }
+
+    /// New sessions of the form's agent start on `account`. The check moves at once; the save follows, and a failed
+    /// save reads the accounts again, so the menu never shows a pick that did not stick.
+    pub(super) fn pick_account(&mut self, account: Option<String>, cx: &mut Context<Self>) {
+        let agent = self.code_form.agent;
+        self.overlay.close_launch_menu();
+        if let Some((_, Ok(plans))) = &mut self.plan_usage {
+            for plan in plans.iter_mut().filter(|plan| plan.agent == agent) {
+                plan.active = plan.account == account;
+            }
+        }
+        let saving = subscriptions::pick(agent, account);
+        cx.spawn(async move |this, cx| {
+            let saved = saving.await;
+            let applied = this.update(cx, |this, cx| {
+                match saved {
+                    Ok(settings) => {
+                        this.settings_saved(&settings);
+                        this.recheck_readiness(cx);
+                    }
+                    Err(error) => {
+                        this.composer.note = Some(error.into());
+                        this.plan_usage = None;
+                        this.probe_plans(cx);
+                    }
+                }
+                cx.notify();
+            });
+            if let Err(error) = applied {
+                eprintln!("nexus-desktop-gpui: account chip: the window closed while the pick saved: {error}");
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Whether sessions of the form's agent move to the account with the most left near a limit. The switch moves at
+    /// once, and moves back when the save fails.
+    fn set_account_switching(&mut self, on: bool, cx: &mut Context<Self>) {
+        let agent = self.code_form.agent;
+        subscriptions::note_switching(agent, on);
+        let saving = subscriptions::set_switching(agent, on);
+        cx.spawn(async move |this, cx| {
+            let saved = saving.await;
+            let applied = this.update(cx, |this, cx| {
+                match saved {
+                    Ok(settings) => this.settings_saved(&settings),
+                    Err(error) => {
+                        subscriptions::note_switching(agent, !on);
+                        this.composer.note = Some(error.into());
+                    }
+                }
+                cx.notify();
+            });
+            if let Err(error) = applied {
+                eprintln!("nexus-desktop-gpui: account chip: the window closed while switching saved: {error}");
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+/// One account: its name and plan, checked when new sessions start on it, and what its session and week have left.
+fn account_row(ix: usize, plan: &PlanUsage, palette: Palette) -> Stateful<Div> {
+    let meters: Vec<_> = row_limits(plan).map(|limit| meter(limit, palette)).collect();
+    v_flex()
+        .id(SharedString::from(format!("launch-account-{ix}")))
+        .w_full()
+        .px(px(10.))
+        .py(px(6.))
+        .gap(px(6.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(|style| menu_item_hover(style, palette))
+        .child(
+            h_flex()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.5))
+                        .child(subscriptions::login_name(plan)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(palette.faint)
+                        .child(subscriptions::plan_name(plan)),
+                )
+                .child(div().flex_none().size(px(14.)).when(plan.active, |slot| {
+                    slot.child(Icon::new(Lucide::Check).size(px(14.)).text_color(palette.foreground))
+                })),
+        )
+        .when(!meters.is_empty(), |row| {
+            row.child(h_flex().gap(px(12.)).children(meters))
+        })
+}
+
+/// A limit in a row: "This week  8% left" over a thin bar of what is left, amber when little is.
+fn meter(limit: &Limit, palette: Palette) -> Div {
+    let left = 100 - subscriptions::used_pct(limit);
+    let color = if left <= LOW_LEFT {
+        palette.warning
+    } else {
+        palette.muted
+    };
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(4.))
+        .child(
+            h_flex()
+                .justify_between()
+                .gap(px(6.))
+                .text_size(px(11.5))
+                .text_color(palette.faint)
+                .child(subscriptions::window_label(&limit.label))
+                .child(div().text_color(color).child(format!("{left}% left"))),
+        )
+        .child(
+            div().h(px(3.)).w_full().rounded(px(1.5)).bg(palette.menu_hover).child(
+                div()
+                    .h_full()
+                    .rounded(px(1.5))
+                    .w(relative(left as f32 / 100.))
+                    .bg(color),
+            ),
+        )
+}
+
+#[cfg(test)]
+#[path = "account_chip_tests.rs"]
+mod tests;

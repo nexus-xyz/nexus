@@ -58,7 +58,18 @@ describe("the phone app's calls to Gateway against openapi.json", () => {
       "app/(app)/(main)/docs.tsx": ["fetch"],
       // `dictation.tsx` opens the speech-to-text socket whose address the Gateway's `VoiceToken` gives: not a Gateway operation.
       "dictation.tsx": ["socket"],
+      // `cloud-socket.ts` opens the cloud machine's stream at the address and with the headers the kit's
+      // `cloudMachineConnect` builds: the platform's WebSocket, which the kit does not hold.
+      "cloud-socket.ts": ["socket"],
     });
+  });
+
+  it("opens a cloud machine's stream only where the kit addresses it", () => {
+    const sources = (readdirSync(SRC, { recursive: true }) as string[]).filter((file) => /\.tsx?$/.test(file) && !/\.(test|d)\.tsx?$/.test(file));
+    const callers = sources.filter((file) => readFileSync(join(SRC, file), "utf8").includes("openCloudSocket")).sort();
+    expect(callers).toEqual(["cloud-socket.ts", "use-cloud-steer.ts"]);
+    expect(readFileSync(join(SRC, "use-cloud-steer.ts"), "utf8")).toMatch(/new CloudSteer\(core, openCloudSocket\)/);
+    expect(readFileSync(join(SRC, "cloud-steer.ts"), "utf8")).toMatch(/core\.cloudMachineConnect\(machineId, this\.open\)/);
   });
 
   it("passes the kit's request on unchanged, and asks Nexus UI's site for the docs, not Gateway's API", () => {

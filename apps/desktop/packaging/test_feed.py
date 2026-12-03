@@ -6,6 +6,8 @@ same file (crates/nexus-desktop-updates/tests/release_feed.rs), so the script an
 
 import base64
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -112,6 +114,8 @@ class FeedTest(unittest.TestCase):
         with self.assertRaisesRegex(feed.FeedError, "is not a stable version"):
             feed.build(self.folder, VERSION, "stable", BASE, "0123abc", date)
         with self.assertRaisesRegex(feed.FeedError, "is not a channel"):
+            feed.build(self.folder, VERSION, "nightly", BASE, "0123abc", date)
+        with self.assertRaisesRegex(feed.FeedError, "is not a internal version"):
             feed.build(self.folder, VERSION, "internal", BASE, "0123abc", date)
         stable_base = f"https://downloads.example/desktop/stable/{VERSION}"
         with self.assertRaisesRegex(feed.FeedError, "is not the beta folder"):
@@ -148,6 +152,160 @@ class StableFeedTest(unittest.TestCase):
         self.assertEqual(
             manifest["downloads"]["linux-x86_64-tarball"]["url"], f"{base}/nexus-desktop-{version}-linux-x86_64.tar.xz"
         )
+
+
+class InternalFeedTest(unittest.TestCase):
+    """Internal writes `desktop/internal/`, the folder a Nexus employee's install reads."""
+
+    def test_an_internal_build(self):
+        version = "1.3.0-internal.57"
+        base = f"https://downloads.nexus.inc/desktop/internal/{version}"
+        date = "2026-01-02T03:04:05Z"
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            files = [feed.package_file(version, suffix) for _, _, suffix in feed.PACKAGES]
+            files += [feed.host_file(version, arch) for arch in feed.HOST_ARCHES]
+            for file in files:
+                (folder / file).write_text(f"stand-in for {file}\n")
+                (folder / f"{file}.sig").write_text(signature(file, version) + "\n")
+            manifest, _ = feed.build(folder, version, "internal", base, "0123abc", date)
+            # An internal version never lands in another channel's folder, nor another channel's version in this one.
+            for channel in ("beta", "stable"):
+                with self.assertRaisesRegex(feed.FeedError, f"is not a {channel} version"):
+                    feed.build(folder, version, channel, base, "0123abc", date)
+            stable_base = f"https://downloads.nexus.inc/desktop/stable/{version}"
+            with self.assertRaisesRegex(feed.FeedError, "is not the internal folder"):
+                feed.build(folder, version, "internal", stable_base, "0123abc", date)
+        self.assertEqual(manifest["channel"], "internal")
+        self.assertEqual(manifest["commit"], "0123abc")
+        self.assertEqual(
+            manifest["platforms"]["darwin-aarch64-dmg"]["url"], f"{base}/nexus-desktop-{version}-macos-arm64.dmg"
+        )
+
+
+# A stand-in for the three `gcloud storage` calls move-feed-back.sh makes, over a folder: each object is a file, and
+# `generations.json` holds each object's generation. A generation mismatch fails as GCS does.
+FAKE_GCLOUD = r"""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+root = Path(os.environ["FAKE_GCS"])
+gens_file = root / "generations.json"
+gens = json.loads(gens_file.read_text())
+def split(url):
+    url, _, gen = url.partition("#")
+    return url.removeprefix("gs://"), gen
+args = sys.argv[1:]
+if args[:3] == ["storage", "objects", "describe"]:
+    name, _ = split(args[3])
+    if name not in gens:
+        sys.exit(f"ERROR: {args[3]} not found: 404")
+    print(gens[name])
+elif args[:2] == ["storage", "cat"]:
+    name, gen = split(args[2])
+    if gens.get(name) != int(gen):
+        sys.exit(f"ERROR: {args[2]} not found: 404")
+    sys.stdout.write((root / name).read_text())
+elif args[:2] == ["storage", "cp"]:
+    flags = dict(a.removeprefix("--").split("=", 1) for a in args[2:-2])
+    (source, gen), (dest, _) = split(args[-2]), split(args[-1])
+    if gen and gens.get(source) != int(gen):
+        sys.exit(f"ERROR: {args[-2]} not found: 404")
+    if os.environ.get("FAKE_GCS_MOVED"):  # another run moved the object after this one read it
+        gens[dest] = gens.get(dest, 0) + 100
+    if gens.get(dest, 0) != int(flags["if-generation-match"]):
+        sys.exit("ERROR: 412 Precondition Failed")
+    (root / dest).parent.mkdir(parents=True, exist_ok=True)
+    (root / dest).write_text((root / source).read_text())
+    gens[dest] = max(gens.values()) + 1
+    gens["cache:" + dest] = flags["cache-control"]
+    gens_file.write_text(json.dumps(gens))
+else:
+    sys.exit("unexpected gcloud call: " + " ".join(args))
+"""
+
+
+class MoveFeedBackTests(unittest.TestCase):
+    """move-feed-back.sh moves a feed only back, only to a complete release, and only over the generation it read."""
+
+    SCRIPT = Path(__file__).parent / "move-feed-back.sh"
+    PREFIX = "bucket/desktop/stable"  # the fake takes names without the gs:// scheme
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "gcs"
+        self.root.mkdir()
+        bin_dir = Path(temp.name) / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "gcloud").write_text(FAKE_GCLOUD)
+        (bin_dir / "gcloud").chmod(0o755)
+        self.env = {**os.environ, "FAKE_GCS": str(self.root), "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        self.gens = {}
+        for version in ("0.11.2", "0.11.3"):
+            self.put(f"{version}/latest.json", {"version": version})
+            self.put(f"{version}/SHA256SUMS", "sums")
+        self.put("0.11.4/latest.json", {"version": "0.11.4"})  # stopped before SHA256SUMS: not complete
+        self.put("latest.json", {"version": "0.11.3"})
+
+    def put(self, path, body):
+        name = f"bucket/desktop/stable/{path}"
+        (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / name).write_text(body if isinstance(body, str) else json.dumps(body))
+        self.gens[name] = len(self.gens) + 1
+        (self.root / "generations.json").write_text(json.dumps(self.gens))
+
+    def feed(self):
+        return json.loads((self.root / "bucket/desktop/stable/latest.json").read_text())["version"]
+
+    def move(self, version):
+        return subprocess.run(
+            [str(self.SCRIPT), self.PREFIX, version, "private, no-store, max-age=0"],
+            env=self.env, capture_output=True, text=True,
+        )
+
+    def test_moves_the_feed_back_to_an_older_complete_release(self):
+        result = self.move("0.11.2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.feed(), "0.11.2")
+        self.assertIn("moved back from 0.11.3 to 0.11.2", result.stdout)
+        gens = json.loads((self.root / "generations.json").read_text())
+        self.assertEqual(gens["cache:bucket/desktop/stable/latest.json"], "private, no-store, max-age=0")
+
+    def test_refuses_and_leaves_the_feed_where_it_is(self):
+        self.put("0.11.1/SHA256SUMS", "sums")
+        self.put("0.11.1/latest.json", {"version": "0.11.0"})
+        cases = {
+            "0.11.3": "not after 0.11.3",  # the feed's own version
+            "0.11.5": "no SHA256SUMS",  # never released
+            "0.11.4": "no SHA256SUMS",  # a release that stopped halfway
+            "0.11.1": 'names version "0.11.0"',  # a manifest of another version
+        }
+        for version, message in cases.items():
+            with self.subTest(version=version):
+                result = self.move(version)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(self.feed(), "0.11.3")
+
+    def test_never_moves_forward(self):
+        self.put("latest.json", {"version": "0.11.2"})
+        result = self.move("0.11.3")
+        self.assertIn("A move back goes to an older version", result.stderr)
+        self.assertEqual(self.feed(), "0.11.2")
+
+    def test_a_feed_that_moved_meanwhile_wins(self):
+        self.env["FAKE_GCS_MOVED"] = "1"
+        result = self.move("0.11.2")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("412", result.stderr)
+        self.assertEqual(self.feed(), "0.11.3")
+
+    def test_no_feed_is_nothing_to_move(self):
+        (self.root / "bucket/desktop/stable/latest.json").unlink()
+        del self.gens["bucket/desktop/stable/latest.json"]
+        (self.root / "generations.json").write_text(json.dumps(self.gens))
+        result = self.move("0.11.2")
+        self.assertIn("no feed to move back", result.stderr)
 
 
 if __name__ == "__main__":

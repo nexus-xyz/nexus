@@ -662,13 +662,13 @@ impl Workspace {
     /// The menu's query and rows while it is open: a Code composer, focused, the slash menu closed, an "@" or "#" word
     /// at the caret, not dismissed, with something to list.
     pub(in crate::workspace) fn mention_matches(&self, cx: &App) -> Option<(MentionQuery, Arc<Vec<Choice>>)> {
-        if !self.composer_focused
+        if !self.composer.focused
             || !matches!(self.view, View::Code(_) | View::NewCode)
             || self.slash_matches(cx).is_some()
         {
             return None;
         }
-        let composer = self.composer.read(cx);
+        let composer = self.composer.text.read(cx);
         let self_id = match &self.view {
             View::Code(view) => Some(view.id.as_str()),
             _ => None,
@@ -708,7 +708,9 @@ impl Workspace {
         if self.mention_matches(cx).is_none() {
             return false;
         }
-        self.slash.mention.dismiss(self.composer.read(cx).value().to_string());
+        self.slash
+            .mention
+            .dismiss(self.composer.text.read(cx).value().to_string());
         cx.notify();
         true
     }
@@ -725,8 +727,8 @@ impl Workspace {
 
     /// Put `token` in place of the mention `at`, a space after it, and the caret after that.
     fn mention_pick(&mut self, at: &MentionQuery, token: &str, window: &mut Window, cx: &mut Context<Self>) {
-        put_token(&self.composer, at, token, window, cx);
-        self.composer_empty = false;
+        put_token(&self.composer.text, at, token, window, cx);
+        self.composer.empty = false;
         self.slash.mention.picked();
         cx.notify();
     }

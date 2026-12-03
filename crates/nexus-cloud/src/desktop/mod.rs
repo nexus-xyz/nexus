@@ -48,6 +48,7 @@
 //! Nothing here takes a UI toolkit ([`CloudEnv`]), so the tests drive the same code against the fake Gateway (over the
 //! fake boat server) and a local sshd (desktop-gpui's src/cloud/tests.rs).
 
+pub mod files;
 pub mod gateway;
 pub mod history;
 
@@ -1312,12 +1313,13 @@ impl Cloud {
         let output = tokio::time::timeout(Duration::from_secs(20), local.output())
             .await
             .map_err(|_| "This computer's gh did not answer.".to_string())?
-            .map_err(|_| "gh is not installed on this computer.".to_string())?;
+            .map_err(|_| "gh is not installed on this computer. Install it from cli.github.com, then try again.")?;
         let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if !output.status.success() || token.is_empty() || token.contains(char::is_whitespace) {
             return Err(
-                "gh on this computer is not signed in to GitHub. Run `gh auth login` here first, or sign in on \
-                        a cloud machine instead."
+                // No "sign in on a cloud machine instead": a newcomer has no machine yet, and the code sign-in
+                // shows its own button when one runs.
+                "gh on this computer is not signed in to GitHub. Run `gh auth login` in a terminal, then try again."
                     .into(),
             );
         }
@@ -1558,6 +1560,25 @@ impl Cloud {
         let page = gateway.gateway()?.history(id, thread, page, limit).await?;
         self.inner.still(owner)?;
         Ok(page)
+    }
+
+    /// Cloud session `session`'s files, from Gateway. It reads Gateway only: a sleeping machine stays asleep.
+    pub async fn files(&self, session: &str) -> Result<files::SessionFiles, String> {
+        let owner = self.inner.owner()?;
+        let gateway = self.inner.provider(owner)?;
+        let files = gateway.gateway()?.files(session).await?;
+        self.inner.still(owner)?;
+        Ok(files)
+    }
+
+    /// A short-lived link that downloads file `file` of cloud session `session`, from Gateway. It never wakes the
+    /// machine.
+    pub async fn file_link(&self, session: &str, file: &str) -> Result<String, String> {
+        let owner = self.inner.owner()?;
+        let gateway = self.inner.provider(owner)?;
+        let link = gateway.gateway()?.file_link(session, file).await?;
+        self.inner.still(owner)?;
+        Ok(link)
     }
 
     /// The provider's link to `port` (it carries a token: anyone holding it gets in).

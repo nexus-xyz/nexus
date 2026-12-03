@@ -3,6 +3,7 @@
 //! turns, linked sessions and wake-ups. Settings › Keep awake chooses which count and for how long ([`gate`]). An
 //! unknown service state never declares work finished.
 
+use crate::ui::format::duration_hours_minutes;
 use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicUsize, Ordering},
@@ -28,12 +29,15 @@ static STATUS: Mutex<Status> = Mutex::new(Status {
     on: false,
     kept: Vec::new(),
     error: None,
+    sessions: std::collections::BTreeMap::new(),
 });
+/// Counts the changes of what holds the computer, for the views that show it (`version`).
+static VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
 enum Command {
     Check,
-    Configure(bool, KeepAwake),
+    Configure(Choices),
     Runner(Engine),
     Sleep,
     Quit,
@@ -48,10 +52,17 @@ pub(crate) struct Status {
     pub kept: Vec<Kept>,
     /// Why the operating system refused the last time.
     pub error: Option<String>,
+    /// The sessions with their own choice, as the worker applies them.
+    pub sessions: gate::Sessions,
 }
 
 pub(crate) fn status() -> Status {
     STATUS.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// Changes when the switch, what holds the computer, or a session's choice changes: a view redraws then.
+pub(crate) fn version() -> u64 {
+    VERSION.load(Ordering::SeqCst)
 }
 
 /// Let it sleep: what holds the computer now holds it no more. New work holds again.
@@ -85,13 +96,52 @@ fn wake() {
     }
 }
 
+/// What Settings › Keep awake and the sessions' menus chose.
+#[derive(Debug, Clone, PartialEq)]
+struct Choices {
+    enabled: bool,
+    options: KeepAwake,
+    sessions: gate::Sessions,
+}
+
+impl Choices {
+    fn of(settings: &Settings) -> Self {
+        Choices {
+            enabled: settings.keeps_awake(),
+            options: settings.keep_awake_options(),
+            sessions: settings.keep_awake_sessions.clone(),
+        }
+    }
+}
+
 pub fn configure(settings: &Settings) {
     if let Some(worker) = WORKER.get() {
-        let _ = worker.send(Command::Configure(
-            settings.keeps_awake(),
-            settings.keep_awake_options(),
-        ));
+        let _ = worker.send(Command::Configure(Choices::of(settings)));
     }
+}
+
+/// One line for a hold that keeps the computer awake now: what it is, its session, and when it stops by itself.
+pub(crate) fn describe(kept: &Kept, now: i64) -> String {
+    let hold = &kept.hold;
+    let what = match (hold.activity, hold.title.trim()) {
+        (Activity::Turn, "") => "A turn".to_string(),
+        (Activity::Turn, title) => title.to_string(),
+        (Activity::Command, "") => "A background command".into(),
+        (Activity::Command, title) => format!("Background command {title}"),
+        (Activity::Wakeup, _) => "A wake-up".into(),
+        (Activity::Subagent, "") => "A background sub-agent".into(),
+        (Activity::Subagent, title) => format!("Sub-agent {title}"),
+        (Activity::Linked, _) => "Waiting on linked sessions".into(),
+    };
+    let session = match hold.session.trim() {
+        "" => String::new(),
+        session => format!(" in {session}"),
+    };
+    let left = kept
+        .ends_at
+        .map(|ends| format!(" · {} left", duration_hours_minutes((ends - now).max(0))))
+        .unwrap_or_default();
+    format!("{what}{session}{left}")
 }
 
 pub fn runner(engine: Engine) {
@@ -112,12 +162,11 @@ pub fn start(cx: &mut crate::gpui::App) {
     if WORKER.set(tx).is_err() {
         return;
     }
-    let settings = crate::desktop_settings::load();
-    let (enabled, options) = (settings.keeps_awake(), settings.keep_awake_options());
+    let choices = Choices::of(&crate::desktop_settings::load());
     // Keep creation and destruction on this thread: Windows execution state belongs to its calling thread.
     std::thread::Builder::new()
         .name("nexus-keep-awake".into())
-        .spawn(move || run(rx, enabled, options))
+        .spawn(move || run(rx, choices))
         .expect("the keep-awake worker starts");
     cx.on_app_quit(|_| {
         if let Some(worker) = WORKER.get() {
@@ -202,7 +251,7 @@ fn holds(engine: Option<&Engine>) -> Option<Vec<gate::Read>> {
     Some(holds)
 }
 
-fn run(rx: mpsc::Receiver<Command>, mut enabled: bool, mut options: KeepAwake) {
+fn run(rx: mpsc::Receiver<Command>, mut choices: Choices) {
     let mut engine = None;
     let mut controller = Controller::default();
     let mut gate = gate::Gate::default();
@@ -212,37 +261,44 @@ fn run(rx: mpsc::Receiver<Command>, mut enabled: bool, mut options: KeepAwake) {
         match command {
             Ok(Command::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(Command::Check) => {}
-            Ok(Command::Configure(on, next)) => {
+            Ok(Command::Configure(next)) => {
                 // The display choice is part of the inhibitor: take a new one with it.
-                if next.display != options.display {
+                if next.options.display != choices.options.display {
                     controller.guard = None;
                 }
-                (enabled, options) = (on, next);
+                choices = next;
             }
             Ok(Command::Runner(runner)) => engine = Some(runner),
             Ok(Command::Sleep) => gate.sleep(&kept),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
+        let enabled = choices.enabled;
         let busy = if enabled {
             holds(engine.as_ref()).map(|reads| {
-                kept = gate.apply(reads, &options, nexus_workbench::now_ms());
+                kept = gate.apply(reads, &choices.options, &choices.sessions, nexus_workbench::now_ms());
                 !kept.is_empty()
             })
         } else {
             kept.clear();
             Some(false)
         };
-        let display = options.display;
+        let display = choices.options.display;
         let result = controller.update(Instant::now(), enabled, busy, || NativeGuard::acquire(display));
         let mut status = STATUS.lock().unwrap_or_else(|p| p.into_inner());
-        status.on = enabled;
-        status.kept = if controller.guard.is_some() {
+        let shown = if controller.guard.is_some() {
             kept.clone()
         } else {
             Vec::new()
         };
+        let keys = |kept: &[Kept]| kept.iter().map(|kept| kept.hold.key()).collect::<Vec<_>>();
+        if status.on != enabled || keys(&status.kept) != keys(&shown) || status.sessions != choices.sessions {
+            VERSION.fetch_add(1, Ordering::SeqCst);
+        }
+        status.on = enabled;
+        status.kept = shown;
+        status.sessions = choices.sessions.clone();
         if let Err(error) = result {
-            eprintln!("keep awake: {error}");
+            log::warn!("keep awake: {error}");
             status.error = Some(error);
         } else if controller.guard.is_some() || !enabled || busy == Some(false) {
             status.error = None;

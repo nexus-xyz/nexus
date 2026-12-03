@@ -1,6 +1,6 @@
 /**
- * The forced test crash: `nexus://diagnostics/test-crash?kind=js|native` crashes the app on purpose, after
- * the person agrees, so a store or TestFlight build can show that its crashes reach the observability store. `js`
+ * The forced test crash: `nexus://diagnostics/test-crash?kind=js|native` crashes a development build on purpose,
+ * after the person agrees, to show that its crashes reach the observability store. Release builds ignore the link. `js`
  * throws an uncaught JavaScript error; `native` stops the app natively (Swift on iOS, SIGABRT on Android), and the crash
  * module reports it at the next start.
  */

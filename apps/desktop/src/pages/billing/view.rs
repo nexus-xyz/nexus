@@ -441,15 +441,19 @@ impl Render for BillingPage {
                             // The page asks who you are again, then billing.
                             let ctx = this.ctx.clone();
                             this.me = Load::Loading;
-                            super::super::read(cx, ctx.gateway.query("/v1/tenants/me".into()), |this, answer, cx| {
-                                this.me = match answer {
-                                    Ok(answer) => Load::Ready(parse_me(&answer)),
-                                    Err(error) => Load::Failed(error.into()),
-                                };
-                                if matches!(&this.me, Load::Ready(me) if me.owner) {
-                                    this.reload(cx);
-                                }
-                            });
+                            super::super::read(
+                                cx,
+                                ctx.gateway.query(nexus_client::account::TENANT.into()),
+                                |this, answer, cx| {
+                                    this.me = match answer {
+                                        Ok(answer) => Load::Ready(parse_me(&answer)),
+                                        Err(error) => Load::Failed(error.into()),
+                                    };
+                                    if matches!(&this.me, Load::Ready(me) if me.owner) {
+                                        this.reload(cx);
+                                    }
+                                },
+                            );
                         } else {
                             this.billing = Load::Loading;
                             this.reload(cx);

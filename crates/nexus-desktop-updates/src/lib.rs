@@ -12,6 +12,7 @@ pub mod held_access;
 #[cfg(feature = "net")]
 pub mod http;
 pub mod manifest;
+pub mod notice;
 pub mod verify;
 
 use semver::Version;
@@ -28,7 +29,7 @@ pub const STUCK_AFTER: u32 = 3;
 pub const DOWNLOAD_PAGE: &str = "https://nexus.inc/download";
 /// The beta's download page: the open-source repository's releases, where each beta is a prerelease. A beta build sends
 /// its users here, never to [`DOWNLOAD_PAGE`], which would move them off the beta without saying so.
-pub const BETA_DOWNLOAD_PAGE: &str = "https://github.com/nexus-xyz/nexus-apps/releases";
+pub const BETA_DOWNLOAD_PAGE: &str = "https://github.com/nexus-xyz/nexus/releases";
 /// The internal channel's installer (README.md, "Distribution"), for Nexus staff. It is configuration: Nexus's release
 /// builds set `NEXUS_DESKTOP_INTERNAL_INSTALL`. A build without it (a local or open-source build) offers the download
 /// page on the internal channel too.
@@ -71,8 +72,9 @@ impl App {
 pub enum Channel {
     Stable,
     Internal,
-    /// The open-source repository's signed beta, `<x.y.z>-beta.<N>`. It is signed with that repository's updater key,
-    /// so a beta build never reads the stable or internal feed, and those builds never read the beta feed.
+    /// The open-source repository's signed beta, `<x.y.z>-beta.<N>`. It is signed with that repository's updater key.
+    /// A beta build also reads the stable feed ([`Channel::feeds`]), checked with the stable key. Stable and internal
+    /// builds never read the beta feed.
     Beta,
 }
 
@@ -101,6 +103,17 @@ impl Channel {
     /// the person may read the internal channel.
     pub fn fixed(installed: &str) -> Option<Self> {
         Self::of(installed).filter(|channel| *channel == Self::Beta)
+    }
+
+    /// The feeds this channel reads, its own first. Internal and beta also read stable and take the newer release, so
+    /// no channel leaves its people behind stable. Back on stable, a newer internal or beta build stays until a stable
+    /// version passes it: no feed ever offers an older version ([`fetch_newest`]).
+    pub fn feeds(self) -> &'static [Channel] {
+        match self {
+            Self::Stable => &[Self::Stable],
+            Self::Internal => &[Self::Internal, Self::Stable],
+            Self::Beta => &[Self::Beta, Self::Stable],
+        }
     }
 
     /// The channel's folder on downloads.nexus.inc: its `latest.json` and one folder per version.
@@ -556,6 +569,7 @@ pub trait Feed {
 }
 
 /// Channel and downgrade checks apply even if a feed announces a valid, signed artifact from another channel.
+/// It reads only the installed channel's own feed: [`fetch_newest`] reads each feed of a channel.
 pub async fn fetch<F: Feed>(
     feed: &F,
     installed: &str,
@@ -564,31 +578,93 @@ pub async fn fetch<F: Feed>(
     fetch_channel(feed, installed, ready, Channel::of(installed)).await
 }
 
-/// A verified employee can move from a public installation to a newer internal build.
+/// A verified employee can move from a public installation to a newer internal build. It reads `feed` alone, as
+/// `channel`'s feed.
 pub async fn fetch_channel<F: Feed>(
     feed: &F,
     installed: &str,
     ready: Option<&str>,
     channel: Option<Channel>,
 ) -> Result<Option<Release<F::Prepared>>, Failure> {
-    let Some(release) = feed.check().await? else {
-        return Ok(None);
+    let Some(channel) = channel else {
+        return Err(invalid_release());
     };
-    let invalid = || {
-        Failure::new(
-            "invalid_release",
-            "The release does not match this app's channel or version. Contact support.",
-            false,
-        )
+    fetch_newest(&[(channel, feed)], installed, ready, Some(channel)).await
+}
+
+fn invalid_release() -> Failure {
+    Failure::new(
+        "invalid_release",
+        "The release does not match this app's channel or version. Contact support.",
+        false,
+    )
+}
+
+/// Reads each of `feeds` and prepares the newest release that is newer than both the installed and the ready version.
+/// Each pair is a feed and the channel it serves. Each feed checks its own files, with its own key and under its own
+/// folder, and may announce only its own channel's versions. A feed that `channel` does not read
+/// ([`Channel::feeds`]) is refused.
+///
+/// One feed's failure does not hide another feed's newer release: a frozen or missing internal feed must not keep
+/// staff behind stable. With no newer release anywhere, a stable feed that answered means the build is up to date,
+/// whatever another feed did: it is at least as new as stable. The other feed's failure is still reported
+/// ([`report_failures_to`]). Without that answer, the first failure is the answer, so a broken feed still counts toward
+/// the manual download. Nothing older than the installed version is ever prepared.
+pub async fn fetch_newest<F: Feed>(
+    feeds: &[(Channel, &F)],
+    installed: &str,
+    ready: Option<&str>,
+    channel: Option<Channel>,
+) -> Result<Option<Release<F::Prepared>>, Failure> {
+    let current = Version::parse(installed).map_err(|_| invalid_release())?;
+    let (Some(_), Some(channel)) = (Channel::of(installed), channel) else {
+        return Err(invalid_release());
     };
-    let current = Version::parse(installed).map_err(|_| invalid())?;
-    let remote = Version::parse(&release.version).map_err(|_| invalid())?;
-    if Channel::of(installed).is_none() || channel.is_none() || channel != Channel::of(&release.version) {
-        return Err(invalid());
+    let ready = ready.and_then(|version| Version::parse(version).ok());
+    let mut failure = None;
+    let mut stable_answered = false;
+    let mut newest: Option<(Version, &F, Release<F::Candidate>)> = None;
+    for &(served, feed) in feeds {
+        if !channel.feeds().contains(&served) {
+            failure.get_or_insert_with(invalid_release);
+            continue;
+        }
+        let release = match feed.check().await {
+            Ok(Some(release)) => release,
+            Ok(None) => {
+                stable_answered |= served == Channel::Stable;
+                continue;
+            }
+            Err(error) => {
+                failure.get_or_insert(error);
+                continue;
+            }
+        };
+        let Some(remote) = Version::parse(&release.version)
+            .ok()
+            .filter(|_| Channel::of(&release.version) == Some(served))
+        else {
+            failure.get_or_insert_with(invalid_release);
+            continue;
+        };
+        stable_answered |= served == Channel::Stable;
+        let newer = remote > current
+            && ready.as_ref().is_none_or(|ready| remote > *ready)
+            && newest.as_ref().is_none_or(|(best, _, _)| remote > *best);
+        if newer {
+            newest = Some((remote, feed, release));
+        }
     }
-    if remote <= current || ready.and_then(|v| Version::parse(v).ok()).is_some_and(|v| remote <= v) {
-        return Ok(None);
-    }
+    let Some((_, feed, release)) = newest else {
+        return match failure {
+            Some(failure) if stable_answered => {
+                report_failure(failure.code);
+                Ok(None)
+            }
+            Some(failure) => Err(failure),
+            None => Ok(None),
+        };
+    };
     let version = release.version.clone();
     let artifact = feed.prepare(release).await?;
     Ok(Some(Release { version, artifact }))

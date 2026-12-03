@@ -121,41 +121,6 @@ pub(super) fn summary(settings: &Settings) -> String {
     }
 }
 
-/// One line for a hold that keeps the computer awake now: what it is, its session, and when it stops by itself.
-fn kept_line(kept: &Kept, now: i64) -> String {
-    let hold = &kept.hold;
-    let what = match (hold.activity, hold.title.trim()) {
-        (Activity::Turn, "") => "A turn".to_string(),
-        (Activity::Turn, title) => title.to_string(),
-        (Activity::Command, "") => "A background command".into(),
-        (Activity::Command, title) => format!("Background command {title}"),
-        (Activity::Wakeup, _) => "A wake-up".into(),
-        (Activity::Subagent, "") => "A background sub-agent".into(),
-        (Activity::Subagent, title) => format!("Sub-agent {title}"),
-        (Activity::Linked, _) => "Waiting on linked sessions".into(),
-    };
-    let session = match hold.session.trim() {
-        "" => String::new(),
-        session => format!(" in {session}"),
-    };
-    let left = kept
-        .ends_at
-        .map(|ends| format!(" · {} left", duration((ends - now).max(0))))
-        .unwrap_or_default();
-    format!("{what}{session}{left}")
-}
-
-/// "1 h 54 min", "9 min", "under a minute".
-fn duration(ms: i64) -> String {
-    let minutes = ms / 60_000;
-    match (minutes / 60, minutes % 60) {
-        (0, 0) => "under a minute".into(),
-        (0, m) => format!("{m} min"),
-        (h, 0) => format!("{h} h"),
-        (h, m) => format!("{h} h {m} min"),
-    }
-}
-
 pub(super) fn build(device: DeviceCtx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
     let view = cx.new(|cx| {
         let mut page = KeepAwakePage {
@@ -337,7 +302,11 @@ impl KeepAwakePage {
             (
                 "Awake now",
                 Palette::success(),
-                status.kept.iter().map(|kept| kept_line(kept, now)).collect(),
+                status
+                    .kept
+                    .iter()
+                    .map(|kept| crate::keep_awake::describe(kept, now))
+                    .collect(),
             )
         };
         let release = (!status.kept.is_empty()).then(|| {

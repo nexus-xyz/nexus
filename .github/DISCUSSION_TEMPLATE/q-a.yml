@@ -1,0 +1,37 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ask the community for help. For a bug, open a bug report instead. For a security problem, see SECURITY.md.
+  - type: dropdown
+    id: product
+    attributes:
+      label: Product
+      options:
+        - Desktop app
+        - Command line (nexus)
+        - Phone app (iOS)
+        - Phone app (Android)
+        - Kit or crates
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+      description: Say what you want to do.
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you tried
+      description: List the steps and the result. Remove tokens and private data from anything you paste.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version and OS
+      description: For example Nexus 0.45.0 on macOS 15.2.

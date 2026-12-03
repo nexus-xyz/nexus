@@ -1,4 +1,4 @@
-//! A stand-in for `agy acp`, for the workbench's tests: the same ACP lines in and out (acp.rs), with no model. Each
+//! A stand-in for `agy acp`, for the workbench's tests: the same ACP lines in and out (acp.rs), with a fixture model. Each
 //! prompt is answered with `You said: <prompt>`. A prompt with the word `run` first asks to run `ls`
 //! (`session/request_permission`), in every mode, as agy asks before a command, and runs it when allowed.
 //!
@@ -7,7 +7,7 @@
 //! `FAKE_AGY_REFUSE_AUTO` set, it lists `auto` and still refuses it, as agy 1.5.10 also did there. Each mode it takes is
 //! a line of `FAKE_AGY_DIR/modes`, each start's arguments a JSON line of `FAKE_AGY_DIR/args`, and each conversation
 //! it loads a line of `FAKE_AGY_DIR/loads`, and each start's `OPENCODE_DISABLE_PROJECT_CONFIG` a line of
-//! `FAKE_AGY_DIR/project_config_off`. With `FAKE_AGY_SIGNED_OUT` set, it answers `session/new`, `session/load`
+//! `FAKE_AGY_DIR/project_config_off`, and its `OPENCODE_CONFIG_CONTENT` a line of `FAKE_AGY_DIR/opencode_config`. With `FAKE_AGY_SIGNED_OUT` set, it answers `session/new`, `session/load`
 //! and `authenticate` with ACP's auth-required error, as agy does with no Google sign-in.
 
 use std::io::{BufRead, Write};
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 /// The JSON-RPC id of the one approval it asks for at a time.
 const ASK: &str = "agy-ask";
+const GROK_MODELS: [(&str, &str); 2] = [("grok-build", "Grok Build"), ("grok-alt", "Grok Alt")];
 
 fn main() {
     if let Ok(path) = std::env::var("FAKE_LAUNCH_RECORD") {
@@ -65,6 +66,11 @@ fn main() {
         "project_config_off",
         &std::env::var("OPENCODE_DISABLE_PROJECT_CONFIG").unwrap_or_default(),
     );
+    // The config OpenCode reads over the person's own (harness/opencode.rs `with_mode`), or an empty line when unset.
+    append(
+        "opencode_config",
+        &std::env::var("OPENCODE_CONFIG_CONTENT").unwrap_or_default(),
+    );
     let auto = std::env::var_os("FAKE_AGY_NO_AUTO").is_none();
     let takes_auto = auto && std::env::var_os("FAKE_AGY_REFUSE_AUTO").is_none();
     let signed_out = std::env::var_os("FAKE_AGY_SIGNED_OUT").is_some();
@@ -78,7 +84,22 @@ fn main() {
     if grok {
         modes = vec!["ask", "plan"];
     }
-    let opens_in = modes[0];
+    // As OpenCode 2.3: its primary agents are its modes, it opens on the config's `default_agent`, and it reports the
+    // mode only as its `mode` option.
+    let opencode: Option<Value> = std::env::var("OPENCODE_CONFIG_CONTENT")
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok());
+    if opencode.is_some() {
+        modes = vec!["build", "plan", "ask"];
+    }
+    let opens_in = opencode
+        .as_ref()
+        .and_then(|config| config["default_agent"].as_str())
+        .and_then(|agent| modes.iter().copied().find(|mode| *mode == agent))
+        .unwrap_or(modes[0]);
+    if opencode.is_some() && opens_in != modes[0] {
+        append("modes", opens_in);
+    }
     let mut out = std::io::stdout();
     let mut say = |value: Value| {
         let _ = writeln!(out, "{value}");
@@ -107,6 +128,9 @@ fn main() {
         match message.get("method").and_then(Value::as_str) {
             Some("initialize") if grok => {
                 let mut methods = vec![json!({"id": "grok.com"})];
+                if folder.join("billing-auth-required").exists() {
+                    methods[0]["required"] = json!(true);
+                }
                 if std::env::var_os("FAKE_GROK_CACHED_LOGIN").is_some() {
                     methods.insert(0, json!({"id":"cached_token"}));
                 }
@@ -114,8 +138,38 @@ fn main() {
                     methods.push(json!({"id": "xai.api_key"}));
                 }
                 say(answer(
-                    json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}, "authMethods": methods}),
+                    json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}, "agentInfo": {"version": "1.0.97-fixture"}, "authMethods": methods}),
                 ));
+            }
+            Some("_x.ai/billing") if grok => {
+                append("billing", "request");
+                let mode = std::fs::read_to_string(folder.join("billing-mode")).unwrap_or_default();
+                if mode.trim() == "quiet" {
+                    say(update(
+                        json!({"sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"Own turn"}}),
+                    ));
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while !folder.join("quiet-reply").exists() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+                match mode.trim() {
+                    "hang" => {}
+                    "auth" => say(
+                        json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Authentication required"}}),
+                    ),
+                    "missing" => {
+                        say(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}))
+                    }
+                    "failed" => say(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32001,"message":"Failed"}})),
+                    "malformed" => say(answer(json!({"config":"wrong"}))),
+                    mode => say(answer(json!({
+                        "config": {"creditUsagePercent": 9.0,
+                            "currentPeriod": {"type":"USAGE_PERIOD_TYPE_WEEKLY","end":if mode == "expired" { "1970-01-01T00:00:01Z" } else { "2099-12-03T20:05:30.101+00:00" }},
+                            "isUnifiedBillingUser":true},
+                        "subscription_tier":"Free"
+                    }))),
+                }
             }
             Some("initialize") => say(answer(
                 json!({ "protocolVersion": 1, "agentInfo": { "name": "fake agy", "version": "0.0.0-fake" } }),
@@ -129,9 +183,30 @@ fn main() {
                     append("loads", session);
                 }
                 if grok {
-                    say(answer(
-                        json!({"sessionId": session, "configOptions": [{"id":"model","type":"select","currentValue":"grok-build"}]}),
-                    ));
+                    append("session-meta", &params["_meta"].to_string());
+                    let mut model = json!({"id":"model","type":"select","currentValue":GROK_MODELS[0].0});
+                    if std::env::var_os("FAKE_GROK_NO_MODEL_OPTIONS").is_none() {
+                        model["options"] =
+                            json!(GROK_MODELS.map(|(value, name)| json!({"value": value, "name": name})));
+                    }
+                    let efforts = ["xhigh", "high", "medium", "low"].map(|value| json!({"value": value}));
+                    say(answer(json!({
+                        "sessionId": session,
+                        "models": {
+                            "currentModelId": GROK_MODELS[0].0,
+                            "availableModels": GROK_MODELS.map(|(model, name)| json!({"modelId": model, "name": name})),
+                        },
+                        "configOptions": [
+                            model,
+                            {
+                                "id": "reasoning_effort",
+                                "type": "select",
+                                "currentValue": "high",
+                                "options": efforts,
+                            },
+                        ],
+                        "modes": null,
+                    })));
                     continue;
                 }
                 let available: Vec<Value> = modes.iter().map(|mode| json!({ "id": mode, "name": mode })).collect();
@@ -139,14 +214,20 @@ fn main() {
                     .iter()
                     .map(|mode| json!({ "value": mode, "name": mode }))
                     .collect();
-                say(answer(json!({
+                let mut opened = json!({
                     "sessionId": session,
                     "modes": { "currentModeId": opens_in, "availableModes": available },
                     "configOptions": [
                         { "id": "model", "type": "select", "currentValue": "fake-gemini", "options": [{ "value": "fake-gemini" }] },
                         { "id": "mode", "type": "select", "currentValue": opens_in, "options": options },
                     ],
-                })));
+                });
+                if opencode.is_some()
+                    && let Some(fields) = opened.as_object_mut()
+                {
+                    fields.remove("modes");
+                }
+                say(answer(opened));
             }
             Some("session/set_mode") => {
                 let mode = params["modeId"].as_str().unwrap_or_default();
@@ -162,6 +243,36 @@ fn main() {
                         "message": "Auto mode is not available: it needs the OS terminal sandbox and may not be rolled out to you yet" } }));
                 }
             }
+            Some("session/set_config_option") if grok => match params["configId"].as_str() {
+                Some("model") => {
+                    let model = params["value"].as_str().unwrap_or_default();
+                    append("models", model);
+                    if GROK_MODELS.iter().any(|(value, _)| *value == model) {
+                        say(answer(json!({})));
+                    } else {
+                        say(
+                            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Model refused by stand-in"}}),
+                        );
+                    }
+                }
+                // The same option `session/new` lists.
+                // A value outside low, medium, high, and xhigh is the error Grok returns.
+                Some("reasoning_effort") => {
+                    let level = params["value"].as_str().unwrap_or_default();
+                    append("efforts", level);
+                    if ["low", "medium", "high", "xhigh"].contains(&level) {
+                        say(answer(json!({})));
+                    } else {
+                        say(
+                            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Invalid params","data":"unknown reasoning_effort value"}}),
+                        );
+                    }
+                }
+                _ => panic!(
+                    "Grok stand-in got configId {}, which session/new does not list",
+                    params["configId"]
+                ),
+            },
             Some("session/set_config_option") => say(answer(json!({}))),
             Some("session/prompt") => {
                 if cursor || grok {

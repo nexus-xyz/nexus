@@ -22,7 +22,7 @@ import { font, type Theme } from "@/theme";
  * - The errand link card: under "I opened an errand for this.", the errand's state by shape, its name and one line.
  *   The whole card opens the errand's own thread.
  * - The session link card: the terminal tile, the title, the state by shape with a detail and the repository. A page of
- *   Nexus opens in the in-app browser; a desktop draft says to open it in Nexus for desktop.
+ *   Nexus opens in Safari (`open`, through `web-links.ts`); a desktop draft says to open it in Nexus for desktop.
  *
  * No action runs from a card, so each one is a link.
  */
@@ -155,7 +155,7 @@ export function SessionCard({ card, theme }: { card: SessionCardView; theme: The
       }}
       accessibilityRole="link"
       accessibilityLabel={card.label}
-      accessibilityHint="Opens it in Nexus"
+      accessibilityHint="Opens Nexus on the web in Safari"
     >
       {body}
     </Pressable>

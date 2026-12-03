@@ -1,7 +1,9 @@
-//! A page's card, under a chat answer that wrote it or in a Code session: its icon, title and quiet line, then Open and
-//! Share as icons, each with a tooltip. Share has the page header's faces (`share_ui::share_face`): a lock while only
-//! you can open the page, people once someone else can. It opens the Library's Share sheet for the page.
+//! A page's card, under a chat answer that wrote it or in a Code session: its icon, title and quiet line, then Open,
+//! Share and More as icons, each with a tooltip. Share has the page header's faces (`share_ui::share_face`): a lock while
+//! only you can open the page, people once someone else can. It opens the Library's Share sheet for the page. More
+//! lists the Library's other actions for it (`page_card_menu.rs`).
 
+use crate::workspace::MenuTrigger;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::tooltip::Tooltip;
@@ -13,6 +15,10 @@ use super::share_ui::{share_face, share_tip};
 use super::{Workspace, glyph};
 use crate::library::{Action, Lists, Row};
 use crate::palette::Palette;
+
+/// What More leaves out of the Library's menu: what the card already has (Open, Share), and what ends access (Stop
+/// sharing, Delete), which stays in the Library.
+pub(super) const MORE_SKIPS: [Action; 4] = [Action::Open, Action::Share, Action::Revoke, Action::Delete];
 
 /// Share's tooltip on someone else's page.
 pub(super) const NOT_YOURS: &str = "Only its owner can share this Artifact";
@@ -69,7 +75,8 @@ pub(super) struct PageCard {
 impl Workspace {
     /// Whether the person is an owner or admin of the organization: the Library's actions depend on it.
     pub(super) fn org_admin(&self) -> bool {
-        self.account
+        self.org_scope
+            .account
             .as_ref()
             .is_some_and(|a| matches!(a.role.as_str(), "owner" | "admin"))
     }
@@ -139,13 +146,18 @@ impl Workspace {
                     )
                     .child(div().text_size(px(12.)).text_color(palette.muted).child(note)),
             )
-            .child(
+            .child({
+                let card = SharedString::from(format!("{id:?}"));
+                let menu = self.render_card_menu(&card, palette, cx);
                 h_flex()
                     .flex_none()
+                    .relative()
                     .gap(px(4.))
                     .child(self.card_open_button(id.clone(), open, opening, palette, on_open))
-                    .child(self.card_share_button(child("share"), &page_id, palette, cx)),
-            )
+                    .child(self.card_share_button(child("share"), &page_id, palette, cx))
+                    .child(self.card_more(child("more"), card, page_id, palette, cx))
+                    .children(menu)
+            })
             .into_any_element()
     }
 
@@ -209,6 +221,35 @@ impl Workspace {
                 cx.stop_propagation();
                 this.share_card_page(&page_id, window, cx);
             }))
+            .into_any_element()
+    }
+
+    /// More as an icon, like Open and Share beside it, on `selected` while its menu (`page_card_menu.rs`) is open.
+    fn card_more(
+        &self,
+        id: ElementId,
+        card: SharedString,
+        page_id: String,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.card_menu_open(&card);
+        let is_open = card.clone();
+        card_button(id, palette)
+            .when(open, |button| button.bg(palette.selected))
+            .child(glyph(Lucide::Ellipsis, palette.icon).size(px(16.)))
+            .cursor_pointer()
+            .hover(|style| style.bg(palette.selected))
+            .active(|style| style.opacity(0.8))
+            .when(!open, |button| {
+                button.tooltip(|window, cx| Tooltip::new("More actions").build(window, cx))
+            })
+            .menu_trigger(
+                open,
+                cx,
+                move |this| this.card_menu_open(&is_open),
+                move |this, _, cx| this.toggle_card_menu(card.clone(), page_id.clone(), cx),
+            )
             .into_any_element()
     }
 }

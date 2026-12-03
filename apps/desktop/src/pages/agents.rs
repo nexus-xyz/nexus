@@ -9,6 +9,7 @@
 mod accounts;
 mod computer_setup;
 mod plans_off;
+mod read_permissions;
 mod sandbox;
 mod sign_in_card;
 
@@ -60,12 +61,14 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
         plans.update(cx, |plans, cx| plans.connect(agent, account, cx));
     }
     let sandbox = cx.new(|cx| sandbox::Sandbox::new(ctx.clone(), cx));
+    let read_permissions = cx.new(read_permissions::ReadPermissions::new);
     let view = cx.new(|cx| {
         cx.observe(&plans, |_, _, cx| cx.notify()).detach();
         // A sign-in finished in a terminal: read it when the window comes back to the front.
         cx.observe_window_activation(window, |page: &mut AgentsPage, window, cx| {
             if window.is_window_active() {
                 page.plans.update(cx, |plans, cx| plans.window_active(cx));
+                page.read_permissions.update(cx, |perms, cx| perms.refresh(cx));
             }
         })
         .detach();
@@ -74,6 +77,7 @@ pub fn build(ctx: DeviceCtx, account: Option<Ctx>, window: &mut Window, cx: &mut
         let mut page = AgentsPage {
             code_input,
             sandbox,
+            read_permissions,
             ctx,
             access: if account.is_some() {
                 Load::Loading
@@ -340,7 +344,9 @@ fn computer_line(entry: &AgentEntry, local: Option<&LocalAgent>) -> (String, Hea
 /// accounts check found a signed-in plan for new sessions (`allowance::plan_for`), that login counts.
 fn session_local(local: Option<&LocalAgent>, plans: &[PlanUsage]) -> Option<LocalAgent> {
     let mut local = local?.clone();
-    let Some(agent) = plan_agent(&local.agent).filter(|_| local.installed) else {
+    let Some(agent) = plan_agent(&local.agent)
+        .filter(|agent| local.installed && nexus_workbench::harness::harness(*agent).plan_reading_updates_login())
+    else {
         return Some(local);
     };
     if let Some(plan) = allowance::plan_for(plans, agent, allowance::Login::NewSession, None) {
@@ -407,6 +413,8 @@ struct AgentsPage {
     code_input: Entity<InputState>,
     /// Antigravity's Sandbox switch, a row of its section.
     sandbox: Entity<sandbox::Sandbox>,
+    /// Antigravity's read-only Nexus MCP allow list, a row of its section.
+    read_permissions: Entity<read_permissions::ReadPermissions>,
     /// The agent whose update runs. One at a time: two npm installs at once can clash.
     updating: Option<String>,
     /// The last failed update: (agent, text).
@@ -446,7 +454,7 @@ impl AgentsPage {
         let Some(account) = &self.account else {
             return;
         };
-        let request = account.gateway.query("/v1/agents/access".into());
+        let request = account.gateway.query(nexus_client::agent_routes::ACCESS.into());
         super::read(cx, request, |this, answer, _| {
             this.access = match answer {
                 Ok(value) => Load::Ready(read_access(&value)),
@@ -497,6 +505,7 @@ impl AgentsPage {
     fn check_all(&mut self, cx: &mut Context<Self>) {
         self.check_computer(cx);
         self.plans.update(cx, |plans, cx| plans.check(cx));
+        self.read_permissions.update(cx, |perms, cx| perms.refresh(cx));
         self.load(cx);
     }
 
@@ -518,7 +527,7 @@ impl AgentsPage {
         self.errors.retain(|(each, _)| *each != agent);
         let request = account.gateway.request(
             Verb::Put,
-            "/v1/agents/access".into(),
+            nexus_client::agent_routes::ACCESS.into(),
             Some(json!({ agent.as_str(): route.as_str() })),
         );
         self.plans_refused.retain(|each| *each != agent);
@@ -774,13 +783,15 @@ impl AgentsPage {
             )
             .into_any_element()
         });
-        let sandbox_row = (plan_agent(&entry.agent) == Some(SessionAgent::Antigravity))
-            .then(|| self.sandbox.clone().into_any_element());
+        let is_antigravity = plan_agent(&entry.agent) == Some(SessionAgent::Antigravity);
+        let sandbox_row = is_antigravity.then(|| self.sandbox.clone().into_any_element());
+        let read_permissions_row = is_antigravity.then(|| self.read_permissions.clone().into_any_element());
         let card = ui::group(
             [
                 Some(pays_row.into_any_element()),
                 Some(computer_row.into_any_element()),
                 sandbox_row,
+                read_permissions_row,
                 start_row,
             ],
             palette,

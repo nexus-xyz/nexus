@@ -185,6 +185,24 @@ impl Store {
             .map_err(sql)
     }
 
+    /// Every encrypted, confirmed thread of `identity`, the most recently updated first: the threads whose keys a device
+    /// that just joined gets at once.
+    pub(crate) fn sync_keyed_targets(&self, identity: &Identity) -> Result<Vec<Target>> {
+        let mut statement = self
+            .db
+            .prepare(&format!(
+                "select {COLUMNS} from session_sync_threads s join threads t on t.id = s.thread_id
+             where s.scope = ?1 and s.owner = ?2 and t.scope = s.scope and s.confirmed > 0 and s.epoch is not null
+             order by t.updated_at desc, s.sync_id"
+            ))
+            .map_err(sql)?;
+        statement
+            .query_map(params![identity.scope, identity.user], read_target)
+            .map_err(sql)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(sql)
+    }
+
     /// An idle key rotation advances only the same owned incarnation and never rolls a persisted epoch back.
     pub(crate) fn sync_epoch(&self, target: &Target, epoch: u64) -> Checked<()> {
         let epoch = i64::try_from(epoch).map_err(|_| FailureKind::InvalidEpoch)?;

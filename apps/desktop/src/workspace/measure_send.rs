@@ -60,7 +60,7 @@ impl Workspace {
         };
         if !crate::measure::on()
             || self.measure != MeasureStep::Waiting
-            || self.account.is_none()
+            || self.org_scope.account.is_none()
             || !self.sessions_loaded
         {
             return;
@@ -68,7 +68,7 @@ impl Workspace {
         crate::measure::mark(metrics::INTERACTIVE);
         self.measure = MeasureStep::Creating;
         let body = json!({ "title": crate::model::title_from(PROMPT) });
-        let request = account_gateway.request(Verb::Post, "/v1/chat/sessions".into(), Some(body));
+        let request = account_gateway.request(Verb::Post, nexus_client::chat::SESSIONS.into(), Some(body));
         fetch(cx, request, |this, made, cx| {
             let id = made.map(|made| crate::model::text(&made, "id").unwrap_or_default());
             match id {
@@ -77,12 +77,12 @@ impl Workspace {
                     crate::measure::mark(metrics::SEND);
                     this.ask(PROMPT.into(), Default::default(), cx);
                     this.measure = MeasureStep::First {
-                        turn: this.turn,
+                        turn: this.chat_turns.turn,
                         seen: false,
                     };
                 }
                 other => {
-                    eprintln!("nexus-desktop-gpui: measure: no session: {other:?}");
+                    log::warn!("measure: no session: {other:?}");
                     this.measure = MeasureStep::Done;
                     crate::measure::finish();
                 }
@@ -123,7 +123,7 @@ impl Workspace {
                 crate::measure::mark(metrics::SEND_2);
                 self.ask(PROMPT_2.into(), Default::default(), cx);
                 self.measure = MeasureStep::Second {
-                    turn: self.turn,
+                    turn: self.chat_turns.turn,
                     seen: false,
                 };
             }
@@ -137,7 +137,7 @@ impl Workspace {
                     self.measure_switch(Stage::Prime, first, second, window, cx);
                     return;
                 }
-                let path = format!("/v1/chat/sessions/{}", nexus_client::url::enc(&id));
+                let path = nexus_client::chat::session(&id);
                 let request = account_gateway.request(Verb::Delete, path, None);
                 fetch(cx, request, |this, _, cx| this.measure_pages(cx));
             }
@@ -200,7 +200,7 @@ impl Workspace {
         let Some(id) = self.current.clone() else {
             return crate::measure::finish();
         };
-        let path = format!("/v1/chat/sessions/{}", nexus_client::url::enc(&id));
+        let path = nexus_client::chat::session(&id);
         let request = account_gateway.request(Verb::Delete, path, None);
         fetch(cx, request, |_, _, _| crate::measure::finish());
     }

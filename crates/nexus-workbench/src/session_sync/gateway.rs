@@ -20,6 +20,8 @@ use crate::Result;
 
 mod computer;
 mod control;
+#[cfg(test)]
+mod inbox_tests;
 mod org;
 mod team;
 mod team_policy;
@@ -56,7 +58,30 @@ pub struct GatewayBackend {
     handed_over: tokio::sync::Mutex<Option<std::time::Instant>>,
     /// Whether this computer follows Gateway's own trust (`DeviceTrust::Gateway`) since the device list's last read.
     gateway_trust: AtomicBool,
+    /// This device's id, and when the directory last verified it ([`GatewayBackend::me`]).
+    verified_me: std::sync::Mutex<Option<(std::time::Instant, String)>>,
+    /// Gateway's clock, from its control answers (`control::Clock`).
+    clock: control::Clock,
+    /// Why the last directory read refused this device, for the Devices page. None after one verifies.
+    hindrance: std::sync::Mutex<Option<super::control::Hindrance>>,
+    /// The trusted devices the last verified directory named.
+    holders: std::sync::Mutex<Holders>,
 }
+
+/// The trusted devices a verified directory named.
+#[derive(Default)]
+struct Holders {
+    /// How many times a read found one not named before ([`Backend::holders_gained`]).
+    gained: u64,
+    ids: BTreeSet<String>,
+    /// The ones other than this device that may send it commands ([`Backend::controllers`]).
+    controllers: Vec<String>,
+    /// Their names in Gateway's device list ([`Backend::device_name`]).
+    names: std::collections::HashMap<String, String>,
+}
+
+/// How long a verified directory names this device for a call that names only this device.
+const ME_FRESH: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A content key from the crypto core. Its seal count starts at zero each time it is opened (`e2e::ContentKey`).
 struct SealingKey(e2e::ContentKey);
@@ -87,6 +112,16 @@ pub(crate) fn refusal(error: &ClientError) -> String {
             }
         },
         ClientError::Transport(_) => UNREACHABLE.to_string(),
+    }
+}
+
+/// Why a directory read refused this device, for the Devices page. `listed_here`: Gateway lists this device's key.
+fn hindrance(error: &str, listed_here: bool) -> super::control::Hindrance {
+    use super::control::Hindrance;
+    match error {
+        _ if !listed_here => Hindrance::NotRegistered,
+        trust::APPROVER_UNCONFIRMED => Hindrance::ApproverUnconfirmed,
+        _ => Hindrance::NotTrusted,
     }
 }
 
@@ -216,6 +251,10 @@ impl GatewayBackend {
             members: tokio::sync::Mutex::new(None),
             handed_over: tokio::sync::Mutex::new(None),
             gateway_trust: AtomicBool::new(false),
+            verified_me: std::sync::Mutex::new(None),
+            clock: control::Clock::default(),
+            hindrance: std::sync::Mutex::new(None),
+            holders: std::sync::Mutex::new(Holders::default()),
         };
         // The device list's trust, read now so the Remote control default is right before the first sync. An
         // unanswered read leaves approvals, and the next read of the list sets it.
@@ -257,7 +296,83 @@ impl GatewayBackend {
         };
         // Revocations are kept even when this device is refused.
         self.keys.remember(&self.owner, &memory)?;
+        *self.verified_me.lock().unwrap_or_else(|p| p.into_inner()) = verified
+            .as_ref()
+            .ok()
+            .map(|trusted| (std::time::Instant::now(), trusted.me.id.clone()));
+        *self.hindrance.lock().unwrap_or_else(|p| p.into_inner()) = verified.as_ref().err().map(|error| {
+            let listed_here = listed
+                .iter()
+                .any(|device| trust::key32(&device.encryption_key) == Some(self.me.encryption));
+            hindrance(error, listed_here)
+        });
+        self.note_holders(verified.as_ref().ok());
+        self.note_names(&answer);
         Ok(verified?)
+    }
+
+    /// Keeps the names Gateway's device list gives the controllers the last verified read named. A name is only a
+    /// label: which device sent a command is its verified signature's.
+    fn note_names(&self, answer: &Value) {
+        let mut seen = self.holders.lock().unwrap_or_else(|p| p.into_inner());
+        let named = answer.get("devices").and_then(Value::as_array).into_iter().flatten();
+        let names = named
+            .filter_map(|device| {
+                let id = device.get("id").and_then(Value::as_str)?;
+                let name = device
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty())?;
+                seen.controllers
+                    .iter()
+                    .any(|controller| controller == id)
+                    .then(|| (id.to_string(), name.to_string()))
+            })
+            .collect();
+        seen.names = names;
+    }
+
+    /// Keeps the holders a verified directory named, or none when it refused this device. A holder not named before,
+    /// or the first read, counts as gained.
+    fn note_holders(&self, trusted: Option<&Trusted>) {
+        let mut seen = self.holders.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(trusted) = trusted else {
+            seen.ids.clear();
+            seen.controllers.clear();
+            return;
+        };
+        let ids: BTreeSet<String> = trusted.holders.iter().map(|holder| holder.id.clone()).collect();
+        if seen.gained == 0 || !ids.is_subset(&seen.ids) {
+            seen.gained += 1;
+        }
+        seen.ids = ids;
+        // A command opens only with a holder's signing key: a recovery key sends none.
+        seen.controllers = trusted
+            .holders
+            .iter()
+            .filter(|holder| holder.id != trusted.me.id && holder.keys.signing.is_some())
+            .map(|holder| holder.id.clone())
+            .collect();
+    }
+
+    /// This device's id when the directory verified it within [`ME_FRESH`]. A refused verification forgets it.
+    fn known_me(&self) -> Option<String> {
+        self.verified_me
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < ME_FRESH)
+            .map(|(_, id)| id.clone())
+    }
+
+    /// This device's id, for a call that names only this device: a claim, a result or a lease. A recent verification
+    /// stands for a new one. A call that trusts another device's key, as a command's signature or a key's holders,
+    /// verifies the directory again itself.
+    async fn me(&self) -> std::result::Result<String, String> {
+        match self.known_me() {
+            Some(id) => Ok(id),
+            None => Ok(self.directory().await?.me.id),
+        }
     }
 
     /// This device's newest copy in Gateway: its epoch, and the copy when a trusted device's signature verifies.
@@ -507,13 +622,81 @@ impl Backend for GatewayBackend {
         Box::pin(async move { self.publish_control(&thread, enabled).await })
     }
 
+    fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move { self.end_control(thread).await })
+    }
+
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
+        Box::pin(async move { Ok(self.read_control().await?.commands) })
+    }
+
+    fn control_inbox(&self) -> BoxFuture<'_, Result<super::control::Inbox>> {
         Box::pin(async move { self.read_control().await })
+    }
+
+    fn control_thread_commands(&self, thread: &str) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
+        let thread = thread.to_string();
+        Box::pin(async move { Ok(self.read_thread_control(&thread).await?.commands) })
+    }
+
+    fn control_thread_inbox(&self, thread: &str) -> BoxFuture<'_, Result<super::control::Inbox>> {
+        let thread = thread.to_string();
+        Box::pin(async move { self.read_thread_control(&thread).await })
+    }
+
+    fn control_now(&self) -> i64 {
+        self.clock.now()
+    }
+
+    fn control_skew(&self) -> Option<i64> {
+        self.clock.skew()
+    }
+
+    fn control_hindrance(&self) -> Option<super::control::Hindrance> {
+        *self.hindrance.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn control_claim(&self, thread: &str, id: &str) -> BoxFuture<'_, Result<bool>> {
         let (thread, id) = (thread.to_string(), id.to_string());
         Box::pin(async move { self.claim_control(&thread, &id).await })
+    }
+
+    fn holders_gained(&self) -> u64 {
+        self.holders.lock().unwrap_or_else(|p| p.into_inner()).gained
+    }
+
+    fn controllers(&self) -> Vec<String> {
+        self.holders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .controllers
+            .clone()
+    }
+
+    fn device_name(&self, device_id: &str) -> Option<String> {
+        self.holders
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .names
+            .get(device_id)
+            .cloned()
+    }
+
+    fn lacking_copies(&self, threads: &[String]) -> Vec<String> {
+        let holders = self.holders.lock().unwrap_or_else(|p| p.into_inner()).ids.clone();
+        if holders.is_empty() {
+            return Vec::new();
+        }
+        threads
+            .iter()
+            .filter(|thread| {
+                // A key store this computer cannot read is left to the idle wave.
+                self.keys
+                    .all(thread)
+                    .is_ok_and(|stored| stored.iter().any(|key| !holders.is_subset(&key.holders)))
+            })
+            .cloned()
+            .collect()
     }
 
     fn control_finish(&self, thread: &str, id: &str, completed: bool) -> BoxFuture<'_, Result<()>> {

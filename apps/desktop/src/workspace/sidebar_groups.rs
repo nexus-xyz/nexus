@@ -12,15 +12,28 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::code_dock::menu_box;
+use super::gateway_groups::{GATEWAY_KEY, gateway_id};
+use super::new_project::{DialogEvent, NewProjectDialog};
+use super::project_import_run::{ImportEvent, ImportSheet};
+use super::project_import_view::{
+    OnClick, gap_line, local_head, local_head_menu, local_offer_foot, local_projects_more, offer_card,
+};
+use super::sidebar::Sidebar;
 use super::sidebar::{ROW, ROW_TEXT, hint, note, small_button};
-use super::{Workspace, glyph};
+use super::{SettingsSection, View, Workspace, glyph};
 use crate::code;
+use crate::code::CodeProject;
 use crate::i18n::tr;
 use crate::model::SessionSummary;
+use crate::models::project_import::Inputs;
 use crate::palette::Palette;
 use crate::project_groups::{self, Groups, Home};
 use crate::workspace::MenuTrigger as _;
 use crate::workspace::menu_item_hover;
+
+/// A plain project's menu row that removes it. Its chats go to Recent, as its tooltip says. `locales/app.yml` holds
+/// its translations: the scan for untranslated `tr` texts reads literals, not this constant.
+pub(super) const REMOVE_PLAIN: &str = "Remove project";
 
 /// The groups of the organization on screen, and the sidebar's state around them.
 #[derive(Default)]
@@ -36,6 +49,10 @@ pub(super) struct GroupsState {
     pub adding_in_menu: bool,
     /// Plain projects the person folded.
     pub folded: std::collections::HashSet<String>,
+    /// The New project dialog, while open (`new_project.rs`).
+    pub new_project: Option<(Entity<NewProjectDialog>, Subscription)>,
+    /// The Import local projects sheet, while open (`project_import_run.rs`).
+    pub import_sheet: Option<(Entity<ImportSheet>, Subscription)>,
     /// The organization's groups didn't read, so they show empty. No save runs until a read succeeds: a save would
     /// write the empty groups over the organization's projects once the file reads again.
     unread: bool,
@@ -103,6 +120,93 @@ impl Workspace {
         }
     }
 
+    /// Pin or unpin Gateway project `id` on this computer (`gateway_groups.rs`).
+    pub(super) fn pin_gateway_project(&mut self, id: &str, pinned: bool, cx: &mut Context<Self>) {
+        self.overlay.close_project_menu();
+        self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors());
+        self.groups.groups.set_gateway_pin(id, pinned);
+        self.save_groups();
+        cx.notify();
+    }
+
+    /// Hide Gateway project `id` on this computer: it waits under "Archived", and its folders' sessions show under "On
+    /// this computer" meanwhile. Show brings it back.
+    pub(super) fn hide_gateway_project(&mut self, id: &str, hidden: bool, cx: &mut Context<Self>) {
+        self.overlay.close_project_menu();
+        self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors());
+        self.groups.groups.set_gateway_hidden(id, hidden);
+        self.save_groups();
+        cx.notify();
+    }
+
+    /// A Gateway project's menu (`gateway_rows::project_actions`), with its rows' listeners.
+    pub(super) fn render_gateway_menu(
+        &self,
+        lead: &code::CodeProject,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let id = super::gateway_groups::gateway_id(&lead.id)
+            .unwrap_or_default()
+            .to_string();
+        let (pin_id, pinned) = (id.clone(), lead.pinned);
+        let (rename_lead, name) = (lead.id.clone(), lead.name.clone());
+        let actions = super::gateway_rows::MenuActions {
+            pin: Box::new(
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.pin_gateway_project(&pin_id, !pinned, cx)),
+            ),
+            hide: Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| this.hide_gateway_project(&id, true, cx))),
+            rename: Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.begin_project_rename(&rename_lead, &name, window, cx)
+            })),
+            close: Box::new(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.overlay.close_project_menu();
+                cx.notify();
+            })),
+        };
+        let offline = self.projects_offline(cx);
+        let cloud = super::projects_mode::cloud_parts(self.project_link(&lead.id, cx), palette);
+        super::gateway_rows::project_actions(lead, offline, cloud, actions, palette)
+    }
+
+    /// Edit Gateway project `lead`'s name in its row (`gateway_rows::name`): Enter saves it, a click away or Escape keeps
+    /// the old one.
+    pub(super) fn begin_project_rename(&mut self, lead: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_project_menu();
+        self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors());
+        if self.projects_offline(cx) {
+            return;
+        }
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(name.to_string(), window, cx);
+            state
+        });
+        let subscription = cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                let name = state.read(cx).value().to_string();
+                if let Some(renaming) = this.org_scope.project_ui.renaming.take()
+                    && let Some(id) = super::gateway_groups::gateway_id(&renaming.id)
+                {
+                    this.rename_gateway_project(id, name, cx);
+                }
+                cx.notify();
+            }
+            InputEvent::Blur => {
+                this.org_scope.project_ui.renaming = None;
+                cx.notify();
+            }
+            _ => {}
+        });
+        input.update(cx, |state, cx| state.focus(window, cx));
+        self.org_scope.project_ui.renaming = Some(super::gateway_rows::ProjectRenaming {
+            id: lead.to_string(),
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
     /// The chat's project, when the project is still there. A chat in an archived or removed Code project is in Recent.
     pub(super) fn chat_project(&self, chat: &str) -> Option<Home> {
         match self.groups.groups.home_of(chat)? {
@@ -137,12 +241,15 @@ impl Workspace {
 
     /// A new chat that lands in a plain project.
     pub(super) fn new_chat_in(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_chat(window, cx);
+        if !matches!(self.view, View::NewCode) {
+            self.new_plain_session(window, cx);
+        }
+        self.code_form.plain = true;
         self.groups.pending = Some(Home::Plain(id));
     }
 
-    /// Opens the name field for a new plain project: in the sidebar, or in the new session's project menu (`in_menu`),
-    /// where Enter also starts a chat in it.
+    /// Opens the name field for a new plain project: in the new session's project menu (`in_menu`), where Enter also
+    /// starts a chat in it. The sidebar's New project is the dialog (`new_project.rs`).
     pub(super) fn begin_new_project(&mut self, in_menu: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.account_gateway().is_none() {
             return;
@@ -221,7 +328,7 @@ impl Workspace {
                 .min_h(px(44.))
                 .px(px(8.))
                 .gap(px(10.))
-                .rounded(px(8.))
+                .rounded(px(crate::tokens::radius::CONTROL))
                 .cursor_pointer()
                 .hover(|style| menu_item_hover(style, palette))
                 .child(glyph(icon, palette.icon).size(px(16.)))
@@ -247,18 +354,32 @@ impl Workspace {
                                     cx.notify();
                                 }))
                                 .children(self.account_gateway().is_some().then(|| {
-                                    item(
-                                        "project-new",
-                                        Lucide::FolderPlus,
-                                        tr("New project"),
-                                        tr("A name for work with no code"),
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.begin_new_project(false, window, cx);
-                                        },
-                                    ))
+                                    // The New project dialog, in both modes; off while Gateway mode is offline. Local
+                                    // mode is never offline here: its dialog still makes a project on this computer.
+                                    let detail = format!("Repos and people, in {}", self.org_shown());
+                                    let row = item("project-new", Lucide::FolderPlus, tr("New project"), detail.into());
+                                    if self.projects_offline(cx) {
+                                        return v_flex()
+                                            .child(row.opacity(0.4).cursor_default())
+                                            .child(
+                                                super::new_project_view::line(
+                                                    "project-new-offline",
+                                                    Lucide::Info,
+                                                    palette.icon,
+                                                    "You're offline. New projects wait until Nexus reconnects.",
+                                                    palette,
+                                                )
+                                                .debug_selector(|| "project-new-offline".into())
+                                                .px(px(8.))
+                                                .pb(px(4.)),
+                                            )
+                                            .into_any_element();
+                                    }
+                                    row.on_click(cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_new_project(window, cx);
+                                    }))
+                                    .into_any_element()
                                 }))
                                 .child(
                                     item(
@@ -280,6 +401,280 @@ impl Workspace {
         })
     }
 
+    /// The "+" menu's and the palette's New project: the dialog (`new_project.rs`), in both modes. Its lists are reads
+    /// only; in Local mode nothing writes to `/v1/projects`.
+    pub(super) fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_add_group_menu();
+        let seen = self.cloud_ui.repos.as_ref().map(|repos| {
+            repos
+                .as_ref()
+                .map(|repos| repos.iter().map(|repo| repo.name.clone()).collect())
+                .map_err(Clone::clone)
+        });
+        let (who, mode, gateway) = (
+            self.project_who(),
+            self.org_scope.projects_mode.clone(),
+            self.projects_gateway(),
+        );
+        let dialog = cx.new(|cx| NewProjectDialog::new(who, seen, mode, gateway, window, cx));
+        let subscription = cx.subscribe_in(&dialog, window, |this, dialog, event: &DialogEvent, window, cx| {
+            match event {
+                DialogEvent::Closed => this.groups.new_project = None,
+                DialogEvent::MakeHere(folder) => this.make_project_here(dialog, folder, window, cx),
+                DialogEvent::OpenProject(id) => {
+                    this.groups.new_project = None;
+                    this.open_made_project(id, cx);
+                }
+                DialogEvent::OpenSettings { page, closed } => {
+                    if *closed {
+                        this.groups.new_project = None;
+                    }
+                    this.open_settings(SettingsSection::Page(*page), window, cx);
+                }
+            }
+            cx.notify();
+        });
+        self.groups.new_project = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    /// Local mode's "Make it on this computer" (`DialogEvent::MakeHere`): a Code project in `folder`, as Open a folder
+    /// makes one. The folder is made if it is new; the project is added (`CodeRunner::add_project`), and its added event
+    /// opens a new session in it with the full home. A folder that can't be made keeps the dialog open and says why.
+    fn make_project_here(
+        &mut self,
+        dialog: &Entity<NewProjectDialog>,
+        folder: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.account_gateway().is_none() {
+            return;
+        }
+        let refused = if !self.project_scope_ready() {
+            Some("Wait for the workspace to open, then try again.".into())
+        } else if self.runner.is_none() {
+            Some(self.read_only_note())
+        } else {
+            std::fs::create_dir_all(folder)
+                .err()
+                .map(|error| format!("The folder could not be made: {error}").into())
+        };
+        if let Some(why) = refused {
+            dialog.update(cx, |dialog, cx| dialog.folder_refused(why, cx));
+            return;
+        }
+        if let Some(runner) = &self.runner {
+            runner.add_project(folder.to_path_buf(), Some(cx.entity_id()));
+        }
+        dialog.update(cx, |dialog, cx| dialog.made_here(window, cx));
+        self.groups.new_project = None;
+    }
+
+    /// Show a made project: its group unfolds and is the one picked.
+    pub(super) fn open_made_project(&mut self, id: &str, cx: &mut Context<Self>) {
+        let lead = format!("{GATEWAY_KEY}{id}");
+        self.org_scope
+            .projects_mode
+            .update(cx, |mode, _| mode.set_made(Some(lead.clone())));
+        self.sidebar
+            .edit(cx, |sidebar, cx| sidebar.fold_project(&lead, false, cx));
+        cx.notify();
+    }
+
+    /// What Import's plan reads now (`GatewayGroups::import_inputs`); `paths` reads each folder's path, which the
+    /// offer, counting while it draws, leaves out.
+    fn import_inputs(&self, paths: bool, cx: &App) -> Inputs {
+        let code = self.code.as_ref().filter(|_| paths);
+        let path = |local: &str| {
+            code.and_then(|code| code.project_folder(local).ok())
+                .map(|path| crate::pages::desktop_app::tilde(&path.to_string_lossy()))
+        };
+        // Local mode has no Gateway list: no project holds a repository, and no folder is in a group.
+        if !self.org_scope.projects_mode.read(cx).mode().gateway() {
+            return Inputs::local(&self.projects, &self.groups.groups.projects, self.org_shown(), &path);
+        }
+        self.gateway_view(cx)
+            .map(|view| view.import_inputs(self.org_shown(), &path))
+            .unwrap_or_default()
+    }
+
+    /// Open Import's sheet (`project_import_run.rs`), in both modes; Local mode's has Import off.
+    pub(super) fn open_import_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_local_head_menu();
+        let Some(scope) = self.org_scope.projects_mode.read(cx).scope().map(str::to_string) else {
+            return;
+        };
+        let inputs = self.import_inputs(true, cx);
+        let (personal_org, mode, gateway) = (
+            self.personal_org(),
+            self.org_scope.projects_mode.clone(),
+            self.projects_gateway(),
+        );
+        let sheet = cx.new(|cx| ImportSheet::new(scope.clone(), inputs, personal_org, mode, gateway, window, cx));
+        let subscription = cx.subscribe(&sheet, move |this, _, event: &ImportEvent, cx| {
+            match event {
+                ImportEvent::Closed => this.groups.import_sheet = None,
+                // The offer has done its job for this account.
+                ImportEvent::Started => {
+                    this.groups.groups.dismiss_import(&scope);
+                    this.save_groups();
+                }
+                ImportEvent::Linked { local, project } => {
+                    this.groups.groups.set_gateway_link(local, project);
+                    this.save_groups();
+                }
+                ImportEvent::Finished => {
+                    this.link_project_folders(cx);
+                    this.projects_refresh(cx);
+                }
+            }
+            cx.notify();
+        });
+        self.groups.import_sheet = Some((sheet, subscription));
+        cx.notify();
+    }
+
+    /// How many projects here the one-time offer says can join: online, not dismissed for this account and mode
+    /// (`ProjectsMode::offer_scope`), and the linked repositories read (once per account). None: no offer.
+    fn import_offer(&self, cx: &App) -> Option<usize> {
+        let mode = self.org_scope.projects_mode.read(cx);
+        let scope = mode.offer_scope()?;
+        if mode.offline() || self.groups.import_sheet.is_some() || self.groups.groups.import_dismissed(&scope) {
+            return None;
+        }
+        let linked = mode.linked_for_offer().flatten()?;
+        let movable = self.import_inputs(false, cx).plan(linked).movable();
+        (movable > 0).then_some(movable)
+    }
+
+    /// Not now: the offer goes for this organization, account and mode. The ⋯ by "On this computer" (by Projects in
+    /// Local mode) still opens the sheet.
+    pub(super) fn dismiss_import_offer(&mut self, cx: &mut Context<Self>) {
+        let Some(scope) = self.org_scope.projects_mode.read(cx).offer_scope() else {
+            return;
+        };
+        self.groups.groups.dismiss_import(&scope);
+        self.save_groups();
+        self.org_scope
+            .projects_mode
+            .update(cx, |mode, cx| mode.show_import_hint(cx));
+        cx.notify();
+    }
+
+    /// Gateway mode's "On this computer" head, with its ⋯ (Import), the line after Not now, and the offer once.
+    pub(super) fn render_local_head(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let menu = self.render_import_menu(palette, cx);
+        let offer = self.render_offer_card(palette, cx);
+        let hint = self.org_scope.projects_mode.read(cx).import_hint();
+        local_head(menu, self.on_import_more(cx), hint, offer, palette)
+    }
+
+    /// Local mode (design `pag_efI7bKnKBTc3`, L-MENU): the Projects head's ⋯, left of its +, with Gateway mode's menu.
+    /// None in Gateway mode, which has the "On this computer" head instead.
+    pub(super) fn render_local_projects_more(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.org_scope.projects_mode.read(cx).mode().gateway() || self.account_gateway().is_none() {
+            return None;
+        }
+        let menu = self.render_import_menu(palette, cx);
+        Some(local_projects_more(menu, self.on_import_more(cx), palette))
+    }
+
+    /// Local mode (L-OFFER): the offer and the line after Not now, at the foot of Projects, so no row moves.
+    pub(super) fn render_local_offer_foot(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mode = self.org_scope.projects_mode.read(cx);
+        if mode.mode().gateway() {
+            return None;
+        }
+        let hint = mode.import_hint();
+        let offer = self.render_offer_card(palette, cx);
+        local_offer_foot(hint, offer, palette)
+    }
+
+    /// The ⋯ menu of Import, while open: Import into the organization, off while offline.
+    fn render_import_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let org = self.org_shown();
+        let offline = self.projects_offline(cx);
+        self.overlay.local_head_menu().then(|| {
+            let on_import = (!offline).then(|| -> OnClick {
+                Box::new(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_import_sheet(window, cx);
+                }))
+            });
+            let on_away = cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.overlay.close_local_head_menu();
+                cx.notify();
+            });
+            local_head_menu(&org, on_import, on_away, palette)
+        })
+    }
+
+    /// The ⋯ that opens Import's menu.
+    fn on_import_more(&self, cx: &mut Context<Self>) -> OnClick {
+        Box::new(cx.listener(|this, _, _, cx| {
+            cx.stop_propagation();
+            this.toggle_overlay(Overlay::LocalHeadMenu);
+            cx.notify();
+        }))
+    }
+
+    /// The one-time offer card, while it shows (`import_offer`).
+    fn render_offer_card(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let org = self.org_shown();
+        self.import_offer(cx).map(|count| {
+            let on_review = Box::new(cx.listener(|this, _, window, cx| this.open_import_sheet(window, cx)));
+            let on_dismiss = Box::new(cx.listener(|this, _, _, cx| this.dismiss_import_offer(cx)));
+            offer_card(count, &org, on_review, on_dismiss, palette)
+        })
+    }
+
+    /// A made project's line under its Gateway group (`gateway`): what did not save, and Retry.
+    pub(super) fn render_gap_line(
+        &self,
+        lead: &CodeProject,
+        gateway: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let id = gateway_id(&lead.id).filter(|_| gateway)?.to_string();
+        let mode = self.org_scope.projects_mode.read(cx);
+        let (text, running) = mode.gap_line(&id)?;
+        let offline = mode.offline();
+        let retry = id.clone();
+        let on_retry = Box::new(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.retry_gap(&retry, cx);
+        }));
+        Some(gap_line(&id, text, running, offline, on_retry, palette))
+    }
+
+    /// Esc on New project's dialog: its picker or role menu, then the dialog. It takes the key before anything behind.
+    pub(super) fn new_project_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((dialog, _)) = &self.groups.new_project else {
+            return false;
+        };
+        if key.key != "escape" {
+            return false;
+        }
+        dialog.clone().update(cx, |dialog, cx| dialog.escape(window, cx));
+        cx.stop_propagation();
+        true
+    }
+
+    /// Esc on Import's sheet closes it, unless it runs.
+    pub(super) fn import_sheet_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((sheet, _)) = &self.groups.import_sheet else {
+            return false;
+        };
+        if key.key != "escape" {
+            return false;
+        }
+        sheet.clone().update(cx, |sheet, cx| sheet.close(window, cx));
+        cx.stop_propagation();
+        true
+    }
+
     /// The name field for a new project, in the list where the project will appear.
     pub(super) fn render_new_project_field(&self, in_menu: bool, palette: Palette) -> Option<AnyElement> {
         let (input, _) = self
@@ -292,7 +687,7 @@ impl Workspace {
                 .h(px(ROW))
                 .px(px(8.))
                 .gap(px(8.))
-                .rounded(px(8.))
+                .rounded(px(crate::tokens::radius::CONTROL))
                 .bg(palette.selected)
                 .text_size(px(ROW_TEXT))
                 .child(glyph(Lucide::Folder, palette.icon))
@@ -310,6 +705,7 @@ impl Workspace {
     /// outside a search, lets the person drag it to another place in the list (`project_drag.rs`).
     pub(super) fn render_plain_project(
         &self,
+        sb: &Sidebar,
         project: &project_groups::PlainProject,
         slot: Option<super::project_drag::ProjectSlot>,
         now: i64,
@@ -319,16 +715,21 @@ impl Workspace {
         let home = Home::Plain(project.id.clone());
         let chats = self.chats_in(&home);
         let folded = self.groups.folded.contains(&project.id);
-        let hover = SharedString::from(format!("plain-hover-{}", project.id));
+        // The head is a Code project's (`render_projects`): the cloud slot and the count at rest, and on hover "+" and
+        // "⋯" slide in on the right while they make room. The "⋯" menu holds what a plain project can do: Remove.
+        let menu_open = self.overlay.project_menu().map(String::as_str) == Some(project.id.as_str());
+        let reveal = if menu_open {
+            super::folder_motion::Transition::settled(1.)
+        } else {
+            sb.project_hover_motion.get(&project.id).copied().unwrap_or_default()
+        };
+        let action_width = 46.;
         let actions = h_flex()
-            .absolute()
-            .right_0()
-            .top_0()
-            .h_full()
+            .w(px(action_width))
+            .h(px(ROW))
+            .flex_none()
             .items_center()
             .gap(px(2.))
-            .opacity(0.)
-            .group_hover(hover.clone(), |style| style.opacity(1.))
             .child({
                 let id = project.id.clone();
                 let tip: SharedString = tr("New session in {project}")
@@ -348,25 +749,40 @@ impl Workspace {
             .child({
                 let id = project.id.clone();
                 small_button(
-                    SharedString::from(format!("plain-remove-{}", project.id)),
-                    Lucide::X,
+                    SharedString::from(format!("plain-more-{}", project.id)),
+                    Lucide::Ellipsis,
                     palette,
                 )
-                .tooltip(|window, cx| Tooltip::new(tr("Remove project (its chats go to Recent)")).build(window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.remove_plain_project(id.clone(), cx);
-                }))
+                .menu_trigger(
+                    menu_open,
+                    cx,
+                    {
+                        let id = id.clone();
+                        move |this| this.overlay.project_menu().map(String::as_str) == Some(id.as_str())
+                    },
+                    // A plain project has no folder, so no Claude trust to read for the menu.
+                    move |this, _, cx| this.toggle_project_menu(&id, &[], cx),
+                )
             });
         let id = project.id.clone();
         let head = h_flex()
             .id(SharedString::from(format!("plain-{}", project.id)))
-            .group(hover.clone())
+            .debug_selector(|| format!("plain-{}", project.id))
+            .on_hover({
+                let id = project.id.clone();
+                sb.on(move |sb, hovered: &bool, _, cx| {
+                    sb.project_hover_motion
+                        .entry(id.clone())
+                        .or_default()
+                        .retarget(if *hovered { 1. } else { 0. }, crate::motion::UI);
+                    cx.notify();
+                })
+            })
             .relative()
             .h(px(ROW))
             .px(px(8.))
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .text_size(px(ROW_TEXT))
             .text_color(palette.secondary)
             .cursor_pointer()
@@ -377,28 +793,65 @@ impl Workspace {
                 }
                 cx.notify();
             }))
+            .on_mouse_down(MouseButton::Right, {
+                let id = project.id.clone();
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_overlay(Overlay::ProjectMenu(id.clone()));
+                    cx.notify();
+                })
+            })
+            // As a Code project's: a press where "+" is sliding in lands on this zone, not on the fold.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(8.))
+                    .w(px(action_width))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+            )
             .child(glyph(
                 if folded { Lucide::Folder } else { Lucide::FolderOpen },
                 palette.icon,
             ))
             .child(div().flex_1().min_w(px(0.)).truncate().child(project.name.clone()))
-            .child(
-                div()
-                    .min_w(px(16.))
-                    .flex()
-                    .justify_end()
-                    .group_hover(hover.clone(), |style| style.opacity(0.))
-                    .when(!chats.is_empty(), |count| {
-                        count.child(hint(chats.len().to_string(), palette))
-                    }),
-            )
-            .child(actions);
+            // The cloud status chip (`projects_mode.rs`), nothing while projects are off, as on a Code project.
+            .children(super::projects_mode::status_slot(
+                self.project_link(&project.id, cx),
+                palette,
+            ))
+            .when(!chats.is_empty(), |row| {
+                let selector = format!("project-count-{}", project.id);
+                row.child(
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .min_w(px(16.))
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .child(hint(chats.len().to_string(), palette)),
+                )
+            })
+            .child({
+                let frame = div().flex_none().overflow_hidden().child(actions);
+                reveal.draw(frame, format!("plain-actions-{}", project.id), move |frame, value| {
+                    // Closed, the actions take no width and cancel the row's gap, as on a Code project.
+                    frame
+                        .w(px(action_width * value))
+                        .ml(px(-8. * (1. - value)))
+                        .opacity(value)
+                })
+            })
+            .when(menu_open, |head| {
+                head.child(self.render_plain_project_menu(project, palette, cx))
+            });
         let rows: Vec<AnyElement> = if folded {
             Vec::new()
         } else {
             chats
                 .iter()
-                .map(|chat| self.render_filed_chat(chat, now, palette, cx))
+                .map(|chat| self.render_filed_chat(sb, chat, now, palette, cx))
                 .collect()
         };
         let head = match &slot {
@@ -413,22 +866,67 @@ impl Workspace {
             })
             .into_any_element();
         match slot {
-            Some(slot) => self.project_drop_target(block, slot, palette, cx),
+            Some(slot) => self.project_drop_target(sb, block, slot, palette, cx),
             None => block,
         }
+    }
+
+    /// A plain project's "⋯" menu, as a Code project's (`REMOVE_PLAIN` its one row) (`render_project_actions`): Remove, whose chats go to Recent.
+    fn render_plain_project_menu(
+        &self,
+        project: &project_groups::PlainProject,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let id = project.id.clone();
+        // Named as a Code project's rows are ("Archive project"); what happens to the chats is its tooltip.
+        let remove = super::sidebar::menu_row("plain-project-remove", Lucide::Trash, tr(REMOVE_PLAIN), palette)
+            .tooltip(|window, cx| Tooltip::new(tr("Its chats go to Recent.")).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.overlay.close_project_menu();
+                this.remove_plain_project(id.clone(), cx);
+            }));
+        div().absolute().right_0().top(px(ROW)).child(
+            deferred(
+                anchored()
+                    .anchor(Anchor::TopRight)
+                    .offset(point(px(0.), px(2.)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(
+                        menu_box(
+                            SharedString::from(format!("plain-project-menu-{}", project.id)),
+                            200.,
+                            palette,
+                        )
+                        .debug_selector({
+                            let selector = format!("plain-project-menu-{}", project.id);
+                            move || selector.clone()
+                        })
+                        .text_size(px(ROW_TEXT))
+                        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            this.overlay.close_project_menu();
+                            cx.notify();
+                        }))
+                        .child(remove),
+                    ),
+            )
+            .with_priority(1),
+        )
     }
 
     /// A chat inside a project: the chat's row, set in under the project's name as a Code session's row is.
     pub(super) fn render_filed_chat(
         &self,
+        sb: &Sidebar,
         chat: &SessionSummary,
         now: i64,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
-            .pl(px(16.))
-            .child(self.render_chat_row(chat, false, now, palette, cx))
+            .pl(px(super::sidebar::SESSION_INDENT - 8.))
+            .child(self.render_chat_row(sb, chat, false, now, palette, cx))
             .into_any_element()
     }
 
@@ -446,7 +944,7 @@ impl Workspace {
                 .h(px(30.))
                 .px(px(8.))
                 .gap(px(8.))
-                .rounded(px(8.))
+                .rounded(px(crate::tokens::radius::CONTROL))
                 .cursor_pointer()
                 .hover(|style| menu_item_hover(style, palette))
                 .child(glyph(icon, palette.icon).size(px(16.)))
@@ -575,6 +1073,7 @@ mod tests {
             sessions: Vec::new(),
             machine: machine.map(String::from),
             added_at: 0,
+            empty_workspace: false,
         }
     }
 

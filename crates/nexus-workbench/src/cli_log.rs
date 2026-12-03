@@ -126,13 +126,24 @@ impl Workbench {
             }
             _ => None,
         });
-        self.store().cli_append(thread, events, read_to, title.as_deref())
+        self.store().cli_append(thread, events, read_to, title.as_deref())?;
+        self.cli_logged(events);
+        Ok(())
     }
 
     /// Appends live events that no transcript records (a phone's notices, the agent's approvals from its app-server),
     /// and leaves the transcript's mark where it is.
     pub fn cli_events(&self, thread: &str, events: &[(i64, WbEvent)]) -> Result<()> {
-        self.store().cli_events(thread, events)
+        self.store().cli_events(thread, events)?;
+        self.cli_logged(events);
+        Ok(())
+    }
+
+    /// New events upload at once (`run_session_uploads`), not at the upload loop's next tick.
+    fn cli_logged(&self, events: &[(i64, WbEvent)]) {
+        if !events.is_empty() {
+            self.inner.session_sync_wake.notify_one();
+        }
     }
 
     /// How many logged events Gateway has not confirmed yet, for the person signed in now: what a closing run reports

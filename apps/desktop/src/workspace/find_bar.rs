@@ -6,6 +6,7 @@
 //! (an answer's rendered Markdown), only when the query or the transcript changes: a per-message cache keeps a
 //! streaming answer from rescanning the rest of the chat.
 
+use crate::workspace::glass::FloatingGround;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -128,8 +129,9 @@ impl Workspace {
         if matches!(self.view, super::View::Settings(_)) {
             return self.focus_settings_search(window, cx);
         }
-        // Find searches the conversation. Reveal it before opening its search bar.
-        if self.agent_view_open() {
+        // Find searches what shows: a sub-agent's view shown as the session searches its part (`code_find.rs`). Any
+        // other agent's view goes back to the conversation first.
+        if self.agent_view_open() && self.focused_agent().is_none() {
             self.close_agent_view(cx);
         }
         // A Code session has its own find (`code_find.rs`).
@@ -420,7 +422,7 @@ pub(crate) fn find_bar<V: 'static>(bar: Bar<V>, palette: Palette, cx: &mut Conte
             .right(px(24.))
             .w(px(380.))
             .rounded(px(12.))
-            .bg(palette.pop)
+            .floating_ground(12.0, palette.pop, false, &palette)
             .shadow_md()
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {

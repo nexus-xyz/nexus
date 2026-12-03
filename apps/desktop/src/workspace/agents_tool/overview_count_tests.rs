@@ -1,4 +1,4 @@
-//! Headless: while the Workbench is closed, the overview's Background tasks row keeps its live count inside the row,
+//! Headless: while the Workbench is closed, the overview's Overview row keeps its live count inside the row,
 //! with the row's padding to its right. At the names' width the count ran into the row's edge, against its hover fill.
 use super::*;
 use crate::workspace::{code_view::CodeView, machine_source::MachineSource};
@@ -60,7 +60,7 @@ fn the_overview_keeps_its_count_inside_the_row(cx: &mut TestAppContext) {
     let (_workspace, cx) = closed_workbench_with_a_live_subagent(cx);
     let row = cx
         .debug_bounds("workbench-overview-agents")
-        .expect("the overview draws Background tasks");
+        .expect("the overview draws the Overview row");
     let count = cx
         .debug_bounds("side-tab-agents-count")
         .expect("the row shows its count");

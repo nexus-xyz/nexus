@@ -18,6 +18,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::sidebar::Sidebar;
 use super::sidebar::{ROW, small_button, status_mark};
 use super::{SettingsSection, Workspace, glyph};
 use crate::cloud::words;
@@ -97,12 +98,13 @@ impl Workspace {
     /// Cloud machines whose projects were not read yet (the app just started, or it could not reach them), whose
     /// session clones the repository `key`. With no key, those whose repository has no project in the list: their
     /// rows wait in Recent.
-    pub(super) fn unread_cloud_machines_in(&self, key: Option<&str>) -> Vec<&CloudView> {
+    pub(super) fn unread_cloud_machines_in(&self, key: Option<&str>, cx: &App) -> Vec<&CloudView> {
         let listed: std::collections::HashSet<String> = self
             .projects
             .iter()
             .filter_map(|project| super::repo_groups::repo_key(&project.remotes))
             .collect();
+        let gateway = self.gateway_view(cx);
         self.cloud_machines
             .iter()
             .filter(|machine| {
@@ -115,38 +117,133 @@ impl Workspace {
                 let repo = machine_repo_key(machine);
                 match key {
                     Some(key) => repo.as_deref() == Some(key),
-                    None => repo.is_none_or(|repo| !listed.contains(&repo)),
+                    // In Gateway mode a repository a Gateway project lists files in that project's group.
+                    None => repo.is_none_or(|repo| {
+                        !listed.contains(&repo) && !gateway.as_ref().is_some_and(|gateway| gateway.lists(&repo))
+                    }),
                 }
             })
             .collect()
     }
 
+    /// A Gateway group's cloud sessions not read yet (`gateway_groups.rs`): a skeleton row each while their machine
+    /// connects; one line with Retry when a machine could not be read. Asleep and connected ones show their rows as in
+    /// Local mode.
+    pub(super) fn render_waiting_gateway(
+        &self,
+        group: &str,
+        machines: Vec<&CloudView>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        use super::gateway_rows::{bar, quiet};
+        use nexus_remote::machine::Status;
+        let mut rows = Vec::new();
+        let mut failed: Vec<(String, bool)> = Vec::new();
+        for machine in machines {
+            let asleep = crate::cloud::words::is_asleep(&machine.info);
+            match &machine.status {
+                Status::Connecting { .. } if !asleep => rows.push(
+                    h_flex()
+                        .debug_selector(|| "cloud-skeleton".into())
+                        .h(px(ROW))
+                        .pl(px(48.))
+                        .pr(px(8.))
+                        .gap(px(8.))
+                        .child(bar(112., 8., palette))
+                        .child(div().flex_1())
+                        .child(bar(20., 8., palette))
+                        .into_any_element(),
+                ),
+                Status::Connected { .. } | Status::Connecting { .. } => {
+                    rows.push(self.cloud_row(machine, 24., palette, cx).into_any_element())
+                }
+                _ if asleep => rows.push(self.cloud_row(machine, 24., palette, cx).into_any_element()),
+                _ => failed.push((
+                    machine.id.clone(),
+                    machine.info.state == crate::cloud::CloudState::Failed,
+                )),
+            }
+        }
+        if !failed.is_empty() {
+            rows.push(
+                quiet(
+                    SharedString::from(format!("cloud-failed-{group}")),
+                    Lucide::X,
+                    palette.status_failed,
+                    palette,
+                )
+                .debug_selector(|| "cloud-failed".into())
+                .h(px(ROW))
+                .pl(px(40.))
+                // One row: the sentence gives way, Retry always shows.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .child(tr("Couldn't load cloud sessions.")),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .id(SharedString::from(format!("cloud-failed-retry-{group}")))
+                        .text_color(palette.foreground)
+                        .cursor_pointer()
+                        .child(tr("Retry"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            for (id, failed) in &failed {
+                                let _ = match crate::cloud::get() {
+                                    Some(cloud) if *failed => cloud.retry(id),
+                                    _ => crate::machines::get().reconnect(id),
+                                };
+                            }
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            );
+        }
+        rows
+    }
+
     /// Cloud projects: cloud sessions whose repository has no project in the list, one project per repository, named
     /// for it, with a cloud for its icon. Agent runs stay in projects, never among the chats. Sessions with no known
     /// repository share one project named "Cloud".
-    pub(super) fn render_cloud_projects(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        cloud_projects(self.unread_cloud_machines_in(None))
+    pub(super) fn render_cloud_projects(
+        &self,
+        sb: &Sidebar,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        cloud_projects(self.unread_cloud_machines_in(None, cx))
             .into_iter()
-            .map(|project| self.render_cloud_project(project, palette, cx))
+            .map(|project| self.render_cloud_project(sb, project, palette, cx))
             .collect()
     }
 
-    fn render_cloud_project(&self, project: CloudProject<'_>, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_cloud_project(
+        &self,
+        sb: &Sidebar,
+        project: CloudProject<'_>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = format!("cloud-repo:{}", project.key);
-        let folded = self.folded_projects.contains(&id);
+        let folded = sb.folded_projects.contains(&id);
         let head = h_flex()
             .id(SharedString::from(id.clone()))
             .h(px(ROW))
             .px(px(8.))
             .gap(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .text_size(px(super::sidebar::ROW_TEXT))
             .text_color(palette.secondary)
             .cursor_pointer()
             .hover(|style| style.bg(palette.hover).text_color(palette.foreground))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.folded_projects.remove(&id) {
-                    this.folded_projects.insert(id.clone());
+            .on_click(sb.on(move |sb, _, _, cx| {
+                if !sb.folded_projects.remove(&id) {
+                    sb.folded_projects.insert(id.clone());
                 }
                 cx.notify();
             }))
@@ -240,7 +337,7 @@ impl Workspace {
     /// The servers, each with its status and "+", after the projects and the sessions put aside. A hairline and a
     /// gap start them as a section of their own, so no row above reads as a server's. Their projects are in the one
     /// list above.
-    pub(super) fn render_servers(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_servers(&self, sb: &Sidebar, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.servers.is_empty() {
             return None;
         }
@@ -264,7 +361,7 @@ impl Workspace {
                 .children(
                     self.servers
                         .iter()
-                        .map(|server| self.render_server_head(server, palette, cx).into_any_element()),
+                        .map(|server| self.render_server_head(sb, server, palette, cx).into_any_element()),
                 )
                 .into_any_element(),
         )
@@ -272,7 +369,13 @@ impl Workspace {
 
     /// A server's row: its icon, its name, its status and, when connected, its folder and "+" buttons. A server
     /// that is not connected says why on a second line, with Retry or Update beside it.
-    fn render_server_head(&self, server: &ServerView, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_server_head(
+        &self,
+        sb: &Sidebar,
+        server: &ServerView,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let view = status_view(&server.status);
         let tip: SharedString = [
             Some(server.ssh.clone()),
@@ -301,7 +404,7 @@ impl Workspace {
         let needs_update = matches!(server.status, nexus_remote::machine::Status::NeedsUpdate { .. });
         let (retry_id, new_id) = (server.id.clone(), server.id.clone());
         // While a pressed Retry's attempt runs, the line keeps the reason it was pressed for and its icon spins.
-        let retrying = self.server_retries.get(&server.id);
+        let retrying = sb.server_retries.get(&server.id);
         let retry = view.action == Some(Action::Retry) || retrying.is_some();
         let detail = match retrying {
             Some(retrying) => retrying.detail.clone(),
@@ -324,9 +427,9 @@ impl Workspace {
                         Some(_) => retry_spinner(id, palette),
                         None => small_button(id, Lucide::RotateCw, palette)
                             .tooltip(|window, cx| Tooltip::new(tr("Retry")).build(window, cx))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(sb.on(move |sb, _, _, cx| {
                                 if crate::machines::get().reconnect(&retry_id).is_ok() {
-                                    this.server_retries
+                                    sb.server_retries
                                         .insert(retry_id.clone(), ServerRetry::new(retry_detail.clone()));
                                 }
                                 cx.notify();
@@ -357,7 +460,7 @@ impl Workspace {
                     .h_full()
                     .px(px(8.))
                     .gap(px(8.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::tokens::radius::CONTROL))
                     .text_size(px(super::sidebar::ROW_TEXT))
                     .text_color(palette.secondary)
                     .cursor_pointer()
@@ -441,7 +544,7 @@ impl Workspace {
             .pr(px(8.))
             .gap(px(8.))
             .when(selected, |row| row.bg(palette.selected))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .text_size(px(super::sidebar::ROW_TEXT))
             .text_color(palette.secondary)
             .cursor_pointer()

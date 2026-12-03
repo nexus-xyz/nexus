@@ -1104,6 +1104,7 @@ fn every_agent_tree_field_is_in_the_contract() {
             output_tokens: 0,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_writes: None,
             cost_usd: 0.0,
             parent: parent.clone(),
         },
@@ -1203,6 +1204,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_phone_invitation_cancel", json!({ "inviteId": "invite" })),
         ("wb_code_control", json!({})),
         ("wb_code_control_set", json!({ "enabled": false })),
+        ("wb_control_recent", json!({ "threadId": t })),
         ("wb_overview", json!({})),
         ("wb_threads", json!({})),
         ("wb_agent_models", json!({})),
@@ -1221,6 +1223,11 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         (
             "wb_project_update",
             json!({ "projectId": p, "pinned": true, "archived": false }),
+        ),
+        (
+            "wb_project_links_set",
+            json!({ "gateway": "g", "links": [{ "gatewayProjectId": "gp", "repoKey": "github.com/acme/web",
+                    "localProjectId": p, "manual": false, "linkedAt": 1 }] }),
         ),
         ("wb_session_start_preference", json!({ "projectId": p })),
         ("wb_session_start_overrides", json!({ "clear": false })),
@@ -1244,6 +1251,11 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         (
             "wb_project_claude_trust_set",
             json!({ "projectId": p, "trusted": true }),
+        ),
+        ("wb_project_memory_sharing", json!({ "projectId": p })),
+        (
+            "wb_project_memory_sharing_set",
+            json!({ "projectId": p, "sharing": "repository" }),
         ),
         (
             "wb_project_defaults_set",
@@ -1446,7 +1458,7 @@ async fn try_again_after_a_failed_agents_setup_needs_no_token() {
     std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
     let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     s.api
-        .begin_cloud_setup("acme/web".into(), file, Arc::new(Withdrawn(asks.clone())));
+        .begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks.clone())));
     assert_eq!(call(&s.api, "wb_cloud_setup", json!({})).await["state"], "failed");
     call(&s.api, "wb_cloud_setup_retry", json!({})).await;
     let mut view = Value::Null;

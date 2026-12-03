@@ -1,0 +1,428 @@
+//! A cloud machine's outputs folder (`~/outputs`), copied to Nexus as its files appear, so the person downloads them
+//! from the session after the machine sleeps or is gone.
+//!
+//! - The agents on a cloud machine get the folder in [`ENV`] ([`crate::agent_files::AgentFiles::apply`]), and the
+//!   workbench's instructions tell them to save the files the person should keep there.
+//! - Every [`TICK`] the task lists the folder. A file is sent once its size and time stayed the same for one tick, so
+//!   a file still being written waits. A changed file is sent again; Gateway keeps one file per path, the newest.
+//! - What was sent is kept in `<host dir>/outputs.json`, so a restart or a wake sends nothing twice.
+//! - For each file, Gateway answers a signed upload link (`POST /v1/cloud/machines/{id}/files`), and the bytes go
+//!   straight to Nexus's storage with the headers Gateway named. They never pass through Gateway.
+//! - Hidden files and folders, links, and files over [`MAX_BYTES`] are skipped. A failed call waits and retries, from
+//!   2 seconds up to 5 minutes. With agent files off on Gateway, the task asks again every 10 minutes.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
+
+use futures::future::BoxFuture;
+use nexus_client::{Client, Error};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::cloud::CloudFile;
+use crate::files::Credentials;
+
+/// The variable that names the folder to an agent.
+pub const ENV: &str = "NEXUS_OUTPUTS_DIR";
+/// The folder, under the person's home.
+pub const FOLDER: &str = "outputs";
+/// How often the folder is listed.
+pub const TICK: Duration = Duration::from_secs(5);
+/// Gateway's cap on one file.
+pub const MAX_BYTES: u64 = 1024 * 1024 * 1024;
+/// The most files one listing reads, and how deep it goes.
+const MAX_FILES: usize = 1000;
+const MAX_DEPTH: usize = 8;
+const FIRST_BACKOFF: Duration = Duration::from_secs(2);
+const MOST_BACKOFF: Duration = Duration::from_secs(5 * 60);
+const RECHECK: Duration = Duration::from_secs(10 * 60);
+const LOOK: Duration = Duration::from_secs(2);
+
+// What the task logs. Fixed texts: none names a file.
+const OFF: &str = "nexus-host: agent files are off on Nexus Gateway. Nothing is copied.";
+const REFUSED: &str = "nexus-host: Nexus Gateway refused this machine's files. It asks again later.";
+const NO_KEY: &str = "nexus-host: a cloud machine without its Nexus key; no files are copied.";
+
+/// `$HOME/outputs`, when the home is known.
+pub fn folder() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| PathBuf::from(home).join(FOLDER))
+}
+
+/// A file in the folder: its path with `/` between folders, its size and its modification time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    pub size: u64,
+    pub modified_ms: i64,
+}
+
+/// The folder's files, at most [`MAX_FILES`], skipping hidden entries and links.
+pub fn list(root: &Path) -> BTreeMap<String, Stamp> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            // `file_type` does not follow a link, so a link is neither a file nor a folder here.
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() && depth + 1 < MAX_DEPTH {
+                stack.push((path, depth + 1));
+            } else if kind.is_file() {
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                let Ok(relative) = path.strip_prefix(root) else {
+                    continue;
+                };
+                let Some(relative) = relative.to_str() else {
+                    continue;
+                };
+                let modified_ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |at| i64::try_from(at.as_millis()).unwrap_or(i64::MAX));
+                out.insert(
+                    relative.replace(std::path::MAIN_SEPARATOR, "/"),
+                    Stamp {
+                        size: meta.len(),
+                        modified_ms,
+                    },
+                );
+                if out.len() >= MAX_FILES {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The MIME type a file's extension names; `application/octet-stream` for any other.
+pub fn content_type(path: &str) -> &'static str {
+    let extension = path
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "txt" | "log" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "json" => "application/json",
+        "tex" => "application/x-tex",
+        "zip" => "application/zip",
+        "gz" | "tgz" => "application/gzip",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Why a send did not happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// Agent files are off on Gateway.
+    Off,
+    /// Gateway refused the machine (its token, or the machine is gone).
+    Refused,
+    /// A call failed; retry later.
+    Retry(String),
+}
+
+fn failure(error: &Error) -> Failure {
+    match error {
+        Error::Core(error) if error.code.as_deref() == Some("not_configured") => Failure::Off,
+        Error::Core(error) if matches!(error.status, 401 | 403 | 404) => Failure::Refused,
+        other => Failure::Retry(other.to_string()),
+    }
+}
+
+/// Gateway and the storage, as the task uses them.
+pub trait Remote: Send + Sync {
+    /// Sends one file of the folder.
+    fn send<'a>(&'a self, root: &'a Path, path: &'a str, size: u64) -> BoxFuture<'a, Result<(), Failure>>;
+}
+
+/// Gateway's answer: where to `PUT` the file, and the headers to send with it.
+#[derive(Debug, Deserialize)]
+struct Link {
+    url: String,
+    #[serde(default)]
+    headers: HashMap<String, String>,
+}
+
+/// Gateway, with the machine's own token.
+pub struct Gateway {
+    pub client: Client,
+    pub machine_id: String,
+}
+
+impl Remote for Gateway {
+    fn send<'a>(&'a self, root: &'a Path, path: &'a str, size: u64) -> BoxFuture<'a, Result<(), Failure>> {
+        Box::pin(async move {
+            // Inline, so scripts/api-requirement.mjs reads the operation.
+            let answer = self
+                .client
+                .post(
+                    &format!("/v1/cloud/machines/{}/files", self.machine_id),
+                    json!({ "path": path, "size": size, "contentType": content_type(path) }),
+                )
+                .await
+                .map_err(|error| failure(&error))?;
+            let link: Link = serde_json::from_value(answer).map_err(|error| Failure::Retry(error.to_string()))?;
+            let file = tokio::fs::File::open(root.join(path))
+                .await
+                .map_err(|error| Failure::Retry(error.to_string()))?;
+            let mut request = self.client.http().put(&link.url).header("content-length", size);
+            for (name, value) in &link.headers {
+                request = request.header(name.as_str(), value.as_str());
+            }
+            let sent = request
+                .body(reqwest::Body::from(file))
+                .send()
+                .await
+                .map_err(|error| Failure::Retry(error.to_string()))?;
+            if sent.status().is_success() {
+                Ok(())
+            } else {
+                Err(Failure::Retry(format!("storage answered {}", sent.status())))
+            }
+        })
+    }
+}
+
+/// The task's state: the last listing, and what was sent.
+pub struct Copier<R> {
+    root: PathBuf,
+    record: PathBuf,
+    remote: R,
+    last: BTreeMap<String, Stamp>,
+    sent: BTreeMap<String, Stamp>,
+}
+
+impl<R: Remote> Copier<R> {
+    pub fn new(root: PathBuf, record: PathBuf, remote: R) -> Self {
+        let sent = std::fs::read(&record)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, (u64, i64)>>(&bytes).ok())
+            .map(|sent| {
+                sent.into_iter()
+                    .map(|(path, (size, modified_ms))| (path, Stamp { size, modified_ms }))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Copier {
+            root,
+            record,
+            remote,
+            last: BTreeMap::new(),
+            sent,
+        }
+    }
+
+    /// Lists the folder and sends each file that stayed the same since the last listing and is not sent yet.
+    pub async fn round(&mut self) -> Result<usize, Failure> {
+        let now = list(&self.root);
+        let ready: Vec<(String, Stamp)> = now
+            .iter()
+            .filter(|(path, stamp)| {
+                self.last.get(*path) == Some(*stamp) && self.sent.get(*path) != Some(*stamp) && stamp.size <= MAX_BYTES
+            })
+            .map(|(path, stamp)| (path.clone(), *stamp))
+            .collect();
+        self.last = now;
+        let mut count = 0;
+        for (path, stamp) in ready {
+            self.remote.send(&self.root, &path, stamp.size).await?;
+            self.sent.insert(path, stamp);
+            self.save();
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    fn save(&self) {
+        let sent: BTreeMap<&String, (u64, i64)> = self
+            .sent
+            .iter()
+            .map(|(path, stamp)| (path, (stamp.size, stamp.modified_ms)))
+            .collect();
+        if let Ok(bytes) = serde_json::to_vec(&sent) {
+            let staged = self.record.with_extension("json.tmp");
+            if std::fs::write(&staged, bytes).is_ok() {
+                let _ = std::fs::rename(&staged, &self.record);
+            }
+        }
+    }
+}
+
+/// Starts once `cloud.json` is there, with the machine's own token, then runs until the host stops.
+pub async fn begin(cloud: PathBuf, credentials: PathBuf, record: PathBuf) {
+    let Some(root) = folder() else {
+        return;
+    };
+    let file = loop {
+        if let Some(file) = CloudFile::load(&cloud) {
+            break file;
+        }
+        tokio::time::sleep(LOOK).await;
+    };
+    let Some(credentials) = Credentials::load(&credentials) else {
+        eprintln!("{NO_KEY}");
+        return;
+    };
+    let _ = std::fs::create_dir_all(&root);
+    let gateway = file
+        .gateway_url
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or_else(|| credentials.gateway.clone());
+    let client = Client::new(crate::gateway::client_options(
+        &gateway,
+        Some(credentials.token.clone()),
+    ));
+    let mut copier = Copier::new(
+        root,
+        record,
+        Gateway {
+            client,
+            machine_id: file.machine_id,
+        },
+    );
+    let mut backoff = FIRST_BACKOFF;
+    loop {
+        let pause = match copier.round().await {
+            Ok(_) => {
+                backoff = FIRST_BACKOFF;
+                TICK
+            }
+            Err(Failure::Off) => {
+                eprintln!("{OFF}");
+                RECHECK
+            }
+            Err(Failure::Refused) => {
+                eprintln!("{REFUSED}");
+                RECHECK
+            }
+            Err(Failure::Retry(_)) => {
+                let now = backoff;
+                backoff = (now * 2).min(MOST_BACKOFF);
+                now
+            }
+        };
+        tokio::time::sleep(pause).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Fake {
+        sent: Mutex<Vec<(String, u64)>>,
+        fail: Mutex<Option<Failure>>,
+    }
+
+    impl Remote for &Fake {
+        fn send<'a>(&'a self, _root: &'a Path, path: &'a str, size: u64) -> BoxFuture<'a, Result<(), Failure>> {
+            Box::pin(async move {
+                if let Some(failure) = self.fail.lock().expect("fail").clone() {
+                    return Err(failure);
+                }
+                self.sent.lock().expect("sent").push((path.to_string(), size));
+                Ok(())
+            })
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nexus-outputs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("outputs")).expect("dir");
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_file_is_sent_once_it_stops_changing_and_once_only() {
+        let dir = scratch("once");
+        let root = dir.join("outputs");
+        let record = dir.join("outputs.json");
+        let fake = Fake::default();
+        std::fs::create_dir_all(root.join("paper")).expect("dir");
+        std::fs::write(root.join("paper/paper.pdf"), b"%PDF-1.7").expect("write");
+        std::fs::write(root.join(".paper.pdf.swp"), b"x").expect("write");
+
+        let mut copier = Copier::new(root.clone(), record.clone(), &fake);
+        // First sight: it may still be written.
+        assert_eq!(copier.round().await, Ok(0));
+        assert_eq!(copier.round().await, Ok(1));
+        assert_eq!(copier.round().await, Ok(0));
+        assert_eq!(*fake.sent.lock().expect("sent"), [("paper/paper.pdf".to_string(), 8)]);
+
+        // A restart remembers what was sent.
+        let mut again = Copier::new(root.clone(), record.clone(), &fake);
+        assert_eq!(again.round().await, Ok(0));
+        assert_eq!(again.round().await, Ok(0));
+
+        // A changed file is sent again.
+        std::fs::write(root.join("paper/paper.pdf"), b"%PDF-1.7 v2").expect("write");
+        assert_eq!(again.round().await, Ok(0));
+        assert_eq!(again.round().await, Ok(1));
+        assert_eq!(
+            fake.sent.lock().expect("sent").last(),
+            Some(&("paper/paper.pdf".to_string(), 11))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_send_is_tried_again() {
+        let dir = scratch("retry");
+        let root = dir.join("outputs");
+        let fake = Fake::default();
+        std::fs::write(root.join("report.csv"), b"a,b").expect("write");
+        let mut copier = Copier::new(root, dir.join("outputs.json"), &fake);
+        assert_eq!(copier.round().await, Ok(0));
+        *fake.fail.lock().expect("fail") = Some(Failure::Off);
+        assert_eq!(copier.round().await, Err(Failure::Off));
+        *fake.fail.lock().expect("fail") = None;
+        assert_eq!(copier.round().await, Ok(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn content_types_follow_the_extension() {
+        assert_eq!(content_type("paper/paper.PDF"), "application/pdf");
+        assert_eq!(content_type("notes"), "application/octet-stream");
+        assert_eq!(content_type("data.csv"), "text/csv");
+    }
+}

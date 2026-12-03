@@ -4,6 +4,9 @@ import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
 import { font, text, useTheme } from "@/theme";
 
+/** The field's height at the person's text size: 44 pt, or its line and padding once larger text outgrows that. */
+export const searchHeight = (fontScale: number) => Math.max(44, Math.ceil(text.body.lineHeight * fontScale) + 20);
+
 /** Settings' search field, at the top of the page as iOS Settings has it: a rounded field on the card's colour. */
 export function SettingsSearch({ query, onChange }: { query: string; onChange: (query: string) => void }) {
   const theme = useTheme();

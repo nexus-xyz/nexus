@@ -131,11 +131,19 @@ fn stand_in(root: &Path, gateway: &str, scope: &str) -> LocalService {
         reviews: Some(root.join("rv")),
         idle_exit: Duration::from_secs(600),
         app_program: None,
+        // The test agents' `PATH` and stand-in `codex`, and no login shell: the service never reaches the person's
+        // own agents or shell profile (`test_agents.rs`).
         env: vec![
             ("HOME".into(), root.join("home").to_string_lossy().into_owned()),
+            ("PATH".into(), agent_env()["PATH"].clone()),
+            ("SHELL".into(), "/bin/sh".into()),
             (
                 "NEXUS_CLAUDE_BIN".into(),
                 built("NEXUS_FAKE_CLAUDE_BIN").to_string_lossy().into_owned(),
+            ),
+            (
+                "NEXUS_CODEX_BIN".into(),
+                test_agents::bin().join("codex").to_string_lossy().into_owned(),
             ),
             ("FAKE_CLAUDE_DIR".into(), memory.to_string_lossy().into_owned()),
             // Only capture the service's synthetic app grant. Other inherited secrets stay redacted.
@@ -842,6 +850,7 @@ fn the_services_agents_get_the_mcp_servers_from_settings() {
         url: url.map(String::from),
         secrets: secrets.iter().map(|secret| secret.to_string()).collect(),
         tool_timeout_sec: None,
+        plugin: None,
     };
     let servers = [
         server("db", true, Some("db-mcp"), None, &["DB_TOKEN"]),
@@ -1133,6 +1142,7 @@ fn the_apps_own_claude_gets_launcher_entries_and_the_launch_credential_answers_f
         url: None,
         secrets: vec![secret.into()],
         tool_timeout_sec: None,
+        plugin: None,
     };
     let settings = Settings {
         mcp_servers: vec![
@@ -1171,8 +1181,17 @@ fn the_apps_own_claude_gets_launcher_entries_and_the_launch_credential_answers_f
             args: Vec::new(),
             scope: scope.clone().into(),
             prompt_counts: None,
+            memory_sharing: nexus_agent_memory::Sharing::Off,
         }))
         .unwrap_or_else(|error| panic!("the launch: {error}"));
+    assert_eq!(
+        launch
+            .spawn
+            .env
+            .get(nexus_agent_memory::tools::SHARING_ENV)
+            .map(String::as_str),
+        Some("off")
+    );
     let started = json!({"args": launch.spawn.args, "env": launch.spawn.env});
     let program = std::env::current_exe()
         .expect("this binary")
@@ -1194,7 +1213,8 @@ fn the_apps_own_claude_gets_launcher_entries_and_the_launch_credential_answers_f
         config["mcpServers"].get("off").is_none(),
         "a server switched off stays out: {config}"
     );
-    assert!(launch.session_mcp.skipped.is_empty(), "every server started");
+    assert!(launch.session_mcp.left_out.is_empty(), "every supported server started");
+    assert!(launch.session_mcp.remote.is_empty(), "every server is local");
     let args = started["args"].to_string();
     assert!(
         !args.contains("db-mcp") && !args.contains("${DB_TOKEN}") && !args.contains("s3cret"),
@@ -1324,11 +1344,29 @@ fn start_local_turn(
     diagnostic: &LocalService,
     repo: PathBuf,
 ) -> String {
+    let project = add_local_project(runner, events, diagnostic, repo);
+    start_local_project_turn(runner, events, diagnostic, project)
+}
+
+fn add_local_project(
+    runner: &CodeRunner,
+    events: &mut UnboundedReceiver<CodeEvent>,
+    diagnostic: &LocalService,
+    repo: PathBuf,
+) -> String {
     runner.add_project(repo, None);
-    let project = next(events, diagnostic, |event| match event {
+    next(events, diagnostic, |event| match event {
         CodeEvent::ProjectAdded { id, .. } => Some(id),
         _ => None,
-    });
+    })
+}
+
+fn start_local_project_turn(
+    runner: &CodeRunner,
+    events: &mut UnboundedReceiver<CodeEvent>,
+    diagnostic: &LocalService,
+    project: String,
+) -> String {
     runner.create(
         "local-subscription".into(),
         NewSession {
@@ -1462,13 +1500,26 @@ fn signed_out_service_finishes_a_subscription_turn_and_starts_its_mcp_server() {
         })
         .expect("runner starts")
         .expect("runner owns store");
-    let id = start_local_turn(&runner, &mut events, &local, repo);
+    let project = add_local_project(&runner, &mut events, &local, repo);
+    assert_eq!(
+        runtime()
+            .block_on(
+                runner
+                    .projects()
+                    .set_memory_sharing(project.clone(), nexus_agent_memory::Sharing::Off)
+            )
+            .expect("memory choice answer")
+            .expect("saved memory choice"),
+        nexus_agent_memory::Sharing::Off,
+    );
+    let id = start_local_project_turn(&runner, &mut events, &local, project);
     assert!(
         wait_for(Duration::from_secs(20), || record.exists()),
         "the agent did not launch: {}",
         report(&local)
     );
     let started: Value = serde_json::from_slice(&std::fs::read(record).expect("launch record")).expect("JSON");
+    assert_eq!(started["env"][nexus_agent_memory::tools::SHARING_ENV], "off");
     assert!(mcp_config(&started)["mcpServers"].get("nexus").is_none());
     assert!(mcp_config(&started)["mcpServers"].get("nexus_browser").is_none());
     for name in [

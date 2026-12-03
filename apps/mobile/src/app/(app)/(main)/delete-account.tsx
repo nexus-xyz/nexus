@@ -1,9 +1,9 @@
 import { CoreError, type OrgSummary } from "@nexus/kit";
-import * as WebBrowser from "expo-web-browser";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { accountDeletionFailure, deleteConfirmedAccount, deletionMoney, ownershipTransferUrl, previewAccountDeletion, type DeletionPreview } from "@/account-deletion";
 import { useAuth, useCore } from "@/auth";
 import { Busy, Field, Footnote, Loading, Page, Row, Section } from "@/list";
+import { openWeb } from "@/web-links";
 
 type Preview = { kind: "loading" } | DeletionPreview;
 
@@ -35,11 +35,7 @@ export default function DeleteAccount() {
     const url = ownershipTransferUrl({ ui, gateway, org });
     if (!url) return setProblem("The organization's Members page is unavailable. Try signing in again.");
     setProblem(undefined);
-    try {
-      await WebBrowser.openBrowserAsync(url);
-    } catch {
-      setProblem("The Members page could not be opened. Try again.");
-    }
+    if (!(await openWeb(url))) setProblem("The Members page could not be opened. Try again.");
   };
 
   const remove = async () => {
@@ -73,7 +69,7 @@ export default function DeleteAccount() {
         <>
           <Section title="Transfer ownership first" footer="Choose another member as owner on each organization's Members page. Invite someone first if you are its only member.">
             {preview.organizations.map((org) => (
-              <Row key={org.id} label={org.name} detail="Transfer ownership on the web" chevron onPress={() => void transfer(org)} accessibilityRole="link" accessibilityHint="Opens the organization's Members page to choose a new owner" />
+              <Row key={org.id} label={org.name} detail="Transfer ownership on the web" chevron onPress={() => void transfer(org)} accessibilityRole="link" accessibilityHint="Opens the organization's Members page in Safari to choose a new owner" />
             ))}
           </Section>
           <Section footer="Return here after transferring every organization. We check ownership again before you can delete your account.">

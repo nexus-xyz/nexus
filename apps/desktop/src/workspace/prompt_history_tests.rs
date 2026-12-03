@@ -56,12 +56,12 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
 fn step(down: bool, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (bool, String, Range<usize>, bool) {
     workspace.update_in(cx, |workspace, window, cx| {
         let stepped = workspace.recall_sent(down, window, cx);
-        let composer = workspace.composer.read(cx);
+        let composer = workspace.composer.text.read(cx);
         (
             stepped,
             composer.value().to_string(),
             composer.selected_range(),
-            workspace.composer_empty,
+            workspace.composer.empty,
         )
     })
 }
@@ -87,12 +87,14 @@ fn a_typed_draft_or_no_open_session_has_no_walk(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         workspace
             .composer
+            .text
             .update(cx, |state, cx| state.set_value("draft", window, cx));
     });
     assert!(!step(false, &workspace, cx).0);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace
             .composer
+            .text
             .update(cx, |state, cx| state.set_value("", window, cx));
         workspace.view = View::NewCode;
     });
