@@ -1,5 +1,5 @@
 //! The open page, as the Nexus app's (`ui/src/components/nexus-ui/pages/page-panel.tsx`): an artifact or a Nexus
-//! Page under a header (`page_header.rs`) with its title menu, Share, full view, and close. It shows in the Workbench's Artifacts
+//! Page under a header (`page_header.rs`) with its artifact switcher, versions, Share, actions and full view. It shows in the Workbench's Artifacts
 //! tab (`side_pane.rs`) on every screen, Chat included. A page is a [`WebView`], so it draws inside this
 //! window like any other element; a shared chat is its Markdown, drawn natively.
 //!

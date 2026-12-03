@@ -1,8 +1,8 @@
 //! The open page's header in the Workbench's Artifacts tab, as Claude Desktop's side panel: on the left the title,
 //! which opens the session's artifacts to switch to (`artifact_switcher.rs`), and the version stepper; on the right
-//! Share, Comments, ⋯ (the page's actions: Reload, Open in browser, Copy link, Version history, Download, Delete…), Full
-//! view and Close. Comments shows how many threads are open and shows or hides the page's comments rail
-//! (`page_comments.rs`).
+//! Share, Comments, ⋯ (the page's actions: Reload, Open in browser, Copy link, Version history, Download, Delete…) and
+//! Full view. The header has no Close: the Artifacts tab closes from the Workbench strip, as its other tools do.
+//! Comments shows how many threads are open and shows or hides the page's comments rail (`page_comments.rs`).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -21,8 +21,8 @@ use crate::palette::Palette;
 pub(super) const SHARE_LABEL_MIN_WIDTH: f32 = 400.;
 
 impl Workspace {
-    /// The header, `height` tall: the title and its switcher, the version stepper, Share, Comments, the actions, Full
-    /// view and Close. `narrow` drops Share's label and the stepper's.
+    /// The header, `height` tall: the title and its switcher, the version stepper, Share, Comments, the actions and
+    /// Full view. `narrow` drops Share's label and the stepper's.
     pub(super) fn render_page_header(
         &self,
         title: SharedString,
@@ -64,12 +64,6 @@ impl Workspace {
                     Tooltip::new(if full { "Leave full view (Esc)" } else { "Full view" }).build(window, cx)
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_page_full_view(window, cx))),
-            )
-            .child(
-                bar_button("page-close", Lucide::X, palette)
-                    .debug_selector(|| "page-close".into())
-                    .tooltip(|window, cx| Tooltip::new("Close the Artifact").build(window, cx))
-                    .on_click(cx.listener(|this, _, window, cx| this.close_page(window, cx))),
             )
     }
 
