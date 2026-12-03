@@ -476,12 +476,16 @@ async fn answer(checked: Checked) -> Response<Body> {
                 Some(Call::Wait(_)) if !still_granted(&workbench, &caller, &grant) => {
                     refuse(StatusCode::UNAUTHORIZED, "Unauthorized.")
                 }
-                Some(Call::Start(child)) => {
+                Some(Call::Start(child, placement)) => {
                     let progress = params.get("_meta").and_then(|meta| meta.get("progressToken")).cloned();
                     let identity = grant.agent_id.clone();
                     let person = grant.choice_identity.clone();
                     let answer = Box::pin(async move {
-                        tools::result(workbench.request_session_start(&caller, child, &identity, person).await)
+                        tools::result(
+                            workbench
+                                .request_placed_start(&caller, child, placement, &identity, person)
+                                .await,
+                        )
                     });
                     tool_stream(answer, grant, workbench_timing, id, progress, flight)
                 }
