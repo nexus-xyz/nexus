@@ -484,7 +484,7 @@ mod tests {
                 SessionAgent::Antigravity => &[Low, Medium, High],
                 SessionAgent::Nexus => &[],
                 #[cfg(feature = "grok")]
-                SessionAgent::Grok => &[],
+                SessionAgent::Grok => &[Low, Medium, High],
                 #[cfg(feature = "cursor")]
                 SessionAgent::Cursor => &[],
                 #[cfg(feature = "opencode")]
