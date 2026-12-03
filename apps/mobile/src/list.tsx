@@ -20,8 +20,15 @@ export { Segmented } from "@/segmented";
 
 type IconName = ComponentProps<typeof Icon>["name"];
 
-/** A settings page: the list's margins, pull to refresh, and taps that reach a button while the keyboard is up. */
-export function Page({ children, onRefresh, refreshing = false }: { children: ReactNode; onRefresh?: () => void; refreshing?: boolean }) {
+/** The space between a page's blocks (`styles.page`): what a block tucked away with `tuck` takes with it. */
+export const PAGE_GAP = 22;
+
+/**
+ * A settings page: the list's margins, pull to refresh, and taps that reach a button while the keyboard is up. `tuck`
+ * opens the page scrolled down by that many points, so its first block (Settings' search) waits above the top edge
+ * until a pull down brings it, as iOS Mail keeps its search; a scroll that stops part way settles open or closed.
+ */
+export function Page({ children, onRefresh, refreshing = false, tuck }: { children: ReactNode; onRefresh?: () => void; refreshing?: boolean; tuck?: number }) {
   const theme = useTheme();
   return (
     <ScrollView
@@ -31,6 +38,9 @@ export function Page({ children, onRefresh, refreshing = false }: { children: Re
       contentContainerStyle={styles.page}
       keyboardShouldPersistTaps="handled"
       refreshControl={onRefresh ? <RefreshControl refreshing={refreshing} onRefresh={onRefresh} /> : undefined}
+      contentOffset={tuck ? { x: 0, y: tuck } : undefined}
+      snapToOffsets={tuck ? [0, tuck] : undefined}
+      snapToEnd={tuck ? false : undefined}
     >
       {/* The bar on the grouped ground too, so the page has one ground from the top. */}
       <Stack.Screen options={{ headerStyle: { backgroundColor: theme.grouped }, contentStyle: { backgroundColor: theme.grouped } }} />
@@ -347,7 +357,7 @@ export function Busy() {
 
 const styles = StyleSheet.create({
   // The boards' rhythm: 22 pt between groups, a title 7 pt over its card.
-  page: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 48, gap: 22 },
+  page: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 48, gap: PAGE_GAP },
   section: { gap: 7 },
   title: { ...text.caption, fontFamily: font.regular, paddingHorizontal: 16 },
   // The settings map's group label (P94·B): 12 pt small capitals, tracked 0.06em.

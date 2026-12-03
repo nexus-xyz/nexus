@@ -80,7 +80,7 @@ export const SETTINGS: SettingsPart[] = [
     key: "you",
     rows: [
       { label: "Organizations", icon: "org", href: "/accounts", words: ["switch", "accounts", "sign out", "personal", "team", "company"] },
-      { label: "Profile", icon: "person", href: "/profile", words: ["name", "photo"] },
+      { label: "Profile", icon: "person", href: "/profile", words: ["name", "photo", "email", "delete account", "close account", "remove account"] },
       hub("preferences", "Preferences", "sliders", "Appearance and notifications", [
         { label: "Appearance", icon: "sliders", href: "/appearance", about: "Theme, text size, motion and haptics.", words: ["theme", "dark", "light", "text size", "motion", "haptic", "vibration"] },
         { label: "Notifications", icon: "bell", href: "/notification-settings", about: "What reaches you, and where.", words: ["push", "email"] },

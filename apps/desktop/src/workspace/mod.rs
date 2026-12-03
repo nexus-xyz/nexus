@@ -168,6 +168,7 @@ mod page_comments;
 mod page_header;
 mod page_loading;
 mod page_panel;
+mod palette_view;
 mod pane;
 mod pane_motion;
 mod panel_view;
@@ -692,7 +693,6 @@ pub struct Workspace {
     model_visible_rows: Vec<String>,
     model_scroll: ScrollHandle,
     /// The search palette's state ([`search`]).
-    palette: search::PaletteState,
     /// The artifact or page open in the Workbench's Artifacts tab (`page_panel.rs`).
     page: Option<page_panel::PagePanel>,
     /// Pages it showed lately, loaded but hidden, so going back to one is at once (`page_panel.rs`).
@@ -849,7 +849,6 @@ impl Workspace {
                 .auto_grow(1, 10)
         });
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
-        let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search or jump to…"));
         let library_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search titles and people"));
         let projects_mode = cx.new(|_| crate::models::projects_mode::ProjectsMode::default());
         let mut subscriptions = vec![
@@ -886,14 +885,6 @@ impl Workspace {
                     this.model_scroll.set_offset(point(px(0.), px(0.)));
                     this.reveal_model_cursor();
                     cx.notify();
-                }
-            }),
-            cx.subscribe_in(&palette_input, window, |this, state, event: &InputEvent, _, cx| {
-                if let InputEvent::Change = event {
-                    let query = state.read(cx).value().to_string();
-                    if query != this.palette.query {
-                        this.palette_typed(query, cx);
-                    }
                 }
             }),
             cx.subscribe_in(&library_search, window, |this, state, event: &InputEvent, _, cx| {
@@ -1280,16 +1271,6 @@ impl Workspace {
                 open: !panel,
                 size: sidebar_resize::SidebarSize::new(cx),
                 toggles: 0,
-            },
-            palette: search::PaletteState {
-                input: palette_input,
-                query: String::new(),
-                cursor: 0,
-                hits: Vec::new(),
-                seq: 0,
-                searching: false,
-                failed: false,
-                _debounce: None,
             },
             page: None,
             kept_pages: Vec::new(),
@@ -1709,11 +1690,7 @@ impl Workspace {
                     // The search palette with a query typed: `palette?q=dark mode`.
                     Some(path) if path.starts_with("palette?q=") => {
                         let query = path["palette?q=".len()..].to_string();
-                        self.open_palette(window, cx);
-                        self.palette
-                            .input
-                            .update(cx, |state, cx| state.set_value(query.clone(), window, cx));
-                        self.palette_typed(query, cx);
+                        self.open_palette_with(&query, window, cx);
                     }
                     Some(path) if path.starts_with("settings?q=") => {
                         let query = path["settings?q=".len()..].to_string();
@@ -1994,20 +1971,7 @@ impl Workspace {
             Event::Searched { seq, results } if seq & sidebar_filter::SEQ_BIT != 0 => {
                 self.filter_searched(seq, results, cx)
             }
-            Event::Searched { seq, results } if seq == self.palette.seq => {
-                self.palette.searching = false;
-                match results {
-                    Ok(hits) => {
-                        self.palette.hits = hits;
-                        self.palette.failed = false;
-                    }
-                    Err(_) => {
-                        self.palette.hits.clear();
-                        self.palette.failed = true;
-                    }
-                }
-            }
-            Event::Searched { .. } => {}
+            Event::Searched { seq, results } => self.palette_searched(seq, results, cx),
             Event::Framed(Ok(frame)) => {
                 crate::measure::page_mark("framed");
                 // The panel takes the Library row it came from, for its ⋯; a page refused here clears it.
@@ -3609,7 +3573,7 @@ impl Workspace {
         }
         // Over typed text in the palette, Cmd+J hands the text off, as the palette's first row.
         if self.overlay.palette().is_some() {
-            let text = self.hand_off_text();
+            let text = self.hand_off_text(cx);
             self.close_palette(window, cx);
             if let Some(text) = text {
                 return self.hand_off(text, window, cx);
@@ -3641,7 +3605,7 @@ impl Workspace {
         }
         let mut text = String::new();
         if self.overlay.palette().is_some() {
-            text = self.hand_off_text().unwrap_or_default();
+            text = self.hand_off_text(cx).unwrap_or_default();
             self.close_palette(window, cx);
         }
         self.new_errand(text, window, cx);
@@ -4458,9 +4422,11 @@ impl Render for Workspace {
                     )
                 },
             )
-            .when(self.overlay.palette().is_some(), |root| {
-                root.child(deferred(self.render_palette(palette, cx)).with_priority(2))
-            })
+            .children(
+                self.overlay
+                    .palette()
+                    .map(|open| deferred(open.entity.clone()).with_priority(2)),
+            )
             .children(self.render_update_toast(palette, cx))
             .children(self.render_revoked_notice(palette, cx))
             .children(

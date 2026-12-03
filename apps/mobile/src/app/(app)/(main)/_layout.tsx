@@ -1,16 +1,20 @@
-import { Stack, router } from "expo-router";
-import { Platform, Pressable, useColorScheme } from "react-native";
+import { Stack, router, useRoute } from "expo-router";
+import { Platform, Pressable, StyleSheet, useColorScheme } from "react-native";
 import { useReducedMotion } from "react-native-reanimated";
 import { ERRANDS_ON } from "@/agent-errands";
 import { ToastProvider } from "@/toast";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
+import { isSettingsSheet } from "@/settings-sheet";
 import { font, useTheme } from "@/theme";
 
 export default function MainLayout() {
   const theme = useTheme();
   const dark = useColorScheme() === "dark";
   const reduceMotion = useReducedMotion();
+  // Opened for Settings on iPhone, this stack is a sheet (`settings-sheet.ts`): its first page closes it with × on the
+  // right, as a sheet's Done sits, and the status bar is light over the dimmed chat behind it.
+  const sheet = isSettingsSheet(useRoute().key, Platform.OS);
   // The grouped lists' bar, on their grey. iOS's own large title draws only once collapsed when its stack is pushed over
   // another (iOS 26, react-native-screens 4.30), and this stack is pushed over the chat, so a list sets its large title
   // in its content instead (`LargeTitle`), and its bar keeps no title.
@@ -21,29 +25,40 @@ export default function MainLayout() {
     // bar: the back arrow, and the title on the left in its 22 sp title size (DM Sans's display cut, 21 points or more).
     <ToastProvider>
       <Stack
-        screenOptions={({ navigation, route }) => ({
-          headerLeft: navigation.getState().routes[0]?.key === route.key
-            ? () => (
-                // The first page of the stack has no native Back: this one returns to the chat or sidebar under it.
-                <Pressable onPress={() => { haptic("tap"); router.back(); }} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }} accessibilityRole="button" accessibilityLabel="Back">
-                  <Icon name="back" size={18} color={theme.foreground} />
-                </Pressable>
-              )
-            : undefined,
-          headerUserInterfaceStyle: dark ? "dark" : "light",
-          statusBarStyle: dark ? "light" : "dark",
-          headerBackButtonDisplayMode: "minimal",
-          headerShadowVisible: false,
-          headerStyle: { backgroundColor: theme.screen },
-          headerTintColor: theme.foreground,
-          headerTitleStyle: Platform.OS === "android" ? { fontFamily: font.display, fontSize: 22 } : { fontFamily: font.medium, fontSize: 17 },
-          contentStyle: { backgroundColor: theme.screen },
-        })}
+        screenOptions={({ navigation, route }) => {
+          const first = navigation.getState().routes[0]?.key === route.key;
+          const close = () => { haptic("tap"); router.back(); };
+          return {
+            headerLeft: first && !sheet
+              ? () => (
+                  // The first page of the stack has no native Back: this one returns to the chat or sidebar under it.
+                  <Pressable onPress={close} style={styles.barButton} accessibilityRole="button" accessibilityLabel="Back">
+                    <Icon name="back" size={18} color={theme.foreground} />
+                  </Pressable>
+                )
+              : undefined,
+            headerRight: first && sheet
+              ? () => (
+                  <Pressable onPress={close} style={styles.barButton} accessibilityRole="button" accessibilityLabel="Close">
+                    <Icon name="close" size={17} color={theme.foreground} />
+                  </Pressable>
+                )
+              : undefined,
+            headerUserInterfaceStyle: dark ? "dark" : "light",
+            statusBarStyle: dark || sheet ? "light" : "dark",
+            headerBackButtonDisplayMode: "minimal",
+            headerShadowVisible: false,
+            headerStyle: { backgroundColor: theme.screen },
+            headerTintColor: theme.foreground,
+            headerTitleStyle: Platform.OS === "android" ? { fontFamily: font.display, fontSize: 22 } : { fontFamily: font.medium, fontSize: 17 },
+            contentStyle: { backgroundColor: theme.screen },
+          };
+        }}
       >
         {/* The lists brand v5 gives a large title (P18, P20, P21): 34 pt DM Sans Medium. */}
         <Stack.Screen name="chats" options={{ title: "Sessions", headerTitle: "", ...grouped }} />
         <Stack.Screen name="archived" options={{ title: "Archived" }} />
-        {/* Settings and the other entry pages share the first page's Back; drill-down pages keep native Back. */}
+        {/* The entry pages share the first page's Back (Settings, a sheet on iPhone, its ×); drill-down pages keep native Back. */}
         <Stack.Screen name="settings" options={{ title: "Settings", ...listTitle }} />
         {/* The pages Settings drills into (P68, P69, P71). A row that holds several pages opens their list first
             (`settings-group/[key]`, titled with the row's name), as the desktop's Settings groups them. */}
@@ -139,3 +154,7 @@ export default function MainLayout() {
     </ToastProvider>
   );
 }
+
+const styles = StyleSheet.create({
+  barButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+});

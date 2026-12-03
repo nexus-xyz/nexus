@@ -9,6 +9,7 @@ pub mod agent;
 pub mod agent_approvals;
 pub mod agent_brief;
 pub mod agent_cards;
+pub mod agent_compaction;
 pub mod agent_composer;
 pub mod agent_conversations;
 pub mod agent_discover;
