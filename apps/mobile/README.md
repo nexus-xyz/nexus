@@ -164,7 +164,8 @@ TestFlight ("TestFlight" below).
   points to Settings › Devices on that computer, which says why. When the computer rejects a command, the session
   says why in fixed words. A Gateway without command support asks for an update. Control and delivery
   are checked only while this screen is open and the app is active. The composer opens when this phone holds the
-  session's current key. The unsent message is saved per session, encrypted to this phone's key, and is removed
+  session's current key. While the device that approved this phone is not confirmed here, a locked session names it
+  and offers the same Confirm action as the session list. The unsent message is saved per session, encrypted to this phone's key, and is removed
   when the computer confirms the send. The live stream reconnects when the app returns to the foreground.
   - Scan the desktop's connection QR under **Settings → Devices**. Choose **Approve phone** on the computer.
     This phone keeps its existing key in the Keychain or Android Keystore (`src/device-key.ts`), creating one only when absent. Manual pairing shows a 16-character
