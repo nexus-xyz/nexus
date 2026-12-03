@@ -2273,7 +2273,7 @@ impl Workspace {
             super::pane_motion::Kind::Docked
         };
         let mut motion = self.side.motion.get();
-        let frame = motion.update(self.side.open, kind, std::time::Instant::now(), cx.reduce_motion());
+        let frame = motion.update(self.side.open, kind, cx.background_executor().now(), cx.reduce_motion());
         self.side.motion.set(motion);
         let Some(frame) = frame else {
             self.side.motion_task.borrow_mut().take();
@@ -2315,6 +2315,9 @@ impl Workspace {
     ) -> Option<(AnyElement, Option<AnyElement>)> {
         use super::pane_motion::Kind;
         let frame = frame?;
+        if frame.moving {
+            window.request_animation_frame();
+        }
         let in_title = frame.head_in_title();
         let maximized = self.side.maximized;
         // The layout comes from the motion, which keeps a leaving pane as it was.

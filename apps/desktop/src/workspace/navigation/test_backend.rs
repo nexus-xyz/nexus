@@ -18,6 +18,13 @@ pub(in crate::workspace) type AgentCall = (
 pub(in crate::workspace) type Sent = (Verb, String, Option<Value>);
 /// A fixed answer for a verb and path.
 pub(in crate::workspace) type Answer = (Verb, String, Value);
+
+struct RequestWatch {
+    verb: Verb,
+    path: String,
+    recorded: oneshot::Sender<()>,
+}
+
 #[derive(Clone)]
 pub(in crate::workspace) struct BackendProbe {
     pub url: String,
@@ -38,6 +45,7 @@ pub(in crate::workspace) struct BackendProbe {
     pub sent: Arc<Mutex<Vec<Sent>>>,
     /// A fixed answer for a verb and path, in place of `{}`.
     pub answers: Arc<Mutex<Vec<Answer>>>,
+    request_watch: Arc<Mutex<Option<RequestWatch>>>,
     sequence: Arc<AtomicU64>,
 }
 impl BackendProbe {
@@ -56,11 +64,19 @@ impl BackendProbe {
             profiles: Arc::default(),
             sent: Arc::default(),
             answers: Arc::default(),
+            request_watch: Arc::default(),
             sequence: Arc::new(AtomicU64::new(1)),
         }
     }
     fn called(&self, name: &'static str) {
         self.calls.lock().expect("fixture backend calls").push(name);
+    }
+
+    /// Signal after the next matching request is recorded.
+    pub fn watch_request(&self, verb: Verb, path: String) -> oneshot::Receiver<()> {
+        let (recorded, receiver) = oneshot::channel();
+        *self.request_watch.lock().unwrap() = Some(RequestWatch { verb, path, recorded });
+        receiver
     }
 
     pub fn member_ids(&self) -> Vec<u64> {
@@ -99,6 +115,14 @@ impl Backend for BackendProbe {
             .lock()
             .expect("fixture calls")
             .push((verb, path.clone(), body));
+        let watch = self
+            .request_watch
+            .lock()
+            .unwrap()
+            .take_if(|watch| watch.verb == verb && watch.path == path);
+        if let Some(watch) = watch {
+            watch.recorded.send(()).ok();
+        }
         let fixed = self
             .answers
             .lock()

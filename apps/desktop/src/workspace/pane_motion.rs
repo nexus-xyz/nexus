@@ -46,7 +46,7 @@ pub(super) struct Frame {
     pub(super) rest: Kind,
     pub(super) mode: Mode,
     epoch: usize,
-    from: f32,
+    position: f32,
     to: f32,
     pub(super) moving: bool,
 }
@@ -130,15 +130,13 @@ impl Motion {
         if !self.shown && self.transition.is_none() {
             return None;
         }
-        let (from, to, mode) = self
-            .transition
-            .map_or((1., 1., Mode::Slide), |step| (step.from, step.to, step.mode));
+        let (to, mode) = self.transition.map_or((1., Mode::Slide), |step| (step.to, step.mode));
         Some(Frame {
             kind: self.kind,
             rest: self.rest,
             mode,
             epoch: self.epoch,
-            from,
+            position: self.position(now, mode).unwrap_or(1.),
             to,
             moving: self.transition.is_some(),
         })
@@ -178,8 +176,9 @@ pub(super) fn render(pane: AnyElement, rest: f32, full: f32, state: Frame) -> An
         return pane;
     }
     let closing = state.to == 0.;
-    let (from, to) = (state.from, state.to);
-    let blocked = |frame: Stateful<Div>| {
+    // Layout wrappers stay unkeyed while the pane can take input. Removing them must
+    // preserve descendant IDs and their pending mouse presses.
+    let blocked = |frame: Div| {
         frame.capture_key_down(|_, _, cx| cx.stop_propagation()).child(
             div()
                 .absolute()
@@ -193,7 +192,6 @@ pub(super) fn render(pane: AnyElement, rest: f32, full: f32, state: Frame) -> An
         // The pane lays out at each width, as when its edge is dragged; the session gives way beside it.
         let span = (full - rest).max(0.);
         return div()
-            .id("side-pane-grow")
             .relative()
             .h_full()
             .flex()
@@ -203,39 +201,31 @@ pub(super) fn render(pane: AnyElement, rest: f32, full: f32, state: Frame) -> An
             .when(state.rest == Kind::Drawer, |frame| {
                 frame.absolute().top_0().right_0().bottom_0()
             })
-            .with_animation(
-                ("side-pane-grow", state.epoch),
-                Animation::new(crate::motion::PANEL).with_easing(move |time| easing(time, closing)),
-                move |frame, progress| frame.w(px(rest + span * (from + (to - from) * progress))),
-            )
+            .w(px(rest + span * state.position))
             .into_any_element();
     }
     let width = if state.kind == Kind::Expanded { full } else { rest };
     let drawer = state.kind == Kind::Drawer;
     let frame = div()
-        .id("side-pane-motion")
         .relative()
         .h_full()
         .flex_none()
         .overflow_hidden()
         // The tool's width stays fixed while the conversation gives it room.
         .child(div().relative().flex().w(px(width)).h_full().flex_none().child(pane))
-        .when(drawer, |frame| frame.absolute().top_0().right_0().bottom_0())
         .when(closing, blocked);
-    let style = move |frame: Stateful<Div>, fraction: f32| {
-        if drawer {
-            frame.w(px(width)).right(px(-16. * (1. - fraction))).opacity(fraction)
-        } else {
-            frame.w(px(width * fraction))
-        }
-    };
-    frame
-        .with_animation(
-            ("side-pane-slide", state.epoch),
-            Animation::new(crate::motion::PANEL).with_easing(move |time| easing(time, closing)),
-            move |frame, progress| style(frame, from + (to - from) * progress),
-        )
-        .into_any_element()
+    if drawer {
+        frame
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(px(-16. * (1. - state.position)))
+            .w(px(width))
+            .opacity(state.position)
+            .into_any_element()
+    } else {
+        frame.w(px(width * state.position)).into_any_element()
+    }
 }
 
 #[cfg(test)]
@@ -284,7 +274,7 @@ mod tests {
         let mut motion = Motion::default();
         assert!(!motion.update(true, Kind::Docked, now, false).expect("visible").moving);
         let closing = motion.update(false, Kind::Docked, now, false).expect("exit frame");
-        assert_eq!((closing.from, closing.to), (1., 0.));
+        assert_eq!((closing.position, closing.to), (1., 0.));
         assert!(
             motion
                 .update(false, Kind::Docked, now + Duration::from_millis(279), false)
@@ -303,12 +293,12 @@ mod tests {
         let mut motion = Motion::default();
         assert!(motion.update(false, Kind::Docked, now, false).is_none());
         let enter = motion.update(true, Kind::Docked, now, false).expect("entry");
-        assert_eq!((enter.from, enter.to), (0., 1.));
+        assert_eq!((enter.position, enter.to), (0., 1.));
         let halfway = now + Duration::from_millis(140);
         let position = motion.position(halfway, Mode::Slide).expect("sliding");
         let reverse = motion.update(false, Kind::Docked, halfway, false).expect("exit");
-        assert!((reverse.from - position).abs() < 0.0001);
-        assert!(reverse.from > 0. && reverse.from < 1.);
+        assert!((reverse.position - position).abs() < 0.0001);
+        assert!(reverse.position > 0. && reverse.position < 1.);
         assert!(reverse.epoch > enter.epoch);
     }
 
@@ -350,7 +340,7 @@ mod tests {
         motion.update(true, Kind::Docked, now, false);
         let grow = motion.update(true, Kind::Expanded, now, false).expect("grow");
         assert_eq!(
-            (grow.mode, grow.rest, grow.from, grow.to),
+            (grow.mode, grow.rest, grow.position, grow.to),
             (Mode::Grow, Kind::Docked, 0., 1.)
         );
         assert!(grow.growing() && !grow.expanded_at_rest());
@@ -358,7 +348,7 @@ mod tests {
         let halfway = now + Duration::from_millis(140);
         let position = motion.position(halfway, Mode::Grow).expect("growing");
         let shrink = motion.update(true, Kind::Docked, halfway, false).expect("shrink");
-        assert!((shrink.from - position).abs() < 0.0001 && shrink.to == 0.);
+        assert!((shrink.position - position).abs() < 0.0001 && shrink.to == 0.);
         let later = halfway + crate::motion::PANEL;
         assert!(!motion.update(true, Kind::Docked, later, false).expect("docked").moving);
         motion.update(true, Kind::Expanded, later, false);
@@ -386,7 +376,7 @@ mod tests {
         assert!(motion.update(false, Kind::Docked, later, false).is_none());
         let opening = motion.update(true, Kind::Expanded, later, false).expect("entry");
         assert_eq!(
-            (opening.kind, opening.mode, opening.from),
+            (opening.kind, opening.mode, opening.position),
             (Kind::Expanded, Mode::Slide, 0.)
         );
     }
