@@ -48,10 +48,6 @@ fn a_deep_team_path_stays_inside_the_page(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let crumbs = cx.debug_bounds("usage-crumbs").expect("the breadcrumb draws");
-    assert!(
-        crumbs.right() <= px(640.),
-        "breadcrumb ends at {:?}, past the 640 px page",
-        crumbs.right()
-    );
+    assert!(crumbs.right() <= px(640.), "the breadcrumb runs past the 640 px page");
     assert!(crumbs.size.height > px(24.), "a deep path wraps onto a second line");
 }
