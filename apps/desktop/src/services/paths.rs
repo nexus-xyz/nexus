@@ -1,6 +1,6 @@
 //! Where the app keeps its shared files: the data folder for the identifier `xyz.nexus.desktop`, which an older
 //! Nexus install also uses, so both show the same Code sessions. Its `settings.json` is read and written in
-//! `desktop_settings.rs`.
+//! `services/desktop_settings.rs`.
 
 use std::path::PathBuf;
 
@@ -82,7 +82,7 @@ pub fn cache_dir() -> PathBuf {
     base.unwrap_or_else(std::env::temp_dir).join("nexus-desktop-gpui")
 }
 
-/// This build's own settings, apart from the Nexus app's `settings.json` (`desktop_settings.rs`).
+/// This build's own settings, apart from the Nexus app's `settings.json` (`services/desktop_settings.rs`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AppSettings {
     /// `system`, `light` or `dark`.
@@ -601,7 +601,7 @@ pub fn save_reduce_motion(on: bool) -> Result<(), String> {
 }
 
 /// Settings › Appearance's "Nexus sounds" (`assistantSounds`): the soft sounds when the person sends and when Nexus
-/// replies (`sounds.rs`). On by default; off keeps `false`.
+/// replies (`services/sounds.rs`). On by default; off keeps `false`.
 pub fn assistant_sounds() -> bool {
     stored_setting("assistantSounds")
         .and_then(|value| value.as_bool())

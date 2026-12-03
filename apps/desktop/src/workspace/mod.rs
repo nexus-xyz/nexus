@@ -52,6 +52,7 @@ mod gateway_chat;
 mod gateway_groups;
 mod gateway_rows;
 mod kept_chats;
+pub(crate) mod key_bindings;
 mod launch_motion;
 mod live_chat;
 #[cfg(test)]
@@ -72,6 +73,7 @@ mod permission_queue;
 mod plan_probe;
 #[cfg(test)]
 mod plan_probe_tests;
+pub(crate) mod project_commands;
 mod project_dialog;
 mod project_drag;
 mod project_import_run;
@@ -84,6 +86,7 @@ mod project_page_tests;
 mod project_ui;
 mod projects_mode;
 mod rename_form;
+pub(crate) mod project_groups;
 mod render_sync;
 mod setup_fix;
 mod share_ui;
