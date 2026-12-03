@@ -40,7 +40,7 @@ export default function Computers() {
   // Remove revokes the computer's device: say so before, in plain words.
   const remove = (computer: ComputerPresence) => {
     haptic("longPress");
-    Alert.alert(`Remove ${computer.name}?`, removeText(computer.name), [
+    Alert.alert(`Remove ${computer.name}?`, removeText(computer.name, computer.runnerDeviceId === computers.approvedBy), [
       { text: "Cancel", style: "cancel" },
       { text: "Remove", style: "destructive", onPress: () => {
         if (!core || !gateway) return;

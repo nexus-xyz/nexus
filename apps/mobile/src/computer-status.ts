@@ -44,7 +44,9 @@ export function issueText(problem: ComputerProblem, organization?: string): stri
 }
 
 /** What Remove does to a computer, said before it does it. */
-export function removeText(name: string): string {
+export function removeText(name: string, approvedThisPhone = false): string {
+  // The device that approved this phone: removing it can take trust from the devices it approved after.
+  if (approvedThisPhone) return `${name} approved this phone. Removing it revokes its device: it stops syncing to this account until you set it up again, and this phone can stop trusting devices ${name} approved later, so other computers may stop showing here until you set them up again too.`;
   return `This revokes ${name}'s device. It stops syncing to this account, and this phone can't use it, until you set it up again on that computer.`;
 }
 

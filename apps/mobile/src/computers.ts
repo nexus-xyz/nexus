@@ -1,6 +1,7 @@
 import { CoreError, type CoreClient, type E2eDevice } from "@nexus/kit";
 import type { ComputerPresence, ComputerScope } from "@nexus/kit/computer-types";
 import { unconfirmedApprover } from "@nexus/kit/device-trust";
+import type { DeviceKey } from "@nexus/kit/e2e";
 import { checkComputerPresence, parseComputerRequestEnvelope, readComputerBranchList, readComputerSelection, readExecutionOrigin } from "@nexus/kit/computer-sessions";
 import { holderKind, revokeWith, thisDevice, webCryptoSigner } from "@nexus/kit/pairing";
 import { useFocusEffect } from "expo-router";
@@ -44,6 +45,11 @@ export async function removeComputer(core: CoreClient, gateway: string, runnerDe
   await revokeWith(core, sender.deviceId, webCryptoSigner(sender.holder), runnerDeviceId);
 }
 
+/** The device that approved this phone, as the devices list names it: Remove warns more for it. */
+export function phoneApprover(devices: E2eDevice[], holder: DeviceKey): string | undefined {
+  return thisDevice(devices, holder)?.approvedBy ?? undefined;
+}
+
 export function useComputers() {
   const core = useCore();
   const { gateway } = useAuth();
@@ -54,7 +60,7 @@ export function useComputers() {
   // `gateway`: Gateway vouches for the person's devices, so the computers come from presence alone. `issues`: the
   // computers Gateway lists that do not verify here, with why: none vanishes without a word. `approver`: the device
   // that approved this phone, while the person has not confirmed it here; until then no computer is trusted.
-  const [state, setState] = useState<{ owner: object; computers: ComputerPresence[]; issues: ComputerIssue[]; pending: PendingApproval[]; serverTime: number; at: number; error?: string; needsPairing?: boolean; gateway?: boolean; approver?: E2eDevice }>({ owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0 });
+  const [state, setState] = useState<{ owner: object; computers: ComputerPresence[]; issues: ComputerIssue[]; pending: PendingApproval[]; serverTime: number; at: number; error?: string; needsPairing?: boolean; gateway?: boolean; approver?: E2eDevice; approvedBy?: string }>({ owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0 });
   const refresh = useCallback(async () => {
     if (!gateway || reading.current === owner) return;
     reading.current = owner;
@@ -67,7 +73,8 @@ export function useComputers() {
         pendingApprovals(account.devices, sender.holder, Date.now(), account.trust),
         unconfirmedApprover(account.devices, { deviceId: sender.deviceId, ...sender.holder, holder: sender.holder, trust: account.trust }).catch(() => undefined),
       ]);
-      if (current.current === owner) setState((s) => ({ ...(s.owner === owner ? s : { owner, computers: [], issues: [], serverTime: 0, at: 0 }), pending, gateway: trusts, approver }));
+      const approvedBy = phoneApprover(account.devices, sender.holder);
+      if (current.current === owner) setState((s) => ({ ...(s.owner === owner ? s : { owner, computers: [], issues: [], serverTime: 0, at: 0 }), pending, gateway: trusts, approver, approvedBy }));
       const list = await core.computers();
       const checked = await Promise.all(list.computers.map(async (presence) => {
         const result = await checkComputerPresence({ presence, scope: account.scope, reader: account.sender, devices: account.devices });
@@ -76,8 +83,8 @@ export function useComputers() {
       if (current.current !== owner) return;
       const computers = checked.filter((c): c is ComputerPresence => !("problem" in c));
       const issues = checked.filter((c): c is ComputerIssue => "problem" in c);
-      setState({ owner, computers, issues, pending, serverTime: list.serverTime, at: Date.now(), gateway: trusts, approver });
-    } catch (e) { if (current.current !== owner) return; setState((s) => ({ ...(s.owner === owner ? s : { owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0 }), ...(e instanceof PairingError ? { pending: [], issues: [], gateway: e.trust === "gateway", approver: undefined } : {}), needsPairing: e instanceof PairingError, error: e instanceof CoreError && e.status === 404 ? "Update Nexus Gateway to connect computers from this phone." : e instanceof CoreError ? shownError(e) : e instanceof Error ? e.message : String(e) })); }
+      setState({ owner, computers, issues, pending, serverTime: list.serverTime, at: Date.now(), gateway: trusts, approver, approvedBy });
+    } catch (e) { if (current.current !== owner) return; setState((s) => ({ ...(s.owner === owner ? s : { owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0 }), ...(e instanceof PairingError ? { pending: [], issues: [], gateway: e.trust === "gateway", approver: undefined, approvedBy: undefined } : {}), needsPairing: e instanceof PairingError, error: e instanceof CoreError && e.status === 404 ? "Update Nexus Gateway to connect computers from this phone." : e instanceof CoreError ? shownError(e) : e instanceof Error ? e.message : String(e) })); }
     finally { if (reading.current === owner) reading.current = undefined; }
   }, [core, gateway, owner]);
   useFocusEffect(useCallback(() => {
@@ -86,7 +93,7 @@ export function useComputers() {
     const subscription = AppState.addEventListener("change", (s) => { if (s === "active") void refresh(); });
     return () => { clearInterval(timer); subscription.remove(); };
   }, [refresh]));
-  const visible = state.owner === owner ? state : { owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0, error: undefined, needsPairing: false, gateway: undefined, approver: undefined };
+  const visible = state.owner === owner ? state : { owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0, error: undefined, needsPairing: false, gateway: undefined, approver: undefined, approvedBy: undefined };
   return { ...visible, refresh, awake: (computer: ComputerPresence) => computer.enabled && computer.expiresAt > visible.serverTime + (Date.now() - visible.at) };
 }
 function parseSaved(value: unknown): ComputerSaved | undefined {

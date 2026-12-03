@@ -14,7 +14,7 @@ vi.mock("./computer-journal", () => ({ computerJournal: vi.fn() }));
 vi.mock("./computer-session", () => ({ computerSession: vi.fn() }));
 vi.mock("./pending-approvals", () => ({ pendingApprovals: async () => [] }));
 
-const { removeComputer } = await import("./computers");
+const { phoneApprover, removeComputer } = await import("./computers");
 
 const row = (id: string, key: DeviceKey, state: E2eDevice["state"] = "trusted"): E2eDevice => ({
   id, name: id, kind: "device", state, encryptionKey: b64u(key.encryptionKey), signingKey: b64u(key.signingKey),
@@ -53,4 +53,15 @@ it("never revokes this phone, an unknown device, or one revoked already", async 
 
 it("says what Remove does before it does it", () => {
   expect(removeText("MacBook")).toBe("This revokes MacBook's device. It stops syncing to this account, and this phone can't use it, until you set it up again on that computer.");
+});
+
+it("warns more when the computer is the one that approved this phone", () => {
+  const approved = devices.map((device) => device.id === "dev_phone" ? { ...device, approvedBy: "dev_mac" } : device);
+  expect(phoneApprover(approved, holder)).toBe("dev_mac");
+  expect(phoneApprover(devices, holder)).toBeUndefined();
+  const text = removeText("MacBook", true);
+  expect(text).toContain("MacBook approved this phone.");
+  expect(text).toContain("this phone can stop trusting devices MacBook approved later");
+  expect(text).toContain("other computers may stop showing here until you set them up again too");
+  expect(removeText("MacBook", false)).not.toContain("approved this phone");
 });
