@@ -6,46 +6,113 @@ fn config(env: &HashMap<String, String>) -> Value {
 }
 
 #[cfg(feature = "opencode")]
+fn delivered(names: &[&str], app_servers: crate::mcp_servers::AppServers) -> SessionMcp {
+    SessionMcp {
+        servers: names.iter().map(|name| json!({"name":name})).collect(),
+        app_servers,
+        remote: vec!["remote".into()],
+        left_out: vec!["unstarted".into()],
+    }
+}
+
+#[cfg(feature = "opencode")]
 #[test]
-fn each_modes_serialized_rules_put_reads_after_the_nexus_wildcard() {
-    for (mode, agent, edit, rest, mcp) in [
+fn each_modes_serialized_rules_put_reads_after_the_server_wildcards() {
+    let mcp = delivered(
+        &["nexus", "nexus_browser", "Nexus-extra", "Notes.Cloud"],
+        crate::mcp_servers::AppServers {
+            nexus: true,
+            browser: true,
+        },
+    );
+    let snapshot = include_str!("../../tests/fixtures/opencode-mcp-read-allows.txt");
+    let expected_reads: Vec<_> = snapshot.lines().collect();
+    let wildcards = ["nexus_*", "nexus_browser_*", "Nexus-extra_*", "Notes_Cloud_*"];
+    let check_mcp_rules = |rules: &Map<String, Value>, effect| {
+        let mut rules = rules.iter();
+        for key in wildcards {
+            assert_eq!(
+                rules.next().map(|(k, v)| (k.as_str(), v.as_str())),
+                Some((key, Some(effect)))
+            );
+        }
+        let reads: Vec<_> = rules
+            .map(|(key, value)| {
+                assert_eq!(value, "allow");
+                key.as_str()
+            })
+            .collect();
+        assert_eq!(reads, expected_reads);
+    };
+    for (mode, agent, edit, rest, mcp_effect) in [
         (PermissionMode::Default, "build", "ask", "ask", "ask"),
         (PermissionMode::AcceptEdits, "build", "allow", "ask", "ask"),
         (PermissionMode::Plan, "plan", "ask", "ask", "deny"),
         (PermissionMode::BypassPermissions, "build", "allow", "allow", "allow"),
     ] {
         let mut env = HashMap::new();
-        with_mode(&mut env, mode);
+        with_mode(&mut env, mode, &mcp);
         let config = config(&env);
         assert_eq!(config["default_agent"], agent);
-        let permission = config["permission"].as_object().expect("permission map");
-        let mut rules = permission.iter();
-        for (key, effect) in [
+        let mut permission = config["permission"].as_object().expect("permission map").clone();
+        for (action, effect) in [
             ("edit", edit),
             ("bash", rest),
             ("webfetch", rest),
             ("external_directory", rest),
-            ("nexus_*", mcp),
         ] {
-            assert_eq!(
-                rules.next().map(|(k, v)| (k.as_str(), v.as_str())),
-                Some((key, Some(effect)))
-            );
+            assert_eq!(permission.shift_remove(action), Some(json!(effect)));
         }
-        assert!(rules.all(|(key, value)| key.starts_with("nexus_") && value == "allow"));
-        for read in [
-            "nexus_readConnector",
-            "nexus_ask",
-            "nexus_recall",
-            "nexus_browser_browser_read",
-            "nexus_browser_browser_screenshot",
-        ] {
-            assert_eq!(permission[read], "allow");
-        }
-        for write in ["nexus_writeConnector", "nexus_remember", "nexus_browser_browser_click"] {
-            assert!(!permission.contains_key(write), "{write} must use the wildcard");
-        }
+        check_mcp_rules(&permission, mcp_effect);
+        check_mcp_rules(
+            config["agent"]["plan"]["permission"]
+                .as_object()
+                .expect("plan permission map"),
+            "deny",
+        );
+        let build_effect = if mode == PermissionMode::Plan {
+            "ask"
+        } else {
+            mcp_effect
+        };
+        check_mcp_rules(
+            config["agent"]["build"]["permission"]
+                .as_object()
+                .expect("build permission map"),
+            build_effect,
+        );
     }
+}
+
+#[cfg(feature = "opencode")]
+#[test]
+fn settings_replacements_and_overlapping_names_get_no_read_exceptions() {
+    let mut env = HashMap::new();
+    for replacement in ["nexus", "Nexus", "NEXUS"] {
+        let mcp = delivered(
+            &[replacement, "nexus_browser"],
+            crate::mcp_servers::AppServers::default(),
+        );
+        with_mode(&mut env, PermissionMode::Default, &mcp);
+        let config = config(&env);
+        assert_eq!(
+            config["agent"]["plan"]["permission"],
+            json!({(format!("{replacement}_*")):"deny","nexus_browser_*":"deny"})
+        );
+        assert!(config["permission"].get("nexus_recall").is_none());
+        assert!(config["permission"].get("nexus_browser_browser_read").is_none());
+    }
+    let mcp = delivered(
+        &["nexus", "nexus_browser_browser", "nexus_browser"],
+        crate::mcp_servers::AppServers {
+            nexus: true,
+            browser: true,
+        },
+    );
+    with_mode(&mut env, PermissionMode::Plan, &mcp);
+    let config = config(&env);
+    assert_eq!(config["permission"]["nexus_recall"], "allow");
+    assert!(config["permission"].get("nexus_browser_browser_read").is_none());
 }
 
 #[cfg(feature = "opencode")]
@@ -53,15 +120,15 @@ fn each_modes_serialized_rules_put_reads_after_the_nexus_wildcard() {
 fn the_mode_keeps_the_gateway_provider_already_in_the_config() {
     let gateway = json!({"enabled_providers": ["nexus"], "model": "nexus/zai/glm-5.3", "provider": {"nexus": {}}});
     let mut env = HashMap::from([(CONFIG_VAR.to_string(), gateway.to_string())]);
-    with_mode(&mut env, PermissionMode::AcceptEdits);
+    with_mode(&mut env, PermissionMode::AcceptEdits, &SessionMcp::default());
     let config = config(&env);
     assert_eq!(config["enabled_providers"], json!(["nexus"]));
     assert_eq!(config["model"], "nexus/zai/glm-5.3");
     assert_eq!(config["permission"]["edit"], "allow");
     // A config that is not a JSON object is replaced, not merged.
     let mut env = HashMap::from([(CONFIG_VAR.to_string(), "not json".to_string())]);
-    with_mode(&mut env, PermissionMode::Default);
-    assert_eq!(config_keys(&env), ["default_agent", "permission"]);
+    with_mode(&mut env, PermissionMode::Default, &SessionMcp::default());
+    assert_eq!(config_keys(&env), ["agent", "default_agent", "permission"]);
 }
 
 #[cfg(feature = "opencode")]
@@ -69,32 +136,6 @@ fn config_keys(env: &HashMap<String, String>) -> Vec<String> {
     let mut keys: Vec<String> = config(env).as_object().expect("object").keys().cloned().collect();
     keys.sort();
     keys
-}
-
-#[test]
-fn changing_permission_rules_needs_a_new_start() {
-    let modes = ACP_PROFILE.modes.expect("modes");
-    assert_eq!((modes.requested)(PermissionMode::Plan, None), Some("plan"));
-    assert_eq!((modes.requested)(PermissionMode::AcceptEdits, None), Some("build"));
-    assert_eq!((modes.requested)(PermissionMode::Auto, None), None);
-    assert!((modes.at_start)(PermissionMode::Default, PermissionMode::Plan));
-    assert!(Opencode.mode_change_requires_restart(PermissionMode::Default, PermissionMode::Plan));
-    assert!((modes.at_start)(PermissionMode::Plan, PermissionMode::Default));
-    assert!((modes.at_start)(PermissionMode::AcceptEdits, PermissionMode::Plan));
-    assert!((modes.at_start)(
-        PermissionMode::BypassPermissions,
-        PermissionMode::Plan
-    ));
-    assert!(!(modes.at_start)(
-        PermissionMode::AcceptEdits,
-        PermissionMode::AcceptEdits
-    ));
-    assert!((modes.at_start)(PermissionMode::AcceptEdits, PermissionMode::Default));
-    assert!((modes.at_start)(PermissionMode::Default, PermissionMode::AcceptEdits));
-    assert!((modes.at_start)(
-        PermissionMode::AcceptEdits,
-        PermissionMode::BypassPermissions
-    ));
 }
 
 #[test]
@@ -123,6 +164,41 @@ fn opencode_delivers_session_servers_and_keeps_the_fence_in_the_builtin_launcher
     let McpDelivery::Session(servers) = Opencode.mcp_servers(&[nexus, browser], &values) else {
         panic!("OpenCode should deliver its servers through ACP");
     };
+    assert!(
+        servers
+            .launchable
+            .values()
+            .all(|server| server.inherited == InheritedEnv::NoCredentials)
+    );
+    let inherited = [
+        session_var,
+        token_var,
+        nexus_local_agents::agents::OPENCODE_KEY_ENV,
+        "NEXUS_API_KEY",
+    ]
+    .map(|key| (key.into(), "inherited".into()));
+    let builtin = crate::mcp_launch::command(&servers.launchable[BUILTIN], inherited.clone());
+    let browser = crate::mcp_launch::command(&servers.launchable[BROWSER], inherited);
+    assert!(
+        builtin
+            .get_envs()
+            .any(|(key, value)| key == session_var && value == Some("cs_test".as_ref()))
+    );
+    assert!(
+        builtin
+            .get_envs()
+            .any(|(key, value)| key == token_var && value == Some("7".as_ref()))
+    );
+    assert!(
+        browser
+            .get_envs()
+            .any(|(key, value)| key == session_var && value.is_none())
+    );
+    assert!(
+        browser
+            .get_envs()
+            .any(|(key, value)| key == token_var && value.is_none())
+    );
     assert_eq!(servers.launchable[BUILTIN].env[session_var], "cs_test");
     assert_eq!(servers.launchable[BUILTIN].env[token_var], "7");
     assert!(!servers.launchable[BROWSER].env.contains_key(session_var));

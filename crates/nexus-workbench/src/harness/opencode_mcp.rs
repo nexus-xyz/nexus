@@ -1,47 +1,61 @@
 //! OpenCode's permission actions and ACP wrapper for MCP tool calls.
 
 use std::borrow::Cow;
+#[cfg(feature = "opencode")]
 use std::sync::LazyLock;
 
+#[cfg(feature = "opencode")]
+use serde_json::Map;
 use serde_json::Value;
 
 use crate::acp::{McpTool, tool_content_text};
-use crate::mcp_servers::{BROWSER, BUILTIN};
+#[cfg(feature = "opencode")]
+use crate::mcp_servers::{BROWSER, BUILTIN, SessionMcp, nexus_tools_safe_without_approval};
 
-static READ_ONLY_ACTIONS: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let memory = nexus_agent_memory::tools::definitions();
-    let browser = crate::browser_routing::tool_definitions();
-    let read_only = |tool: &Value| tool["annotations"]["readOnlyHint"] == true;
-    nexus_client::mcp_catalog::read_only_tool_names()
-        .map(|name| action(BUILTIN, name))
-        .chain(
-            memory
-                .iter()
-                .filter(|tool| read_only(tool))
-                .filter_map(|tool| tool["name"].as_str())
-                .map(|name| action(BUILTIN, name)),
-        )
-        .chain(
-            browser
-                .iter()
-                .filter(|tool| read_only(tool))
-                .filter_map(|tool| tool["name"].as_str())
-                .map(|name| action(BROWSER, name)),
-        )
-        .collect()
-});
+#[cfg(feature = "opencode")]
+const BROWSER_READS: &[&str] = &["browser_console", "browser_read", "browser_screenshot", "browser_tabs"];
 
-pub(super) fn read_only_actions() -> &'static [String] {
-    &READ_ONLY_ACTIONS
+#[cfg(feature = "opencode")]
+static NEXUS_READS: LazyLock<std::collections::BTreeSet<String>> = LazyLock::new(nexus_tools_safe_without_approval);
+
+/// OpenCode matches the last rule and keeps case and hyphens in MCP actions.
+/// See https://opencode.ai/docs/permissions/#actions.
+#[cfg(feature = "opencode")]
+pub(super) fn permissions(mcp: &SessionMcp, effect: &str) -> Map<String, Value> {
+    let names = mcp.names();
+    let mut rules = Map::new();
+    let prefix = |server: &str| format!("{}_", sanitize(server));
+    let mut custom_prefixes = Vec::new();
+    for name in &names {
+        let prefix = prefix(name);
+        rules.insert(format!("{prefix}*"), Value::String(effect.into()));
+        if !(name == BUILTIN && mcp.app_servers.nexus || name == BROWSER && mcp.app_servers.browser) {
+            custom_prefixes.push(prefix);
+        }
+    }
+    let mut allow = |server: &str, tool: &str| {
+        let action = format!("{}{}", prefix(server), sanitize(tool));
+        // A configured server may share an action namespace with one of the built-ins.
+        if !custom_prefixes.iter().any(|prefix| action.starts_with(prefix)) {
+            rules.insert(action, Value::String("allow".into()));
+        }
+    };
+    if mcp.app_servers.nexus && names.iter().any(|name| name == BUILTIN) {
+        for tool in &*NEXUS_READS {
+            allow(BUILTIN, tool);
+        }
+    }
+    if mcp.app_servers.browser && names.iter().any(|name| name == BROWSER) {
+        for tool in BROWSER_READS {
+            allow(BROWSER, tool);
+        }
+    }
+    rules
 }
 
-/// OpenCode keeps letters, digits, underscores and hyphens in MCP permission actions.
-/// See https://opencode.ai/docs/permissions/#actions.
-fn action(server: &str, tool: &str) -> String {
-    format!("{server}_{tool}")
-        .chars()
-        .map(|c| if name_char(c) { c } else { '_' })
-        .collect()
+#[cfg(feature = "opencode")]
+fn sanitize(name: &str) -> String {
+    name.chars().map(|c| if name_char(c) { c } else { '_' }).collect()
 }
 
 fn name_char(c: char) -> bool {
@@ -52,13 +66,23 @@ fn name_segment(name: &str) -> bool {
     !name.is_empty() && !name.contains("__") && name.chars().all(name_char)
 }
 
-fn first_call(output: &Value) -> Option<&Value> {
-    output.pointer("/metadata/toolCalls/0")
+fn tool_calls(output: &Value) -> Option<&[Value]> {
+    Some(output.pointer("/metadata/toolCalls")?.as_array()?.as_slice())
+}
+
+fn ambiguous(code: &str) -> bool {
+    code.match_indices("tools.").nth(1).is_some()
+        || code
+            .match_indices("tools")
+            .any(|(offset, word)| code[offset + word.len()..].trim_start().starts_with('['))
 }
 
 /// Wait for a direct call in the code or a tool name in the completed update.
 pub(super) fn wait_for_code(name: &str, title: &str, input: &Value) -> bool {
-    (name == "execute" || title == "execute") && input["code"].as_str().and_then(direct_call).is_none()
+    (name == "execute" || title == "execute")
+        && input["code"]
+            .as_str()
+            .is_none_or(|code| !ambiguous(code) && direct_call(code).is_none())
 }
 
 fn direct_call(code: &str) -> Option<(&str, &str)> {
@@ -78,7 +102,12 @@ pub(super) fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<Mcp
     if update["kind"] == "execute" {
         return None;
     }
-    let (server, tool, input) = if let Some(call) = first_call(&update["rawOutput"]) {
+    let code = update["rawInput"]["code"].as_str();
+    if code.is_some_and(ambiguous) {
+        return None;
+    }
+    let (server, tool, input) = if let Some(calls) = tool_calls(&update["rawOutput"]) {
+        let [call] = calls else { return None };
         let (server, tool) = call["tool"].as_str()?.split_once('.')?;
         (server, tool, call.get("input").map(Cow::Borrowed))
     } else {
@@ -88,8 +117,8 @@ pub(super) fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<Mcp
         {
             return None;
         }
-        let (server, tool) = direct_call(update["rawInput"]["code"].as_str()?)?;
-        // The whole code belongs on the approval card, including calls after the first.
+        let (server, tool) = direct_call(code?)?;
+        // Keep the code on the approval card.
         (server, tool, None)
     };
     if !name_segment(server)
@@ -108,7 +137,7 @@ pub(super) fn tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<Mcp
 
 /// Execute puts its call metadata in rawOutput and the result text in ACP content.
 pub(super) fn tool_output<'a>(raw: &Value, content: &'a [Value]) -> Option<&'a str> {
-    first_call(raw)?;
+    tool_calls(raw)?;
     let [entry] = content else { return None };
     tool_content_text(entry)
 }

@@ -168,7 +168,7 @@ fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
             .iter()
             .any(|event| matches!(event, Out::Event(WbEvent::Tool { .. })))
     );
-    let input = json!({"code":"await tools.nexus.remember({text: \"hello\"}); return await tools.nexus.recall({query: \"hello\"});"});
+    let input = json!({"code":"return await tools.nexus.remember({text: 'hello'});"});
     let running = update(
         &mut driver,
         json!({
@@ -201,8 +201,7 @@ fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
     ));
 
     let raw = json!({"metadata":{"toolCalls":[
-        {"tool":"nexus.remember","status":"completed","input":{"text":"hello"}},
-        {"tool":"nexus.recall","status":"completed","input":{"query":"hello"}}
+        {"tool":"nexus.remember","status":"completed","input":{"text":"hello"}}
     ],"truncated":false}});
     let done = update(
         &mut driver,
@@ -244,6 +243,49 @@ fn opencode_shows_its_execute_wrapper_as_one_mcp_row() {
             .iter()
             .any(|event| matches!(event, Out::Event(WbEvent::Tool { name, input, .. })
         if name == "mcp__nexus__remember" && input == &json!({"text":"hello"})))
+    );
+
+    for (id, code) in [
+        (
+            "several",
+            "await tools.nexus.recall({}); return await tools.nexus.writeConnector({});",
+        ),
+        (
+            "bracket",
+            "await tools.nexus.recall({}); return await tools['nexus'].writeConnector({});",
+        ),
+    ] {
+        let args = json!({"code":code});
+        let out = driver.read(
+            &json!({
+                "jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{
+                    "sessionId":"session-1","toolCall":{
+                        "toolCallId":id,"name":"execute","kind":"other","rawInput":args
+                    },"options":[]
+                }
+            })
+            .to_string(),
+        );
+        assert!(out.iter().any(
+            |event| matches!(event, Out::Event(WbEvent::Approval { tool, input, .. })
+            if tool == "execute" && input == &args)
+        ));
+    }
+
+    let multiple_results = update(
+        &mut driver,
+        json!({
+            "sessionUpdate":"tool_call","toolCallId":"multiple-results","title":"execute","kind":"other",
+            "status":"completed","rawOutput":{"metadata":{"toolCalls":[
+                {"tool":"nexus.recall","status":"completed","input":{}},
+                {"tool":"nexus.writeConnector","status":"completed","input":{}}
+            ]}}
+        }),
+    );
+    assert!(
+        multiple_results
+            .iter()
+            .any(|event| matches!(event, Out::Event(WbEvent::Tool { name, .. }) if name == "execute"))
     );
 
     let external = update(

@@ -368,21 +368,22 @@ impl AppTools {
         let program = self.program.to_string_lossy();
         let address = relay.address().to_string();
         let sign_in = nexus_workbench::session_choice::sign_in_identity(token);
+        let mut app_servers = mcp_servers::AppServers::default();
         if let Some((mut server, mut own)) = mcp_servers::builtin(&servers, &program, gateway, token) {
             let credential = relay.grant(thread, scope, run, &sign_in);
             mcp_servers::with_app_tools(&mut server, &mut own, &address, &credential);
-            if in_session {
-                mcp_servers::with_fence(&mut server, &mut own, fence);
-            }
+            mcp_servers::with_fence(&mut server, &mut own, fence);
             if self.local_memory {
                 mcp_servers::with_shared_memory(&mut server, &mut own, agent, thread, memory);
             }
+            app_servers.nexus = true;
             servers.insert(0, server);
             values.extend(own);
         }
         if !mcp_servers::named(&servers, BROWSER) {
             let credential = relay.grant(thread, scope, run, &sign_in);
             if let Some((server, own)) = mcp_servers::browser(&servers, &program, &address, &credential) {
+                app_servers.browser = true;
                 servers.push(server);
                 values.extend(own);
             }
@@ -403,7 +404,7 @@ impl AppTools {
         let session = match mcp_servers::session(agent, &servers, &values) {
             Some(session) if in_session => {
                 let token = relay.grant_launch(thread, scope, run, &sign_in, session.launchable.clone());
-                mcp_servers::session_entries(&program, &address, &token, &session)
+                mcp_servers::session_entries(&program, &address, &token, &session).with_app_servers(app_servers)
             }
             // The servers that did not start, for the session's notice.
             _ => mcp_servers::SessionMcp {

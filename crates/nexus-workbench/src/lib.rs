@@ -5263,7 +5263,11 @@ impl Workbench {
         // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode {
-            harness::opencode::with_mode(&mut launch.spawn.env, record.summary.permission_mode);
+            harness::opencode::with_mode(
+                &mut launch.spawn.env,
+                record.summary.permission_mode,
+                &launch.session_mcp,
+            );
         }
         let mut local_run = launch.local_run.take().map(|id| LocalRun {
             host: self.inner.host.clone(),

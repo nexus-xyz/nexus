@@ -672,8 +672,8 @@ impl Host for HeadlessHost {
                 ));
             };
             // An agent that takes its servers in its session gets them through the launcher, with no app tools.
-            let offers_tools =
-                behavior.app_tools().offered() || nexus_workbench::mcp_servers::in_session(request.agent);
+            let in_session_mcp = nexus_workbench::mcp_servers::in_session(request.agent);
+            let offers_tools = behavior.app_tools().offered() || in_session_mcp;
             let launch_env = agent_env(&shell);
             let launch_home = launch_env.get("HOME").cloned();
             let auto =
@@ -750,7 +750,9 @@ impl Host for HeadlessHost {
                 env.insert(variable.into(), dir.to_string_lossy().into_owned());
             }
             // Before the files: with it, Codex hands the fence to the person's own MCP servers too.
-            env.extend(fence_env.iter().cloned());
+            if !in_session_mcp {
+                env.extend(fence_env.iter().cloned());
+            }
             // The person's tokens and tools for this machine, read now: a token replaced since the last session applies.
             // An extra Claude account signs in with its own folder, so it gets no token ([`AgentFiles::apply`]).
             files.apply(
@@ -792,7 +794,7 @@ impl Host for HeadlessHost {
             // the remote servers it skipped.
             let configured_mcp = (request.agent != SessionAgent::Nexus && offers_tools)
                 .then(|| {
-                    if nexus_workbench::mcp_servers::in_session(request.agent) {
+                    if in_session_mcp {
                         return session_mcp.names();
                     }
                     let mut names = app_names;

@@ -2,7 +2,7 @@
 //!
 //! The picker's controls map to what OpenCode's ACP server offers. The model is its `model` option. The reasoning level
 //! is its `effort` option, whose levels are the picked model's variants. Plan only uses its `plan` agent.
-//! OpenCode reads each mode's permission rules at start ([`with_mode`]).
+//! OpenCode reads permission rules at start. The plan agent applies its own MCP rules when selected.
 
 use std::borrow::Cow;
 #[cfg(feature = "opencode")]
@@ -21,7 +21,9 @@ use super::{
 use crate::acp::{Driver, ModeMapping, Profile, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
-use crate::mcp_servers::{McpServer, Values, session_servers};
+#[cfg(feature = "opencode")]
+use crate::mcp_servers::SessionMcp;
+use crate::mcp_servers::{InheritedEnv, McpServer, Values, session_servers};
 
 use super::opencode_mcp;
 
@@ -55,7 +57,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         requested: |mode, _| agent_of(mode),
         confirm_opening: false,
         accepts_unreported_opening: false,
-        at_start: mode_requires_restart,
+        at_start: |started, mode| mode != PermissionMode::Plan && rules(started) != rules(mode),
         opening_notice: |_| None,
     }),
     auto: None,
@@ -85,41 +87,48 @@ fn agent_of(mode: PermissionMode) -> Option<&'static str> {
     }
 }
 
-/// OpenCode applies the last matching rule. Append read-only exceptions after the Nexus wildcard.
-fn rules(mode: PermissionMode) -> impl Iterator<Item = (&'static str, &'static str)> {
-    let (edit, rest, mcp) = match mode {
-        PermissionMode::Default | PermissionMode::Auto => ("ask", "ask", "ask"),
-        PermissionMode::AcceptEdits => ("allow", "ask", "ask"),
-        PermissionMode::Plan => ("ask", "ask", "deny"),
-        PermissionMode::BypassPermissions => ("allow", "allow", "allow"),
+fn rules(mode: PermissionMode) -> [(&'static str, &'static str); 4] {
+    let (edit, rest) = match mode {
+        PermissionMode::Default | PermissionMode::Plan | PermissionMode::Auto => ("ask", "ask"),
+        PermissionMode::AcceptEdits => ("allow", "ask"),
+        PermissionMode::BypassPermissions => ("allow", "allow"),
     };
     [
         ("edit", edit),
         ("bash", rest),
         ("webfetch", rest),
         ("external_directory", rest),
-        ("nexus_*", mcp),
     ]
-    .into_iter()
-    .chain(
-        opencode_mcp::read_only_actions()
-            .iter()
-            .map(|tool| (tool.as_str(), "allow")),
-    )
 }
 
-fn mode_requires_restart(current: PermissionMode, next: PermissionMode) -> bool {
-    rules(current).ne(rules(next))
+fn mcp_effect(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Default | PermissionMode::AcceptEdits | PermissionMode::Auto => "ask",
+        PermissionMode::Plan => "deny",
+        PermissionMode::BypassPermissions => "allow",
+    }
 }
 
-/// The config `mode` adds for OpenCode: its permission rules and the agent it opens on.
 #[cfg(feature = "opencode")]
-fn mode_config(mode: PermissionMode) -> Map<String, Value> {
-    let permission: Map<String, Value> = rules(mode)
+fn mode_config(mode: PermissionMode, mcp: &SessionMcp) -> Map<String, Value> {
+    let mut permission: Map<String, Value> = rules(mode)
+        .into_iter()
         .map(|(tool, effect)| (tool.to_owned(), Value::String(effect.to_owned())))
         .collect();
+    permission.extend(opencode_mcp::permissions(mcp, mcp_effect(mode)));
+    // A session opened in Plan only can switch live to Ask first.
+    let build_mode = if mode == PermissionMode::Plan {
+        PermissionMode::Default
+    } else {
+        mode
+    };
+    let agents = json!({
+        "plan": {"permission": opencode_mcp::permissions(mcp, mcp_effect(PermissionMode::Plan))},
+        "build": {"permission": opencode_mcp::permissions(mcp, mcp_effect(build_mode))},
+    });
     let mut config = Map::new();
     config.insert("permission".into(), Value::Object(permission));
+    config.insert("agent".into(), agents);
     if let Some(agent) = agent_of(mode) {
         config.insert("default_agent".into(), Value::String(agent.into()));
     }
@@ -129,7 +138,7 @@ fn mode_config(mode: PermissionMode) -> Map<String, Value> {
 /// Puts `mode`'s config into the launch's `OPENCODE_CONFIG_CONTENT`, keeping what the launch already put there (Gateway's
 /// provider). OpenCode merges it over the person's own config, so its rules win over theirs for these tools.
 #[cfg(feature = "opencode")]
-pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode) {
+pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &SessionMcp) {
     let mut config = env
         .get(CONFIG_VAR)
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -138,7 +147,7 @@ pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode) {
             _ => None,
         })
         .unwrap_or_default();
-    config.extend(mode_config(mode));
+    config.extend(mode_config(mode, mcp));
     env.insert(CONFIG_VAR.into(), Value::Object(config).to_string());
 }
 
@@ -229,8 +238,14 @@ impl Harness for Opencode {
     }
 
     fn mode_settings(&self, mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
-        let mut settings: Vec<(&'static str, String)> =
-            rules(mode).map(|(tool, effect)| (tool, effect.to_owned())).collect();
+        let mut settings: Vec<(&'static str, String)> = rules(mode)
+            .into_iter()
+            .map(|(tool, effect)| (tool, effect.to_owned()))
+            .collect();
+        settings.extend([
+            ("MCP tools", mcp_effect(mode).into()),
+            ("Built-in read-only MCP tools", "allow".into()),
+        ]);
         if let Some(agent) = agent_of(mode) {
             settings.push(("default_agent", agent.to_owned()));
         }
@@ -243,10 +258,6 @@ impl Harness for Opencode {
 
     fn default_mode(&self) -> PermissionMode {
         PermissionMode::Default
-    }
-
-    fn mode_change_requires_restart(&self, current: PermissionMode, next: PermissionMode) -> bool {
-        mode_requires_restart(current, next)
     }
 
     fn reads_plan_usage(&self) -> bool {
@@ -294,7 +305,11 @@ impl Harness for Opencode {
     }
 
     fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
-        McpDelivery::Session(session_servers(servers, values))
+        let mut session = session_servers(servers, values);
+        for server in session.launchable.values_mut() {
+            server.inherited = InheritedEnv::NoCredentials;
+        }
+        McpDelivery::Session(session)
     }
 
     fn mcp_launcher(

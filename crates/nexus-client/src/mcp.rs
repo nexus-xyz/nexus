@@ -25,12 +25,14 @@ use std::sync::Mutex;
 use crate::Method;
 use serde_json::{Map, Value, json};
 
-use crate::mcp_catalog::{CONTRACT, is_read_only, operations};
 use crate::url::enc;
 use crate::{Error, Result};
 
+// The embedded Gateway OpenAPI contract lets the crate build on its own.
+const CONTRACT: &str = include_str!("../contract/openapi.json");
 /// Newest first; an agent asking for another gets the newest (the protocol's negotiation).
 const PROTOCOL_VERSIONS: [&str; 5] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
+const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
 
 #[derive(Debug, Clone)]
 pub struct Tool {
@@ -86,9 +88,21 @@ fn inline(contract: &Value, schema: &Value, seen: &[&str]) -> Value {
 
 /// The tools, from the contract; a name that is not an operation of it panics, and a test runs this.
 pub fn tools() -> Vec<Tool> {
-    let contract = &*CONTRACT;
-    operations()
-        .map(|(name, method, path, op)| {
+    let contract: Value = serde_json::from_str(CONTRACT).expect("openapi.json");
+    let paths = contract["paths"].as_object().expect("paths");
+    crate::mcp_catalog::tool_names()
+        .iter()
+        .cloned()
+        .map(|name| {
+            let (method, path, op) = paths
+                .iter()
+                .find_map(|(path, item)| {
+                    METHODS
+                        .iter()
+                        .find(|m| item[**m]["operationId"] == name.as_str())
+                        .map(|m| (*m, path, &item[*m]))
+                })
+                .unwrap_or_else(|| panic!("mcp-tools.json: {name} is not an operation of openapi.json"));
             // A `$ref` parameter (`#/components/parameters/…`) is the one it points at. `Idempotency-Key` is left out
             // because the caller's client sends a fresh one with every write while `ClientOptions::idempotency` is
             // on, the default: `Client::call` (desktop) in `client.rs`, `blocking::Client::call` (CLI) in `blocking.rs`.
@@ -126,7 +140,7 @@ pub fn tools() -> Vec<Tool> {
                 }
                 properties.insert(
                     p["name"].as_str().unwrap_or_default().to_string(),
-                    inline(contract, &schema, &[]),
+                    inline(&contract, &schema, &[]),
                 );
             }
             let mut required: Vec<String> = params
@@ -136,19 +150,15 @@ pub fn tools() -> Vec<Tool> {
                 .collect();
             let body = op["requestBody"]["content"]["application/json"].get("schema");
             if let Some(schema) = body {
-                properties.insert("body".into(), inline(contract, schema, &[]));
+                properties.insert("body".into(), inline(&contract, schema, &[]));
                 if op["requestBody"]["required"] == true {
                     required.push("body".into());
                 }
             }
-            let plain = method == Method::GET
-                && op["responses"]["200"]["content"]
-                    .as_object()
-                    .is_some_and(|types| !types.is_empty() && types.keys().all(|t| t == "text/plain"));
             Tool {
-                description: op["summary"].as_str().unwrap_or(name).to_string(),
-                method,
-                path: path.to_owned(),
+                description: op["summary"].as_str().unwrap_or(&name).to_string(),
+                method: method.to_uppercase().parse().expect("an HTTP method"),
+                path: path.clone(),
                 parameters: params
                     .iter()
                     .map(|p| {
@@ -162,12 +172,15 @@ pub fn tools() -> Vec<Tool> {
                 input_schema: json!({ "type": "object", "properties": properties, "required": required }),
                 required,
                 read_only: op["x-nexus-read-only"] == true,
-                plain,
+                plain: method == "get"
+                    && op["responses"]["200"]["content"]
+                        .as_object()
+                        .is_some_and(|types| !types.is_empty() && types.keys().all(|t| t == "text/plain")),
                 answer_chars: op["x-nexus-mcp-answer-chars"]
                     .as_u64()
                     .and_then(|chars| usize::try_from(chars).ok()),
                 untrusted: op["x-nexus-untrusted-answer"] == true,
-                name: name.to_owned(),
+                name,
             }
         })
         .collect()
@@ -176,7 +189,7 @@ pub fn tools() -> Vec<Tool> {
 impl Tool {
     /// Whether this tool only reads: a `GET` or a read-only `POST` (`x-nexus-read-only`).
     pub fn is_read_only(&self) -> bool {
-        is_read_only(&self.method, self.read_only)
+        self.method == Method::GET || self.read_only
     }
 }
 
@@ -704,7 +717,7 @@ mod tests {
         let reads = |t: &&Tool| t.method == Method::GET || t.read_only;
         assert_eq!(tools.iter().filter(reads).count(), 46);
         assert_eq!(tools.len(), 82);
-        let contract = &*CONTRACT;
+        let contract: Value = serde_json::from_str(CONTRACT).expect("openapi.json");
         for (tool, listed) in tools.iter().zip(list(&tools)) {
             let method = tool.method.as_str().to_lowercase();
             assert_eq!(

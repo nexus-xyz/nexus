@@ -54,7 +54,7 @@ Your prompt lists the available MCP servers.
 | `nexus_app` | Subsessions: `start_session`, `message_session`, `wait_sessions`, `list_sessions`, `list_projects`, `stop_session`. Schedules: `schedule_session`, `list_schedules`, `cancel_schedule`. The Terminal tab: `terminal_run`, `terminal_read` and the other `terminal_` tools | Claude Code, Codex and you |
 | `nexus_browser` | The Browser tab: `browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_screenshot` and more | Claude Code, Codex, Antigravity, Grok and OpenCode |
 | `nexus` | Publish pages, use shared memory and call connectors | Claude Code, Codex, Antigravity, Grok and OpenCode |
-| The person's own servers, from Settings | Their tools | Claude Code, Codex, Antigravity, Grok and OpenCode |
+| The person's own servers, from Settings | OpenCode asks in Ask first and Accept edits, blocks in Plan only, and allows in Full access | Claude Code, Codex, Antigravity, Grok and OpenCode |
 
 - Full tool names are `mcp__<server>__<tool>`: `mcp__nexus_app__terminal_run`.
 - `terminal_run` runs a command in the session's Terminal tab, with its own exit status. Use it for a server that keeps running.

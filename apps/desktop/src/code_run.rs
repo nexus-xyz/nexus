@@ -2628,6 +2628,7 @@ impl Host for GpuiHost {
                 Default::default()
             };
             let mut values = crate::mcp::values(&servers);
+            let mut app_servers = nexus_workbench::mcp_servers::AppServers::default();
             // Nexus's own tools, under this app's sign-in, unless Settings has a server named nexus.
             if offers_tools
                 && let Ok(exe) = std::env::current_exe()
@@ -2649,6 +2650,7 @@ impl Host for GpuiHost {
                     &request.thread_id,
                     request.memory_sharing,
                 );
+                app_servers.nexus = true;
                 servers.insert(0, server);
                 values.extend(own);
             }
@@ -2667,6 +2669,7 @@ impl Host for GpuiHost {
                     &browser_token,
                 )
             {
+                app_servers.browser = true;
                 servers.push(server);
                 values.extend(own);
             }
@@ -2722,6 +2725,7 @@ impl Host for GpuiHost {
                             &launch_token,
                             &session,
                         )
+                        .with_app_servers(app_servers)
                     })
                     .unwrap_or_else(|| nexus_workbench::mcp_servers::SessionMcp::unstarted(&session)),
                 // The servers that did not start, for the session's notice.

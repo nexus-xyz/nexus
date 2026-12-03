@@ -58,8 +58,9 @@ Pick OpenCode, or an open-weight model, for a Cloud session in Nexus Desktop or 
 Nexus configures OpenCode's provider. You configure nothing.
 OpenCode never runs on a personal plan.
 On Linux, Nexus Desktop can also start OpenCode locally with the provider configured in OpenCode.
-Signed-in Desktop sessions can use Nexus tools and shared memory, plus the Browser tab.
-OpenCode asks before Nexus tools that make changes in Ask first and Accept edits.
+Signed-in sessions on this computer or a remote server linked to Desktop can use Nexus tools and the Browser tab.
+On this computer the Nexus tools include shared memory.
+Ask first and Accept edits ask before tools that change data or spend model budget.
 Plan only blocks those tools. Full access allows them.
-Stop the session before changing permission mode.
+OpenCode can switch live into Plan only.
 Cloud machine sessions show a notice when Nexus tools could not start.

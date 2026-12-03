@@ -115,19 +115,15 @@ fn every_agents_mode_settings() {
             (M::Plan, ["ask", "ask", "deny"], "plan"),
             (M::BypassPermissions, ["allow", "allow", "allow"], "build"),
         ] {
-            let mut expected = settings(&[
+            let expected = settings(&[
                 ("edit", edit),
                 ("bash", rest),
                 ("webfetch", rest),
                 ("external_directory", rest),
-                ("nexus_*", mcp),
+                ("MCP tools", mcp),
+                ("Built-in read-only MCP tools", "allow"),
+                ("default_agent", agent),
             ]);
-            expected.0.extend(
-                super::opencode_mcp::read_only_actions()
-                    .iter()
-                    .map(|tool| (tool.as_str(), "allow".into())),
-            );
-            expected.0.push(("default_agent", agent.into()));
             assert_eq!(
                 harness(SessionAgent::Opencode).mode_settings(mode, &run),
                 expected,

@@ -118,8 +118,8 @@ pub enum InheritedEnv {
     #[default]
     #[serde(rename = "app_credential_only")]
     AppCredentialOnly,
-    /// All of it but every credential variable ([`crate::credential_env`]): Claude Code's servers
-    /// ([`launcher_config`]), which inherit Claude Code's whole environment, the Nexus token included.
+    /// All of it but every credential variable ([`crate::credential_env`]). Claude Code and OpenCode can hold
+    /// the Nexus token in their environments.
     #[serde(rename = "no_credentials")]
     NoCredentials,
 }
@@ -196,6 +196,13 @@ pub fn launch_arg(name: &str) -> String {
     format!("{LAUNCH_ARG}={name}")
 }
 
+/// Built-in servers added by the app rather than loaded from Settings.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct AppServers {
+    pub nexus: bool,
+    pub browser: bool,
+}
+
 /// What a session-protocol agent gets for its MCP servers at launch ([`crate::Launch::session_mcp`]).
 #[derive(Clone, Default, PartialEq)]
 pub struct SessionMcp {
@@ -205,6 +212,7 @@ pub struct SessionMcp {
     pub remote: Vec<String>,
     /// Servers that could not start for this run.
     pub left_out: Vec<String>,
+    pub app_servers: AppServers,
 }
 
 impl SessionMcp {
@@ -215,6 +223,11 @@ impl SessionMcp {
             left_out: servers.launchable.keys().cloned().collect(),
             ..Self::default()
         }
+    }
+
+    pub fn with_app_servers(mut self, app_servers: AppServers) -> Self {
+        self.app_servers = app_servers;
+        self
     }
 
     /// The servers the agent gets, by name.
@@ -241,7 +254,7 @@ pub fn session_entries(program: &str, address: &str, token: &str, servers: &Sess
             .map(|name| serde_json::json!({"name": name, "command": program, "args": [launch_arg(name)], "env": env}))
             .collect(),
         remote: servers.remote.clone(),
-        left_out: Vec::new(),
+        ..SessionMcp::default()
     }
 }
 
@@ -592,6 +605,26 @@ pub fn builtin(servers: &[McpServer], program: &str, gateway: &str, token: &str)
     };
     let values = BTreeMap::from([(URL_VAR.into(), gateway.into()), (TOKEN_VAR.into(), token.into())]);
     Some((server, Values::from([(BUILTIN.into(), values)])))
+}
+
+/// Built-in Nexus tools that can run without approval. Ask can spend model budget.
+#[cfg(any(feature = "opencode", feature = "memory-mcp"))]
+pub fn nexus_tools_safe_without_approval() -> std::collections::BTreeSet<String> {
+    nexus_client::mcp::tools()
+        .into_iter()
+        .filter(|tool| tool.is_read_only())
+        .map(|tool| tool.name)
+        .chain(
+            nexus_agent_memory::tools::definitions()
+                .into_iter()
+                .filter_map(|definition| {
+                    (definition["annotations"]["readOnlyHint"] == true)
+                        .then(|| definition["name"].as_str().map(String::from))
+                        .flatten()
+                }),
+        )
+        .filter(|name| name != nexus_client::mcp_catalog::ASK_TOOL_NAME)
+        .collect()
 }
 
 /// Adds the native session's fence to the built-in server so it can fence connector writes.

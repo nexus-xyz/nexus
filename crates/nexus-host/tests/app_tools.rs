@@ -45,11 +45,11 @@ fn the_binary_serves_the_apps_tools_and_needs_a_runs_variables() {
     assert!(said.contains("Usage"), "{said}");
 }
 
-/// Claude Code starts the server through the launcher with its whole environment. The server gets its own values and
-/// the person's variables, and none of the credentials Claude Code holds.
+/// The app launcher keeps the server's values and removes session credentials and the runner fence.
 #[cfg(unix)]
 #[test]
-fn the_launcher_starts_claudes_server_without_credentials() {
+fn the_launcher_starts_servers_without_credentials_or_the_inherited_fence() {
+    use nexus_client::fence::{SESSION_VAR, TOKEN_VAR};
     use nexus_host::app_relay::{AppRelay, AppTools, Current};
     use nexus_host::server::Hub;
     use nexus_workbench::event::SessionAgent;
@@ -69,56 +69,83 @@ fn the_launcher_starts_claudes_server_without_credentials() {
     }))
     .expect("handed");
     tools.set_servers(handed);
-    let launched = tools.launch(
-        SessionAgent::Claude,
-        "t1",
-        "gw|acme",
-        "ns_1",
-        "https://gw",
-        "nx_tok",
-        Default::default(),
-        &[],
-    );
-    let value = |name: &str| {
-        launched
-            .env
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| value.clone())
-            .unwrap_or_else(|| panic!("no {name} in {:?}", launched.env))
-    };
+    for (agent, run) in [(SessionAgent::Claude, "ns_1"), (SessionAgent::Opencode, "ns_2")] {
+        let launched = tools.launch(
+            agent,
+            "t1",
+            "gw|acme",
+            run,
+            "https://gw",
+            "nx_tok",
+            Default::default(),
+            &[],
+        );
+        let value = |name: &str| {
+            if let Some(db) = launched.session.servers.iter().find(|server| server["name"] == "db") {
+                assert!(launched.session.app_servers.nexus && launched.session.app_servers.browser);
+                db["env"]
+                    .as_array()
+                    .expect("ACP environment")
+                    .iter()
+                    .find(|variable| variable["name"] == name)
+                    .and_then(|variable| variable["value"].as_str())
+                    .expect("launcher variable")
+                    .to_owned()
+            } else {
+                launched
+                    .env
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .expect("launcher variable")
+                    .1
+                    .clone()
+            }
+        };
+        let opencode_key = nexus_client::local_agents::agents::OPENCODE_KEY_ENV;
 
-    let output = nexus_workbench::process::command(env!("CARGO_BIN_EXE_nexus-host"))
-        .arg("--mcp-launch=db")
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env(APP_ADDRESS_VAR, value(APP_ADDRESS_VAR))
-        .env(APP_TOKEN_VAR, value(APP_TOKEN_VAR))
-        .env("ANTHROPIC_AUTH_TOKEN", "dummy")
-        .env("ANTHROPIC_API_KEY", "dummy")
-        .env("NEXUS_MCP_TOKEN", "dummy")
-        .env("OTEL_EXPORTER_OTLP_LOGS_HEADERS", "dummy")
-        .env("CLAUDE_CODE_MESSAGING_TOKEN", "dummy")
-        .env("PERSON_OWN", "kept")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap_or_else(|e| panic!("{e}"));
-    let said = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(output.status.success(), "{:?}: {stderr}", output.status);
-    let lines: Vec<&str> = said.lines().collect();
-    assert!(lines.contains(&"DB_TOKEN=db-own"), "{said}\n{stderr}");
-    assert!(lines.contains(&"PERSON_OWN=kept"), "{said}\n{stderr}");
-    let names: Vec<&str> = lines.iter().filter_map(|line| line.split('=').next()).collect();
-    for credential in [
-        "ANTHROPIC_AUTH_TOKEN",
-        "ANTHROPIC_API_KEY",
-        "NEXUS_MCP_TOKEN",
-        "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
-        "CLAUDE_CODE_MESSAGING_TOKEN",
-        APP_TOKEN_VAR,
-    ] {
-        assert!(!names.contains(&credential), "{credential} reached the server: {said}");
+        let output = nexus_workbench::process::command(env!("CARGO_BIN_EXE_nexus-host"))
+            .arg("--mcp-launch=db")
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env(APP_ADDRESS_VAR, value(APP_ADDRESS_VAR))
+            .env(APP_TOKEN_VAR, value(APP_TOKEN_VAR))
+            .env("ANTHROPIC_AUTH_TOKEN", "dummy")
+            .env("ANTHROPIC_API_KEY", "dummy")
+            .env("NEXUS_MCP_TOKEN", "dummy")
+            .env("OTEL_EXPORTER_OTLP_LOGS_HEADERS", "dummy")
+            .env("CLAUDE_CODE_MESSAGING_TOKEN", "dummy")
+            .env(opencode_key, "dummy")
+            .env("NEXUS_API_KEY", "dummy")
+            .env(SESSION_VAR, "cs_inherited")
+            .env(TOKEN_VAR, "7")
+            .env("PERSON_OWN", "kept")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{:?}: {stderr}", output.status);
+        let lines: Vec<&str> = said.lines().collect();
+        assert!(lines.contains(&"DB_TOKEN=db-own"), "{said}\n{stderr}");
+        assert!(lines.contains(&"PERSON_OWN=kept"), "{said}\n{stderr}");
+        let names: Vec<&str> = lines.iter().filter_map(|line| line.split('=').next()).collect();
+        for credential in [
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_API_KEY",
+            "NEXUS_MCP_TOKEN",
+            "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+            "CLAUDE_CODE_MESSAGING_TOKEN",
+            APP_TOKEN_VAR,
+            opencode_key,
+            "NEXUS_API_KEY",
+            SESSION_VAR,
+            TOKEN_VAR,
+        ] {
+            assert!(
+                !names.contains(&credential),
+                "{agent:?}: {credential} reached the server: {said}"
+            );
+        }
     }
 }
 

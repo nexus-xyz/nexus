@@ -2,7 +2,6 @@
 //! `~/.gemini/config/config.json` (`userSettings.globalPermissionGrants`), previews the exact
 //! `mcp(nexus/...)` rules that will be added, and writes or removes them on confirmation.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::{h_flex, v_flex};
@@ -18,20 +17,10 @@ use crate::palette::Palette;
 /// `mcp(nexus/<tool>)` permission rule, sorted and deduplicated.
 /// Excludes `ask` because it spends model budget and can create chat sessions.
 pub(super) fn nexus_read_only_rules() -> Vec<String> {
-    let mut names = BTreeSet::new();
-    for tool in nexus_client::mcp::tools() {
-        if tool.is_read_only() {
-            names.insert(tool.name);
-        }
-    }
-    for def in nexus_agent_memory::tools::definitions() {
-        if def["annotations"]["readOnlyHint"] == true
-            && let Some(name) = def["name"].as_str()
-        {
-            names.insert(name.to_string());
-        }
-    }
-    names.into_iter().map(|name| format!("mcp(nexus/{name})")).collect()
+    nexus_workbench::mcp_servers::nexus_tools_safe_without_approval()
+        .into_iter()
+        .map(|name| format!("mcp(nexus/{name})"))
+        .collect()
 }
 
 fn non_empty_env(name: &str) -> Option<PathBuf> {

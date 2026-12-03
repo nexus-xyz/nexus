@@ -46,8 +46,8 @@ pub fn answer(reply: &str) -> Result<Launchable, String> {
 }
 
 /// The command for `server`, which would inherit the launcher's environment, `inherited`. The launcher's own credential
-/// is never passed on, and the server keeps of the rest what its [`InheritedEnv`] says. The server's own environment is
-/// added last, so a value it declares reaches it under any name.
+/// and the runner fence are removed. The server keeps other inherited variables according to its [`InheritedEnv`].
+/// Its own environment is added last.
 pub fn command(server: &Launchable, inherited: impl IntoIterator<Item = (OsString, OsString)>) -> Command {
     let mut command = crate::process::command(&server.command);
     command.args(&server.args);
@@ -69,6 +69,8 @@ pub fn command(server: &Launchable, inherited: impl IntoIterator<Item = (OsStrin
         .env_remove(APP_TOKEN_VAR)
         .env_remove(LAUNCH_ADDRESS_VAR)
         .env_remove(LAUNCH_TOKEN_VAR)
+        .env_remove(nexus_client::fence::SESSION_VAR)
+        .env_remove(nexus_client::fence::TOKEN_VAR)
         .envs(&server.env);
     command
 }
@@ -241,7 +243,17 @@ mod tests {
             .iter()
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .filter(|name| !["GOOGLE_CLOUD_PROJECT", "PATH"].contains(&name.as_str()))
-            .chain([APP_ADDRESS_VAR, APP_TOKEN_VAR, LAUNCH_ADDRESS_VAR, LAUNCH_TOKEN_VAR].map(String::from))
+            .chain(
+                [
+                    APP_ADDRESS_VAR,
+                    APP_TOKEN_VAR,
+                    LAUNCH_ADDRESS_VAR,
+                    LAUNCH_TOKEN_VAR,
+                    nexus_client::fence::SESSION_VAR,
+                    nexus_client::fence::TOKEN_VAR,
+                ]
+                .map(String::from),
+            )
             .collect();
         expected.sort();
         expected.dedup();
@@ -265,7 +277,14 @@ mod tests {
         let agy = command(&server("db-mcp", &[], InheritedEnv::AppCredentialOnly), inherited);
         assert_eq!(
             removed(&agy),
-            [APP_ADDRESS_VAR, APP_TOKEN_VAR, LAUNCH_ADDRESS_VAR, LAUNCH_TOKEN_VAR]
+            [
+                nexus_client::fence::SESSION_VAR,
+                nexus_client::fence::TOKEN_VAR,
+                APP_ADDRESS_VAR,
+                APP_TOKEN_VAR,
+                LAUNCH_ADDRESS_VAR,
+                LAUNCH_TOKEN_VAR,
+            ]
         );
     }
 
