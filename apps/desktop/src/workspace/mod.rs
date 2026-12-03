@@ -4074,8 +4074,9 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, window, cx| this.go(1, window, cx))),
                 )
             });
-        // Every head is 44 (`tokens::HEAD`); GPUI Kit's is 34. No hairline under it: GPUI Kit draws a bottom border,
-        // which cut across the sidebar's tone. The head is art-free: a screen's art starts under it.
+        // Every head is 44 (`tokens::HEAD`); GPUI Kit's is 34. No border on the bar: GPUI Kit's bottom border cut across
+        // the sidebar's tone. The rule under the session and the Workbench is `under_head`'s, beside the sidebar card.
+        // The head is art-free: a screen's art starts under it.
         // It starts `frost::INSET` below the window's top, as the sidebar card does, and is clear: the window's ground
         // and the card show under it.
         TitleBar::new()
@@ -4085,6 +4086,7 @@ impl Workspace {
             .bg(transparent_black())
             .child(
                 without_text_selection(h_flex().id("title-bar-content"))
+                    .debug_selector(|| "title-bar-content".into())
                     // GPUI Kit's bar never shrinks below its content's width, so a crowded title ran past the window's
                     // edge. A zero basis that grows takes the bar's width, not its content's (`title_fit.rs`).
                     .h_full()
@@ -4230,39 +4232,39 @@ impl Render for Workspace {
                 .relative()
                 .size_full()
                 .child(self.render_sidebar(cx))
-                .children(side_pane)
+                .child(under_head(palette).children(side_pane))
                 .into_any_element(),
             Auth::SignedIn | Auth::Local => {
                 let landing = self.onboarding.landing();
+                // The main area is a cached view (`pane.rs`): a page's frame does not lay it out again. After
+                // onboarding it rises in once, as the sidebar opens (`onboarding.rs`).
+                let main = onboarding::land(
+                    landing,
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        .children(self.panes.as_ref().map(|center| {
+                            // A chat's or a Code session's transcript is a cached pane of its own (`pane.rs`), and
+                            // GPUI draws again every cached view inside one it draws again: there, the main area
+                            // is not cached, so a caret blink keeps the transcript and draws only the composer.
+                            if matches!(self.view, View::Chat | View::Code(_)) {
+                                return center.clone().into_any_element();
+                            }
+                            let mut style = StyleRefinement::default();
+                            style.size.width = Some(relative(1.).into());
+                            style.size.height = Some(relative(1.).into());
+                            center.clone().cached(style).into_any_element()
+                        }))
+                        // The closed Workbench's tools, over the session's right gutter.
+                        .children(self.render_workbench_overview(palette, window, cx)),
+                );
                 h_flex()
                     .relative()
                     .size_full()
                     .child(self.render_sidebar(cx))
-                    // The main area is a cached view (`pane.rs`): a page's frame does not lay it out again. After
-                    // onboarding it rises in once, as the sidebar opens (`onboarding.rs`).
-                    .child(onboarding::land(
-                        landing,
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h_full()
-                            .children(self.panes.as_ref().map(|center| {
-                                // A chat's or a Code session's transcript is a cached pane of its own (`pane.rs`), and
-                                // GPUI draws again every cached view inside one it draws again: there, the main area
-                                // is not cached, so a caret blink keeps the transcript and draws only the composer.
-                                if matches!(self.view, View::Chat | View::Code(_)) {
-                                    return center.clone().into_any_element();
-                                }
-                                let mut style = StyleRefinement::default();
-                                style.size.width = Some(relative(1.).into());
-                                style.size.height = Some(relative(1.).into());
-                                center.clone().cached(style).into_any_element()
-                            }))
-                            // The closed Workbench's tools, over the session's right gutter.
-                            .children(self.render_workbench_overview(palette, window, cx)),
-                    ))
-                    .children(side_pane)
+                    .child(under_head(palette).child(main).children(side_pane))
                     .into_any_element()
             }
             Auth::Restoring => self.render_startup_shell(palette),
@@ -4528,9 +4530,27 @@ impl Workspace {
     }
 }
 
-/// The 1px border line between two panes, full height and layout-neutral: place it with `left_0` or `right`.
+/// The border line between two panes, full height and layout-neutral: place it with `left_0` or `right`.
 pub(super) fn hairline(palette: Palette) -> Div {
-    div().absolute().top_0().bottom_0().w(px(1.)).bg(palette.border)
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(px(crate::tokens::HAIRLINE))
+        .bg(palette.border)
+}
+
+/// The columns under the window's head, beside the sidebar card: the session and the Workbench. One hairline runs along
+/// their top, under both column heads, and meets the divider between them, which starts under it.
+pub(super) fn under_head(palette: Palette) -> Div {
+    h_flex()
+        .relative()
+        .flex_1()
+        .min_w(px(0.))
+        .h_full()
+        .debug_selector(|| "under-head".into())
+        .border_t(px(crate::tokens::HAIRLINE))
+        .border_color(palette.border)
 }
 
 /// A 28px icon button in the title bar.
