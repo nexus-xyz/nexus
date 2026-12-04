@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLAIM_STALL_MS, codeControlSession, deliveryPending, deliveryText, POLL_MS, SLOW_POLL_MS } from "./code-control";
 import type { CodeWait, CodeWaitStore } from "./code-draft";
 import { commandFeed } from "./command-feed";
+import type { ComputerLinks } from "./computer-links";
+import { LinkError } from "@nexus/kit/link/device-link";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const missing = () => json({ error: { message: "Not found", code: "not_found" } }, 404);
@@ -708,5 +710,67 @@ describe("receipts on the session's stream", () => {
       close();
       session.pause();
     }
+  });
+});
+
+describe("over a live device link", () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function fakeLinks(result: () => Promise<{ state: "completed" | "rejected" }>) {
+    const listeners = new Set<() => void>();
+    let live = true;
+    let control: ((value: { threadId: string; enabled: boolean }) => void) | undefined;
+    const commands: { threadId: string; action: CodeAction }[] = [];
+    const links = {
+      live: () => live,
+      online: () => live,
+      subscribe: (_computerId: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+      watch: (_computerId: string, _threadId: string, _after: number, listener: { control?: typeof control }) => { control = listener.control; return () => { control = undefined; }; },
+      control: () => undefined,
+      command: (_computerId: string, input: { threadId: string; action: CodeAction }, onState?: (state: string) => void) => {
+        commands.push(input);
+        onState?.("claimed");
+        return { id: "link-command", done: result() };
+      },
+    } as unknown as ComputerLinks;
+    return { links, commands, control: (enabled: boolean) => control?.({ threadId: FIXTURE.threadId, enabled }), drop: () => { live = false; for (const listener of listeners) listener(); } };
+  }
+
+  it("takes control state and sends commands on the link, with no control poll and no mailbox post", async () => {
+    const { session, core, posts } = await setup();
+    const controlReads = vi.spyOn(core, "codeControl");
+    const fake = fakeLinks(async () => ({ state: "completed" }));
+    session.attachLink(fake.links, "computer-1");
+    fake.control(true);
+    expect(session.snapshot().control.kind).toBe("ready");
+    const before = controlReads.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(controlReads.mock.calls.length).toBe(before);
+    await session.submit({ kind: "send", text: "Ship it" });
+    expect(fake.commands).toEqual([{ threadId: FIXTURE.threadId, action: { kind: "send", text: "Ship it" } }]);
+    expect(session.snapshot().delivery).toMatchObject({ kind: "completed", id: "link-command" });
+    expect(posts).toEqual([]);
+    fake.control(false);
+    expect(session.snapshot().control.kind).toBe("disabled");
+    // The link went away: Gateway's control is read again.
+    fake.drop();
+    await vi.waitFor(() => expect(controlReads.mock.calls.length).toBeGreaterThan(before));
+    session.pause();
+    session.attachLink(undefined, undefined);
+  });
+
+  it("leaves a command unconfirmed when the link drops after the computer claimed it", async () => {
+    const { session, posts } = await setup();
+    const fake = fakeLinks(async () => { throw new LinkError("closed"); });
+    session.attachLink(fake.links, "computer-1");
+    fake.control(true);
+    await session.submit({ kind: "stop" });
+    expect(session.snapshot().stop).toMatchObject({ kind: "unconfirmed", id: "link-command" });
+    expect(posts).toEqual([]);
+    session.pause();
+    session.attachLink(undefined, undefined);
   });
 });

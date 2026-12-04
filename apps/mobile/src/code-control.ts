@@ -3,8 +3,12 @@ import { b64u, type DeviceKey } from "@nexus/kit/e2e";
 import { controlAvailability, controlNow, controlWaitable, sealCodeCommand, signCodeCommandCancel } from "@nexus/kit/remote-control";
 import { gatewayKeyCopies, ThreadKeys } from "@nexus/kit/synced-sessions";
 import type { CodeWait, CodeWaitStore } from "./code-draft";
+import { LinkReplyError } from "@nexus/kit/link/device-link";
+import type { LinkControl } from "@nexus/kit/link/protocol";
 import { CommandFeed, commandFeed, type FeedChange } from "./command-feed";
+import type { ComputerLinks } from "./computer-links";
 import { transientError } from "./connection-errors";
+import { readDevices } from "./remote-cache";
 import { phoneTrustMode } from "./trust-pin";
 
 /**
@@ -133,7 +137,8 @@ export class CodeControlSession {
     this.active = controller;
     for (const slot of SLOTS) if (this.value[slot].kind === "sending" && !this.pending[slot]) this.set(slot, { kind: "idle" });
     this.unfeed = this.feed.subscribe((change) => this.announced(change, controller.signal));
-    void this.poll(controller.signal);
+    this.followLink(controller.signal);
+    this.restartPoll(controller.signal);
   }
 
   pause(): void {
@@ -143,6 +148,63 @@ export class CodeControlSession {
     this.timer = undefined;
     this.unfeed?.();
     this.unfeed = undefined;
+    this.unfollowLink();
+  }
+
+  /**
+   * The computer this session runs on, and the app's device links. While a link to it is live, control state and
+   * commands go over the link and nothing is polled; otherwise Gateway's control and the mailbox, as before. A stable
+   * arrow: a screen passes it to an effect.
+   */
+  readonly attachLink = (links: ComputerLinks | undefined, computerId: string | undefined): void => {
+    if (this.links === links && this.computerId === computerId) return;
+    this.unfollowLink();
+    this.links = links;
+    this.computerId = computerId || undefined;
+    const signal = this.active?.signal;
+    if (signal && !signal.aborted) {
+      this.followLink(signal);
+      this.restartPoll(signal);
+    }
+  };
+
+  private links: ComputerLinks | undefined;
+  private computerId: string | undefined;
+  private unlinks: (() => void)[] = [];
+  /** Bumped for each poll loop started, so an older loop never sets a second timer. */
+  private pollRun = 0;
+
+  private linked(): boolean {
+    return !!this.links && !!this.computerId && this.links.live(this.computerId);
+  }
+
+  private followLink(signal: AbortSignal) {
+    const { links, computerId } = this;
+    if (!links || !computerId) return;
+    // A watch that asks for no backlog: the control state comes with it. The reader's own watch carries the events.
+    this.unlinks.push(links.watch(computerId, this.threadId, Number.MAX_SAFE_INTEGER, { control: (control) => this.showLinkControl(control) }));
+    let live = links.live(computerId);
+    this.unlinks.push(links.subscribe(computerId, () => {
+      if (signal.aborted || live === links.live(computerId)) return;
+      live = links.live(computerId);
+      if (live) {
+        const known = links.control(computerId, this.threadId);
+        if (known) this.showLinkControl(known);
+      }
+      this.restartPoll(signal);
+    }));
+    const known = links.control(computerId, this.threadId);
+    if (known) this.showLinkControl(known);
+  }
+
+  private unfollowLink() {
+    for (const stop of this.unlinks.splice(0)) stop();
+  }
+
+  /** The computer's control state on the link: it replaces Gateway's lease. */
+  private showLinkControl(control: LinkControl) {
+    if (!this.linked()) return;
+    this.update({ control: control.enabled ? { kind: "ready", control: { runnerDeviceId: null, enabled: true, expiresAt: null } } : { kind: "disabled" } });
   }
 
   /** Gateway's clock now, as far as this phone knows it. */
@@ -150,10 +212,22 @@ export class CodeControlSession {
     return controlNow(this.clock);
   }
 
-  private async poll(signal: AbortSignal): Promise<void> {
+  private restartPoll(signal: AbortSignal) {
+    clearTimeout(this.timer);
     this.timer = undefined;
+    void this.poll(signal, ++this.pollRun);
+  }
+
+  private async poll(signal: AbortSignal, run = this.pollRun): Promise<void> {
+    this.timer = undefined;
+    if (this.linked()) {
+      // On the link: no control poll. A message sent through the mailbox before still has its receipt read, slowly.
+      await this.readReceipts(signal);
+      if (!signal.aborted && run === this.pollRun && SLOTS.some((slot) => this.pending[slot])) this.timer = setTimeout(() => void this.poll(signal, run), SLOW_POLL_MS);
+      return;
+    }
     await this.refresh(signal);
-    if (!signal.aborted) this.timer = setTimeout(() => void this.poll(signal), this.pollDelay());
+    if (!signal.aborted && run === this.pollRun) this.timer = setTimeout(() => void this.poll(signal, run), this.pollDelay());
   }
 
   private pollDelay(): number {
@@ -178,9 +252,10 @@ export class CodeControlSession {
       if (pending && !this.submitting[slot]) void this.readReceipt(slot, pending, signal);
     }
     // A poll in flight sets its own timer with the new pace when it ends.
-    if (this.timer !== undefined) {
+    if (this.timer !== undefined && !this.linked()) {
       clearTimeout(this.timer);
-      this.timer = setTimeout(() => void this.poll(signal), this.pollDelay());
+      const run = this.pollRun;
+      this.timer = setTimeout(() => void this.poll(signal, run), this.pollDelay());
     }
   }
 
@@ -260,7 +335,7 @@ export class CodeControlSession {
     const known = this.names.get(runnerDeviceId);
     if (known) return known;
     try {
-      const listed = devices ?? (await this.core.e2eDevices()).devices;
+      const listed = devices ?? (await readDevices(this.core)).devices;
       const name = listed.find((device) => device.id === runnerDeviceId)?.name.trim();
       if (!name) return SOME_COMPUTER;
       this.names.set(runnerDeviceId, name);
@@ -275,6 +350,8 @@ export class CodeControlSession {
    * Read at most every `PRESENCE_MS`. A failed read, or a Gateway without computers, says no.
    */
   private async online(runnerDeviceId: string, signal: AbortSignal): Promise<boolean> {
+    // Gateway lists the computer's link host, or a link is live: online, whatever its presence's expiry says.
+    if (this.computerId && this.links?.online(this.computerId)) return true;
     const now = Date.now();
     if (!this.presence || now - this.presence.at >= PRESENCE_MS) {
       try {
@@ -312,6 +389,11 @@ export class CodeControlSession {
       else if (transientError(error)) this.update({ control: { kind: "reconnecting" } });
       else this.update({ control: { kind: "error", message: failure(error) } });
     }
+    await this.readReceipts(signal);
+  }
+
+  /** Reads the receipt of each mailbox command still in a slot. */
+  private async readReceipts(signal: AbortSignal): Promise<void> {
     await Promise.all(SLOTS.map((slot) => {
       const pending = this.pending[slot];
       if (!pending || signal.aborted || this.submitting[slot]) return;
@@ -356,12 +438,22 @@ export class CodeControlSession {
     if (!signal || signal.aborted || this.submitting[slot] || this.pending[slot]) return;
     this.submitting[slot] = true;
     this.set(slot, { kind: "sending", action });
+    if (this.linked()) {
+      try {
+        await this.overLink(slot, action, signal);
+      } finally {
+        this.submitting[slot] = false;
+      }
+      return;
+    }
     try {
-      const [control, directory, thread] = await Promise.all([
+      const [control, kept, thread] = await Promise.all([
         this.core.codeControl(this.threadId, signal),
-        this.core.e2eDevices(),
+        readDevices(this.core),
         this.core.syncedThread(this.threadId),
       ]);
+      // The kept devices list may predate this runner: read it again once.
+      const directory = control.runnerDeviceId && !kept.devices.some((device) => device.id === control.runnerDeviceId) ? await readDevices(this.core, { fresh: true }) : kept;
       if (signal.aborted) return;
       this.clock = control;
       if (thread.keyVersion === null) {
@@ -385,6 +477,31 @@ export class CodeControlSession {
       if (!signal.aborted) this.set(slot, { kind: "failed", message: failure(error) });
     } finally {
       this.submitting[slot] = false;
+    }
+  }
+
+  /**
+   * A command on the live link: the computer applies the same allowlist, policy and never-twice reservation as for a
+   * mailbox command, and says `claimed`, then `completed` or `rejected`. Nothing is stored on Gateway, so nothing is
+   * polled. A link that drops before the result leaves it unconfirmed: it may have run.
+   */
+  private async overLink(slot: Slot, action: CodeAction, signal: AbortSignal): Promise<void> {
+    const links = this.links!;
+    const computerId = this.computerId!;
+    let id = "";
+    const sent = links.command(computerId, { threadId: this.threadId, action }, (state) => {
+      if (state === "claimed" && !signal.aborted) this.set(slot, { kind: "claimed", id, action });
+    });
+    id = sent.id;
+    try {
+      const result = await sent.done;
+      if (!signal.aborted) this.set(slot, { kind: result.state, id, action });
+    } catch (error) {
+      if (signal.aborted) return;
+      // The computer refused before running it: nothing ran, so the draft stays and can be sent again.
+      if (error instanceof LinkReplyError) this.set(slot, { kind: "failed", message: error.message });
+      else if (this.value[slot].kind === "sending") this.set(slot, { kind: "failed", message: "Couldn't reach the computer. Try again." });
+      else this.set(slot, { kind: "unconfirmed", id, action });
     }
   }
 

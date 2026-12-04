@@ -1,12 +1,15 @@
 import { CoreError, type CoreClient, type E2eDevice } from "@nexus/kit";
 import type { DeviceTrustMode } from "@nexus/kit/device-trust";
 import type { DeviceKey } from "@nexus/kit/e2e";
-import type { ComputerAgent, ComputerAgentChoices, ComputerBranchList, ComputerEffort, ComputerHandoffChoices, ComputerOperation, ComputerPresence, ComputerProjectChoice, ComputerRequest, ComputerRequestEnvelope, ComputerScope, ComputerSelection, ComputerSessionChanges, ComputerSessionSettings, ExecutionOrigin } from "@nexus/kit/computer-types";
-import { checkComputerPresence, type ComputerProblem, isComputerEffort, openComputerReply, sealComputerRequest } from "@nexus/kit/computer-sessions";
+import type { ComputerAgent, ComputerAgentChoices, ComputerBranchList, ComputerEffort, ComputerHandoffChoices, ComputerOperation, ComputerPresence, ComputerProjectChoice, ComputerRequest, ComputerRequestEnvelope, ComputerResult, ComputerScope, ComputerSelection, ComputerSessionChanges, ComputerSessionSettings, ExecutionOrigin } from "@nexus/kit/computer-types";
+import { checkComputerPresence, type ComputerProblem, computerRequestPayload, isComputerEffort, openComputerReply, readLinkComputerReply, sealComputerRequest } from "@nexus/kit/computer-sessions";
+import { LinkReplyError } from "@nexus/kit/link/device-link";
 import { thisDevice } from "@nexus/kit/pairing";
 import { followComputerEvents } from "@nexus/kit/synced-follow";
+import type { ComputerLinks } from "./computer-links";
 import { computerIssue, issueText } from "./computer-status";
 import { connectionSignal, RECONNECT_MS } from "./reconnect";
+import { keepComputers, readDevices } from "./remote-cache";
 import { shownError } from "./shown-error";
 import { phoneTrustMode } from "./trust-pin";
 
@@ -89,7 +92,11 @@ export class ComputerSession {
   private modelReadAfter = 0;
   private needsDescription = true;
   private createdSince = 0;
-  constructor(private readonly options: { core: CoreClient; scope: ComputerScope; computerId: string; threadId?: string; sender: { deviceId: string; holder: DeviceKey }; journal: ComputerJournal }) {}
+  /** Stops hearing the computer's link status. */
+  private unlink?: () => void;
+  constructor(private readonly options: { core: CoreClient; scope: ComputerScope; computerId: string; threadId?: string; sender: { deviceId: string; holder: DeviceKey }; journal: ComputerJournal; links?: ComputerLinks }) {}
+  /** A live device link to this computer: requests go over it, and nothing is polled. */
+  private linked() { return !!this.options.links?.live(this.options.computerId); }
   get computerId() { return this.options.computerId; }
   snapshot = (): ComputerState => this.state;
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
@@ -156,12 +163,23 @@ export class ComputerSession {
   private saveDraft() { void this.persist().catch((e) => this.update({ error: `Choices couldn't be saved: ${message(e)}` })); }
   now() { return this.serverTime ? this.serverTime + (Date.now() - this.checkedAt) : Date.now(); }
   awake(computer: ComputerPresence) { return this.reach(computer) === "awake"; }
-  /** Offline (no fresh presence) and Remote control off are different fixes, so the composer names them apart. */
-  reach(computer: ComputerPresence): ComputerReach { return computer.expiresAt <= this.now() ? "offline" : computer.enabled ? "awake" : "off"; }
+  /**
+   * Offline and Remote control off are different fixes, so the composer names them apart. Online is a live link or
+   * Gateway listing the computer's link host; a computer that does not speak the link is online while its presence is
+   * fresh. The signed presence still says who the computer is and whether Remote control is on.
+   */
+  reach(computer: ComputerPresence): ComputerReach {
+    const online = !!this.options.links?.online(computer.computerId) || computer.expiresAt > this.now();
+    return !online ? "offline" : computer.enabled ? "awake" : "off";
+  }
   setActive(active: boolean) {
     this.active = active;
     clearTimeout(this.timer);
     if (!active) this.poll?.abort();
+    this.unlink?.();
+    this.unlink = undefined;
+    // The link coming up or going away is a reason to check now: describe over it, or fall back to the mailbox.
+    if (active && this.options.links) this.unlink = this.options.links.subscribe(this.options.computerId, () => { if (this.active) void this.check(); });
     this.follow();
     if (active) void this.check();
   }
@@ -214,6 +232,11 @@ export class ComputerSession {
     clearTimeout(this.timer);
     this.follow();
     if (!this.active) return;
+    // On a live link nothing is polled: requests answer on it, and its status change checks again. Only a session
+    // started from here waits for its first history on Gateway, and a mailbox request from before keeps its receipt.
+    // A saved settings change is read back a few times over the link (no Gateway request).
+    if (this.linked() && !this.state.pending && !(this.state.created && !this.state.created.ready && !this.state.created.stalled)
+      && !(this.state.settings?.pending && this.ackReads < 5 && Date.now() < this.ackUntil) && !this.refreshModel) return;
     let delay = 15_000;
     const computer = this.state.computers.find((each) => each.computerId === this.options.computerId);
     if (!computer || !this.awake(computer) || this.state.error) delay = RECONNECT_MS;
@@ -227,7 +250,11 @@ export class ComputerSession {
   async refresh(signal?: AbortSignal) {
     const { core, scope, sender } = this.options;
     const readSignal = connectionSignal(signal);
-    const [listed, directory] = await Promise.all([core.computers(readSignal), core.e2eDevices(readSignal)]);
+    // The devices list is kept (`remote-cache.ts`): read again only when it is old or this computer does not verify.
+    const [listed, kept] = await Promise.all([core.computers(readSignal), readDevices(core, { signal: readSignal })]);
+    let directory = kept;
+    const mine = listed.computers.find((each) => each.computerId === this.options.computerId);
+    if (mine && !directory.devices.some((device) => device.id === mine.runnerDeviceId)) directory = await readDevices(core, { fresh: true, signal: readSignal });
     const self = thisDevice(directory.devices, sender.holder);
     if (!self || self.id !== sender.deviceId || self.state !== "trusted") throw new Error("This phone must be paired with a trusted computer first.");
     // The mode of the list just read: with `gateway`, a computer Gateway lists as trusted is trusted.
@@ -241,6 +268,7 @@ export class ComputerSession {
       else if (computerIssue(presence, checked.problem).computerId === this.options.computerId) problem = checked.problem;
     }
     if (signal?.aborted) return;
+    keepComputers(core, computers, listed.serverTime);
     this.directory = directory.devices;
     this.trust = trust;
     this.serverTime = listed.serverTime;
@@ -256,7 +284,9 @@ export class ComputerSession {
     this.poll = controller;
     const generation = this.generation;
     try {
-      await this.refresh(controller.signal);
+      // On a live link, the computer and the devices read once are enough: nothing is read again per check.
+      const known = this.state.computers.some((each) => each.computerId === this.options.computerId) && this.directory.length > 0;
+      if (!(this.linked() && known)) await this.refresh(controller.signal);
       if (controller.signal.aborted || !this.active) return;
       if (this.state.created && !this.state.created.ready) {
         const created = this.state.created;
@@ -366,13 +396,18 @@ export class ComputerSession {
     const generation = ++this.generation;
     this.update({ notice: "Checking computer…", error: undefined, preparing: true });
     try {
-      await this.refresh();
+      const known = this.state.computers.some((each) => each.computerId === this.options.computerId) && this.directory.length > 0;
+      if (!(this.linked() && known)) await this.refresh();
       const computer = this.state.computers.find((c) => c.computerId === this.options.computerId);
       const reach = computer ? this.reach(computer) : "offline";
       if (reach === "off") throw new Error(`Turn on Remote control on ${computer?.name ?? "this computer"}.`);
       if (!computer && this.state.problem) throw new Error(issueText(this.state.problem));
       if (!computer || reach !== "awake") throw new Error("Waiting for the computer. Reconnects automatically when Nexus is available.");
       if ((operation.kind === "describeSession" || operation.kind === "describeHandoff" || operation.kind === "compactSession" || operation.kind === "updateSession" || operation.kind === "startSession" && operation.selection) && !computer.capabilities.includes("settings")) throw new Error("Update Nexus on this computer to choose models and payment routes.");
+      if (this.linked()) {
+        await this.overLink(computer, operation, generation);
+        return;
+      }
       const now = this.now();
       const envelope = await sealComputerRequest({ scope: this.options.scope, computer, operation, sender: { ...this.options.sender, trust: this.trust }, devices: this.directory, now, expiresAt: now + (operation.kind === "startSession" ? 15_000 : 30_000) });
       if (generation !== this.generation) return;
@@ -422,7 +457,38 @@ export class ComputerSession {
     }
     const result = await openComputerReply({ request: pending.envelope, reply: receipt.reply, holder: this.options.sender.holder, devices: this.directory, trust: this.trust });
     if (this.state.pending !== pending) return;
-    if (pending.kind === "readSessionChanges" && result.kind !== "sessionChanges" && result.kind !== "refused" && result.kind !== "uncertain") {
+    await this.applyResult(pending.kind, result, pending);
+  }
+  /**
+   * A request over the live device link: the same plaintext the mailbox seals, answered on the link. Nothing is stored
+   * on Gateway and nothing is polled. A link that drops before the answer leaves a change uncertain, as the mailbox's
+   * lost receipt does; a read just fails, and can be asked again.
+   */
+  private async overLink(computer: ComputerPresence, operation: ComputerOperation, generation: number) {
+    const links = this.options.links!;
+    const now = this.now();
+    const { id, runnerDeviceId, payload } = await computerRequestPayload({ scope: this.options.scope, computer, operation, sender: { ...this.options.sender, trust: this.trust }, devices: this.directory, now, expiresAt: now + (operation.kind === "startSession" ? 15_000 : 30_000), online: true });
+    if (generation !== this.generation) return;
+    this.update({ notice: operation.kind === "startSession" ? "Starting on the computer…" : "Waiting for the computer…" });
+    let reply: unknown;
+    try {
+      reply = await links.request(this.options.computerId, payload, { id });
+    } catch (e) {
+      if (generation !== this.generation) return;
+      const reads = operation.kind === "describeProjects" || operation.kind === "describeBranches" || operation.kind === "describeSession" || operation.kind === "describeHandoff" || operation.kind === "readSessionChanges";
+      if (e instanceof LinkReplyError) this.update({ notice: undefined, error: e.message });
+      else if (reads) { this.needsDescription = true; this.update({ notice: undefined, error: "Couldn't reach the computer. Try again." }); }
+      else this.update({ notice: "The connection to the computer dropped before it answered. The action may already have run. Check your history before trying again.", error: undefined });
+      return;
+    }
+    if (generation !== this.generation) return;
+    const result = readLinkComputerReply({ id, computerId: this.options.computerId, runnerDeviceId, senderDeviceId: this.options.sender.deviceId }, reply);
+    this.update({ notice: undefined });
+    await this.applyResult(operation.kind, result);
+  }
+  /** A computer's result, from the mailbox (`pending`) or the link (none). */
+  private async applyResult(kind: ComputerOperation["kind"], result: ComputerResult, pending?: NonNullable<ComputerState["pending"]>) {
+    if (kind === "readSessionChanges" && result.kind !== "sessionChanges" && result.kind !== "refused" && result.kind !== "uncertain") {
       throw new Error("The computer did not reply with recorded changes.");
     }
     switch (result.kind) {
@@ -441,13 +507,13 @@ export class ComputerSession {
         break;
       }
       case "branches": {
-        if (pending.kind !== "describeBranches" || this.state.projectId !== result.projectId) throw new Error("The computer replied for a different project.");
+        if (kind !== "describeBranches" || this.state.projectId !== result.projectId) throw new Error("The computer replied for a different project.");
         const { projectId, revision, branches } = result;
         this.update({ pending: undefined, branches: { projectId, revision, branches }, notice: undefined, error: undefined });
         break;
       }
       case "handoffChoices":
-        if (pending.kind !== "describeHandoff" || result.threadId !== this.options.threadId) throw new Error("The computer replied for a different session.");
+        if (kind !== "describeHandoff" || result.threadId !== this.options.threadId) throw new Error("The computer replied for a different session.");
         this.update({ pending: undefined, handoff: result, error: undefined, notice: undefined });
         break;
       case "sessionSettings":
@@ -464,13 +530,13 @@ export class ComputerSession {
         break;
       }
       case "sessionChanges": {
-        if (pending.kind !== "readSessionChanges" || result.threadId !== this.options.threadId) throw new Error("The computer replied for a different session.");
+        if (kind !== "readSessionChanges" || result.threadId !== this.options.threadId) throw new Error("The computer replied for a different session.");
         const { threadId, files, patch, truncated } = result;
         this.update({ pending: undefined, changes: { threadId, files, patch, truncated }, notice: undefined, error: undefined });
         break;
       }
       case "compacted":
-        if (pending.kind !== "compactSession" || result.threadId !== this.options.threadId) throw new Error("The computer replied for a different session.");
+        if (kind !== "compactSession" || result.threadId !== this.options.threadId) throw new Error("The computer replied for a different session.");
         this.update({ pending: undefined, error: undefined, notice: "The computer accepted compaction." });
         break;
       case "created": this.createdSince = Date.now(); this.update({ pending: undefined, created: { threadId: result.threadId, origin: result.origin, ready: false }, notice: "Session started on the computer. Waiting for its encrypted history…" }); break;
@@ -482,11 +548,12 @@ export class ComputerSession {
         });
         break;
       case "uncertain":
-        if (pending.kind === "describeBranches" || pending.kind === "describeHandoff") {
-          const what = pending.kind === "describeBranches" ? "branches" : "available agents";
+        if (kind === "describeBranches" || kind === "describeHandoff") {
+          const what = kind === "describeBranches" ? "branches" : "available agents";
           this.update({ pending: undefined, notice: undefined, error: `Couldn’t read ${what}. Try again.` });
         } else {
-          this.update({ pending: { ...pending, state: "uncertain" }, notice: "The computer could not confirm this request. It may already have run. Refresh the session before trying again." });
+          const notice = "The computer could not confirm this request. It may already have run. Refresh the session before trying again.";
+          this.update(pending ? { pending: { ...pending, state: "uncertain" }, notice } : { notice });
         }
         break;
     }
