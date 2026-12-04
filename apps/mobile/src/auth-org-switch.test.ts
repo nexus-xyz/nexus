@@ -31,6 +31,7 @@ vi.mock("./device-key", () => ({ forgetDeviceKey: vi.fn(async () => undefined) }
 vi.mock("./share-inbox-native", () => ({ accountKey: async () => "account-key", shareInbox: native.inbox }));
 
 const { AuthProvider, useAuth } = await import("./auth");
+const { registerPushDevice } = await import("./push-device");
 
 const GATEWAY = "https://api.nexus.inc";
 const TENANTS = {
@@ -42,6 +43,8 @@ let auth: ReturnType<typeof useAuth>;
 let root: Root;
 let revoked: Set<string>;
 let issued: number;
+/** What Gateway was asked, in order: `<method> <path> <token>`. */
+let asked: string[];
 /** A request the test answers itself, after the switch. */
 let held: ((response: Response) => void) | undefined;
 
@@ -56,6 +59,7 @@ const unauthorized = () => Response.json({ error: { code: "unauthorized", messag
 beforeEach(async () => {
   revoked = new Set();
   issued = 0;
+  asked = [];
   held = undefined;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   native.stored = JSON.stringify({ gateway: GATEWAY, token: "tok_0", org: "personal_ana", orgName: "Personal", name: "Ana", user: "user_ana" });
@@ -64,6 +68,11 @@ beforeEach(async () => {
     const token = bearer(init);
     if (path === "/v1/modules") return new Promise<Response>((resolve) => { held = resolve; });
     if (revoked.has(token)) return unauthorized();
+    asked.push(`${init?.method ?? "GET"} ${path} ${token}`);
+    if (path.startsWith("/v1/notifications/devices")) {
+      // A device for each organization's token, as Gateway keeps one for each organization.
+      return Response.json({ id: `ndv_${token}`, platform: "ios", createdAt: "2026-12-01T00:00:00Z", lastSeenAt: "2026-12-01T00:00:00Z" });
+    }
     if (path === "/v1/auth/logout") {
       revoked.add(token);
       return Response.json({ revoked: true });
@@ -96,6 +105,22 @@ it("undoes a switch with the new organization's token, from the action the switc
   expect(auth.core).toBeTruthy();
   expect(auth.notice).toBeNull();
   expect(revoked).toEqual(new Set(["tok_0", "tok_1"]));
+});
+
+it("revokes the old organization's push device on a switch, before its token goes, and sign-out the new one's", async () => {
+  await act(() => registerPushDevice(auth.artifacts!, "ios", "apns-token").then(() => undefined));
+  await act(() => auth.switchOrg("acme"));
+  await act(() => registerPushDevice(auth.artifacts!, "ios", "apns-token").then(() => undefined));
+  const switched = asked.filter((line) => !line.startsWith("POST /v1/orgs/switch"));
+  expect(switched).toEqual([
+    "POST /v1/notifications/devices tok_0",
+    "DELETE /v1/notifications/devices/ndv_tok_0 tok_0",
+    "POST /v1/auth/logout tok_0",
+    "POST /v1/notifications/devices tok_1",
+  ]);
+  asked = [];
+  await act(() => auth.signOut());
+  expect(asked).toEqual(["DELETE /v1/notifications/devices/ndv_tok_1 tok_1", "POST /v1/auth/logout tok_1"]);
 });
 
 it("stays signed in when a request in flight on the old token gets a 401 after the switch", async () => {

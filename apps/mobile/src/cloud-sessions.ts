@@ -4,7 +4,29 @@ import { LIMIT_REACHED, shownError } from "./shown-error";
 
 export type CloudSessions = { state: "ready"; sessions: Session[] } | { state: "disabled" } | { state: "error"; error: string };
 
-export function cloudError(error: unknown): string {
+export const CLOUD_OFF = "This Gateway does not have Cloud sessions enabled.";
+export const NOT_IN_ORG = "This session isn't in this organization.";
+
+/**
+ * Gateway's message for a route it does not have: the router's fallback, and every sessions route while the sessions
+ * API is off. A missing session says "no such session", and a missing machine "no such cloud machine".
+ */
+const NO_ROUTE = "no such endpoint";
+
+/**
+ * Whether Gateway does not hold this one session or machine for the caller: a 404 on its own route that is not the
+ * missing-route 404. Gateway answers the same for another person's, another organization's and a deleted one.
+ */
+export function sessionMissing(error: unknown): boolean {
+  return error instanceof CoreError && error.status === 404 && error.message !== NO_ROUTE;
+}
+
+/**
+ * An error of a cloud call in the person's words. `about` is what the call read: `list` (the sessions list, a new
+ * session's choices), where a 404 means the routes are off; or `session` (one session, its machine or its history),
+ * where a 404 means it is not in this organization, unless the route itself is missing.
+ */
+export function cloudError(error: unknown, about: "list" | "session" = "list"): string {
   if (error instanceof CoreError) {
     if (error.code === "github_connection_required" || error.code === "credentials_required" || error.code === "connection_required") return "Connect your GitHub account to show you can read this repository.";
     if (error.code === "connection_expired") return "Reconnect your GitHub account, then try again.";
@@ -15,7 +37,7 @@ export function cloudError(error: unknown): string {
     if (error.code === "cloud_trial_limit") return "This organization ran all the cloud time it has for now.";
     if (error.code === "cloud_trial_busy") return "Another cloud machine is running. Put it to sleep or try again in a few minutes.";
     if (error.code === "budget_exceeded") return LIMIT_REACHED;
-    if (error.status === 404) return "This Gateway does not have Cloud sessions enabled.";
+    if (error.status === 404) return about === "session" && sessionMissing(error) ? NOT_IN_ORG : CLOUD_OFF;
   }
   // Any other words that send the person to pay become a fact (`shown-error.ts`).
   return error instanceof Error ? shownError(error, "Could not reach Cloud sessions.") : "Could not reach Cloud sessions.";

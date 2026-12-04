@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { CloudHistoryEventPage, CoreClient, Session } from "@nexus/kit";
+import { CoreError, type CloudHistoryEventPage, type CoreClient, type Session } from "@nexus/kit";
 import { act, createElement, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -104,6 +104,25 @@ it("reads a session at rest every 30 seconds", async () => {
   expect(core.cloudSession).toHaveBeenCalledTimes(1);
   await wait(25_000);
   expect(core.cloudSession).toHaveBeenCalledTimes(2);
+});
+
+it("says a session Gateway does not hold here is not in this organization, and a missing route that cloud sessions are off", async () => {
+  const { core } = gateway();
+  core.cloudSession.mockRejectedValueOnce(new CoreError(404, "no such session", "not_found"));
+  await render(core);
+  expect(shown.row).toBeUndefined();
+  expect(shown.missing).toBe(true);
+  expect(shown.error).toBe("This session isn't in this organization.");
+
+  core.cloudSession.mockRejectedValueOnce(new CoreError(404, "no such endpoint", "not_found"));
+  await wait(5_000);
+  expect(shown.missing).toBe(false);
+  expect(shown.error).toBe("This Gateway does not have Cloud sessions enabled.");
+
+  // Found again (after a switch to its organization): the screen shows it.
+  await wait(5_000);
+  expect(shown.missing).toBe(false);
+  expect(shown.row?.sessionId).toBe("cs_1");
 });
 
 it("runs a refresh asked for during a read right after it", async () => {

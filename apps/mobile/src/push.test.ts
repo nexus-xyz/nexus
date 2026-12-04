@@ -81,16 +81,60 @@ describe("a session's item in the inbox", () => {
 });
 
 describe("this phone as a push device", () => {
-  it("registers with the sign-in, and sign-out revokes it once, as signed out", async () => {
-    const artifacts = {
-      registerNotificationDevice: vi.fn(async () => ({ id: "ndv_1", platform: "ios" as const, createdAt: "", lastSeenAt: "" })),
-      revokeNotificationDevice: vi.fn(async () => ({ id: "ndv_1", platform: "ios" as const, createdAt: "", lastSeenAt: "" })),
+  /** One sign-in's Gateway client: each organization holds its own device. */
+  const signIn = (id: string) => {
+    const device = { id, platform: "ios" as const, createdAt: "", lastSeenAt: "" };
+    return {
+      registerNotificationDevice: vi.fn(async () => device),
+      revokeNotificationDevice: vi.fn(async () => device),
     };
+  };
+
+  it("registers with the sign-in, and sign-out revokes it once, as signed out", async () => {
+    const artifacts = signIn("ndv_1");
     expect(await registerPushDevice(artifacts, "ios", "apns-token")).toBe("ndv_1");
     expect(artifacts.registerNotificationDevice).toHaveBeenCalledWith("ios", "apns-token");
-    await revokePushDevice();
-    await revokePushDevice();
+    await revokePushDevice(artifacts);
+    await revokePushDevice(artifacts);
     expect(artifacts.revokeNotificationDevice).toHaveBeenCalledTimes(1);
     expect(artifacts.revokeNotificationDevice).toHaveBeenCalledWith("ndv_1", "signed_out");
+  });
+
+  it("revokes the old organization's device on a switch, and sign-out then revokes the new one", async () => {
+    const personal = signIn("ndv_personal");
+    const acme = signIn("ndv_acme");
+    await registerPushDevice(personal, "ios", "apns-token");
+    // The new organization's registration lands first; the switch then gives up the old sign-in.
+    await registerPushDevice(acme, "ios", "apns-token");
+    await revokePushDevice(personal);
+    expect(personal.revokeNotificationDevice).toHaveBeenCalledWith("ndv_personal", "signed_out");
+    expect(acme.revokeNotificationDevice).not.toHaveBeenCalled();
+    await revokePushDevice(acme);
+    expect(acme.revokeNotificationDevice).toHaveBeenCalledWith("ndv_acme", "signed_out");
+  });
+
+  it("revokes the old organization's device on a switch, in either order", async () => {
+    const personal = signIn("ndv_personal");
+    const acme = signIn("ndv_acme");
+    await registerPushDevice(personal, "ios", "apns-token");
+    await revokePushDevice(personal);
+    expect(personal.revokeNotificationDevice).toHaveBeenCalledWith("ndv_personal", "signed_out");
+    await registerPushDevice(acme, "ios", "apns-token");
+    await revokePushDevice(acme);
+    expect(acme.revokeNotificationDevice).toHaveBeenCalledWith("ndv_acme", "signed_out");
+  });
+
+  it("revokes a device whose registration lands after its sign-in was given up", async () => {
+    const personal = signIn("ndv_personal");
+    let land!: () => void;
+    personal.registerNotificationDevice.mockImplementationOnce(() => new Promise((resolve) => {
+      land = () => resolve({ id: "ndv_personal", platform: "ios", createdAt: "", lastSeenAt: "" });
+    }));
+    const registering = registerPushDevice(personal, "ios", "apns-token");
+    await revokePushDevice(personal);
+    expect(personal.revokeNotificationDevice).not.toHaveBeenCalled();
+    land();
+    await registering;
+    expect(personal.revokeNotificationDevice).toHaveBeenCalledWith("ndv_personal", "signed_out");
   });
 });

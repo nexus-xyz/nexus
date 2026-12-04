@@ -2,7 +2,7 @@ import { CoreError, type CloudHistoryEventPage, type CloudMachine, type CoreClie
 import { useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState } from "react-native";
-import { cloudError, cloudResting, cloudRows, historyAfter, nextHistory, type CloudRow } from "./cloud-sessions";
+import { cloudError, cloudResting, cloudRows, historyAfter, nextHistory, sessionMissing, type CloudRow } from "./cloud-sessions";
 
 const PAGE_SIZE = 100;
 const POLL_MS = 5_000;
@@ -19,6 +19,8 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   const [session, setSession] = useState<Session>();
   const [machine, setMachine] = useState<CloudMachine>();
   const [error, setError] = useState("");
+  // Gateway does not hold this session in the signed-in organization: a push or a switch brought it from another one.
+  const [missing, setMissing] = useState(false);
   const [page, setPage] = useState<CloudHistoryEventPage>();
   const [historyError, setHistoryError] = useState("");
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -75,6 +77,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       }
       if (signal.aborted) return false;
       setError("");
+      setMissing(false);
       if (!machineId || !threadId) { showHistory(undefined); return resting; }
       try {
         const after = historyAfter(held.current, machineId, threadId);
@@ -87,12 +90,13 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
       } catch (error) {
         if (signal.aborted) return false;
         if (error instanceof CoreError && (error.status === 403 || error.status === 404)) showHistory(undefined);
-        setHistoryError(cloudError(error));
+        setHistoryError(cloudError(error, "session"));
       }
     } catch (error) {
       if (signal.aborted) return false;
       if (error instanceof CoreError && (error.status === 403 || error.status === 404)) { setSession(undefined); setMachine(undefined); showHistory(undefined); }
-      setError(cloudError(error));
+      setMissing(sessionMissing(error));
+      setError(cloudError(error, "session"));
     }
     return resting;
   }, [core, id, thread]);
@@ -140,7 +144,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
     } catch (error) {
       if (!signal.aborted) {
         if (error instanceof CoreError && (error.status === 403 || error.status === 404)) showHistory(undefined);
-        setHistoryError(cloudError(error));
+        setHistoryError(cloudError(error, "session"));
       }
     } finally { setLoadingEarlier(false); }
   };
@@ -149,5 +153,5 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string) {
   const base = found ? (byMachine ? cloudRows([], [{ ...machine!, sessionId: machine!.sessionId ?? page?.threadId ?? null }])[0] : cloudRows([session!], [])[0]) : undefined;
   // The thread the history was read from is the one the person steers.
   const row: CloudRow | undefined = base ? { ...base, threadId: page?.threadId ?? base.threadId, machineId: page?.machineId ?? base.machineId } : undefined;
-  return { session, machine, row, error, page, historyError, more, loadingEarlier, loadEarlier, refresh };
+  return { session, machine, row, error, missing, page, historyError, more, loadingEarlier, loadEarlier, refresh };
 }

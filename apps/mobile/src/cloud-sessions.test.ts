@@ -1,7 +1,7 @@
 import { CoreError, type CloudHistoryEventPage, type CloudMachine, type ChatSessionSummary, type Session, type SyncedThread } from "@nexus/kit";
 import type { UnifiedSession } from "@nexus/kit/session-history";
 import { describe, expect, it } from "vitest";
-import { cloudError, cloudHref, cloudResting, cloudRows, cloudRowState, historyAfter, latestOf, nextHistory, projectOfRepo, type CloudListRow } from "./cloud-sessions";
+import { cloudError, cloudHref, cloudResting, cloudRows, cloudRowState, historyAfter, latestOf, nextHistory, projectOfRepo, sessionMissing, type CloudListRow } from "./cloud-sessions";
 import type { TitleState } from "./code-sessions";
 import { allEntries, drawerEntries, entrySections, needsYouFirst } from "./drawer-groups";
 
@@ -64,6 +64,20 @@ describe("cloudError", () => {
     expect(cloudError(limit)).toBe("This organization ran all the cloud time it has for now.");
     expect(cloudError(busy)).toBe("Another cloud machine is running. Put it to sleep or try again in a few minutes.");
     for (const error of [limit, busy]) expect(cloudError(error)).not.toMatch(/billing|credits|card|plan|buy|pay/i);
+  });
+
+  it("tells a session missing from this organization from cloud sessions that are off", () => {
+    const session = new CoreError(404, "no such session", "not_found");
+    const machine = new CoreError(404, "no such cloud machine", "not_found");
+    const route = new CoreError(404, "no such endpoint", "not_found");
+    expect(cloudError(session, "session")).toBe("This session isn't in this organization.");
+    expect(cloudError(machine, "session")).toBe("This session isn't in this organization.");
+    // Every sessions route answers the missing route while the sessions API is off.
+    expect(cloudError(route, "session")).toBe("This Gateway does not have Cloud sessions enabled.");
+    // The list's 404 is the feature check.
+    expect(cloudError(session)).toBe("This Gateway does not have Cloud sessions enabled.");
+    expect([session, machine, route].map(sessionMissing)).toEqual([true, true, false]);
+    expect(sessionMissing(new CoreError(403, "no", "cloud_not_enabled"))).toBe(false);
   });
 
   it("falls back to Gateway's message for a code it does not know", () => {
