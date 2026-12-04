@@ -10,6 +10,8 @@ const ALLOWED: &[&str] = &[
     "nexus-agents",
     "nexus-cli",
     "nexus-client",
+    // The device link's wire (handshake, framing, transports): client code with no Nexus dependencies.
+    "nexus-link",
     "nexus-local-agents",
     "nexus-providers",
     "nexus-agent-memory",
