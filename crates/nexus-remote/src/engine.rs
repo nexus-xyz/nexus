@@ -59,6 +59,22 @@ impl Engine {
             None => self.api.computer_list().await,
         }
     }
+    pub async fn computer_remove_from_list(
+        &self,
+        computer_id: String,
+    ) -> Result<nexus_workbench::computer::ListRemoval, String> {
+        match &self.service {
+            Some(remote) => {
+                Self::relay(
+                    remote,
+                    "wb_computer_remove_from_list",
+                    json!({"computerId":computer_id}),
+                )
+                .await
+            }
+            None => self.api.computer_remove_from_list(computer_id).await,
+        }
+    }
     pub async fn computer_request(
         &self,
         computer_id: String,

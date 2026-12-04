@@ -514,13 +514,9 @@ impl Workspace {
             Some(server) => {
                 self.open_server_folder_in_menu(server, true, window, cx);
                 self.clones
-                    .server
-                    .as_mut()
-                    .and_then(|folder| folder.clone.as_mut())
-                    .map(|clone| {
-                        clone.picked = Some(name.into());
-                        clone.source.clone()
-                    })
+                    .server()
+                    .cloned()
+                    .and_then(|folder| folder.update(cx, |folder, _| folder.pick(name.into())))
             }
             None => {
                 self.open_clone_in_menu(window, cx);
