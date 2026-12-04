@@ -187,6 +187,8 @@ pub mod renders {
     /// The counts of one span of frames.
     struct Tally {
         workspace: u64,
+        /// The frames where `Workspace::render` brought its derived state up to date (`workspace/render_sync.rs`).
+        synced: u64,
         chat: u64,
         main: u64,
         sidebar: u64,
@@ -198,6 +200,7 @@ pub mod renders {
     impl Tally {
         const EMPTY: Tally = Tally {
             workspace: 0,
+            synced: 0,
             chat: 0,
             main: 0,
             sidebar: 0,
@@ -209,9 +212,10 @@ pub mod renders {
             self.workspace_us.sort_unstable();
             let total: u64 = self.workspace_us.iter().map(|&us| u64::from(us)).sum();
             format!(
-                "Workspace {} times ({:.2} ms in its render, p50 {:.2} ms, p95 {:.2} ms a frame), the chat transcript \
-                 {}, the main area {} and the sidebar {}",
+                "Workspace {} times ({} synced, {:.2} ms in its render, p50 {:.2} ms, p95 {:.2} ms a frame), the chat \
+                 transcript {}, the main area {} and the sidebar {}",
                 self.workspace,
+                self.synced,
                 total as f64 / 1000.0,
                 percentile(&self.workspace_us, 50) as f64 / 1000.0,
                 percentile(&self.workspace_us, 95) as f64 / 1000.0,
@@ -279,6 +283,11 @@ pub mod renders {
         WorkspaceRender(counting().then(Instant::now))
     }
 
+    /// `Workspace::render` brought its derived state up to date this frame.
+    pub fn workspace_synced() {
+        count(|tally| tally.synced += 1);
+    }
+
     /// The chat's transcript drew.
     pub fn chat() {
         count(|tally| tally.chat += 1);
@@ -302,6 +311,13 @@ pub mod renders {
             *tally = Tally::EMPTY;
             REPLY_COUNTING.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Stop counting the reply and give its tally's line, for a test that measures frames headless.
+    #[cfg(test)]
+    pub fn reply_summary() -> String {
+        REPLY_COUNTING.store(false, Ordering::Relaxed);
+        REPLY.lock().map(|mut tally| tally.summary()).unwrap_or_default()
     }
 
     /// The reply is drawn: log the counts and stop counting.

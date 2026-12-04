@@ -91,10 +91,7 @@ fn list(value: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 fn path(session: &str) -> String {
-    format!(
-        "/v1/chat/sessions/{}",
-        url::form_urlencoded::byte_serialize(session.as_bytes()).collect::<String>()
-    )
+    nexus_client::chat::session_form(session)
 }
 
 impl ChatShare {

@@ -210,9 +210,8 @@ impl Workspace {
         if self.code.as_ref().is_some_and(|code| code.is_local_session(session)) {
             let code = self.code.as_ref().ok_or("The local reader is unavailable.")?;
             let (data, _) = code.store_source();
-            let reader =
-                crate::code::CodeStore::open_reading_in(data, nexus_workbench::session_scope::SessionScope::Local)?
-                    .ok_or("The local reader is unavailable.")?;
+            let reader = crate::code::CodeStore::open_in(data, nexus_workbench::session_scope::SessionScope::Local)?
+                .ok_or("The local reader is unavailable.")?;
             let summary = reader.summary(session)?.ok_or("This local session is unavailable.")?;
             let folder = reader.folder(session)?;
             let original = folder.clone();
@@ -336,7 +335,7 @@ impl Workspace {
                         return;
                     }
                     if let Err(error) = this.detach_files(window, cx) {
-                        this.composer.note = Some(error.into());
+                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
                     }
                     cx.notify();
                 },

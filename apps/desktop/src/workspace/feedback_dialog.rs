@@ -22,7 +22,7 @@ use crate::gateway::Verb;
 use crate::pages::ui;
 use crate::palette::Palette;
 
-const ENDPOINT: &str = "/v1/diagnostics/feedback";
+const ENDPOINT: &str = nexus_client::diagnostics::FEEDBACK;
 
 /// Why a send failed, under the message: a channel no one set up on this Gateway is a quiet line nobody in the app can
 /// fix; any other failure is the red ✕ and the words, worth another try. The crash prompt shares it.
@@ -134,26 +134,30 @@ impl FeedbackDialog {
         if !draft.message.is_empty() {
             text.update(cx, |state, cx| state.set_value(draft.message.clone(), window, cx));
         }
-        let typing = cx.subscribe_in(&text, window, |this, state, event: &InputEvent, window, cx| match event {
-            InputEvent::Change => {
-                let value = state.read(cx).value().to_string();
-                // The text box's `maxLength`: a longer paste is cut to the bound.
-                if let Some(cut) = feedback::bounded(&value) {
-                    state.update(cx, |state, cx| state.set_value(cut, window, cx));
+        let typing = cx.subscribe_in(
+            &text,
+            window,
+            |this, state, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let value = state.read(cx).value().to_string();
+                    // The text box's `maxLength`: a longer paste is cut to the bound.
+                    if let Some(cut) = feedback::bounded(&value) {
+                        state.update(cx, |state, cx| state.set_value(cut, window, cx));
+                    }
+                    let value = state.read(cx).value();
+                    this.chars = value.chars().count();
+                    this.empty = value.trim().is_empty();
+                    let message = value.to_string();
+                    cx.emit(FeedbackEvent::Draft {
+                        kind: this.kind,
+                        message,
+                    });
+                    cx.notify();
                 }
-                let value = state.read(cx).value();
-                this.chars = value.chars().count();
-                this.empty = value.trim().is_empty();
-                let message = value.to_string();
-                cx.emit(FeedbackEvent::Draft {
-                    kind: this.kind,
-                    message,
-                });
-                cx.notify();
-            }
-            InputEvent::PressEnter { secondary: true, .. } => this.send(cx),
-            _ => {}
-        });
+                InputEvent::PressEnter { secondary: true, .. } => this.send(cx),
+                _ => {}
+            },
+        );
         Self {
             kind,
             chars: draft.message.chars().count(),
@@ -286,11 +290,13 @@ impl Workspace {
                         this.prompts.feedback.draft = FeedbackDraft::default();
                         Ok(())
                     }
-                    Err(error) => Err(SharedString::from(feedback::failure(&error, "Feedback and crash reports"))),
+                    Err(error) => Err(SharedString::from(feedback::failure(
+                        &error,
+                        "Feedback and crash reports",
+                    ))),
                 };
                 if let Some(open) = this.overlay.feedback() {
-                    open.entity
-                        .update(cx, |dialog, cx| dialog.finished(result, window, cx));
+                    open.entity.update(cx, |dialog, cx| dialog.finished(result, window, cx));
                 }
                 cx.notify();
             });

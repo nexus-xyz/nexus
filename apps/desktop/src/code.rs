@@ -696,20 +696,10 @@ impl CodeStore {
         }
     }
 
-    /// [`CodeStore::open`] on the store in the data folder `dir`.
+    /// [`CodeStore::open`] on the store in the data folder `dir`. For reads only (`local_store.rs`): it neither migrates
+    /// nor writes, so it never waits for a running session's write lock.
     pub fn open_in(dir: &std::path::Path, scope: impl Into<SessionScope>) -> Result<Option<CodeStore>, String> {
         Ok(crate::local_store::open_in(dir)?.map(|store| CodeStore {
-            data: dir.to_path_buf(),
-            store,
-            scope: scope.into(),
-            include_local: false,
-        }))
-    }
-
-    /// [`CodeStore::open_in`] for reads only. Use it on the UI thread: it neither migrates nor writes, so it never waits
-    /// for a running session's write lock.
-    pub fn open_reading_in(dir: &std::path::Path, scope: impl Into<SessionScope>) -> Result<Option<CodeStore>, String> {
-        Ok(crate::local_store::open_reading_in(dir)?.map(|store| CodeStore {
             data: dir.to_path_buf(),
             store,
             scope: scope.into(),

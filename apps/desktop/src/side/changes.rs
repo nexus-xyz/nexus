@@ -6,6 +6,13 @@
 //! workbench (`server.rs`). The views of the folder as it is now reload shortly after the agent writes a file. Committing
 //! needs this build to run the sessions, or the session to be on a server.
 //!
+//! A folder that is not a repository but holds some (a project of several repositories, each checked out inside its
+//! folder) shows one of them at a time, picked from a chip before the views, as the git panel picks one. A commit and
+//! "Write it" go to that repository, a followed edit or a file chip shows the repository with the file, and a diff
+//! comment names its file from the session's folder. The session's views (the whole session, one turn) are not offered
+//! there: the workbench takes checkpoints only in a folder that is a repository. Only a folder with no repository in it
+//! shows the empty state, with "Run git init".
+//!
 //! In a session, selected diff lines open a comment box.
 //! Comments join the composer draft through `nexus_workbench::diff_comment`.
 //!
@@ -31,7 +38,7 @@ use nexus_workbench::changes_source::{self, ChangesSource as Source};
 use nexus_workbench::diff_comment::{self, DiffComment, DiffLine};
 use nexus_workbench::diff_source::{self, COMMIT_LIMIT, DiffTargets};
 use nexus_workbench::find::{ChangesMatch, changes_matches};
-use nexus_workbench::{GitState, git};
+use nexus_workbench::{GitState, Repo, git};
 
 use super::diff_pane::DiffPane;
 use super::git_identity::IdentityForm;
@@ -47,8 +54,15 @@ const EDIT_DEBOUNCE: Duration = Duration::from_millis(600);
 
 /// The Changes tab asks the workspace to commit, draft a message, or put a diff comment in the composer.
 pub enum ChangesEvent {
-    Commit(String),
-    WriteIt,
+    /// Commit everything uncommitted as `message`: in the session's folder, or (`repo`) the repository picked inside it.
+    Commit {
+        message: String,
+        repo: Option<String>,
+    },
+    /// Draft the commit message from the session's folder, or (`repo`) the repository picked inside it.
+    WriteIt {
+        repo: Option<String>,
+    },
     Comment(DiffComment),
     /// The person scrolled, clicked or typed in the diff, or picked a view: following the agent's edits pauses
     /// (`workspace/side_pane/follow_edits.rs`).
@@ -116,6 +130,24 @@ struct Read {
     uncommitted: Option<git::Stat>,
     turns: Vec<i64>,
     targets: Option<DiffTargets>,
+    /// In a folder that is not a repository: the repositories directly inside it, and the one read ([`Repos`]).
+    repos: Option<(Vec<Repo>, String)>,
+    /// What was read: the source asked for, or in a repository inside the folder, its uncommitted changes in place of
+    /// the session's views, which need checkpoints the folder has none of ([`repo_source`]).
+    source: Source,
+}
+
+/// A folder that is not a git repository but holds some, as a project of several repositories does (a project folder
+/// with each of its repositories checked out inside). The tab reads one of them at a time, picked from a chip before
+/// the views, as the git panel does (`workspace/git_panel.rs`).
+#[derive(Default)]
+struct Repos {
+    /// The repositories directly inside the folder, changed ones first (`nexus_workbench::child_repos`).
+    list: Vec<Repo>,
+    /// The one read, by its folder's name. It stays while it is in the folder; else the first in the list.
+    picked: Option<String>,
+    /// The chip's menu, while open.
+    menu: bool,
 }
 
 pub struct Changes {
@@ -144,8 +176,10 @@ pub struct Changes {
     truncated: bool,
     loading: bool,
     error: Option<SharedString>,
-    /// The folder is not in a git repository: no sources to pick, no commit box, just the empty state.
+    /// The folder is not in a git repository and holds none: no sources to pick, no commit box, just the empty state.
     not_repo: bool,
+    /// The repositories inside a folder that is not one itself; empty in a repository.
+    repos: Repos,
     /// Whether a read has come back: until then nothing shows, so the git bars don't flash outside a repository.
     read_once: bool,
     /// What a commit would take: files, lines added and removed.
@@ -207,6 +241,7 @@ impl Changes {
             loading: false,
             error: None,
             not_repo: false,
+            repos: Repos::default(),
             read_once: false,
             uncommitted: None,
             message: cx.new(|cx| InputState::new(window, cx).placeholder("Commit message")),
@@ -265,6 +300,13 @@ impl Changes {
     /// Show the file the agent edited (`path`, as its tool named it): the view moves to the whole session when it
     /// shows a fixed diff (a past turn, a commit), and scrolls to the file once a read has it.
     pub fn follow_file(&mut self, path: String, cx: &mut Context<Self>) {
+        // In a folder of repositories, the one with the file shows.
+        let other = repo_of(&self.repos.list, &path).filter(|repo| self.repos.picked.as_deref() != Some(*repo));
+        if let Some(repo) = other.map(str::to_string) {
+            self.follow = Some(path);
+            self.show_repo(repo, cx);
+            return;
+        }
         self.follow = Some(path);
         if !self.source.follows_edits() && self.thread_id.is_some() {
             self.source = Source::Session;
@@ -283,6 +325,13 @@ impl Changes {
     fn reveal_followed(&mut self, cx: &mut Context<Self>) {
         let Some(wanted) = self.follow.as_deref() else {
             return;
+        };
+        let wanted = match &self.repos.picked {
+            Some(repo) => match in_repo_path(wanted, repo) {
+                Some(inside) => inside,
+                None => return,
+            },
+            None => wanted,
         };
         let Some(path) = diff_path_of(self.lines.iter().map(|(path, _)| path.as_ref()), wanted) else {
             return;
@@ -351,7 +400,41 @@ impl Changes {
         self.picking = false;
         self.source = source;
         self.follow = None;
-        self.focus = path;
+        // In a folder of repositories, the file's own repository shows, and the diff names the file from there.
+        let repo = path
+            .as_deref()
+            .and_then(|path| repo_of(&self.repos.list, path))
+            .map(str::to_string);
+        self.focus = match (&repo, path) {
+            (Some(repo), Some(path)) => in_repo_path(&path, repo).map(str::to_string),
+            (_, path) => path,
+        };
+        if let Some(repo) = repo
+            && self.repos.picked.as_deref() != Some(repo.as_str())
+        {
+            self.repos.picked = Some(repo);
+            self.targets = None;
+            self.comment = None;
+        }
+        self.refresh(cx);
+    }
+
+    /// The repository by this name inside the folder, as a person picks it from the chip or a followed edit lands in
+    /// it. A commit picked in another repository is not in this one, so the view shows what is not committed instead.
+    fn show_repo(&mut self, repo: String, cx: &mut Context<Self>) {
+        self.repos.menu = false;
+        if self.repos.picked.as_deref() == Some(repo.as_str()) || self.committing || self.drafting {
+            cx.notify();
+            return;
+        }
+        self.repos.picked = Some(repo);
+        if matches!(self.source, Source::Commit(_)) {
+            self.source = Source::Uncommitted;
+        }
+        self.targets = None;
+        self.comment = None;
+        self.commit_note = None;
+        self.diff.update(cx, |state, cx| state.set_selected_lines(None, cx));
         self.refresh(cx);
     }
 
@@ -365,11 +448,21 @@ impl Changes {
                 return;
             }
             Place::Here(Ok(folder)) => {
-                let folder = folder.clone();
+                let (folder, wanted) = (folder.clone(), self.repos.picked.clone());
                 cx.background_executor().spawn(async move {
-                    if !git::in_repo(&folder.path) {
-                        return None;
-                    }
+                    // A folder of repositories: one of them, read as a folder of its own. The session's checkpoints are
+                    // taken only in a folder that is a repository, so there are no session views to read in it.
+                    let (folder, thread_id, source, repos) = if git::in_repo(&folder.path) {
+                        (folder, thread_id, source, None)
+                    } else {
+                        let list = nexus_workbench::child_repos(&folder.path);
+                        let name = pick_repo(&list, wanted.as_deref())?;
+                        let inside = SessionFolder {
+                            path: folder.path.join(&name),
+                            base: None,
+                        };
+                        (inside, None, repo_source(source), Some((list, name)))
+                    };
                     let dir = &folder.path;
                     Some(Read {
                         diff: read_diff(thread_id.as_deref(), &folder, &source),
@@ -382,6 +475,8 @@ impl Changes {
                             base: diff_source::base_branch(dir, folder.base.as_deref()),
                             commits: diff_source::commits(dir, COMMIT_LIMIT).unwrap_or_default(),
                         }),
+                        repos,
+                        source,
                     })
                 })
             }
@@ -399,6 +494,8 @@ impl Changes {
                         uncommitted,
                         turns,
                         targets,
+                        repos: None,
+                        source,
                     })
                 })
             }
@@ -415,10 +512,22 @@ impl Changes {
                     this.error = None;
                     this.files = 0;
                     this.uncommitted = None;
+                    this.repos = Repos::default();
                     this.diff.update(cx, |state, cx| state.set_files(Vec::new(), cx));
                     cx.notify();
                     return;
                 };
+                let (list, picked) = match read.repos {
+                    Some((list, name)) => (list, Some(name)),
+                    None => (Vec::new(), None),
+                };
+                if picked != this.repos.picked {
+                    // Another repository's commits are not this one's.
+                    this.targets = None;
+                }
+                this.repos.list = list;
+                this.repos.picked = picked;
+                this.source = read.source;
                 this.uncommitted = read.uncommitted;
                 this.turns = read.turns;
                 if read.targets.is_some() {
@@ -639,9 +748,12 @@ impl Changes {
         };
         let text = open.input.read(cx).value().to_string();
         let id = uuid::Uuid::new_v4().to_string();
-        let Some(comment) =
-            diff_comment::make_comment(open.range.path(), &open.lines, &text, &id, open.place.as_deref())
-        else {
+        // The agent works in the session's folder: a file in a repository inside it is named from there.
+        let path = match &self.repos.picked {
+            Some(repo) => format!("{repo}/{}", open.range.path()),
+            None => open.range.path().to_string(),
+        };
+        let Some(comment) = diff_comment::make_comment(&path, &open.lines, &text, &id, open.place.as_deref()) else {
             return;
         };
         cx.emit(ChangesEvent::Comment(comment));
@@ -739,7 +851,8 @@ impl Changes {
         self.committing = true;
         self.commit_note = None;
         self.needs_identity = false;
-        cx.emit(ChangesEvent::Commit(message));
+        let repo = self.repos.picked.clone();
+        cx.emit(ChangesEvent::Commit { message, repo });
         cx.notify();
     }
 
@@ -749,7 +862,8 @@ impl Changes {
         }
         self.drafting = true;
         self.commit_note = None;
-        cx.emit(ChangesEvent::WriteIt);
+        let repo = self.repos.picked.clone();
+        cx.emit(ChangesEvent::WriteIt { repo });
         cx.notify();
     }
 
@@ -935,7 +1049,8 @@ impl Changes {
     /// the newest commits with the picked one kept when it is not among them. Group headings ride along as `None`.
     fn choices(&self) -> Vec<(Option<&'static str>, Source)> {
         let mut out = Vec::new();
-        if self.thread_id.is_some() {
+        // A repository inside the folder has no checkpoints of the session's: only its git views.
+        if self.thread_id.is_some() && self.repos.picked.is_none() {
             out.push((None, Source::Session));
             out.extend(self.turns.iter().map(|seq| (None, Source::Turn(*seq))));
         }
@@ -963,6 +1078,64 @@ impl Changes {
         out
     }
 
+    /// The chip of a folder of repositories: the repository read, and a menu of the others, each with what is not
+    /// committed in it, or else its branch.
+    fn render_repo_picker(&self, palette: Palette, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let picked = self.repos.picked.clone()?;
+        let open = self.repos.menu;
+        let trigger = h_flex()
+            .id("changes-repo")
+            .h(px(26.))
+            .px(px(8.))
+            .gap(px(6.))
+            .rounded(px(6.))
+            .text_size(px(12.))
+            .cursor_pointer()
+            .text_color(palette.foreground)
+            .when(open, |trigger| trigger.bg(palette.selected))
+            .when(!open, |trigger| trigger.hover(|style| style.bg(palette.hover)))
+            .child(Icon::new(Lucide::FolderGit2).size(px(13.)).text_color(palette.muted))
+            .child(div().max_w(px(160.)).truncate().child(picked.clone()))
+            .child(Icon::new(Lucide::ChevronDown).size(px(12.)).text_color(palette.muted))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.repos.menu = !this.repos.menu;
+                this.picking = false;
+                this.touched(cx);
+                cx.notify();
+            }));
+        let menu = open.then(|| {
+            let rows = self.repos.list.iter().enumerate().map(|(n, repo)| {
+                let name = repo.name.clone();
+                crate::workspace::menu_row(
+                    ("changes-repo-pick", n),
+                    repo.name.clone().into(),
+                    repo_hint(repo).map(Into::into),
+                    repo.name == picked,
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.show_repo(name.clone(), cx)))
+            });
+            div().absolute().left_0().top(px(28.)).child(
+                deferred(
+                    anchored()
+                        .anchor(Anchor::TopLeft)
+                        .snap_to_window_with_margin(px(8.))
+                        .child(
+                            crate::workspace::menu_box("changes-repo-menu", 300., palette)
+                                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                    this.repos.menu = false;
+                                    cx.notify();
+                                }))
+                                .child(crate::workspace::menu_label("Repositories", palette))
+                                .children(rows),
+                        ),
+                )
+                .with_priority(1),
+            )
+        });
+        Some(div().relative().child(trigger).children(menu))
+    }
+
     fn render_picker(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let trigger = h_flex()
             .id("changes-source")
@@ -979,6 +1152,7 @@ impl Changes {
             .child(Icon::new(Lucide::ChevronDown).size(px(12.)).text_color(palette.muted))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.picking = !this.picking;
+                this.repos.menu = false;
                 this.touched(cx);
                 cx.notify();
             }));
@@ -1118,6 +1292,44 @@ pub fn transcript_marks(blocks: &[crate::code::Block], more: bool) -> (Option<Ve
     ((!more).then_some(ends), edits)
 }
 
+/// A repository's hint in the chip's menu: how many files are not committed in it, or else its branch.
+fn repo_hint(repo: &Repo) -> Option<String> {
+    match repo.uncommitted.filter(|stat| stat.files > 0) {
+        Some(stat) if stat.files == 1 => Some("1 file".into()),
+        Some(stat) => Some(format!("{} files", stat.files)),
+        None => repo.branch.clone(),
+    }
+}
+
+/// The repository to read among `repos`: `wanted` while it is still there, else the first (a changed one when any is).
+fn pick_repo(repos: &[Repo], wanted: Option<&str>) -> Option<String> {
+    wanted
+        .filter(|wanted| repos.iter().any(|repo| repo.name == *wanted))
+        .or_else(|| repos.first().map(|repo| repo.name.as_str()))
+        .map(str::to_string)
+}
+
+/// What a repository inside the folder shows for `source`. The session's views need its checkpoints, and a folder of
+/// repositories has none (the workbench takes them only in a folder that is a repository), so they show what is not
+/// committed in it.
+fn repo_source(source: Source) -> Source {
+    match source {
+        Source::Session | Source::Turn(_) => Source::Uncommitted,
+        other => other,
+    }
+}
+
+/// The repository among `repos` that holds `path`, a path relative to the folder they are in.
+fn repo_of<'a>(repos: &'a [Repo], path: &str) -> Option<&'a str> {
+    let first = path.split(['/', '\\']).next()?;
+    repos.iter().map(|repo| repo.name.as_str()).find(|name| *name == first)
+}
+
+/// `path`, relative to the folder, as a path in repository `repo` inside it; None for a path outside it.
+fn in_repo_path<'a>(path: &'a str, repo: &str) -> Option<&'a str> {
+    path.strip_prefix(repo)?.strip_prefix(['/', '\\'])
+}
+
 /// The patch for `source` in the session's folder, and whether it was cut.
 fn read_diff(thread_id: Option<&str>, folder: &SessionFolder, source: &Source) -> Result<(String, bool), String> {
     let (dir, base) = (&folder.path, folder.base.as_deref());
@@ -1169,6 +1381,7 @@ impl Render for Changes {
             .pl(px(INSET - 8.))
             .pr(px(INSET - 6.))
             .gap(px(4.))
+            .children(self.render_repo_picker(palette, cx))
             .child(self.render_picker(palette, cx))
             .child(div().flex_1())
             .child(
@@ -1380,6 +1593,71 @@ mod tests {
             DIFF_BUILDS.with(|builds| builds.get()) > builds,
             "a change to the tab draws the diff again"
         );
+    }
+
+    fn repo(name: &str, files: u32, branch: Option<&str>) -> nexus_workbench::Repo {
+        nexus_workbench::Repo {
+            name: name.into(),
+            branch: branch.map(str::to_string),
+            uncommitted: Some(nexus_workbench::git::Stat {
+                files,
+                insertions: files,
+                deletions: 0,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_folder_of_repositories_keeps_the_picked_one_while_it_is_there() {
+        let repos = [repo("api", 2, Some("main")), repo("web", 0, Some("main"))];
+        assert_eq!(super::pick_repo(&repos, Some("web")).as_deref(), Some("web"));
+        assert_eq!(
+            super::pick_repo(&repos, Some("gone")).as_deref(),
+            Some("api"),
+            "the first, a changed one"
+        );
+        assert_eq!(super::pick_repo(&repos, None).as_deref(), Some("api"));
+        assert_eq!(super::pick_repo(&[], None), None, "no repository: the git init state");
+    }
+
+    #[test]
+    fn a_repository_inside_the_folder_shows_its_git_views_for_the_sessions() {
+        assert_eq!(super::repo_source(Source::Session), Source::Uncommitted);
+        assert_eq!(super::repo_source(Source::Turn(4)), Source::Uncommitted);
+        assert_eq!(super::repo_source(Source::Branch), Source::Branch);
+        assert_eq!(
+            super::repo_source(Source::Commit("a1b2".into())),
+            Source::Commit("a1b2".into())
+        );
+    }
+
+    #[test]
+    fn a_file_in_the_folder_is_found_in_its_repository() {
+        let repos = [repo("api", 0, None), repo("api-docs", 0, None)];
+        assert_eq!(super::repo_of(&repos, "api/src/main.rs"), Some("api"));
+        assert_eq!(super::repo_of(&repos, "api-docs/README.md"), Some("api-docs"));
+        assert_eq!(super::repo_of(&repos, "notes.md"), None);
+        assert_eq!(super::in_repo_path("api/src/main.rs", "api"), Some("src/main.rs"));
+        assert_eq!(
+            super::in_repo_path("api-docs/README.md", "api"),
+            None,
+            "not a prefix of a name"
+        );
+        assert_eq!(super::in_repo_path("web/a.rs", "api"), None);
+    }
+
+    #[test]
+    fn the_repository_menu_says_what_is_uncommitted_or_else_the_branch() {
+        assert_eq!(
+            super::repo_hint(&repo("api", 1, Some("main"))).as_deref(),
+            Some("1 file")
+        );
+        assert_eq!(
+            super::repo_hint(&repo("api", 3, Some("main"))).as_deref(),
+            Some("3 files")
+        );
+        assert_eq!(super::repo_hint(&repo("api", 0, Some("main"))).as_deref(), Some("main"));
+        assert_eq!(super::repo_hint(&repo("api", 0, None)), None);
     }
 
     #[test]

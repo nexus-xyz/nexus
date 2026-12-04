@@ -163,6 +163,8 @@ pub enum SharedTerminalsEvent {
     OpenCommands,
     /// What the tray above the composer shows changed while it may not be drawn: a finished card came or went.
     Activity,
+    /// The commands' list changed (`registry_revision`): the Workbench's navigation reads it again.
+    Registry,
     Deleted(Vec<String>),
     RestoreFailed(Vec<String>, String),
     /// A setup fix's command (`run_watched`) ended: well when it exited 0.
@@ -527,6 +529,7 @@ impl SharedTerminals {
                             let changed = this.entries != entries;
                             if changed {
                                 this.registry_revision += 1;
+                                cx.emit(SharedTerminalsEvent::Registry);
                             }
                             let before = (this.inline_selected.clone(), this.selected.clone());
                             // Every command arrives closed: its row's own buttons decide it, take it or stop it. Only

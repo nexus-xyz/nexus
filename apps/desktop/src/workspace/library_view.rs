@@ -79,7 +79,7 @@ impl Workspace {
         if !matches!(self.view, View::Library) {
             self.visit(Place::Library);
         }
-        self.reset_chat();
+        self.reset_chat(cx);
         self.set_view(View::Library);
         self.title = "Artifacts".into();
         // Artifacts opens ready to search.

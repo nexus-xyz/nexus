@@ -133,13 +133,13 @@ fn the_missing_dialog_steps_back_then_cancels_and_enter_only_starts_the_clone(cx
         workspace.cloud_ui.missing = Some(repo());
         // Step one: Enter opens the clone form (step two), and clones nothing yet.
         assert!(workspace.missing_dialog_key(&key("enter"), window, cx));
-        assert!(workspace.clone_form.as_ref().is_some_and(|form| form.in_menu));
+        assert!(workspace.clones.form.as_ref().is_some_and(|form| form.in_menu));
         assert!(!workspace.cloning());
         // Step two: Enter belongs to the form's fields.
         assert!(!workspace.missing_dialog_key(&key("enter"), window, cx));
         // Esc steps back to the choices, the repository still waiting.
         assert!(workspace.missing_dialog_key(&key("escape"), window, cx));
-        assert!(workspace.clone_form.is_none());
+        assert!(workspace.clones.form.is_none());
         assert_eq!(workspace.cloud_ui.missing, Some(repo()));
         // Esc again cancels.
         assert!(workspace.missing_dialog_key(&key("escape"), window, cx));

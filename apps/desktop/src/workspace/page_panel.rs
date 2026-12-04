@@ -637,7 +637,7 @@ impl Workspace {
             "surface": "subdomain", "kind": kind, "app": "desktop-gpui", "appVersion": crate::channel::VERSION,
             "browser": "chrome", "host": host, "artifactId": artifact_id, "status": status
         }]});
-        let request = gateway.request(Verb::Post, "/v1/diagnostics/frame-failures".into(), Some(body));
+        let request = gateway.request(Verb::Post, nexus_client::diagnostics::FRAME_FAILURES.into(), Some(body));
         cx.spawn(async move |_, _| {
             let _ = request.await;
         })
@@ -962,7 +962,7 @@ impl Workspace {
             return cx.notify();
         };
         panel.board_busy = Some(ask.busy(&board));
-        let path = format!("/v1/pages/{}/boards/ask", nexus_client::url::enc(&page_id));
+        let path = nexus_client::library::page_boards_ask(&page_id);
         let body = json!({ "ask": ask.wire(), "board": board });
         let request = account_gateway.request(Verb::Post, path, Some(body));
         fetch(cx, request, move |this, answer, cx| {
@@ -998,7 +998,7 @@ impl Workspace {
         };
         self.side.leave_page_full();
         self.visit(Place::Chat(Some(session.clone())));
-        self.reset_chat();
+        self.reset_chat(cx);
         self.moving = None;
         self.current = Some(session.id);
         self.title = session.title.into();

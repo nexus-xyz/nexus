@@ -129,11 +129,12 @@ impl Workspace {
     /// The project menu opens afresh: a clone form it left open, with no clone running, goes.
     pub(super) fn drop_idle_menu_clone(&mut self) {
         if self
-            .clone_form
+            .clones
+            .form
             .as_ref()
             .is_some_and(|form| form.in_menu && form.running.is_none())
         {
-            self.clone_form = None;
+            self.clones.form = None;
         }
     }
 
@@ -155,7 +156,7 @@ impl Workspace {
                 if let InputEvent::PressEnter { .. } = event {
                     this.start_clone(cx);
                 } else if let InputEvent::Change = event {
-                    if let Some(form) = &mut this.clone_form {
+                    if let Some(form) = &mut this.clones.form {
                         form.problem = None;
                     }
                     cx.notify();
@@ -166,7 +167,7 @@ impl Workspace {
                 cx.subscribe_in(&parent, window, submit),
             ];
             source.update(cx, |state, cx| state.focus(window, cx));
-            self.clone_form = Some(CloneForm {
+            self.clones.form = Some(CloneForm {
                 source,
                 parent,
                 picked: None,
@@ -182,7 +183,7 @@ impl Workspace {
 
     pub(super) fn start_clone(&mut self, cx: &mut Context<Self>) {
         let read_only = self.read_only_note();
-        let Some(form) = &mut self.clone_form else {
+        let Some(form) = &mut self.clones.form else {
             return;
         };
         let source = form.source.read(cx).value().trim().to_string();
@@ -210,7 +211,7 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(POLL).await;
                 let alive = this.update(cx, |this, cx| {
-                    let Some(form) = &mut this.clone_form else {
+                    let Some(form) = &mut this.clones.form else {
                         return false;
                     };
                     let Some(request) = form.running.clone() else {
@@ -233,7 +234,8 @@ impl Workspace {
     /// Put a folder picked with the system's picker in the form's Into field.
     pub(super) fn choose_clone_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(parent) = self
-            .clone_form
+            .clones
+            .form
             .as_ref()
             .filter(|form| form.running.is_none())
             .map(|form| form.parent.clone())
@@ -254,7 +256,7 @@ impl Workspace {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(form) = &this.clone_form {
+                if let Some(form) = &this.clones.form {
                     if form.parent != parent || form.running.is_some() {
                         return;
                     }
@@ -268,27 +270,27 @@ impl Workspace {
 
     /// Whether a clone from this window's form is running: its result comes back here (`windows.rs`).
     pub(super) fn cloning(&self) -> bool {
-        self.clone_form.as_ref().is_some_and(|form| form.running.is_some())
+        self.clones.window_cloning()
     }
 
     /// A clone ended: its project opens with a new session in it, or the form says why it failed.
     pub(super) fn cloned(&mut self, cloned: Result<String, String>, window: &mut Window, cx: &mut Context<Self>) {
         match cloned {
             Ok(project) => {
-                if self.clone_form.as_ref().is_some_and(|form| !form.in_menu) {
+                if self.clones.form.as_ref().is_some_and(|form| !form.in_menu) {
                     self.project_dialog = None;
                 }
-                self.clone_form = None;
+                self.clones.form = None;
                 self.refresh_code(cx);
                 self.open_new_code_in(project, window, cx);
             }
             Err(error) => {
-                if let Some(form) = &mut self.clone_form {
+                if let Some(form) = &mut self.clones.form {
                     form.running = None;
                     form.progress = None;
                     form.problem = Some(error.into());
                 } else {
-                    self.composer.note = Some(error.into());
+                    self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
                 }
             }
         }
@@ -296,7 +298,7 @@ impl Workspace {
 
     /// The clone form in New session's project menu, while it is open there.
     pub(super) fn render_menu_clone(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let form = self.clone_form.as_ref().filter(|form| form.in_menu)?;
+        let form = self.clones.form.as_ref().filter(|form| form.in_menu)?;
         Some(self.render_clone_body(form, palette, cx).into_any_element())
     }
 

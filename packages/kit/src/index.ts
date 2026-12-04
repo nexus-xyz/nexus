@@ -7,7 +7,6 @@ export * from "./agent-privacy";
 export * from "./agent-errands";
 export * from "./agent-projects";
 export * from "./agent-intro";
-export * from "./agent-proactivity";
 export * from "./agent-setup";
 export * from "./agent-vault";
 export * from "./after-the-fact";

@@ -438,7 +438,7 @@ impl Workspace {
                 None => self.begin_new_project(true, window, cx),
             },
         }
-        self.project_picked();
+        self.project_picked(cx);
         self.check_claude_trust(cx);
     }
 
