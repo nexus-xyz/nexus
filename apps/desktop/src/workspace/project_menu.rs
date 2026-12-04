@@ -207,7 +207,7 @@ fn top(rows: &[(i32, Row)]) -> Option<(usize, i32)> {
 
 impl Workspace {
     /// The menu's rows for the search typed now (`MenuRows`).
-    pub(super) fn project_rows(&self) -> MenuRows {
+    pub(super) fn project_rows(&self, cx: &App) -> MenuRows {
         use super::repo_groups::{cloud_repo_key, group_projects, repo_key};
         use crate::project_groups::Home;
         let query = project_match::normalize(self.repo_query());
@@ -218,7 +218,7 @@ impl Workspace {
         let picked_key = if cloud {
             self.cloud_ui.repo.as_ref()
         } else {
-            self.cloud_ui.missing.as_ref()
+            self.cloud_ui.missing_repo(cx)
         }
         .and_then(cloud_repo_key);
         let picked_plain = match (&self.groups.pending, plain) {
@@ -398,8 +398,8 @@ impl Workspace {
     }
 
     /// The project menu's rows in the order it draws them, for Up, Down and Enter from its search.
-    pub(super) fn project_picks(&self) -> Vec<ProjectPick> {
-        self.project_rows().picks()
+    pub(super) fn project_picks(&self, cx: &App) -> Vec<ProjectPick> {
+        self.project_rows(cx).picks()
     }
 
     /// The name "New project" gives the project: what is typed, unless it is a GitHub URL. None opens the name field.
@@ -453,7 +453,7 @@ impl Workspace {
     ) -> bool {
         match key {
             "up" | "down" => {
-                let rows = self.project_rows();
+                let rows = self.project_rows(cx);
                 let count = rows.picks().len();
                 self.cloud_ui.cursor = picker_navigation::step(self.cloud_ui.cursor, count, key == "down");
                 if let Some(child) = rows.child_of(self.cloud_ui.cursor) {
@@ -461,7 +461,7 @@ impl Workspace {
                 }
             }
             "enter" => {
-                if let Some(pick) = self.project_rows().lit(self.cloud_ui.cursor) {
+                if let Some(pick) = self.project_rows(cx).lit(self.cloud_ui.cursor) {
                     self.pick_project(pick, window, cx);
                 }
             }
@@ -500,7 +500,7 @@ impl Workspace {
                 .child(adding.0)
                 .into_any_element();
         }
-        let rows = self.project_rows();
+        let rows = self.project_rows(cx);
         let lit = rows.lit(self.cloud_ui.cursor);
         let groups = super::repo_groups::group_projects(&self.projects);
         let now = crate::code::now_ms();

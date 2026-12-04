@@ -1504,8 +1504,7 @@ impl Workspace {
             let repo = project.repo.clone();
             self.enter_project(Some(project), window, cx);
             if !self.cloud_ui.on {
-                self.cloud_ui.missing = repo;
-                self.cloud_ui.missing_on = None;
+                self.set_missing(repo, None, window, cx);
             }
             self.focus_composer(window, cx);
             cx.notify();
@@ -1542,7 +1541,6 @@ impl Workspace {
         self.cloud_ui.on = false;
         self.check_claude_trust(cx);
         self.cloud_ui.missing = None;
-        self.cloud_ui.missing_on = None;
         self.code_form.remember();
         self.overlay.close_launch_menu();
         // A folder here in a Gateway project runs where the project's default says (`cloud_default.rs`). A copy on a
@@ -1797,9 +1795,13 @@ impl Workspace {
             .then(|| self.cloud_ui.repo.as_ref())
             .flatten();
         let missing = (!plain && !self.cloud_ui.on)
-            .then(|| self.cloud_ui.missing.as_ref())
+            .then(|| self.cloud_ui.missing_repo(cx).cloned())
             .flatten();
-        let project_label: SharedString = match (project, plain_project, cloud_repo.or(missing)) {
+        let missing_on = missing
+            .is_some()
+            .then(|| self.cloud_ui.missing_on(cx).map(String::from))
+            .flatten();
+        let project_label: SharedString = match (project, plain_project, cloud_repo.or(missing.as_ref())) {
             (_, Some(named), _) => named.name.clone().into(),
             (_, _, Some(repo)) => repo.name.clone().into(),
             _ if !plain && self.cloud_ui.on => "Pick a repository".into(),
@@ -1891,7 +1893,7 @@ impl Workspace {
         let cloud = self.cloud_ui.on;
         let server = project
             .and_then(|project| project.machine.as_deref())
-            .or(missing.and(self.cloud_ui.missing_on.as_deref()))
+            .or(missing_on.as_deref())
             .and_then(|machine| self.servers.iter().find(|server| server.id == machine));
         let default_chip = (!plain && cloud).then(|| self.default_chip(cx)).flatten();
         let (machine_icon, machine): (Lucide, SharedString) = match server {
@@ -1984,7 +1986,7 @@ impl Workspace {
             .as_ref()
             .and_then(|id| self.projects.iter().find(|project| &project.id == id))
             .and_then(|project| project.machine.clone())
-            .or_else(|| self.cloud_ui.missing.as_ref().and(self.cloud_ui.missing_on.clone()));
+            .or_else(|| self.cloud_ui.missing_on(cx).map(String::from));
         let servers: Vec<_> = self
             .servers
             .iter()
@@ -2084,10 +2086,9 @@ impl Workspace {
             .on
             .then(|| self.cloud_ui.repo.clone())
             .flatten()
-            .or_else(|| self.cloud_ui.missing.clone());
+            .or_else(|| self.cloud_ui.take_missing_repo(cx));
         self.cloud_ui.on = false;
         self.cloud_ui.missing = None;
-        self.cloud_ui.missing_on = None;
         if let Some(repo) = wanted {
             let key = super::repo_groups::cloud_repo_key(&repo);
             let copy = self
@@ -2101,8 +2102,7 @@ impl Workspace {
                 (Some(copy), _) => return self.open_new_code_in(copy, window, cx),
                 (None, _) => {
                     self.code_form.project = None;
-                    self.cloud_ui.missing = Some(repo);
-                    self.cloud_ui.missing_on = server.map(String::from);
+                    self.set_missing(Some(repo), server.map(String::from), window, cx);
                     cx.notify();
                     return;
                 }
@@ -2207,7 +2207,6 @@ impl Workspace {
         self.leave_plain();
         self.pick_cloud(window, cx);
         self.cloud_ui.missing = None;
-        self.cloud_ui.missing_on = None;
         // Picking it closes the project menu `pick_cloud` opened while no repository was picked.
         self.pick_repo(repo, window, cx);
     }

@@ -56,6 +56,7 @@ mod live_chat;
 #[cfg(test)]
 mod local_mode_tests;
 mod missing_dialog;
+mod missing_view;
 mod new_project;
 mod new_project_clone;
 #[cfg(test)]

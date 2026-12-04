@@ -41,11 +41,9 @@ pub(super) struct CloudUi {
     pub on: bool,
     /// The repository picked for the new cloud session.
     pub repo: Option<CloudRepo>,
-    /// A repository picked for this computer that has no copy here: the new session offers to clone it, or to run it
-    /// in the cloud.
-    pub missing: Option<CloudRepo>,
-    /// The server `missing` was picked for; None for this computer.
-    pub missing_on: Option<String>,
+    /// A repository picked to run where it has no copy: the new session offers to clone it there, or to run it in
+    /// the cloud. The dialog's view owns the repository and its place (`missing_dialog.rs`).
+    pub missing: Option<super::missing_dialog::Missing>,
     /// The Gateway project New session is in, for its cloud default (`cloud_default.rs`). Gateway mode only.
     pub project: Option<super::cloud_default::InProject>,
     /// The person picked where this new session runs: the project's default no longer moves it.
@@ -146,7 +144,6 @@ impl CloudUi {
             on: false,
             repo: None,
             missing: None,
-            missing_on: None,
             project: None,
             run_picked: false,
             repos: None,
@@ -229,8 +226,7 @@ impl Workspace {
             .flatten()
             .and_then(|id| self.projects.iter().find(|project| project.id == id))
             .and_then(super::repo_groups::cloud_repo_of);
-        self.cloud_ui.missing_on = None;
-        if let Some(repo) = self.cloud_ui.missing.take().or(here) {
+        if let Some(repo) = self.cloud_ui.take_missing_repo(cx).or(here) {
             self.cloud_ui.repo = Some(repo);
         }
         self.load_cloud_account(window, cx);
@@ -819,9 +815,13 @@ impl Workspace {
         if matches!(self.view, View::NewCode) {
             // The message follows the session here: drafts are kept per place.
             self.carry_draft(
-                |this, _, _| {
-                    this.cloud_ui
-                        .run_here_after_refusal(&mut this.code_form, &this.projects)
+                |this, window, cx| {
+                    let missing = this
+                        .cloud_ui
+                        .run_here_after_refusal(&mut this.code_form, &this.projects);
+                    if missing.is_some() {
+                        this.set_missing(missing, None, window, cx);
+                    }
                 },
                 window,
                 cx,
