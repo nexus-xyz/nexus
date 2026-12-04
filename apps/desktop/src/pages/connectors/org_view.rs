@@ -269,6 +269,8 @@ impl ConnectorsPage {
             "Write grants per module",
             "Which modules may change what, connector by connector. Refresh here after a change.",
             true,
+            // The last row, under the chat row when it shows.
+            ui::CardEdge::among(&[chat.is_some(), true], 1),
             palette,
         )
         .on_click(move |_, _, cx| web.open_web("settings/connectors", cx));

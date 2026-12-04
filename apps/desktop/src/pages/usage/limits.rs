@@ -329,12 +329,16 @@ impl UsagePage {
 
         // A setup line's Raise limit arrives on the row of the limit that stopped the call (`limit_stop.rs`).
         let fields = self.ctx.settings_fields.clone();
-        let caps_row = caps_row.map(|row| fields.field(limit_stop::TEAM_ROW, row, None, cx).into_any_element());
+        let caps_row = caps_row.map(|row| {
+            fields
+                .card_field(limit_stop::TEAM_ROW, row, None, ui::CardEdge::BOTTOM, cx)
+                .into_any_element()
+        });
         ui::group(
             [
                 Some(
                     fields
-                        .field(limit_stop::ORG_ROW, budget_row, None, cx)
+                        .card_field(limit_stop::ORG_ROW, budget_row, None, ui::CardEdge::TOP, cx)
                         .into_any_element(),
                 ),
                 Some(default_row.into_any_element()),

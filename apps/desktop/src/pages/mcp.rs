@@ -757,6 +757,7 @@ impl McpPage {
             "Connectors",
             "Connect accounts and see which services your organization allows. No server per service.",
             false,
+            ui::CardEdge::BOTTOM,
             palette,
         )
         .on_click(move |_, window, cx| navigate(super::PageId::Connectors, window, cx));
