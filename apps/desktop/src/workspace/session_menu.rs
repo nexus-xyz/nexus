@@ -1368,7 +1368,7 @@ impl Workspace {
         }
         match self.runs(&args.thread_id) {
             Some(runs) => runs.update_session(args),
-            None => self.refuse_read_only(),
+            None => self.refuse_read_only(cx),
         }
         cx.notify();
     }
@@ -1391,7 +1391,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(runs) = self.runs(&id) else {
-            self.refuse_read_only();
+            self.refuse_read_only(cx);
             cx.notify();
             return;
         };
@@ -1466,7 +1466,7 @@ impl Workspace {
         }
         self.overlay.close_session_menu();
         if self.runner.is_none() {
-            self.refuse_read_only();
+            self.refuse_read_only(cx);
             cx.notify();
             return;
         }

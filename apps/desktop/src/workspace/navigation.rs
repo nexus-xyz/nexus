@@ -125,6 +125,10 @@ impl Workspace {
             self.settings.shell.account_ctx = None;
             self.settings.shell.views.clear();
         }
+        // The Library's reader ends with the Library; a page it showed goes on in the Workbench there.
+        if !matches!(self.view, View::Library) {
+            self.library.reader = None;
+        }
     }
 
     pub(super) fn cancel_navigation_restore(&mut self) {
@@ -248,8 +252,10 @@ impl Workspace {
                     .is_some_and(|id| form.source.as_ref() != self.route_source(&Place::Code(id.clone())).as_ref())
                 {
                     self.code_form.project = None;
-                    self.composer.note =
-                        Some("The previous project's source changed. Select its project again before sending.".into());
+                    self.composer.set_note(
+                        Some("The previous project's source changed. Select its project again before sending.".into()),
+                        cx,
+                    );
                 } else {
                     self.code_form.project = form.project;
                 }
@@ -273,14 +279,18 @@ impl Workspace {
         if matches!(place, Place::Code(_) | Place::Pull(_))
             && self.navigation_sources.get(&self.history_at) != self.route_source(&place).as_ref()
         {
-            self.reset_chat();
-            self.composer.note =
-                Some("Reconnect to this session's original source, then open it from the sidebar.".into());
+            self.reset_chat(cx);
+            self.composer.set_note(
+                Some("Reconnect to this session's original source, then open it from the sidebar.".into()),
+                cx,
+            );
             return;
         }
         if matches!(place, Place::Code(_) | Place::Pull(_)) && !self.navigation_sources.contains_key(&self.history_at) {
-            self.reset_chat();
-            self.composer.note = Some("Open this session from the sidebar after its source reconnects.".into());
+            self.reset_chat(cx);
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Open this session from the sidebar after its source reconnects.".into())
+            });
             return;
         }
         self.open_place(place, window, cx);

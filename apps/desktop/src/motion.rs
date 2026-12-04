@@ -1,6 +1,7 @@
 //! Nexus UI's motion (`ui/src/app/app/nexus-ui.css`, `chat/conversation.css`): the same durations and curves, so a
 //! message lands here as it does on the web. Only what arrives now moves; what loads with a session does not.
 
+mod crew_ring;
 mod dot_strip;
 mod field;
 mod hover;
@@ -19,6 +20,7 @@ mod width;
 
 use std::time::Duration;
 
+pub use crew_ring::{RingArc, crew_ring};
 pub use dot_strip::dot_strip;
 pub use field::field;
 pub use hover::hover_fill;

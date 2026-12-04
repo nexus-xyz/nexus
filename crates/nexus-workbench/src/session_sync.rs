@@ -36,6 +36,7 @@ mod contract;
 pub use contract::*;
 pub mod control;
 pub mod control_loop;
+pub mod control_records;
 mod explain;
 mod gateway;
 mod keystore;

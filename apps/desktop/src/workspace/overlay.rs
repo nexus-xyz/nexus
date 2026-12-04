@@ -2,7 +2,7 @@
 //! closes whichever is open before it reaches a running turn's Stop or an approval's Deny (`escape_tests.rs`).
 //!
 //! Not here, because each can stay open beside a menu or is not one: a title being renamed in its row or the top bar,
-//! the Add project dialog with its clone form (`clone_form` is also that dialog's Clone step), Rewind's editor, the
+//! the Add project dialog with its clone form (`clones.form` is also that dialog's Clone step), Rewind's editor, the
 //! share sheets, a Code session's pull request form (`pr_form`: its typed title and description and a create in flight
 //! outlive a popup opened over it; a top bar panel still replaces it, and Esc closes it after any overlay), the crash
 //! prompt (it holds the crash until answered, and stays while it sends), a server's folder field, the focus a session

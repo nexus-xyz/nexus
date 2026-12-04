@@ -500,7 +500,8 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
 }
 
 /// A schedule for another agent takes that agent's default model, never the caller's, and an agent Gateway has no
-/// route for runs on the person's own sign-in. With "Enable cross-agent subsessions" off, another agent is refused.
+/// route for runs on the person's own sign-in, once the person turns it on. With "Enable cross-agent subsessions" off,
+/// another agent is refused.
 #[tokio::test]
 async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
     let s = setup("schedule-other-agent", Limits::default());
@@ -534,6 +535,17 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
         (codex.agent, codex.model, codex.via),
         (SessionAgent::Codex, None, Via::Nexus)
     );
+    // Antigravity is off for subsessions until the person turns it on.
+    let refused = s
+        .workbench
+        .schedule_for(&lead.id, ask(Some(SessionAgent::Antigravity)))
+        .err()
+        .map(|e| e.code);
+    assert_eq!(refused, Some(OrchCode::AgentNotAllowed));
+    s.workbench.set_subsessions(nexus_workbench::Subsessions {
+        agents: nexus_workbench::SubsessionAgents::all(),
+        ..Default::default()
+    });
     let agy = schedule(Some(SessionAgent::Antigravity));
     assert_eq!(
         (agy.agent, agy.model, agy.via),

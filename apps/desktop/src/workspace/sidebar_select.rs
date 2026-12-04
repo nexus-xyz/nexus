@@ -289,7 +289,7 @@ impl Workspace {
                 self.clear_picked(cx);
             }
             None => {
-                self.refuse_read_only();
+                self.refuse_read_only(cx);
                 cx.notify();
             }
         }

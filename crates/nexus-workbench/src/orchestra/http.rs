@@ -419,7 +419,11 @@ async fn answer(checked: Checked) -> Response<Body> {
         }
         "ping" => json_response(&rpc_result(&id, json!({}))),
         "tools/list" => {
-            let mut listed = if grant.toolsets.crew { tools::list() } else { Vec::new() };
+            let mut listed = if grant.toolsets.crew {
+                tools::list(workbench.config().subsession_agents)
+            } else {
+                Vec::new()
+            };
             if grant.toolsets.report {
                 listed.push(tools::report_definition());
             }
@@ -472,12 +476,16 @@ async fn answer(checked: Checked) -> Response<Body> {
                 Some(Call::Wait(_)) if !still_granted(&workbench, &caller, &grant) => {
                     refuse(StatusCode::UNAUTHORIZED, "Unauthorized.")
                 }
-                Some(Call::Start(child)) => {
+                Some(Call::Start(child, placement)) => {
                     let progress = params.get("_meta").and_then(|meta| meta.get("progressToken")).cloned();
                     let identity = grant.agent_id.clone();
                     let person = grant.choice_identity.clone();
                     let answer = Box::pin(async move {
-                        tools::result(workbench.request_session_start(&caller, child, &identity, person).await)
+                        tools::result(
+                            workbench
+                                .request_placed_start(&caller, child, placement, &identity, person)
+                                .await,
+                        )
                     });
                     tool_stream(answer, grant, workbench_timing, id, progress, flight)
                 }
@@ -502,7 +510,7 @@ fn wait_stream(
     flight: Option<Flight>,
 ) -> Response<Body> {
     let every = workbench.config().orchestra_timing.keep_alive;
-    let answer = Box::pin(async move { tools::wait_result(workbench.wait_children(&caller, wait).await) });
+    let answer = Box::pin(async move { tools::wait_result(workbench.wait_with_cloud(&caller, wait).await) });
     tool_stream(answer, grant, every, id, progress, flight)
 }
 

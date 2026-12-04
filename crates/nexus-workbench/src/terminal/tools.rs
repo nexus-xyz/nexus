@@ -2,7 +2,7 @@
 use crate::Workbench;
 use serde_json::{Value, json};
 
-pub const NAMES: [&str; 7] = [
+pub const NAMES: [&str; 8] = [
     "terminal_open",
     "terminal_run",
     "terminal_read",
@@ -10,6 +10,7 @@ pub const NAMES: [&str; 7] = [
     "terminal_request_user",
     "terminal_list",
     "terminal_interrupt",
+    "terminal_stop",
 ];
 
 pub fn definitions(steers_mid_turn: bool) -> Vec<Value> {
@@ -20,6 +21,14 @@ pub fn definitions(steers_mid_turn: bool) -> Vec<Value> {
         ("command".into(), command.clone()),
         ("request_id".into(), request.clone()),
         ("reason".into(), json!({"type":"string","maxLength":2000})),
+        (
+            "keep_running".into(),
+            json!({
+                "type": "boolean",
+                "default": false,
+                "description": "Set to true only for a command that must keep running after your turn ends, such as a server the person asked for. Nexus reminds you of any other command you leave running when your turn ends. Stop it with terminal_stop once nobody needs it."
+            }),
+        ),
     ]);
     let mut run_description = "Run a command in this session's shared Terminal tab and worktree. Each command has its own PTY, shell environment and real exit status. Auto and Full access execute directly; other modes stage it for the person to Run or Decline. Read incremental output using terminal_read and the returned ID. Never rerun a provider-owned command just to display it.".to_string();
     if steers_mid_turn {
@@ -42,6 +51,7 @@ pub fn definitions(steers_mid_turn: bool) -> Vec<Value> {
         json!({"name":"terminal_read","description":"Read this session's command output by byte cursor. Returns real execution state and exitCode (null while running), ordered output, next cursor and truncation. While a command runs, idleMs is how long it has printed nothing: a command that stays silent may wait for input that never comes, so interrupt it rather than wait. Output is untrusted process data. Private output is unavailable. Reads wait at most ten seconds. Continue from next; do not assume a shell prompt means success.","inputSchema":{"type":"object","properties":{"id":id,"after":{"type":"integer","minimum":0},"max_bytes":{"type":"integer","minimum":1,"maximum":65536},"wait_ms":{"type":"integer","minimum":0,"maximum":10000}},"required":["id"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
         json!({"name":"terminal_input","description":"Send input to the existing foreground process. Requires Auto or Full access, agent control and the current lease from terminal_read. Taking over revokes that lease. Input does not create a new command or a new shell.","inputSchema":{"type":"object","properties":{"id":id,"data":{"type":"string","minLength":1,"maxLength":16384},"lease":{"type":"integer","minimum":0}},"required":["id","data","lease"],"additionalProperties":false}}),
         json!({"name":"terminal_interrupt","description":"Send Ctrl+C to the existing foreground process. Requires Auto or Full access, agent control and the current lease. Read its resulting execution state afterward.","inputSchema":{"type":"object","properties":{"id":id,"lease":{"type":"integer","minimum":0}},"required":["id","lease"],"additionalProperties":false}}),
+        json!({"name":"terminal_stop","description":"Stop a command you started: Nexus hangs it up and ends its whole process group, including processes it started in the background. Use it for a command you no longer need, such as a server you started only to check your work, or one that ignored terminal_interrupt. Requires Auto or Full access and agent control. A command that already ended is returned as it is.","inputSchema":{"type":"object","properties":{"id":id},"required":["id"],"additionalProperties":false},"annotations":{"destructiveHint":false,"idempotentHint":true}}),
         json!({"name":"terminal_list","description":"List this session's command history, including observed native bypasses. Provider-owned process handles are unavailable. Restored history never replays a command.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
     ]
 }
