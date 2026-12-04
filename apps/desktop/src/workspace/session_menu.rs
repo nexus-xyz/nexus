@@ -14,6 +14,7 @@ use gpui_kit::*;
 use nexus_workbench::api::UpdateArgs;
 
 use super::code_dock::menu_box;
+use super::rename_form::{RenameEvent, RenameForm, RenameSlot, RenameTarget};
 use super::row_exit;
 use super::sidebar::Sidebar;
 use super::sidebar::{ROW, ROW_TEXT, hint, small_button, thread_row_marked};
@@ -69,17 +70,6 @@ fn delete_title(title: &str) -> String {
 
 /// The custom snooze form owns its input and its subscription while it is open.
 pub(super) struct CustomSnooze {
-    pub input: Entity<InputState>,
-    _subscription: Subscription,
-}
-
-/// The session whose title is being edited in its row.
-pub(super) struct Renaming {
-    pub id: String,
-    /// A Gateway chat's row, not a Code session's.
-    pub chat: bool,
-    /// Edited in the top bar's title, not in the row.
-    pub in_title: bool,
     pub input: Entity<InputState>,
     _subscription: Subscription,
 }
@@ -204,11 +194,7 @@ impl Workspace {
         } else {
             super::sidebar::SESSION_INDENT
         };
-        if let Some(renaming) = self
-            .renaming
-            .as_ref()
-            .filter(|renaming| !renaming.chat && !renaming.in_title && renaming.id == session.id)
-        {
+        if let Some(form) = self.rename.as_ref().and_then(|open| open.session(&session.id, false)) {
             return h_flex()
                 .h(px(ROW))
                 .pl(px(indent))
@@ -218,16 +204,11 @@ impl Workspace {
                 .bg(palette.selected)
                 .text_size(px(ROW_TEXT))
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.renaming = None;
+                    this.rename = None;
                     this.session_anchor = None;
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(Input::new(&renaming.input).appearance(false)),
-                )
+                .child(div().flex_1().min_w(px(0.)).child(form.clone()))
                 .into_any_element();
         }
         let selected = matches!(&self.view, View::Code(open) if open.id == session.id);
@@ -1494,74 +1475,81 @@ impl Workspace {
             .session_by_id(id)
             .map(|session| session.title.clone())
             .unwrap_or_default();
-        self.begin_rename(id.to_string(), title, false, window, cx);
-        if let Some(renaming) = &mut self.renaming {
-            renaming.in_title = in_title;
-        }
+        self.open_rename(
+            RenameTarget::Session {
+                id: id.to_string(),
+                in_title,
+            },
+            title,
+            window,
+            cx,
+        );
     }
 
-    /// Edit a row's title in place: Enter keeps it, a click outside (or an empty title) drops it.
-    pub(super) fn begin_rename(
+    /// Edit a chat row's title in place: Enter keeps it, a click outside (or an empty title) drops it.
+    pub(super) fn begin_rename(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_rename(RenameTarget::ChatRow(id), title, window, cx);
+    }
+
+    fn open_rename(&mut self, target: RenameTarget, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_session_menu();
+        self.overlay.close_row_menu();
+        if matches!(target, RenameTarget::ChatRow(_)) {
+            self.session_anchor = None;
+        }
+        self.rename = Some(RenameSlot::open(target, title, window, cx));
+        cx.notify();
+    }
+
+    /// A rename form's answer. A form that is no longer the open one is ignored.
+    pub(super) fn on_rename_event(
         &mut self,
-        id: String,
-        title: String,
-        chat: bool,
+        form: &Entity<RenameForm>,
+        event: RenameEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.overlay.close_session_menu();
-        self.overlay.close_row_menu();
-        if chat {
-            self.session_anchor = None;
+        if self.rename.as_ref().is_none_or(|open| &open.form != form) {
+            return;
         }
-        let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx);
-            state.set_value(title, window, cx);
-            state
-        });
-        let subscription = cx.subscribe_in(
-            &input,
-            window,
-            |this, state, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => {
-                    let title = state.read(cx).value().trim().to_string();
-                    let renaming = this.renaming.take();
-                    this.restore_session_anchor(window, cx);
-                    if let Some(renaming) = renaming
-                        && !title.is_empty()
-                    {
-                        if renaming.chat {
-                            this.rename_chat(renaming.id, title, cx);
+        let Some(open) = self.rename.take() else {
+            return;
+        };
+        match (event, open.target) {
+            (RenameEvent::Submit { title }, RenameTarget::ChatTitle) => {
+                if !title.is_empty()
+                    && title != self.title.as_ref()
+                    && let Some(id) = self.current.clone()
+                {
+                    self.rename_chat(id, title, cx);
+                }
+            }
+            (RenameEvent::Submit { title }, target) => {
+                self.restore_session_anchor(window, cx);
+                if !title.is_empty() {
+                    match target {
+                        RenameTarget::ChatRow(id) => {
+                            self.rename_chat(id, title, cx);
                             return;
                         }
-                        this.change_session(
+                        RenameTarget::Session { id, .. } => self.change_session(
                             UpdateArgs {
-                                thread_id: renaming.id,
+                                thread_id: id,
                                 title: Some(title),
                                 ..UpdateArgs::default()
                             },
                             cx,
-                        );
+                        ),
+                        RenameTarget::ChatTitle => {}
                     }
-                    cx.notify();
                 }
-                InputEvent::Blur => {
-                    if this.renaming.take().is_some() {
-                        this.session_anchor = None;
-                    }
-                    cx.notify();
+            }
+            (RenameEvent::Cancel, target) => {
+                if target.is_row() {
+                    self.session_anchor = None;
                 }
-                _ => {}
-            },
-        );
-        input.update(cx, |state, cx| state.focus(window, cx));
-        self.renaming = Some(Renaming {
-            id,
-            chat,
-            in_title: false,
-            input,
-            _subscription: subscription,
-        });
+            }
+        }
         cx.notify();
     }
 }

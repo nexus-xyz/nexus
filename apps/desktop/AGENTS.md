@@ -36,6 +36,9 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   The question before an update restart is `RestartPrompt` (`workspace/restart_prompt.rs`, `prompts.restart_prompt`).
   It owns a snapshot of the agents the restart would stop, taken by `ask_restart`. It sends `RestartEvent`
   (restart with the confirmed sessions, cancel), and the window answers with `windows::install_update`.
+  A title renamed in place (a session's or chat's row, a session's top bar title, the open chat's title) is one
+  `RenameForm` (`workspace/rename_form.rs`). It owns its field and sends `RenameEvent` (submit, cancel).
+  `Workspace.rename` holds the one open `RenameSlot`: what it renames, the form and the subscription.
   The sidebar's folds, hovers, drags and filter live in `Sidebar`. Read them with `sidebar.state(cx)`, change them with
   `sidebar.edit(cx, ..)` and `cx.notify()` on the context it gives. While the sidebar draws, its helpers get `sb: &Sidebar`.
   The plan usage probe is `PlanProbe` (`workspace/plan_probe.rs`, field `plan_probe`). It owns the selected host's

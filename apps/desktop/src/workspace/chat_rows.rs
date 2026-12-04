@@ -47,11 +47,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(renaming) = self
-            .renaming
-            .as_ref()
-            .filter(|renaming| renaming.chat && renaming.id == session.id)
-        {
+        if let Some(form) = self.rename.as_ref().and_then(|open| open.chat_row(&session.id)) {
             return h_flex()
                 .h(px(ROW))
                 .px(px(8.))
@@ -60,15 +56,10 @@ impl Workspace {
                 .bg(palette.selected)
                 .text_size(px(ROW_TEXT))
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.renaming = None;
+                    this.rename = None;
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(gpui_kit::component::input::Input::new(&renaming.input).appearance(false)),
-                )
+                .child(div().flex_1().min_w(px(0.)).child(form.clone()))
                 .into_any_element();
         }
         let selected = matches!(self.view, View::Chat) && self.current.as_deref() == Some(session.id.as_str());
@@ -221,7 +212,7 @@ impl Workspace {
                 body = body.child(item("rename", Lucide::Pencil, "Rename", false).on_click(cx.listener(
                     move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.begin_rename(id.clone(), title.clone(), true, window, cx);
+                        this.begin_rename(id.clone(), title.clone(), window, cx);
                     },
                 )));
             }

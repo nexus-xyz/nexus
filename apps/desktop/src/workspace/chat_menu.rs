@@ -8,12 +8,12 @@ use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::{Overlay, OverlaySlot};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::json;
 
 use super::code_dock::menu_box;
+use super::rename_form::{RenameSlot, RenameTarget};
 use super::{View, Workspace, glyph};
 use crate::gateway::Verb;
 use crate::pages::fetch;
@@ -35,8 +35,8 @@ impl Workspace {
     pub(super) fn render_chat_title(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let saved = matches!(self.view, View::Chat) && self.current.is_some();
         let open = self.overlay.chat_menu().is_some();
-        let title = match &self.chat_rename {
-            Some((input, _)) if saved => div()
+        let title = match self.rename.as_ref().and_then(|open| open.chat_title()) {
+            Some(form) if saved => div()
                 .w(px(320.))
                 .h(px(28.))
                 .flex()
@@ -48,10 +48,10 @@ impl Workspace {
                 .border_color(palette.border)
                 .text_color(palette.foreground)
                 .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    this.chat_rename = None;
+                    this.rename = None;
                     cx.notify();
                 }))
-                .child(Input::new(input).appearance(false))
+                .child(form.clone())
                 .into_any_element(),
             _ if saved => div()
                 .relative()
@@ -364,30 +364,12 @@ impl Workspace {
 
     pub(super) fn start_chat_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay.close_chat_menu();
-        let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx);
-            state.set_value(self.title.to_string(), window, cx);
-            state
-        });
-        let subscription = cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                let title = state.read(cx).value().trim().to_string();
-                this.chat_rename = None;
-                if !title.is_empty() && title != this.title.as_ref() {
-                    if let Some(id) = this.current.clone() {
-                        this.rename_chat(id, title, cx);
-                    }
-                }
-                cx.notify();
-            }
-            InputEvent::Blur => {
-                this.chat_rename = None;
-                cx.notify();
-            }
-            _ => {}
-        });
-        input.update(cx, |state, cx| state.focus(window, cx));
-        self.chat_rename = Some((input, subscription));
+        self.rename = Some(RenameSlot::open(
+            RenameTarget::ChatTitle,
+            self.title.to_string(),
+            window,
+            cx,
+        ));
         cx.notify();
     }
 

@@ -202,9 +202,9 @@ impl Workspace {
         let tags = self.title_has_tags(session);
         let title = self.title.clone();
         let renaming = self
-            .renaming
+            .rename
             .as_ref()
-            .is_some_and(|renaming| renaming.in_title && renaming.id == session.id);
+            .is_some_and(|open| open.session(&session.id, true).is_some());
         let parts = Parts {
             crew: crew.map(|(words, count)| {
                 (

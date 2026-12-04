@@ -221,7 +221,7 @@ impl Workspace {
             .filter(|id| self.session_by_id(id).is_none())
             .cloned()
             .collect();
-        let blocked = self.overlay.is_some() || self.renaming.is_some();
+        let blocked = self.overlay.is_some() || self.rename.as_ref().is_some_and(|open| open.target.is_row());
         self.sidebar.edit(cx, move |sb, cx| {
             let picked = &mut sb.filter.picked;
             for id in &gone {

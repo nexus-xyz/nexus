@@ -117,7 +117,9 @@ impl Workspace {
         match &self.overlay {
             None => return false,
             Some(Overlay::SessionMenu(_)) => {
-                self.renaming = None;
+                if self.rename.as_ref().is_some_and(|open| open.target.is_row()) {
+                    self.rename = None;
+                }
                 self.restore_session_anchor(window, cx);
             }
             Some(Overlay::MicMenu) => self.close_mic_menu(),

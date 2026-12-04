@@ -82,6 +82,7 @@ mod project_page;
 mod project_page_tests;
 mod project_ui;
 mod projects_mode;
+mod rename_form;
 mod render_sync;
 mod setup_fix;
 mod share_ui;
@@ -619,15 +620,16 @@ pub struct Workspace {
     /// Where a closed Code session menu returns the focus, and its custom snooze field.
     session_anchor: Option<session_menu::SessionAnchor>,
     custom_snooze: Option<session_menu::CustomSnooze>,
-    /// The open chat's share sheet and its title being edited in the top bar.
+    /// The open chat's share sheet.
     chat_share: Option<Entity<chat_share::ChatShare>>,
-    chat_rename: Option<(Entity<InputState>, Subscription)>,
     /// What the sidebar's "Archived" group holds.
     archived_chats: Option<Result<Vec<SessionSummary>, String>>,
     archived_code: Vec<crate::code::CodeSession>,
     /// This computer's archived projects, each with Unarchive in the "Archived" group.
     archived_projects: Vec<crate::code::ArchivedProject>,
-    renaming: Option<session_menu::Renaming>,
+    /// The one title being renamed in place: a session's or chat's row, a session's title or the open chat's
+    /// (`rename_form.rs`).
+    rename: Option<rename_form::RenameSlot>,
     project_dialog: Option<project_dialog::ProjectDialog>,
     /// Add artifacts, or Add to a session (`artifact_picker.rs`), while open or leaving.
     artifact_picker: Option<artifact_picker::ArtifactPicker>,
@@ -1192,11 +1194,10 @@ impl Workspace {
             session_anchor: None,
             custom_snooze: None,
             chat_share: None,
-            chat_rename: None,
             archived_chats: None,
             archived_code: Vec::new(),
             archived_projects: Vec::new(),
-            renaming: None,
+            rename: None,
             project_dialog: None,
             artifact_picker: None,
             menu_side: Default::default(),
@@ -3206,7 +3207,9 @@ impl Workspace {
         self.overlay.close_project_menu();
         self.overlay.close_session_menu();
         self.overlay.close_chat_menu();
-        self.chat_rename = None;
+        if self.rename.as_ref().is_some_and(|open| open.chat_title().is_some()) {
+            self.rename = None;
+        }
         self.open_chat.set_archived(false);
         self.overlay.close_launch_menu();
         self.reset_chat_choices();
@@ -3941,11 +3944,10 @@ impl Workspace {
                 cx.notify();
                 return;
             }
-            if self.renaming.is_some() || self.chat_rename.is_some() {
-                if self.renaming.take().is_some() {
+            if let Some(open) = self.rename.take() {
+                if open.target.is_row() {
                     self.restore_session_anchor(window, cx);
                 }
-                self.chat_rename = None;
                 cx.stop_propagation();
                 cx.notify();
                 return;
