@@ -209,8 +209,10 @@ The phone starts only in the folders the person added with `nexus devices folder
 the person opened. Remote control is the CLI's Phone control switch, copied into the service's store at each pass
 (`set_granted_control`). Under approvals it stays scoped to granted devices: `nexus devices phone` makes the desktop's
 signed invitation (`Api::phone_invitation_begin`) as a QR code, and approving the phone's request by its code grants it
-(`code_control_device_grants`), as the desktop's pairing preview does. `nexus devices phone revoke` removes a grant.
-`nexus devices phone list` shows every trusted device but this computer, each with its grant, its "Last used here" from
+(`code_control_device_grants`), as the desktop's pairing preview does. `nexus devices phone revoke` removes a grant and
+revokes the device here, in either trust (`code_control_revoked_devices`). Under approvals a new code grants it back;
+under Gateway's trust `nexus devices phone grant` does, and leaves the switch as it is.
+`nexus devices phone list` shows every trusted device but this computer, each with its grant or revoke here, its "Last used here" from
 every runner's record and its "Last seen" from Gateway's presence. It runs on `Workbench::attach`, which recovers nothing, beside a running service.
 The CLI's own runs keep their rule: under approvals, any trusted device while Phone control is on.
 Under Gateway's trust any of the person's trusted devices may control the service, as the desktop.

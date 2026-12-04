@@ -273,6 +273,36 @@ impl Store {
         Ok(removed)
     }
 
+    /// Grants `device_id` control here again and lifts a revoke here, without touching the switch: `nexus devices phone
+    /// grant` under Gateway's trust. Remote control stays as the person left it.
+    pub(crate) fn control_regrant(&self, identity: &Identity, device_id: &str) -> Result<()> {
+        let tx = self.db.unchecked_transaction().map_err(sql)?;
+        tx.execute(
+            "insert into code_control_device_grants(scope,owner,device_id) values(?1,?2,?3)
+             on conflict(scope,owner,device_id) do nothing",
+            params![identity.scope, identity.user, device_id],
+        )
+        .map_err(sql)?;
+        tx.execute(
+            "delete from code_control_revoked_devices where scope=?1 and owner=?2 and device_id=?3",
+            params![identity.scope, identity.user, device_id],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    /// The devices revoked on this computer, oldest first.
+    pub(crate) fn control_revoked(&self, identity: &Identity) -> Result<Vec<String>> {
+        let mut query = self
+            .db
+            .prepare("select device_id from code_control_revoked_devices where scope=?1 and owner=?2 order by rowid")
+            .map_err(sql)?;
+        let rows = query
+            .query_map(params![identity.scope, identity.user], |row| row.get(0))
+            .map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
     pub(crate) fn set_control_enabled(&self, identity: &Identity, enabled: bool) -> Result<()> {
         let tx = self.db.unchecked_transaction().map_err(sql)?;
         if enabled {
@@ -717,6 +747,33 @@ mod tests {
             store.control_grant(&who, trust, "dev_phone").expect("granted");
             assert!(allows("dev_phone"), "{trust:?}");
             assert!(!allows("dev_other"), "{trust:?}");
+        }
+    }
+
+    #[test]
+    fn a_regrant_lifts_a_revoke_here_and_leaves_the_switch_as_it_was() {
+        for trust in [DeviceTrust::Approvals, DeviceTrust::Gateway] {
+            let store = Store::in_memory().expect("store");
+            let who = identity("gw|org");
+            let allows = |device| store.control_allows_in(&who, trust, device).expect("allows");
+            store.set_granted_control(&who, trust, true).expect("serve");
+            store.control_revoke(&who, "dev_phone").expect("revoked");
+            store.control_revoke(&who, "dev_other").expect("revoked");
+            assert_eq!(
+                store.control_revoked(&who).expect("revoked"),
+                ["dev_phone", "dev_other"]
+            );
+            store.control_regrant(&who, "dev_phone").expect("regranted");
+            assert!(allows("dev_phone"), "{trust:?}: granted again, under a scope too");
+            assert!(!allows("dev_other"), "{trust:?}: only the named device");
+            assert_eq!(store.control_revoked(&who).expect("revoked"), ["dev_other"]);
+            assert_eq!(store.control_grants(&who).expect("grants"), ["dev_phone"]);
+            // Off stays off: a regrant turns nothing on.
+            store.set_control_enabled(&who, false).expect("off");
+            store.control_regrant(&who, "dev_other").expect("regranted");
+            assert!(!store.control_enabled_in(&who, trust).expect("off"), "{trust:?}");
+            assert!(!allows("dev_other"), "{trust:?}");
+            assert!(store.control_revoked(&who).expect("revoked").is_empty());
         }
     }
 

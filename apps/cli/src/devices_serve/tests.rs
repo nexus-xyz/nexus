@@ -9,7 +9,9 @@ use base64::Engine as _;
 use nexus_client::e2e::{self, DeviceKey};
 use nexus_workbench::computer::Invitation;
 use nexus_workbench::session_sync::Identity;
-use nexus_workbench::session_sync::control_loop::{device_grants, revoke_device_grant, set_cli_control};
+use nexus_workbench::session_sync::control_loop::{
+    device_grants, regrant_device, revoke_device_grant, set_cli_control,
+};
 use serde_json::{Value, json};
 use sha2::Digest as _;
 
@@ -585,6 +587,30 @@ async fn a_revoked_or_unapproved_phone_is_refused() {
     })
     .await;
     assert!(serving.workbench.threads().expect("threads").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn under_gateway_trust_a_device_revoked_here_is_refused_until_granted_again() {
+    let world = World::new();
+    let folder = world.add_folder();
+    let serving = world.serving().await;
+    let said = Mutex::new(Vec::new());
+    let phone = ("dev_phone", &world.phone);
+    let describe = || json!({ "kind": "describeProjects" });
+    beside(&world, &serving, &said, async {
+        let presence = world.presence(true).await;
+        // `nexus devices phone revoke`: the phone had no grant here, and is refused all the same.
+        let store = Store::open(&world.places.store()).expect("store");
+        assert!(!revoke_device_grant(&store, &world.identity(), "dev_phone").expect("revoke"));
+        let refused = world.ask(&presence, phone, describe());
+        assert_eq!(world.reply(&refused).await["code"], "device_not_connected");
+
+        // `nexus devices phone grant`: it is let back in.
+        regrant_device(&store, &world.identity(), "dev_phone").expect("grant");
+        let again = world.ask(&presence, phone, describe());
+        assert_eq!(world.reply(&again).await["projects"][0]["id"], folder);
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

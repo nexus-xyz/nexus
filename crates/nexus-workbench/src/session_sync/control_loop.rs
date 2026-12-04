@@ -95,6 +95,16 @@ pub fn revoke_device_grant(store: &crate::store::Store, identity: &super::Identi
     store.control_revoke(identity, device_id)
 }
 
+/// Grants a device control of this computer again and lifts a revoke here, leaving the switch as it is.
+pub fn regrant_device(store: &crate::store::Store, identity: &super::Identity, device_id: &str) -> Result<()> {
+    store.control_regrant(identity, device_id)
+}
+
+/// The devices revoked on this computer ([`revoke_device_grant`]), oldest first.
+pub fn revoked_devices(store: &crate::store::Store, identity: &super::Identity) -> Result<Vec<String>> {
+    store.control_revoked(identity)
+}
+
 /// One CLI run's thread, and the lease this process last published for it. Only the lease pass writes it, so the
 /// command pass can run beside it.
 pub struct ThreadControl {
