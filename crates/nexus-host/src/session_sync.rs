@@ -25,6 +25,7 @@ use futures::future::BoxFuture;
 use nexus_client::Client;
 use nexus_client::e2e::{self, DEVICE_SECRET_LEN, DeviceKey};
 use nexus_workbench::session_sync::approver::{self, Approval, Approver};
+use nexus_workbench::session_sync::holder_notice;
 use nexus_workbench::session_sync::org_key::{self, OrgKeyState, copy};
 use nexus_workbench::session_sync::{
     Backend, Batch, ContentKey, ContentPolicy, DeviceTrust, GatewayBackend, Identity, KeyStore, Policy,
@@ -373,6 +374,84 @@ async fn unconfirmed(directory: &dyn Directory, keys: &KeyStore, device: &Device
         approver::approval(keys, &owner, devices, device),
         Ok(Approval::Unconfirmed(_))
     )
+}
+
+/// The devices waiting for the person's session keys on this server (`holder_notice`): this server gives a new device
+/// no key until the person allows it. With `id`, answers that device: `code` allows it, `refuse` refuses it. Without,
+/// shows each waiting device and, through `ask`, takes a yes, a no, or nothing for later.
+pub async fn share(
+    directory: &dyn Directory,
+    paths: &Paths,
+    id: Option<&str>,
+    code: Option<&str>,
+    refuse: bool,
+    say: &mut (dyn FnMut(&str) + Send),
+    ask: &mut (dyn FnMut(&holder_notice::Notice) -> Option<bool> + Send),
+) -> Result<()> {
+    let owner = directory.owner().await?;
+    let keys = KeyStore::open(&paths.session_sync_keys())?;
+    let failed = |error: holder_notice::AnswerError| error.message().to_string();
+    let done = |allow: bool| {
+        if allow {
+            holder_notice::copy::ALLOWED
+        } else {
+            holder_notice::copy::REFUSED
+        }
+    };
+    if let Some(id) = id {
+        let code = match (code, refuse) {
+            (Some(_), true) => return Err("Use --code or --refuse, not both.".into()),
+            (None, false) => {
+                return Err(
+                    "Give the code that device shows for itself: --code <code>. Or refuse it: --refuse.".into(),
+                );
+            }
+            (Some(code), false) => code.to_string(),
+            // Refusing gives nothing away, so it needs no code: the recorded one stands for it.
+            (None, true) => {
+                holder_notice::all(&keys, &owner)
+                    .map_err(failed)?
+                    .into_iter()
+                    .find(|notice| notice.id == id)
+                    .ok_or_else(|| failed(holder_notice::AnswerError::Unknown))?
+                    .code
+            }
+        };
+        holder_notice::answer(&keys, &owner, id, &code, !refuse).map_err(failed)?;
+        say(done(!refuse));
+        return Ok(());
+    }
+    let waiting = holder_notice::waiting(&keys, &owner).map_err(failed)?;
+    if waiting.is_empty() {
+        say(holder_notice::copy::NONE_WAITING);
+        return Ok(());
+    }
+    for notice in waiting {
+        let name = if notice.name.is_empty() {
+            "Unnamed device"
+        } else {
+            notice.name.as_str()
+        };
+        say(&format!(
+            "{}\n\n  Device  {name}\n  Code    {}\n  Id      {}\n\n{}\n{}",
+            holder_notice::copy::TITLE,
+            grouped(&notice.code),
+            notice.id,
+            holder_notice::copy::ABOUT,
+            holder_notice::copy::COMPARE
+        ));
+        match ask(&notice) {
+            Some(allow) => {
+                holder_notice::answer(&keys, &owner, &notice.id, &notice.code, allow).map_err(failed)?;
+                say(done(allow));
+            }
+            None => say(&format!(
+                "Allow it: nexus-host share {} --code <its code>. Refuse it: nexus-host share {} --refuse",
+                notice.id, notice.id
+            )),
+        }
+    }
+    Ok(())
 }
 
 /// The org's recovery key on this server. A server has no screen, so the person confirms with
@@ -1054,6 +1133,59 @@ mod tests {
             .await
             .expect("again");
         let _ = std::fs::remove_dir_all(&paths.dir);
+    }
+
+    #[tokio::test]
+    async fn share_says_when_no_device_waits_and_answers_only_a_recorded_one() {
+        let paths = folder("share");
+        let fake = Fake::new(vec![laptop()], None);
+        let mut said = Vec::new();
+        let mut later = |_: &holder_notice::Notice| None;
+        share(
+            &fake,
+            &paths,
+            None,
+            None,
+            false,
+            &mut |line: &str| said.push(line.to_string()),
+            &mut later,
+        )
+        .await
+        .expect("listed");
+        assert_eq!(said, [holder_notice::copy::NONE_WAITING]);
+        let mut quiet = |_: &str| {};
+        let unknown = share(
+            &fake,
+            &paths,
+            Some("dev_new"),
+            Some("AAAA"),
+            false,
+            &mut quiet,
+            &mut later,
+        )
+        .await;
+        assert_eq!(unknown, Err(holder_notice::AnswerError::Unknown.message().to_string()));
+        let refused = share(&fake, &paths, Some("dev_new"), None, true, &mut quiet, &mut later).await;
+        assert_eq!(refused, Err(holder_notice::AnswerError::Unknown.message().to_string()));
+        // Allowing needs the code the person compared; refusing and allowing at once is a mistake.
+        assert!(
+            share(&fake, &paths, Some("dev_new"), None, false, &mut quiet, &mut later)
+                .await
+                .is_err()
+        );
+        assert!(
+            share(
+                &fake,
+                &paths,
+                Some("dev_new"),
+                Some("AAAA"),
+                true,
+                &mut quiet,
+                &mut later
+            )
+            .await
+            .is_err()
+        );
     }
 
     #[tokio::test]

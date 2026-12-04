@@ -195,7 +195,8 @@ async fn real_gateway_delivers_phone_prompts_approval_answers_and_stop_to_the_ru
             true,
         )
         .await
-        .expect("backend"),
+        .expect("backend")
+        .allowing_every_holder(),
     );
     let agent = std::env::var_os("NEXUS_SYNC_E2E_AGENT")
         .map(std::path::PathBuf::from)

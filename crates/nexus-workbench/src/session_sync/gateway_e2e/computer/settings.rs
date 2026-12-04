@@ -145,7 +145,8 @@ async fn remote_settings_preserve_billing_and_native_pending_ack() {
             true,
         )
         .await
-        .expect("backend"),
+        .expect("backend")
+        .allowing_every_holder(),
     );
     let agent = std::env::current_exe()
         .expect("binary")

@@ -321,7 +321,8 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
             true,
         )
         .await
-        .expect("backend"),
+        .expect("backend")
+        .allowing_every_holder(),
     );
     let fault = Arc::new(ClaimFault {
         inner: backend,
@@ -724,7 +725,8 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
             true,
         )
         .await
-        .expect("pending backend"),
+        .expect("pending backend")
+        .allowing_every_holder(),
     );
     let other_memory = root.join("other-memory");
     std::fs::create_dir_all(&other_memory).expect("second desktop memory");
@@ -1076,7 +1078,8 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
             true,
         )
         .await
-        .expect("fresh desktop backend"),
+        .expect("fresh desktop backend")
+        .allowing_every_holder(),
     );
     let fresh_wb = Workbench::new(
         Store::open(&root.join("fresh-workbench.sqlite3")).expect("fresh store"),

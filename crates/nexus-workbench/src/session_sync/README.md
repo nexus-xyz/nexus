@@ -59,7 +59,10 @@ A claim, a result or a lease names only this device, so it reuses this device's 
 A verification that refuses this device forgets that id.
 Persist keys and locked copies before returning a `ContentKey`.
 The key store holds each key only as this device's own HPKE copy.
-Every trusted device and recovery key gets a copy of every epoch, so a device paired later reads the whole thread.
+Every trusted device and recovery key the person allowed on this computer gets a copy of every epoch, so a device paired later reads the whole thread.
+Before its first copy, a new holder waits: each shell shows its name and code, and the person allows or refuses it (`holder_notice`).
+A refused holder gets nothing. An approval made on this computer, by the device's code, counts as allowing it.
+A holder that already held a copy from this computer counts as allowed, so an upgrade asks nothing.
 A recovery key (a passkey or a recovery code) has no signing key: it receives copies and approves nothing.
 Bind encryption to the UUIDv7 thread identifier, key epoch, and zero-based event number, as ADR I1 specifies.
 

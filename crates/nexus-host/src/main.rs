@@ -1,4 +1,4 @@
-//! `nexus-host serve | login | pair | status | proxy | stop | service | version`. The desktop app starts `serve` over SSH and reads
+//! `nexus-host serve | login | pair | share | status | proxy | stop | service | version`. The desktop app starts `serve` over SSH and reads
 //! where it listens from its first line; a person runs `login` once (or the app runs it for them and shows the code).
 //! The app reaches a running host through `ssh <server> nexus-host proxy` (the socket's bytes on standard input and
 //! output), and `stop` is the first step of its "Update now". `local` is the desktop app's own service on this computer
@@ -35,6 +35,10 @@ const USAGE: &str = "Usage: nexus-host <command>
                            the fingerprint computed from your vault on your
                            admin's own machine. Until then, this machine
                            locks nothing for that key.
+  share [<device-id> [--code <code> | --refuse]]
+                           The devices waiting for your session keys on this machine.
+                           It gives a new device none of your session keys until you
+                           allow it by the code that device shows for itself.
   status [--json]          Version, sign-in and running sessions.
   proxy                    Connect standard input and output to the running host's socket
                            (or port): how the desktop app reaches it over SSH.
@@ -80,6 +84,7 @@ fn main() {
         "serve" => runtime.block_on(serve(&args)),
         "login" => runtime.block_on(login(&args)),
         "pair" => runtime.block_on(pair(&args)),
+        "share" => runtime.block_on(share(&args)),
         "status" => runtime.block_on(status(&args)),
         "proxy" => runtime.block_on(proxy()),
         "stop" => runtime.block_on(stop()),
@@ -215,6 +220,44 @@ async fn login(args: &[String]) -> Result<(), String> {
         println!("Restart the Nexus host for it to use this sign-in.");
     }
     Ok(())
+}
+
+/// The devices waiting for the person's session keys on this machine (`nexus_host::session_sync::share`). On a
+/// terminal it asks for each; otherwise it prints the command that answers.
+async fn share(args: &[String]) -> Result<(), String> {
+    use std::io::{BufRead as _, IsTerminal as _, Write as _};
+    let paths = Paths::from_env(&home());
+    let credentials = Credentials::load(&paths.credentials())
+        .ok_or("This machine is not signed in to Nexus: run `nexus-host login` first.")?;
+    let client = Client::new(client_options(&credentials.gateway, Some(credentials.token.clone())));
+    let id = args.get(1).filter(|arg| !arg.starts_with("--")).cloned();
+    let code = flag(args, "--code");
+    let refuse = args.iter().any(|arg| arg == "--refuse");
+    let terminal = std::io::stdin().is_terminal();
+    let mut ask = move |_: &nexus_workbench::session_sync::holder_notice::Notice| {
+        if !terminal {
+            return None;
+        }
+        print!("Allow this device? [y]es, [n]o, or Enter to decide later: ");
+        let _ = std::io::stdout().flush();
+        let mut answer = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut answer);
+        match answer.trim().to_lowercase().as_str() {
+            "y" | "yes" => Some(true),
+            "n" | "no" => Some(false),
+            _ => None,
+        }
+    };
+    nexus_host::session_sync::share(
+        &client,
+        &paths,
+        id.as_deref(),
+        code.as_deref(),
+        refuse,
+        &mut |line: &str| println!("{line}"),
+        &mut ask,
+    )
+    .await
 }
 
 /// Pairs this machine's device key (`nexus_host::session_sync::pair`) on the Gateway it is signed in to. The approver's

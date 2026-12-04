@@ -116,7 +116,8 @@ async fn the_runner_locks_for_the_org_key_only_once_its_person_confirms_it() {
             true,
         )
         .await
-        .expect("backend"),
+        .expect("backend")
+        .allowing_every_holder(),
     );
     let wb = Workbench::new(
         Store::open(&root.join("workbench.sqlite3")).expect("store"),

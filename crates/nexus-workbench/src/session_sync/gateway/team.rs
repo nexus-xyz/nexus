@@ -357,6 +357,24 @@ impl GatewayBackend {
         Ok(TeamState::Waiting)
     }
 
+    /// The members' holders that get team key copies from this device, each with whether it holds the current epoch:
+    /// every verified holder but this device. The person's own other devices count only once the person allowed them
+    /// here (`holder_notice`), as for their own session keys.
+    fn team_recipients<'a>(&self, members: &'a [Member], me: &str) -> Vec<&'a (Holder, bool)> {
+        let admitted = self.admitted_holders();
+        let admitted = &admitted;
+        members
+            .iter()
+            .flat_map(|member| {
+                let own = member.person == self.identity.user;
+                member
+                    .holders
+                    .iter()
+                    .filter(move |(holder, _)| holder.id != me && (!own || admitted.contains(&holder.id)))
+            })
+            .collect()
+    }
+
     /// A copy of `team`, epoch `epoch`, for `holder`, signed by this device.
     fn team_copy(&self, team: &HolderKey, epoch: i32, holder: &Holder) -> Result<Value, String> {
         let tenant = &self.computer_scope.tenant_id;
@@ -392,10 +410,8 @@ impl GatewayBackend {
         let members = self.members(trusted, policy, true).await?;
         let team = HolderKey::generate();
         let mut copies = vec![self.team_copy(&team, epoch, &trusted.me)?];
-        for (holder, _) in members.iter().flat_map(|member| member.holders.iter()) {
-            if holder.id != trusted.me.id {
-                copies.push(self.team_copy(&team, epoch, holder)?);
-            }
+        for (holder, _) in self.team_recipients(&members, &trusted.me.id) {
+            copies.push(self.team_copy(&team, epoch, holder)?);
         }
         let (first, rest) = copies.split_at(copies.len().min(MAX_TEAM_COPIES));
         let body = json!({
@@ -433,8 +449,8 @@ impl GatewayBackend {
         let members = self.members(trusted, &policy, true).await?;
         let held = self.held(&state, trusted, &members)?;
         let mut copies = Vec::new();
-        for (holder, has) in members.iter().flat_map(|member| member.holders.iter()) {
-            if *has || holder.id == trusted.me.id {
+        for (holder, has) in self.team_recipients(&members, &trusted.me.id) {
+            if *has {
                 continue;
             }
             for (_, epoch, team) in &held {
