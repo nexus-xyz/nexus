@@ -91,9 +91,6 @@ export const HEARING_TEXT: Record<Hearing, string> = {
   android: "This phone sends your voice to its speech service to turn it into words. On most phones that is Google's. Nexus gets only the words, never the audio.",
 };
 
-/** The device keeps that the person read it (a `pref:` key: it stays on sign-out). */
-export const hearingKey = (where: Hearing) => `pref:voice-hearing:${where}`;
-
 /**
  * What the agent's reply gives voice mode: the words to say, or why there are none. `connect`: the accounts the answer
  * needs first, which voice mode asks to connect (A6·e).

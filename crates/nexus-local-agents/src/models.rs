@@ -8,6 +8,9 @@ pub struct Model {
     pub id: String,
     pub name: String,
     pub efforts: Vec<Effort>,
+    /// The picker added this row to show the model the agent uses by default.
+    #[serde(skip)]
+    pub synthetic_default: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_id: Option<String>,
     /// The agent reports a fast speed for it: Codex's `priority` service tier. Claude Code reports none; nexus-workbench's

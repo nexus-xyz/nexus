@@ -1,10 +1,10 @@
 import { CoreError, newIdempotencyKey, safeUrl, type Connection, type CreateSession, type ModelEntry } from "@nexus/kit";
 import { cloudAgentForModel, defaultCloudModel, groupCloudModels, isValidRepo, normalizeRepoInput } from "@nexus/kit/cloud-session-helpers";
-import { router, Stack, useIsFocused } from "expo-router";
-import * as WebBrowser from "expo-web-browser";
+import { Redirect, router, Stack, useIsFocused } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Keyboard, ScrollView, useWindowDimensions } from "react-native";
-import { useCore } from "@/auth";
+import { useAuth, useCore } from "@/auth";
+import { CLOUD_ON } from "@/cloud-on";
 import { cloudError } from "@/cloud-sessions";
 import { clientIdentity, cloudDraft, forgetCloudDraft } from "@/connection-intent";
 import { haptic } from "@/haptics";
@@ -12,14 +12,18 @@ import { Field, Footnote, Loading, Page, Row, Section } from "@/list";
 import { ProviderMark } from "@/provider-mark";
 import { Sheet, SheetRow, SheetTitle } from "@/sheet";
 import { useCloudSessions } from "@/use-cloud-sessions";
+import { openWeb } from "@/web-links";
 
+/** Start a cloud session. A build without cloud sessions opens the Inbox instead (`cloud-on.ts`). */
 export default function NewCloudSession() {
   const core = useCore();
+  if (!CLOUD_ON) return <Redirect href="/inbox" />;
   return <CloudForm key={clientIdentity(core)} />;
 }
 
 function CloudForm() {
   const core = useCore();
+  const { ui } = useAuth();
   const focused = useIsFocused();
   const availability = useCloudSessions(core, focused);
   const { height } = useWindowDimensions();
@@ -43,8 +47,8 @@ function CloudForm() {
     setConnecting(true);
     try {
       const url = safeUrl((await core.startOAuth("github", "user")).authorizeUrl);
-      if (!url) throw new Error("Could not open GitHub authorization.");
-      await WebBrowser.openBrowserAsync(url);
+      // Where `web-links.ts` says, so a page that buys something never opens (App Review 5.6).
+      if (!url || !(await openWeb(url, { ui }))) throw new Error("Could not open GitHub authorization.");
     } catch (error) {
       if (active.current) setError(cloudError(error));
     } finally {

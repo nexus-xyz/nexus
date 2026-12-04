@@ -43,7 +43,7 @@ fn a_send_held_for_a_used_up_budget_goes_once_another_payer_is_picked(cx: &mut g
     let held: FixKey = HELD.into();
     workspace.update_in(cx, |workspace, window, cx| {
         let account = Account::from_json(&json!({"tenant":{"id":"org-a","slug":"org-a","name":"Acme","kind":"company"},"user":{"id":"person-a","personId":"person-a","name":"A","email":"a@example.test"},"role":"owner","permissions":[]})).expect("account");
-        workspace.account = Some(account);
+        workspace.org_scope.account = Some(account);
         workspace.readiness_for_this_account();
         workspace.readiness.budget = Budget::Exhausted {
             resets_at: Some("2026-12-01T12:00:00Z".into()),
@@ -87,13 +87,14 @@ fn a_send_held_for_a_used_up_budget_goes_once_another_payer_is_picked(cx: &mut g
 
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("Rerun the sweep with batch 4", window, cx));
-        workspace.composer_empty = false;
+        workspace.composer.edit(cx, |composer, _| composer.empty = false);
         workspace.submit_code("Rerun the sweep with batch 4".into(), false, window, cx);
-        assert_eq!(workspace.composer_note, None, "the line says why: no note under it");
+        assert_eq!(workspace.composer.state(cx).note, None, "the line says why: no note under it");
         assert!(state::waiting(&held, cx));
         assert_eq!(
-            workspace.composer.read(cx).value().as_ref(),
+            workspace.composer.text.read(cx).value().as_ref(),
             "Rerun the sweep with batch 4"
         );
 

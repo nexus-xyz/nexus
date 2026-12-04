@@ -9,7 +9,7 @@ import { font, type Theme } from "@/theme";
  * The Connect card (A6·e, AIPDAsstConnect panel e): a question needs an account the person has not connected, so under
  * Nexus's bubble the thread shows the service's tile, "Connect Linear", one line of what Nexus would do with it, Not
  * now and Connect. The app has no makers' marks, so the tile holds the service's first letter, as the board's does.
- * Connect opens the connector's card on Nexus UI's Integrations page in the in-app browser, where the person signs
+ * Connect opens the connector's card on Nexus UI's Integrations page in Safari (`web-links.ts`), where the person signs
  * in at the service; the phone itself connects nothing (`integrations.tsx`). Not now hides the card on this screen.
  */
 export function ConnectCard({ view, theme }: { view: ConnectCardView; theme: Theme }) {
@@ -46,7 +46,7 @@ export function ConnectCard({ view, theme }: { view: ConnectCardView; theme: The
           }}
           accessibilityRole="link"
           accessibilityLabel={view.title}
-          accessibilityHint={`Opens Nexus, where you sign in to ${view.label}`}
+          accessibilityHint={`Opens Nexus on the web in Safari, where you sign in to ${view.label}`}
         >
           <Text style={[styles.buttonText, { color: theme.onPrimary }]}>Connect</Text>
         </Pressable>

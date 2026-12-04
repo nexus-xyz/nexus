@@ -2,15 +2,12 @@
   "expo": {
     "name": "Nexus",
     "slug": "nexus",
-    "version": "0.1.1",
+    "version": "0.1.3",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
-      "config": {
-        "usesNonExemptEncryption": false
-      },
       "associatedDomains": ["webcredentials:nexus.inc", "applinks:nexus.inc"],
       "entitlements": {
         "com.apple.security.application-groups": ["group.xyz.nexus.ios"]
@@ -120,7 +117,7 @@
         }
       ],
       "@bacons/apple-targets",
-      "expo-router",
+      ["expo-router", { "sitemap": false }],
       [
         "expo-sharing",
         {
@@ -132,6 +129,7 @@
         }
       ],
       ["expo-secure-store", { "faceIDPermission": false }],
+      ["expo-notifications", { "icon": "./assets/android-icon-monochrome.png", "color": "#0E100F", "defaultChannel": "sessions" }],
       "expo-web-browser",
       "expo-font",
       "expo-sqlite",

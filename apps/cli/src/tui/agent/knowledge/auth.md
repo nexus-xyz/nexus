@@ -25,7 +25,7 @@ nexus auth logout                # revokes the token and forgets it
 
 - The token is saved in `~/.nexus/factory/config.json`, which only the person can read. `NEXUS_CONFIG` moves it.
 - `NEXUS_GATEWAY=<url>` runs one command against another Gateway, with its own sign-in.
-- In CI, a key signs in from stdin: `echo "$NEXUS_API_KEY" | nexus auth login --with-token`.
+- In CI, a key signs in from stdin: `echo "$NEXUS_API_KEY" | nexus auth login --with-token`. It cannot sync sessions.
 - An older CLI than the Gateway supports gets `426` `cli_too_old`. `nexus update` fixes it.
 
 ## OAuth clients for forks
@@ -44,11 +44,11 @@ No `nexus` command does this yet.
 
 ## Connect a computer from the phone
 
-Sign in to the same Nexus account on the phone and the computer. Each signed-in device is trusted at once.
+Sign in to the same Nexus account on the phone and the computer: the desktop app or `nexus auth login`. Each signed-in device is trusted at once.
 The phone lists the computer under Settings › Connections › Computers.
 Remote control is on for your own devices. A computer turns it off with its Remote control switch.
 Revoking a device in Settings › Devices ends its access at once.
-A computer that approved devices before asks once, on Settings › Devices, to follow Gateway's trust.
+A computer that approved devices before asks once to follow Gateway's trust: Settings › Devices, or `nexus devices trust gateway`.
 The phone controls the session. The computer runs the agent and keeps its files.
 
 A Gateway with `NEXUS_DEVICE_TRUST=approvals` keeps the older steps:

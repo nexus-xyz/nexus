@@ -154,7 +154,7 @@ pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-fn checked(id: &str) -> Result<&str> {
+pub(super) fn checked(id: &str) -> Result<&str> {
     if valid_id(id) {
         Ok(id)
     } else {
@@ -210,13 +210,17 @@ const GITHUB_TOKEN_HEADER: &str = "x-nexus-github-token";
 /// The cloud machines API of the Gateway the app is signed in to.
 #[derive(Clone)]
 pub struct GatewayCloud {
-    client: Client,
+    pub(super) client: Client,
 }
 
 impl GatewayCloud {
     /// Over the app's sign-in; None when signed out.
     pub fn new(client: Client) -> Option<GatewayCloud> {
         client.signed_in().then_some(GatewayCloud { client })
+    }
+
+    pub(super) fn client(&self) -> &Client {
+        &self.client
     }
 
     /// The person's machines in the current organization.

@@ -75,7 +75,7 @@ impl PromptStash {
             && let Err(error) = save_to(file, &self.stash)
         {
             // The stash still lasts for this run.
-            eprintln!("nexus: could not keep the prompt stash: {error}");
+            log::warn!("could not keep the prompt stash: {error}");
         }
     }
 }
@@ -135,7 +135,7 @@ impl Workspace {
     /// The composer's draft as the stash takes it.
     fn current_draft(&self, cx: &App) -> StashedDraft {
         StashedDraft {
-            text: self.composer.read(cx).value().to_string(),
+            text: self.composer.text.read(cx).value().to_string(),
             images: self.draft.images.clone(),
             files: self.draft.files.clone(),
             comments: self.pending_diff_comments().to_vec(),
@@ -145,22 +145,24 @@ impl Workspace {
     /// Puts `draft` in the composer, in place of what was there.
     fn show_draft(&mut self, draft: StashedDraft, window: &mut Window, cx: &mut Context<Self>) {
         self.composer
+            .text
             .update(cx, |state, cx| state.set_value(draft.text.clone(), window, cx));
-        self.composer_empty = draft.text.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = draft.text.trim().is_empty());
         self.draft.images = draft.images;
         self.draft.files = draft.files;
         self.replace_diff_comments(draft.comments);
-        self.composer_note = None;
+        self.composer.edit(cx, |composer, _| composer.note = None);
     }
 
     /// The stash waits while attachments are read or sent (the Nexus app's `disabled || preparingImages`).
-    fn stash_disabled(&self) -> bool {
-        !self.composer_shown() || self.attaching > 0 || self.draft.upload.is_some()
+    fn stash_disabled(&self, cx: &App) -> bool {
+        !self.composer_shown() || self.composer.state(cx).attaching > 0 || self.draft.upload.is_some()
     }
 
     /// Mod+S (`onStashKey`).
     pub(super) fn on_stash_prompt(&mut self, _: &StashPrompt, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stash_disabled() {
+        if self.stash_disabled(cx) {
             return;
         }
         let draft = self.current_draft(cx);
@@ -278,7 +280,7 @@ impl Workspace {
         if entries(cx).is_empty() {
             return None;
         }
-        let disabled = self.stash_disabled();
+        let disabled = self.stash_disabled(cx);
         let open = self.overlay.stash_menu() && !disabled;
         let phase = crate::motion::presence("stash-menu", open, cx);
         let list = entries(cx);
@@ -462,7 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn mod_s_is_the_nexus_apps_key() {
+    fn mod_s_is_the_nexus_desktop_key() {
         assert_eq!(
             crate::shortcut_label::label(STASH_KEY),
             if cfg!(target_os = "macos") { "⌘S" } else { "Ctrl+S" }

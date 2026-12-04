@@ -65,9 +65,12 @@ const CREW_INSTRUCTIONS: &str = "Nexus's tools for starting subsessions, each in
     \"hand over\": use handoff_session only when the person asks to replace or archive this session. Otherwise first \
     commit your work on its branch, then start a session with `nexus sessions start` and name the branch in its \
     prompt. Leave this session as it is. For coordinated work in another open, trusted project, use start_session with \
-    project. If it answers project_not_open, project_untrusted or cross_project_off, tell the person why. Say what \
-    they can do: open or unarchive the project, trust it, or turn the setting on. Then wait, and do not work around \
-    it. When you need the result of a session you started with `nexus sessions start`, \
+    project. Call list_projects to see which projects start_session can use. \
+    If start_session answers project_not_open, project_untrusted or cross_project_off, tell the person why. \
+    For project_not_open, ask the person to open or unarchive the project. \
+    For project_untrusted, ask the person to right-click the project in the Nexus sidebar and choose Trust project. \
+    For cross_project_off, ask the person to turn on cross-project subsessions in Settings. \
+    Then wait, and do not work around it. When you need the result of a session you started with `nexus sessions start`, \
     put `$NEXUS_SESSION_ID` in its prompt for a report, or run `nexus sessions wait <id>`. When the wording is unclear, use start_session, and say which \
     tool you chose and why. Stop is a pause; archiving is the cleanup: see stop_session and archive_session. Never \
     archive or hand off this session unless the person asks. A saved memory that says to always do so counts as \
@@ -395,9 +398,14 @@ async fn answer(checked: Checked) -> Response<Body> {
                 .iter()
                 .find(|version| Some(**version) == asked)
                 .unwrap_or(&PROTOCOL_VERSIONS[0]);
+            let read_hint = grant.toolsets.report
+                && workbench
+                    .live(&caller)
+                    .is_some_and(|live| live.state().opencode_mcp_reads == Some(false));
             let instructions = [
                 grant.toolsets.crew.then_some(CREW_INSTRUCTIONS),
                 grant.toolsets.report.then_some(REPORT_INSTRUCTIONS),
+                read_hint.then_some(crate::harness::opencode::CHILD_READS_NOTICE),
                 grant.toolsets.terminal.then_some(TERMINAL_INSTRUCTIONS),
             ]
             .into_iter()
@@ -416,27 +424,19 @@ async fn answer(checked: Checked) -> Response<Body> {
         }
         "ping" => json_response(&rpc_result(&id, json!({}))),
         "tools/list" => {
-            let mut listed = if grant.toolsets.crew { tools::list() } else { Vec::new() };
-            if grant.toolsets.report {
-                listed.push(tools::report_definition());
-            }
-            if grant.toolsets.terminal {
-                let steers_mid_turn = workbench.record(&caller).ok().is_some_and(|record| {
+            grant.tools_discovered.store(true, Ordering::Release);
+            let steers_mid_turn = grant.toolsets.terminal
+                && workbench.record(&caller).ok().is_some_and(|record| {
                     crate::harness::harness(record.summary.agent)
                         .session_features()
                         .steers_mid_turn
                 });
-                listed.extend(crate::terminal::definitions(steers_mid_turn));
-            }
+            let listed = super::definitions(grant.toolsets, steers_mid_turn, workbench.config().subsession_agents);
             json_response(&rpc_result(&id, json!({ "tools": listed })))
         }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
-            let args = params
-                .get("arguments")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+            let arguments = params.get("arguments");
             // Checked again here, and before a wait: the run may have ended or restarted since the request
             // authenticated, while its body was on its way.
             if !still_granted(&workbench, &caller, &grant) {
@@ -446,8 +446,13 @@ async fn answer(checked: Checked) -> Response<Body> {
                 return refuse(StatusCode::UNAUTHORIZED, "Unauthorized.");
             }
             if grant.toolsets.terminal
-                && let Some(result) =
-                    crate::terminal::tools::call(&workbench, &caller, name, Value::Object(args.clone())).await
+                && let Some(result) = crate::terminal::tools::call(
+                    &workbench,
+                    &caller,
+                    name,
+                    Value::Object(arguments.and_then(Value::as_object).cloned().unwrap_or_default()),
+                )
+                .await
             {
                 if !still_granted(&workbench, &caller, &grant)
                     || grant.choice_identity != workbench.inner.host.session_choice_identity()
@@ -457,7 +462,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 return json_response(&rpc_result(&id, result));
             }
             let call = if grant.toolsets.crew || (grant.toolsets.report && name == tools::REPORT) {
-                tools::call(&workbench, &caller, name, &args).await
+                tools::call(&workbench, &caller, name, arguments).await
             } else {
                 None
             };
@@ -468,12 +473,16 @@ async fn answer(checked: Checked) -> Response<Body> {
                 Some(Call::Wait(_)) if !still_granted(&workbench, &caller, &grant) => {
                     refuse(StatusCode::UNAUTHORIZED, "Unauthorized.")
                 }
-                Some(Call::Start(child)) => {
+                Some(Call::Start(child, placement)) => {
                     let progress = params.get("_meta").and_then(|meta| meta.get("progressToken")).cloned();
                     let identity = grant.agent_id.clone();
                     let person = grant.choice_identity.clone();
                     let answer = Box::pin(async move {
-                        tools::result(workbench.request_session_start(&caller, child, &identity, person).await)
+                        tools::result(
+                            workbench
+                                .request_placed_start(&caller, child, placement, &identity, person)
+                                .await,
+                        )
                     });
                     tool_stream(answer, grant, workbench_timing, id, progress, flight)
                 }
@@ -498,7 +507,7 @@ fn wait_stream(
     flight: Option<Flight>,
 ) -> Response<Body> {
     let every = workbench.config().orchestra_timing.keep_alive;
-    let answer = Box::pin(async move { tools::wait_result(workbench.wait_children(&caller, wait).await) });
+    let answer = Box::pin(async move { tools::wait_result(workbench.wait_with_cloud(&caller, wait).await) });
     tool_stream(answer, grant, every, id, progress, flight)
 }
 
@@ -640,8 +649,11 @@ mod tests {
             "Start an independent session only when the person says so: \"independent\", \"I own it\"",
             "Then run `nexus sessions start \"<prompt>\" --project",
             "For coordinated work in another open, trusted project, use start_session with project.",
-            "If it answers project_not_open, project_untrusted or cross_project_off, tell the person why.",
-            "Say what they can do: open or unarchive the project, trust it, or turn the setting on.",
+            "Call list_projects to see which projects start_session can use.",
+            "If start_session answers project_not_open, project_untrusted or cross_project_off, tell the person why.",
+            "For project_not_open, ask the person to open or unarchive the project.",
+            "For project_untrusted, ask the person to right-click the project in the Nexus sidebar and choose Trust project.",
+            "For cross_project_off, ask the person to turn on cross-project subsessions in Settings.",
             "Then wait, and do not work around it.",
             "put `$NEXUS_SESSION_ID` in its prompt for a report, or run `nexus sessions wait <id>`.",
             "When the wording is unclear, use start_session, and say which tool you chose and why.",

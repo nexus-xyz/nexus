@@ -72,7 +72,7 @@ beforeEach(() => {
   fixture.connectionCore = undefined;
   fixture.computers.mockReturnValue({
     computers: [{ computerId: "computer_selected", runnerDeviceId: "dev_computer", enabled: true }],
-    awake: () => true,
+    issues: [], refresh: vi.fn(), awake: () => true,
   });
   fixture.reader.mockReturnValue({ state: { kind: "loading" }, busy: false, pair: vi.fn(), pairAgain: vi.fn(), refresh: vi.fn() });
   forgetConnectionIntent();
@@ -219,7 +219,7 @@ it("shows the computer’s control setting before offering to open it", async ()
   });
   fixture.computers.mockReturnValue({
     computers: [{ computerId: "computer_selected", runnerDeviceId: "dev_computer", enabled: false }],
-    awake: () => false,
+    issues: [], refresh: vi.fn(), awake: () => false,
   });
   keepConnectionIntent("nexus://connect#invite=one");
   await act(async () => { root.render(createElement(Connect)); });
@@ -228,10 +228,52 @@ it("shows the computer’s control setting before offering to open it", async ()
 
   fixture.computers.mockReturnValue({
     computers: [{ computerId: "computer_selected", runnerDeviceId: "dev_computer", enabled: true }],
-    awake: () => true,
+    issues: [], refresh: vi.fn(), awake: () => true,
   });
   await act(async () => { root.render(createElement(Connect)); });
   expect(host.textContent).toContain("Start a session");
+});
+
+it("says connected only once the computer is listed and verified, and why not when it is late", async () => {
+  const phone = await generateDeviceKey();
+  const self: E2eDevice = {
+    id: "dev_phone", name: "Phone", kind: "device", state: "trusted",
+    encryptionKey: b64u(phone.encryptionKey), signingKey: b64u(phone.signingKey),
+    createdAt: new Date().toISOString(), approvedAt: null, approvedBy: null, approvalSignature: null, revokedAt: null,
+  };
+  fixture.core.e2eDevices.mockResolvedValue({ devices: [self] });
+  fixture.core.phonePairingRequests.mockResolvedValue({ requests: [] });
+  fixture.core.phonePairingReceipt.mockResolvedValue({ state: "finished" });
+  fixture.paired.mockResolvedValue({
+    deviceId: self.id, holder: phone, computerId: "computer_selected", envelope: { id: "request_one" }, code: "phone_code",
+  });
+  const refresh = vi.fn();
+  fixture.computers.mockReturnValue({
+    computers: [], refresh, awake: () => false,
+    issues: [{ computerId: "computer_selected", name: "My computer", problem: { reason: "untrusted" } }],
+  });
+  keepConnectionIntent("nexus://connect#invite=one");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  try {
+    await act(async () => { root.render(createElement(Connect)); });
+    await vi.waitFor(async () => { await act(async () => {}); expect(host.textContent).toContain("Waiting for My computer…"); });
+    expect(host.textContent).not.toContain("Computer connected");
+    expect(vi.mocked(haptic).mock.calls.filter(([effect]) => effect === "success")).toHaveLength(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(refresh).toHaveBeenCalled();
+  expect(host.textContent).toContain("My computer isn't connected yet");
+  expect(host.textContent).toContain("This phone doesn't trust this computer yet");
+
+  fixture.computers.mockReturnValue({
+    computers: [{ computerId: "computer_selected", runnerDeviceId: "dev_computer", enabled: true }],
+    issues: [], refresh, awake: () => true,
+  });
+  await act(async () => { root.render(createElement(Connect)); });
+  expect(host.textContent).toContain("Computer connected");
+  expect(vi.mocked(haptic).mock.calls.filter(([effect]) => effect === "success")).toHaveLength(1);
 });
 
 it("discards the previous connection when the active account changes", async () => {
@@ -252,7 +294,7 @@ it("discards the previous connection when the active account changes", async () 
   expect(host.textContent).toContain("Computer connected");
 
   fixture.connectionCore = { ...fixture.core };
-  fixture.computers.mockReturnValue({ computers: [], awake: () => false });
+  fixture.computers.mockReturnValue({ computers: [], issues: [], refresh: vi.fn(), awake: () => false });
   await act(async () => { root.render(createElement(Connect)); });
   expect(host.textContent).not.toContain("Computer connected");
   expect(host.textContent).toContain("Use the same Nexus account");

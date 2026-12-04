@@ -185,7 +185,7 @@ pub const REBINDABLE: [Rebindable; 30] = [
     },
     Rebindable {
         id: "tool-agents",
-        label: "Background tasks",
+        label: "Overview",
         group: "Workbench",
         bind: |keys, context| KeyBinding::new(keys, SideTool6, Some(context)),
     },
@@ -796,7 +796,7 @@ mod tests {
 
     /// The Nexus app's Code session keys (`SHORTCUTS` in `shortcuts.ts`), with their defaults on this platform.
     #[test]
-    fn the_session_keys_are_the_nexus_apps() {
+    fn the_session_keys_are_the_nexus_desktop() {
         let none = Bindings::new();
         let expect = [
             (format!("{MOD}-o"), "AddProject"),
@@ -863,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn every_session_key_is_listed_with_the_nexus_apps_label() {
+    fn every_session_key_is_listed_with_the_nexus_desktop_label() {
         let table = rules::code_shortcuts();
         for id in [
             "add-project",
@@ -1064,7 +1064,7 @@ mod tests {
                     assert_eq!(theirs.label, "Expand the workbench, or show the conversation again");
                 }
                 "tool-agents" => {
-                    assert_eq!(shortcut.label, "Background tasks");
+                    assert_eq!(shortcut.label, "Overview");
                     assert_eq!(theirs.label, "Agents");
                 }
                 _ => assert_eq!(theirs.label, shortcut.label),

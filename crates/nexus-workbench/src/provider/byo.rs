@@ -558,6 +558,7 @@ mod tests {
                 args: vec![],
                 scope: crate::session_scope::SessionScope::Local,
                 prompt_counts: None,
+                memory_sharing: Default::default(),
             };
             let keys: Arc<dyn KeySource> = Arc::new(crate::saved_provider_tests::Keys::default());
             let launch = LaunchContext {

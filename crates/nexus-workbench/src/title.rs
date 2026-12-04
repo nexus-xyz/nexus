@@ -139,6 +139,14 @@ impl Protocol for Titled {
         self.inner.session_mcp(mcp);
     }
 
+    fn app_http_capability(&mut self, probe: crate::acp::AppHttpProbe) {
+        self.inner.app_http_capability(probe);
+    }
+
+    fn app_http_discovery(&mut self, discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.inner.app_http_discovery(discovered);
+    }
+
     fn launch_model(&mut self, model: &str) {
         self.inner.launch_model(model);
     }
@@ -171,6 +179,19 @@ impl Protocol for Titled {
     fn read(&mut self, line: &str) -> Vec<Out> {
         let out = self.inner.read(line);
         self.filter(out)
+    }
+
+    fn plan_poll_at(&self) -> Option<tokio::time::Instant> {
+        self.inner.plan_poll_at()
+    }
+
+    fn poll_plan(&mut self) -> Vec<Out> {
+        self.inner.poll_plan()
+    }
+
+    #[cfg(feature = "grok")]
+    fn plan_version(&self) -> Option<&str> {
+        self.inner.plan_version()
     }
 
     fn quiet_after(&self) -> Option<std::time::Duration> {

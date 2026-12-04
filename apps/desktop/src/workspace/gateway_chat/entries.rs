@@ -32,7 +32,7 @@ impl Workspace {
     ) -> Shown {
         let state = state.borrow();
         let Some(run) = state.runs.get(&key) else {
-            self.chat_projected = None;
+            self.chat_run.projected = None;
             return Shown {
                 grew: false,
                 streamed: false,
@@ -50,7 +50,8 @@ impl Workspace {
                 .all(|(a, b)| a.id == b.id && a.role == b.role)
         {
             let since = self
-                .chat_projected
+                .chat_run
+                .projected
                 .filter(|seen| seen.key == key && seen.len == self.entries.len())
                 .map(|seen| seen.revision);
             let before = self.entries.len();
@@ -64,7 +65,7 @@ impl Workspace {
         } else {
             self.entries = run.entries.iter().map(|entry| entry.present(cx)).collect();
         }
-        self.chat_projected = Some(Projected {
+        self.chat_run.projected = Some(Projected {
             key,
             revision,
             len: self.entries.len(),

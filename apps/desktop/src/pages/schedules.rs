@@ -1120,7 +1120,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_schedule_takes_the_nexus_apps_defaults() {
+    fn a_new_schedule_takes_the_nexus_desktop_defaults() {
         let mut draft = Draft::blank(Some("p-1"), true);
         draft.prompt = "Check the build.".into();
         let input = draft.input(true).expect("valid");

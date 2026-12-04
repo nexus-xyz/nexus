@@ -211,7 +211,7 @@ pub fn build(ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> Entit
         );
         super::super::read(
             cx,
-            ctx.gateway.query("/v1/connectors".into()),
+            ctx.gateway.query(nexus_client::connectors::CATALOG.into()),
             |page: &mut DiscoverPage, answer, _| {
                 page.catalog = match answer {
                     Ok(answer) => Part::Ready(offers_of(&answer)),
@@ -222,7 +222,7 @@ pub fn build(ctx: Ctx, moves: Moves, window: &mut Window, cx: &mut App) -> Entit
         );
         super::super::read(
             cx,
-            ctx.gateway.query("/v1/connections".into()),
+            ctx.gateway.query(nexus_client::connectors::CONNECTIONS.into()),
             |page: &mut DiscoverPage, answer, _| {
                 if let Ok(answer) = answer {
                     page.mine = mine_of(&answer);

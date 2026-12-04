@@ -18,6 +18,7 @@ use gpui_kit::*;
 use super::folder_motion::Transition;
 pub(super) use super::session_drag_machine::{Event, Phase, Step};
 pub(super) use super::session_drop::{Facts, Place, Plan, Put, Spot, Target};
+use super::sidebar::Sidebar;
 use super::sidebar::{ROW, ROW_TEXT};
 use super::{Workspace, glyph};
 use crate::code::CodeSession;
@@ -39,10 +40,13 @@ pub(super) struct SessionDrag {
     palette: Palette,
 }
 
-/// Where a project's row sits, for a session dropped on it.
+/// Where a project's or a section's row sits, for a session dropped on it.
 pub(super) struct RowSlot {
-    /// The project, by its lead's id, and its Code projects (one per copy of the repository).
+    /// The list's order key (a project's lead's id, or a section's key), and the project's Code projects (one per copy
+    /// of the repository; none for a section).
     pub project: String,
+    /// The section the row is in, if it is in one (`session_drop::Spot::section`).
+    pub section: Option<String>,
     pub members: Rc<[String]>,
     /// The project's sessions in their order on screen.
     pub listed: Rc<[String]>,
@@ -59,6 +63,7 @@ impl RowSlot {
     fn spot(&self, id: &str, lower: bool) -> Spot {
         Spot {
             project: self.project.clone(),
+            section: self.section.clone(),
             members: self.members.clone(),
             listed: self.listed.clone(),
             id: self.top.clone(),
@@ -200,6 +205,25 @@ impl Render for SessionDrag {
     }
 }
 
+impl Sidebar {
+    /// Moves the drag's machine on by `event`. A step that changes the target may arm the spring of a folded group
+    /// (`session_drag_edge.rs`). A drop that lands is the window's to apply (`SidebarEvent::LandSession`).
+    pub(super) fn drag_step(&mut self, event: Event, cx: &mut Context<Self>) {
+        match self.session_drag.step(event) {
+            Step::Same => {}
+            Step::Changed => {
+                self.arm_spring(cx);
+                cx.notify();
+            }
+            Step::Land(landing) => {
+                self.session_drag.stop_assists();
+                cx.emit(super::sidebar::SidebarEvent::LandSession(landing));
+                cx.notify();
+            }
+        }
+    }
+}
+
 impl Workspace {
     /// `row`, the row of `session` in `place`, made draggable. `depth` is its depth in the project's tree of linked
     /// sessions. `slot`, given for a project's row, makes the row a target: a session dropped on it lands next to its
@@ -207,6 +231,7 @@ impl Workspace {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn drag_row(
         &self,
+        sb: &Sidebar,
         row: AnyElement,
         session: &CodeSession,
         place: Place,
@@ -231,11 +256,11 @@ impl Workspace {
         };
         let workspace = cx.entity().downgrade();
         // The dragged row and the picked ones it carries dim in their places.
-        let dragged = self
+        let dragged = sb
             .session_drag
             .drag(cx)
             .is_some_and(|drag| drag.all().any(|one| one.id == id));
-        let line = match (self.session_drag.over(cx), &slot) {
+        let line = match (sb.session_drag.over(cx), &slot) {
             (Some(Target::Row(spot)), Some(slot)) => slot.line(&id, spot),
             _ => None,
         };
@@ -250,11 +275,12 @@ impl Workspace {
                 let mut drag = drag.clone();
                 let begun = workspace.update(cx, |this, cx| {
                     this.peek.dismiss();
-                    this.end_project_drag();
+                    this.end_project_drag(cx);
                     // A picked row carries the other picked sessions.
-                    drag.facts.with = this.carried_with(&drag.facts.id);
+                    drag.facts.with = this.carried_with(this.sidebar.state(cx), &drag.facts.id);
                     drag.count = 1 + drag.facts.with.len();
-                    this.drag_step(Event::Lift(drag.facts.clone()), cx);
+                    let lift = Event::Lift(drag.facts.clone());
+                    this.sidebar.edit(cx, |sidebar, cx| sidebar.drag_step(lift, cx));
                 });
                 if let Err(error) = begun {
                     eprintln!("nexus-desktop-gpui: a session drag had no window: {error}");
@@ -268,9 +294,9 @@ impl Workspace {
                 let row_id = id.clone();
                 let dropped_key = key.clone();
                 frame
-                    .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<SessionDrag>, _, cx| {
+                    .on_drag_move(sb.on(move |sb, event: &DragMoveEvent<SessionDrag>, _, cx| {
                         let lower = event.event.position.y > event.bounds.center().y;
-                        this.drag_step(
+                        sb.drag_step(
                             Event::Move {
                                 key: key.clone(),
                                 inside: event.bounds.contains(&event.event.position),
@@ -279,8 +305,8 @@ impl Workspace {
                             cx,
                         );
                     }))
-                    .on_drop(cx.listener(move |this, _: &SessionDrag, _, cx| {
-                        this.drag_step(
+                    .on_drop(sb.on(move |sb, _: &SessionDrag, _, cx| {
+                        sb.drag_step(
                             Event::Drop {
                                 key: dropped_key.clone(),
                             },
@@ -290,7 +316,7 @@ impl Workspace {
             }
             None => frame,
         };
-        let frame = match &self.session_drag.landed {
+        let frame = match &sb.session_drag.landed {
             Some((landed, fill)) if *landed == id => fill.draw(
                 div().rounded(px(8.)).child(frame),
                 format!("session-landed-{id}"),
@@ -299,7 +325,7 @@ impl Workspace {
             _ => frame.into_any_element(),
         };
         if dragged {
-            self.session_drag
+            sb.session_drag
                 .lift
                 .draw(div().child(frame), format!("session-lifted-{id}"), |frame, value| {
                     frame.opacity(1. - (1. - LIFTED) * value)
@@ -313,16 +339,17 @@ impl Workspace {
     /// pointer is in it and `target` would take the session. `key` names it among the targets.
     pub(super) fn drop_zone(
         &self,
+        sb: &Sidebar,
         content: AnyElement,
         key: String,
         target: Target,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let lit = match (self.session_drag.drag(cx), target.place()) {
-            (Some(_), Some(place)) => self.session_drag.lit.get(&place).copied().unwrap_or_default(),
+        let lit = match (sb.session_drag.drag(cx), target.place()) {
+            (Some(_), Some(place)) => sb.session_drag.lit.get(&place).copied().unwrap_or_default(),
             // A target of no group (a snooze preset) lights while the pointer is on it.
-            (Some(_), None) if self.session_drag.phase_over().is_some_and(|(over, _)| over == key) => {
+            (Some(_), None) if sb.session_drag.phase_over().is_some_and(|(over, _)| over == key) => {
                 Transition::settled(1.)
             }
             _ => Transition::settled(0.),
@@ -343,8 +370,8 @@ impl Workspace {
             .relative()
             .child(fill)
             .child(content)
-            .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<SessionDrag>, _, cx| {
-                this.drag_step(
+            .on_drag_move(sb.on(move |sb, event: &DragMoveEvent<SessionDrag>, _, cx| {
+                sb.drag_step(
                     Event::Move {
                         key: moved_key.clone(),
                         inside: event.bounds.contains(&event.event.position),
@@ -353,57 +380,46 @@ impl Workspace {
                     cx,
                 );
             }))
-            .on_drop(cx.listener(move |this, _: &SessionDrag, _, cx| {
-                this.drag_step(Event::Drop { key: key.clone() }, cx);
+            .on_drop(sb.on(move |sb, _: &SessionDrag, _, cx| {
+                sb.drag_step(Event::Drop { key: key.clone() }, cx);
             }))
             .into_any_element()
     }
 
     /// Whether a drag going on now would land in `place`'s group: an empty one opens as a target only then.
-    pub(super) fn drag_could_land(&self, place: &Place, cx: &App) -> bool {
-        self.session_drag
+    pub(super) fn drag_could_land(&self, sb: &Sidebar, place: &Place, cx: &App) -> bool {
+        sb.session_drag
             .drag(cx)
             .is_some_and(|drag| super::session_drop::plan(drag, &Target::Group(place.clone())).is_some())
     }
 
-    /// Moves the drag's machine on by `event`, and does what its step asks. A step that changes the target may arm the
-    /// spring of a folded group (`session_drag_edge.rs`).
-    pub(super) fn drag_step(&mut self, event: Event, cx: &mut Context<Self>) {
-        match self.session_drag.step(event) {
-            Step::Same => {}
-            Step::Changed => {
-                self.arm_spring(cx);
-                cx.notify();
-            }
-            Step::Land(landing) => {
-                self.session_drag.stop_assists();
-                self.land_session(&landing.drag, &landing.target, &landing.plan, cx);
-                cx.notify();
-            }
-        }
-    }
-
     /// Esc during a session drag: GPUI lets go of it, and nothing lands. False when no drag goes on.
     pub(super) fn cancel_session_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.session_drag.drag(cx).is_none() {
+        if self.sidebar.state(cx).session_drag.drag(cx).is_none() {
             return false;
         }
         cx.stop_active_drag(window);
-        self.session_drag.stop_assists();
-        self.drag_step(Event::Cancel, cx);
+        self.sidebar.edit(cx, |sidebar, cx| {
+            sidebar.session_drag.stop_assists();
+            sidebar.drag_step(Event::Cancel, cx);
+        });
         true
     }
 
     /// The other picked sessions a drag of `id` carries: none unless `id` is picked with others. In the
     /// sidebar's order, then the picked ones it does not draw (put aside, archived).
-    fn carried_with(&self, id: &str) -> Vec<Facts> {
-        let picked = &self.sidebar_filter.picked;
-        if !picked.has(id) || self.picked_count() < 2 {
+    fn carried_with(&self, sb: &Sidebar, id: &str) -> Vec<Facts> {
+        let picked = &sb.filter.picked;
+        if !picked.has(id) || self.picked_count(sb) < 2 {
             return Vec::new();
         }
-        let drawn = self.drawn_code_ids();
+        let drawn = self.drawn_code_ids(sb);
         let mut ids: Vec<String> = drawn.iter().filter(|one| picked.has(one)).cloned().collect();
-        let mut rest: Vec<String> = self.picked_ids().into_iter().filter(|one| !ids.contains(one)).collect();
+        let mut rest: Vec<String> = self
+            .picked_ids(sb)
+            .into_iter()
+            .filter(|one| !ids.contains(one))
+            .collect();
         rest.sort();
         ids.extend(rest);
         let now = crate::code::now_ms();
@@ -418,7 +434,7 @@ impl Workspace {
                 } else {
                     match session.aside(now) {
                         Some(aside) => Place::Aside(aside),
-                        None => Place::Project(session.project_id.clone()),
+                        None => self.listed_place(session),
                     }
                 },
                 pinned: session.pinned,
@@ -428,12 +444,23 @@ impl Workspace {
             .collect()
     }
 
+    /// The list a session not put aside is drawn in: its section, or its project.
+    pub(super) fn listed_place(&self, session: &CodeSession) -> Place {
+        match self.groups.groups.section_of(&session.id) {
+            Some(section) => Place::Section(section.id.clone()),
+            None => Place::Project(session.project_id.clone()),
+        }
+    }
+
     /// `drag` landed: its project's new order, then what the menus do to each session it carries, with one Undo for
     /// what they changed.
-    fn land_session(&mut self, drag: &Facts, target: &Target, plan: &Plan, cx: &mut Context<Self>) {
+    pub(super) fn land_session(&mut self, drag: &Facts, target: &Target, plan: &Plan, cx: &mut Context<Self>) {
         let count = drag.all().count();
         if count > 1 {
-            self.sidebar_filter.picked.clear();
+            self.sidebar.edit(cx, |sidebar, cx| {
+                sidebar.filter.picked.clear();
+                cx.notify();
+            });
         }
         let title = self
             .session_by_id(&drag.id)
@@ -445,6 +472,8 @@ impl Workspace {
             let dragged: Vec<&str> = drag.all().map(|one| one.id.as_str()).collect();
             if let Some(order) = super::session_order::moved_all(&listed, &dragged, &spot.id, spot.after) {
                 let kept = self.groups.groups.session_order(&spot.project).to_vec();
+                // The sessions the list lent to a section keep their place in it.
+                let order = super::session_order::keep_missing(&kept, order);
                 order_before = Some((spot.project.clone(), kept));
                 self.groups.groups.set_session_order(&spot.project, order);
                 self.save_groups();
@@ -455,6 +484,22 @@ impl Workspace {
             .all()
             .filter_map(|one| Some((one, super::session_drop::plan_one(one, target)?)))
             .collect();
+        // Into a section, or out of one into its project: the store keeps which (`project_groups.rs`).
+        let mut sections_before: HashMap<String, Option<String>> = HashMap::new();
+        for (one, own) in &plans {
+            let Some(file) = &own.file else { continue };
+            let before = self.groups.groups.section_of(&one.id).map(|section| section.id.clone());
+            sections_before.insert(one.id.clone(), before);
+            let section = match file {
+                super::session_drop::File::Section(id) => Some(id.as_str()),
+                super::session_drop::File::Project => None,
+            };
+            self.groups.groups.file_in_section(&one.id, section);
+        }
+        if !sections_before.is_empty() {
+            self.save_groups();
+            cx.notify();
+        }
         if plan.put == Put::Archive {
             // `archive.rs` offers its own Undo.
             self.archive_with_undo(plans.iter().map(|(one, _)| one.id.clone()).collect(), cx);
@@ -478,11 +523,9 @@ impl Workspace {
                     snoozed_until: session.snoozed_until,
                     archived: session.archived,
                 };
-                undo.push(super::session_drop_undo::DropUndo::of(
-                    &args,
-                    before,
-                    order_before.take(),
-                ));
+                let mut back = super::session_drop_undo::DropUndo::of(&args, before, order_before.take());
+                back.section = sections_before.remove(&one.id);
+                undo.push(back);
             }
             self.change_session(args, cx);
         }
@@ -536,6 +579,7 @@ mod tests {
     fn slot(top: &str, last: &str) -> RowSlot {
         RowSlot {
             project: "repo".into(),
+            section: None,
             members: ["repo".to_string()].into_iter().collect(),
             listed: ["lead", "child", "other"].map(String::from).into_iter().collect(),
             top: top.into(),

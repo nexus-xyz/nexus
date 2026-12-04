@@ -59,6 +59,22 @@ impl Engine {
             None => self.api.computer_list().await,
         }
     }
+    pub async fn computer_remove_from_list(
+        &self,
+        computer_id: String,
+    ) -> Result<nexus_workbench::computer::ListRemoval, String> {
+        match &self.service {
+            Some(remote) => {
+                Self::relay(
+                    remote,
+                    "wb_computer_remove_from_list",
+                    json!({"computerId":computer_id}),
+                )
+                .await
+            }
+            None => self.api.computer_remove_from_list(computer_id).await,
+        }
+    }
     pub async fn computer_request(
         &self,
         computer_id: String,
@@ -771,6 +787,14 @@ impl Engine {
         }
     }
 
+    /// The empty workspace (`~/nexus`) as a project, made when missing (`wb_project_default`).
+    pub async fn project_default(&self) -> Result<Project, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_project_default", json!({})).await,
+            None => self.api.project_default().await,
+        }
+    }
+
     /// The folders in `path`, for Add a project's folder field (`wb_dirs`).
     pub async fn dirs(&self, path: String) -> Result<nexus_workbench::dirs::Dirs, String> {
         match &self.service {
@@ -871,6 +895,23 @@ impl Engine {
                 Self::relay::<Value>(remote, "wb_project_update", args).await.map(drop)
             }
             None => self.api.project_update(project_id, pinned, archived).await.map(drop),
+        }
+    }
+
+    /// Replace `gateway`'s automatic links to its projects (`nexus_workbench::project_links`).
+    pub async fn project_links_set(
+        &self,
+        gateway: String,
+        links: Vec<nexus_workbench::project_links::ProjectLink>,
+    ) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({ "gateway": gateway, "links": links });
+                Self::relay::<Value>(remote, "wb_project_links_set", args)
+                    .await
+                    .map(drop)
+            }
+            None => self.api.project_links_set(gateway, links).await,
         }
     }
 

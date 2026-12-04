@@ -117,7 +117,7 @@ impl Workspace {
     /// holds this computer's sessions).
     pub(super) fn runs(&self, id: &str) -> Option<Runs> {
         #[cfg(test)]
-        if let Some(runs) = self.run_fixtures.get(id) {
+        if let Some(runs) = self.code_state.run_fixtures.get(id) {
             return Some(runs.clone());
         }
         if self.is_local() {
@@ -136,6 +136,23 @@ impl Workspace {
             })),
             None => self.runner.clone().map(Runs::Here),
         }
+    }
+
+    /// A notification's "Allow once" (`notify::ALLOW`): allows `request_id` of `thread_id` once, as its card's Allow
+    /// does. False when this window has no commands for it (the Nexus app holds this computer's sessions).
+    pub fn allow_notified(&self, thread_id: &str, request_id: &str) -> bool {
+        let Some(runs) = self.runs(thread_id) else {
+            return false;
+        };
+        runs.approve(
+            thread_id.to_string(),
+            request_id.to_string(),
+            Decision::Allow,
+            None,
+            None,
+            None,
+        );
+        true
     }
 }
 
@@ -257,12 +274,12 @@ impl Runs {
         match self {
             Runs::Here(runner) => runner.send(thread_id, text, attachments, queued),
             Runs::There(relay) => {
-                let (machines, machine, events) = (relay.machines.clone(), relay.machine.clone(), relay.events.clone());
+                let (relay, events) = (relay.clone(), relay.events.clone());
                 let mut place = crate::outbox::join(&thread_id);
                 crate::code_run::runtime().spawn(async move {
                     place.wait().await;
                     let sent = async {
-                        let files = machines.upload(&machine, &thread_id, &attachments).await?;
+                        let files = relay.machines.upload(&relay.machine, &thread_id, &attachments).await?;
                         let images = crate::attachments::session_images(&attachments);
                         // An older host must refuse files rather than take the text and drop them (`relayedCall`).
                         let call = if files.is_empty() { "wb_send" } else { "wb_send_files" };
@@ -271,8 +288,8 @@ impl Runs {
                         if queued {
                             args["queued"] = Value::Bool(true);
                         }
-                        machines
-                            .call(&machine, call, args)
+                        relay
+                            .request(call, args)
                             .await
                             .map_err(|_| "The server's answer was lost.".to_string())?
                     };
@@ -293,12 +310,17 @@ impl Runs {
 
     /// Commit everything that changed in the session's folder as `message`: here, or on its server (`wb_commit`, the
     /// server's own git identity).
-    pub fn commit(&self, thread_id: String, message: String) -> oneshot::Receiver<Result<GitState, String>> {
+    pub fn commit(
+        &self,
+        thread_id: String,
+        repo: Option<String>,
+        message: String,
+    ) -> oneshot::Receiver<Result<GitState, String>> {
         let relay = match self {
-            Runs::Here(runner) => return runner.commit(thread_id, message),
+            Runs::Here(runner) => return runner.commit(thread_id, repo, message),
             Runs::There(relay) => relay,
         };
-        let args = json!({ "threadId": thread_id, "repo": null, "message": message, "push": false });
+        let args = json!({ "threadId": thread_id, "repo": repo, "message": message, "push": false });
         let committed = relay.machines.call(&relay.machine, "wb_commit", args);
         settle(committed, None, |answer| match answer {
             Settled::Answered(Ok(value)) => {
@@ -470,24 +492,24 @@ impl Runs {
         }
     }
 
-    /// Change the session's model, effort or permission mode, as [`CodeRunner::update`].
+    /// A missing field keeps its value. `Some(None)` restores the default model or effort.
     pub fn update(
         &self,
         thread_id: String,
         model: Option<Option<String>>,
         effort: Option<Option<Effort>>,
         mode: Option<PermissionMode>,
-    ) {
-        match self {
-            Runs::Here(runner) => runner.update(thread_id, model, effort, mode),
-            Runs::There(_) => self.update_session(UpdateArgs {
+    ) -> oneshot::Receiver<Result<Value, String>> {
+        self.call(
+            "wb_thread_update",
+            json!(UpdateArgs {
                 thread_id,
                 model: model.map(Option::unwrap_or_default),
                 effort: effort.map(|effort| effort.map(|effort| effort.as_str().to_string()).unwrap_or_default()),
                 permission_mode: mode.map(|mode| mode.as_str().to_string()),
                 ..UpdateArgs::default()
             }),
-        }
+        )
     }
 
     pub fn update_session(&self, args: UpdateArgs) {

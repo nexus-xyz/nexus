@@ -1,4 +1,4 @@
-//! Docs: Nexus UI's docs, drawn here from the Markdown the site serves (`docs.rs`). The sections of `/llms.txt` on
+//! Docs: Nexus UI's docs, drawn here from the Markdown the site serves (`services/docs.rs`). The sections of `/llms.txt` on
 //! the left, the page on the right with the chat's Markdown. A link to another docs page opens it here; any other link
 //! opens in the browser.
 
@@ -52,8 +52,8 @@ impl Workspace {
         let same = matches!(self.view, View::Docs) && self.docs.path == path && self.docs.page.is_some();
         self.visit(Place::Docs(path.clone()));
         if !matches!(self.view, View::Docs) {
-            self.reset_chat();
-            self.view = View::Docs;
+            self.reset_chat(cx);
+            self.set_view(View::Docs);
         }
         self.overlay.close_person_menu();
         self.title = "Docs".into();

@@ -48,8 +48,10 @@
 //! Nothing here takes a UI toolkit ([`CloudEnv`]), so the tests drive the same code against the fake Gateway (over the
 //! fake boat server) and a local sshd (desktop-gpui's src/cloud/tests.rs).
 
+pub mod files;
 pub mod gateway;
 pub mod history;
+pub mod sessions;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -69,7 +71,7 @@ use nexus_remote::machine::{Backoff, Link, OpenError, Opened, Reached, Remote, S
 use nexus_remote::ssh::{Target, ssh_error};
 use nexus_workbench::cloud_agent::cloud_agent;
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::process::async_command;
+use nexus_workbench::process::{async_command, usual_dirs};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -373,7 +375,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
-            local_gh: PathBuf::from("gh"),
+            local_gh: local_gh(&usual_dirs(std::env::var_os("HOME").map(PathBuf::from).as_deref())),
             backoff: Backoff::default(),
             poll: Duration::from_secs(30),
             sync_fresh: Duration::from_secs(15),
@@ -381,6 +383,17 @@ impl Default for Options {
             wake_wait: WAKE_DEADLINE + Duration::from_secs(120),
         }
     }
+}
+
+/// This computer's `gh`: the first of `dirs` (the usual install folders) that has it, since an app started from the
+/// Dock or Finder does not get the login shell's `PATH` and so misses Homebrew's folder. Else plain `gh`, found on
+/// `PATH`.
+fn local_gh(dirs: &[PathBuf]) -> PathBuf {
+    let name = if cfg!(windows) { "gh.exe" } else { "gh" };
+    dirs.iter()
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("gh"))
 }
 
 /// How a machine's host is reached.
@@ -1312,12 +1325,13 @@ impl Cloud {
         let output = tokio::time::timeout(Duration::from_secs(20), local.output())
             .await
             .map_err(|_| "This computer's gh did not answer.".to_string())?
-            .map_err(|_| "gh is not installed on this computer.".to_string())?;
+            .map_err(|_| "gh is not installed on this computer. Install it from cli.github.com, then try again.")?;
         let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if !output.status.success() || token.is_empty() || token.contains(char::is_whitespace) {
             return Err(
-                "gh on this computer is not signed in to GitHub. Run `gh auth login` here first, or sign in on \
-                        a cloud machine instead."
+                // No "sign in on a cloud machine instead": a newcomer has no machine yet, and the code sign-in
+                // shows its own button when one runs.
+                "gh on this computer is not signed in to GitHub. Run `gh auth login` in a terminal, then try again."
                     .into(),
             );
         }
@@ -1558,6 +1572,25 @@ impl Cloud {
         let page = gateway.gateway()?.history(id, thread, page, limit).await?;
         self.inner.still(owner)?;
         Ok(page)
+    }
+
+    /// Cloud session `session`'s files, from Gateway. It reads Gateway only: a sleeping machine stays asleep.
+    pub async fn files(&self, session: &str) -> Result<files::SessionFiles, String> {
+        let owner = self.inner.owner()?;
+        let gateway = self.inner.provider(owner)?;
+        let files = gateway.gateway()?.files(session).await?;
+        self.inner.still(owner)?;
+        Ok(files)
+    }
+
+    /// A short-lived link that downloads file `file` of cloud session `session`, from Gateway. It never wakes the
+    /// machine.
+    pub async fn file_link(&self, session: &str, file: &str) -> Result<String, String> {
+        let owner = self.inner.owner()?;
+        let gateway = self.inner.provider(owner)?;
+        let link = gateway.gateway()?.file_link(session, file).await?;
+        self.inner.still(owner)?;
+        Ok(link)
     }
 
     /// The provider's link to `port` (it carries a token: anyone holding it gets in).

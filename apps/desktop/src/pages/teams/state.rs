@@ -119,7 +119,7 @@ impl TeamsPage {
 
     pub(super) fn load(&mut self, cx: &mut Context<Self>) {
         self.me = Load::Loading;
-        let me = self.ctx.gateway.query("/v1/tenants/me".into());
+        let me = self.ctx.gateway.query(nexus_client::account::TENANT.into());
         super::read(cx, me, |this, answer, cx| match answer {
             Ok(value) => {
                 let me = parse_me(&value);
@@ -137,7 +137,7 @@ impl TeamsPage {
         if !matches!(self.tree, Load::Ready(_)) {
             self.tree = Load::Loading;
         }
-        let request = self.ctx.gateway.query("/v1/teams?tree=1".into());
+        let request = self.ctx.gateway.query(nexus_client::org_teams::TREE.into());
         super::read(cx, request, |this, answer, _| {
             this.tree = match answer {
                 Ok(value) => Load::Ready(parse_tree(&value)),
@@ -168,7 +168,7 @@ impl TeamsPage {
         if self.pending.is_none() {
             self.pending = Some(Load::Loading);
         }
-        let request = self.ctx.gateway.query("/v1/teams/pending".into());
+        let request = self.ctx.gateway.query(nexus_client::org_teams::PENDING.into());
         super::read(cx, request, |this, answer, _| {
             this.pending = Some(match answer {
                 Ok(value) => Load::Ready(parse_pending(&value)),
@@ -193,10 +193,11 @@ impl TeamsPage {
         self.add_outcome = None;
         self.edit_outcome = None;
         self.spend = None;
-        let request = self
-            .ctx
-            .gateway
-            .query(format!("/v1/analytics/usage?team={}&groupBy=person", encode(&slug)));
+        let request = self.ctx.gateway.query(format!(
+            "{}?team={}&groupBy=person",
+            nexus_client::spend::USAGE,
+            encode(&slug)
+        ));
         let open = slug.clone();
         super::read(cx, request, move |this, answer, _| {
             if this.open.as_deref() == Some(open.as_str()) {
@@ -206,7 +207,7 @@ impl TeamsPage {
         });
         self.load_team(slug, true, window, cx);
         if self.manage() && self.org_members.is_none() {
-            let request = self.ctx.gateway.query("/v1/orgs/members".into());
+            let request = self.ctx.gateway.query(nexus_client::account::MEMBERS.into());
             super::read(cx, request, |this, answer, _| {
                 if let Ok(value) = answer {
                     this.org_members = Some(parse_org_members(&value));
@@ -219,7 +220,7 @@ impl TeamsPage {
     /// Read the open team; `fill` puts its values in the Settings fields.
     pub(super) fn load_team(&mut self, slug: String, fill: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut fields = self.edit.values(cx);
-        let request = self.ctx.gateway.query(format!("/v1/teams/{}", encode(&slug)));
+        let request = self.ctx.gateway.query(nexus_client::org_teams::team(&slug));
         super::read_in(window, cx, request, move |this, answer, window, cx| {
             if this.open.as_deref() != Some(slug.as_str()) {
                 return;
@@ -313,7 +314,10 @@ impl TeamsPage {
         }
         self.working = true;
         self.create_outcome = None;
-        let request = self.ctx.gateway.request(Verb::Post, "/v1/teams".into(), Some(body));
+        let request = self
+            .ctx
+            .gateway
+            .request(Verb::Post, nexus_client::org_teams::TEAMS.into(), Some(body));
         fetch_in(window, cx, request, |this, answer, window, cx| {
             this.working = false;
             match answer {
@@ -340,16 +344,13 @@ impl TeamsPage {
     }
 
     /// Cancel someone pending in the tree's Pending list.
-    pub(super) fn cancel_pending(&mut self, query: String, done: String, failed: String, cx: &mut Context<Self>) {
+    pub(super) fn cancel_pending(&mut self, path: String, done: String, failed: String, cx: &mut Context<Self>) {
         if self.working {
             return;
         }
         self.working = true;
         self.confirm = None;
-        let request = self
-            .ctx
-            .gateway
-            .request(Verb::Delete, format!("/v1/teams/pending?{query}"), None);
+        let request = self.ctx.gateway.request(Verb::Delete, path, None);
         super::fetch(cx, request, move |this, answer, cx| {
             this.working = false;
             this.outcome = match answer {
@@ -433,7 +434,7 @@ impl TeamsPage {
         let request = self
             .ctx
             .gateway
-            .request(Verb::Post, format!("/v1/teams/{}/members", encode(&slug)), Some(body));
+            .request(Verb::Post, nexus_client::org_teams::members(&slug), Some(body));
         fetch_in(window, cx, request, move |this, answer, window, cx| {
             this.working = false;
             match answer {
@@ -512,7 +513,7 @@ impl TeamsPage {
         self.edit_outcome = None;
         let request = self.ctx.gateway.request(
             Verb::Patch,
-            format!("/v1/teams/{}", encode(&team.slug)),
+            nexus_client::org_teams::team(&team.slug),
             Some(Value::Object(changes)),
         );
         fetch_in(window, cx, request, |this, answer, window, cx| {
@@ -542,12 +543,12 @@ impl TeamsPage {
         }
         self.working = true;
         self.confirm = None;
-        let cascade = if team.children.is_empty() { "" } else { "?cascade=1" };
         let name = team.name.clone();
-        let request =
-            self.ctx
-                .gateway
-                .request(Verb::Delete, format!("/v1/teams/{}{cascade}", encode(&team.slug)), None);
+        let request = self.ctx.gateway.request(
+            Verb::Delete,
+            nexus_client::org_teams::remove(&team.slug, !team.children.is_empty()),
+            None,
+        );
         super::fetch(cx, request, move |this, answer, cx| {
             this.working = false;
             match answer {

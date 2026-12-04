@@ -344,6 +344,75 @@ pub(super) fn live_since(crew: &Crew) -> Option<i64> {
     live_subagents(crew).map(|n| n.started_at).min()
 }
 
+/// Background commands shown before "N more" folds the rest: a session that starts many dev servers, watchers and
+/// test runs keeps its agents, pull request and facts in view.
+pub(super) const COMMANDS_SHOWN: usize = 4;
+
+/// The background commands on screen, and how many fold under "N more".
+pub(super) struct ShownCommands<'a> {
+    pub shown: Vec<&'a AgentNode>,
+    pub hidden: usize,
+}
+
+/// The first [`COMMANDS_SHOWN`] commands, or all of them with `all`. The keys' cursor stays on screen: a command it
+/// rests on past the cut shows too.
+pub(super) fn shown_commands<'a>(commands: &[&'a AgentNode], all: bool, cursor: Option<&str>) -> ShownCommands<'a> {
+    if all || commands.len() <= COMMANDS_SHOWN {
+        return ShownCommands {
+            shown: commands.to_vec(),
+            hidden: 0,
+        };
+    }
+    let shown: Vec<&AgentNode> = commands
+        .iter()
+        .enumerate()
+        .filter(|(ix, node)| *ix < COMMANDS_SHOWN || cursor == Some(node.id.as_str()))
+        .map(|(_, node)| *node)
+        .collect();
+    let hidden = commands.len() - shown.len();
+    ShownCommands { shown, hidden }
+}
+
+/// The cards pinned on top while agents wait on the person; the rest say "N more waiting".
+pub(super) const WAITING_SHOWN: usize = 2;
+
+/// Agents that wait on the person, the one waiting longest first, the lead included. Never a command: a command's
+/// approval is its agent's.
+pub(super) fn waiting(crew: &Crew) -> Vec<&AgentNode> {
+    let mut nodes: Vec<&AgentNode> = crew.needs.iter().filter_map(|id| crew.resolve(id)).collect();
+    for node in &crew.nodes {
+        if node.status == AgentStatus::Needs && !nodes.iter().any(|seen| seen.id == node.id) {
+            nodes.push(node);
+        }
+    }
+    nodes.retain(|node| node.kind != AgentKind::Shell && node.status == AgentStatus::Needs);
+    nodes
+}
+
+/// What a waiting agent asks, in one line: its oldest open approval's own words, else the tool and what it would
+/// touch, else that it waits in the conversation.
+pub(super) fn need_line(node: &AgentNode) -> String {
+    let Some(need) = node.needs.first() else {
+        return "Waiting on you, in the conversation".into();
+    };
+    if let Some(description) = need.description.as_deref().filter(|d| !d.trim().is_empty()) {
+        return crew_fold::first_line(description, 180);
+    }
+    let target = ["command", "file_path", "path", "url", "query", "pattern"]
+        .into_iter()
+        .find_map(|key| need.input[key].as_str());
+    match (need.tool.as_str(), target) {
+        ("Bash", Some(command)) => format!("Asks to run {}", crew_fold::first_line(command, 160)),
+        (tool, Some(target)) => format!("Asks to use {tool} on {}", crew_fold::first_line(target, 140)),
+        (tool, None) => format!("Asks to use {tool}"),
+    }
+}
+
+/// Since when `node` has waited, in ms: its oldest open approval, else when it started.
+pub(super) fn waiting_since(node: &AgentNode) -> i64 {
+    node.needs.first().map_or(node.started_at, |need| need.at)
+}
+
 /// Remove descendants of folded branches while keeping each branch's own row.
 pub(super) fn folded_rows<'a>(
     crew: &'a Crew,

@@ -1,15 +1,20 @@
-import { Stack, router } from "expo-router";
-import { Platform, Pressable, useColorScheme } from "react-native";
+import { Stack, router, useRoute } from "expo-router";
+import { Platform, Pressable, StyleSheet, useColorScheme } from "react-native";
 import { useReducedMotion } from "react-native-reanimated";
+import { ERRANDS_ON } from "@/agent-errands";
 import { ToastProvider } from "@/toast";
 import { haptic } from "@/haptics";
 import { Icon } from "@/icon";
+import { isSettingsSheet } from "@/settings-sheet";
 import { font, useTheme } from "@/theme";
 
 export default function MainLayout() {
   const theme = useTheme();
   const dark = useColorScheme() === "dark";
   const reduceMotion = useReducedMotion();
+  // Opened for Settings on iPhone, this stack is a sheet (`settings-sheet.ts`): its first page closes it with × on the
+  // right, as a sheet's Done sits, and the status bar is light over the dimmed chat behind it.
+  const sheet = isSettingsSheet(useRoute().key, Platform.OS);
   // The grouped lists' bar, on their grey. iOS's own large title draws only once collapsed when its stack is pushed over
   // another (iOS 26, react-native-screens 4.30), and this stack is pushed over the chat, so a list sets its large title
   // in its content instead (`LargeTitle`), and its bar keeps no title.
@@ -20,40 +25,51 @@ export default function MainLayout() {
     // bar: the back arrow, and the title on the left in its 22 sp title size (DM Sans's display cut, 21 points or more).
     <ToastProvider>
       <Stack
-        screenOptions={({ navigation, route }) => ({
-          headerLeft: navigation.getState().routes[0]?.key === route.key
-            ? () => (
-                // The first page of the stack has no native Back: this one returns to the chat or sidebar under it.
-                <Pressable onPress={() => { haptic("tap"); router.back(); }} style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }} accessibilityRole="button" accessibilityLabel="Back">
-                  <Icon name="back" size={18} color={theme.foreground} />
-                </Pressable>
-              )
-            : undefined,
-          headerUserInterfaceStyle: dark ? "dark" : "light",
-          statusBarStyle: dark ? "light" : "dark",
-          headerBackButtonDisplayMode: "minimal",
-          headerShadowVisible: false,
-          headerStyle: { backgroundColor: theme.screen },
-          headerTintColor: theme.foreground,
-          headerTitleStyle: Platform.OS === "android" ? { fontFamily: font.display, fontSize: 22 } : { fontFamily: font.medium, fontSize: 17 },
-          contentStyle: { backgroundColor: theme.screen },
-        })}
+        screenOptions={({ navigation, route }) => {
+          const first = navigation.getState().routes[0]?.key === route.key;
+          const close = () => { haptic("tap"); router.back(); };
+          return {
+            headerLeft: first && !sheet
+              ? () => (
+                  // The first page of the stack has no native Back: this one returns to the chat or sidebar under it.
+                  <Pressable onPress={close} style={styles.barButton} accessibilityRole="button" accessibilityLabel="Back">
+                    <Icon name="back" size={18} color={theme.foreground} />
+                  </Pressable>
+                )
+              : undefined,
+            headerRight: first && sheet
+              ? () => (
+                  <Pressable onPress={close} style={styles.barButton} accessibilityRole="button" accessibilityLabel="Close">
+                    <Icon name="close" size={17} color={theme.foreground} />
+                  </Pressable>
+                )
+              : undefined,
+            headerUserInterfaceStyle: dark ? "dark" : "light",
+            statusBarStyle: dark || sheet ? "light" : "dark",
+            headerBackButtonDisplayMode: "minimal",
+            headerShadowVisible: false,
+            headerStyle: { backgroundColor: theme.screen },
+            headerTintColor: theme.foreground,
+            headerTitleStyle: Platform.OS === "android" ? { fontFamily: font.display, fontSize: 22 } : { fontFamily: font.medium, fontSize: 17 },
+            contentStyle: { backgroundColor: theme.screen },
+          };
+        }}
       >
         {/* The lists brand v5 gives a large title (P18, P20, P21): 34 pt DM Sans Medium. */}
         <Stack.Screen name="chats" options={{ title: "Sessions", headerTitle: "", ...grouped }} />
         <Stack.Screen name="archived" options={{ title: "Archived" }} />
-        {/* Settings and the other entry pages share the first page's Back; drill-down pages keep native Back. */}
+        {/* The entry pages share the first page's Back (Settings, a sheet on iPhone, its ×); drill-down pages keep native Back. */}
         <Stack.Screen name="settings" options={{ title: "Settings", ...listTitle }} />
         {/* The pages Settings drills into (P68, P69, P71). A row that holds several pages opens their list first
             (`settings-group/[key]`, titled with the row's name), as the desktop's Settings groups them. */}
         <Stack.Screen name="settings-group/[key]" options={{ title: "", ...grouped }} />
         <Stack.Screen name="privacy" options={{ title: "Privacy", ...grouped }} />
         <Stack.Screen name="assistant-settings" options={{ title: "Assistant", ...grouped }} />
-        {/* The errands and their History, from the Assistant's menu (A12). */}
-        <Stack.Screen name="errands" options={{ title: "Errands", ...grouped }} />
-        {/* Projects (A14) and one project, from the Assistant's menu. */}
-        <Stack.Screen name="assistant-projects" options={{ title: "Projects", ...grouped }} />
-        <Stack.Screen name="assistant-project" options={{ title: "", ...grouped }} />
+        {/* The errands and their History (A12), and Projects (A14), from the Assistant's menu. A build without
+            errands has no such routes (`scripts/route-blocklist.js`), so it declares no screens for them. */}
+        {ERRANDS_ON ? <Stack.Screen name="errands" options={{ title: "Errands", ...grouped }} /> : null}
+        {ERRANDS_ON ? <Stack.Screen name="assistant-projects" options={{ title: "Projects", ...grouped }} /> : null}
+        {ERRANDS_ON ? <Stack.Screen name="assistant-project" options={{ title: "", ...grouped }} /> : null}
         <Stack.Screen name="about" options={{ title: "About", ...grouped }} />
         <Stack.Screen name="profile" options={{ title: "Profile" }} />
         <Stack.Screen name="appearance" options={{ title: "Appearance" }} />
@@ -67,12 +83,13 @@ export default function MainLayout() {
         <Stack.Screen name="memory-file" options={{ title: "", ...grouped }} />
         {/* Discover (A15): from the empty chat and Account › Assistant. */}
         <Stack.Screen name="discover" options={{ title: "Discover", ...grouped }} />
+        {/* Customize, from the drawer: Connectors, Skills, Models and Agents as tabs of one page (`customize.tsx`). */}
+        <Stack.Screen name="customize" options={{ title: "Customize", ...listTitle }} />
         <Stack.Screen name="skills" options={{ title: "Skills" }} />
         <Stack.Screen name="skill/[id]" options={{ title: "" }} />
         <Stack.Screen name="policy" options={{ title: "Policy" }} />
         <Stack.Screen name="budgets" options={{ title: "Budgets" }} />
         {/* How often Nexus writes first (A10), from Account › Assistant. */}
-        <Stack.Screen name="proactivity" options={{ title: "Proactivity", ...grouped }} />
         <Stack.Screen name="integrations" options={{ title: "Integrations" }} />
         <Stack.Screen name="computers" options={{ title: "Computers", ...grouped }} />
         <Stack.Screen name="computers/connect" options={{ title: "", animation: reduceMotion ? "none" : "default" }} />
@@ -88,8 +105,6 @@ export default function MainLayout() {
         {/* A site's overview and deploys (P20 Site), from its page's More. */}
         <Stack.Screen name="site/[id]/index" options={{ title: "Site", ...grouped }} />
         <Stack.Screen name="site/[id]/deploys" options={{ title: "Deploys", ...grouped }} />
-        {/* Search draws its own field at the top, with Cancel (P94·B). */}
-        <Stack.Screen name="search" options={{ title: "Search", headerShown: false }} />
         <Stack.Screen name="agents" options={{ title: "Agents and plans" }} />
         {/* Find and notify (P35, P21): the inbox, from the drawer, and what notifies you, from it and from Account. */}
         <Stack.Screen name="inbox" options={{ title: "Inbox" }} />
@@ -140,3 +155,7 @@ export default function MainLayout() {
     </ToastProvider>
   );
 }
+
+const styles = StyleSheet.create({
+  barButton: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+});

@@ -126,28 +126,52 @@ fn the_notice_takes_the_name_the_agent_may_see() {
 #[test]
 fn budget_caps_at_ten_refunds_matching_epoch_and_resets() {
     let mut budget = Budget::default();
+    let limit = WatchNoticeLimit::default();
     let mut last_epoch = 0;
-    for _ in 0..WATCH_MAX_NOTICES {
-        let Slot::Taken(epoch) = budget.try_take("t") else {
+    for _ in 0..10 {
+        let Slot::Taken(epoch) = budget.try_take("t", limit) else {
             panic!("within budget");
         };
         last_epoch = epoch;
     }
     // The period's first drop is noted once; later drops are not.
-    assert_eq!(budget.try_take("t"), Slot::FirstDrop);
-    assert_eq!(budget.try_take("t"), Slot::Dropped);
+    assert_eq!(budget.try_take("t", limit), Slot::FirstDrop);
+    assert_eq!(budget.try_take("t", limit), Slot::Dropped);
     budget.refund("t", last_epoch);
-    assert_eq!(budget.try_take("t"), Slot::Taken(last_epoch));
-    assert_eq!(budget.try_take("t"), Slot::Dropped);
+    assert_eq!(budget.try_take("t", limit), Slot::Taken(last_epoch));
+    assert_eq!(budget.try_take("t", limit), Slot::Dropped);
     budget.reset("t");
     // Stale refund from the old epoch does nothing.
     budget.refund("t", last_epoch);
-    for _ in 0..WATCH_MAX_NOTICES {
-        assert!(matches!(budget.try_take("t"), Slot::Taken(_)));
+    for _ in 0..10 {
+        assert!(matches!(budget.try_take("t", limit), Slot::Taken(_)));
     }
     // A new period notes its first drop again.
-    assert_eq!(budget.try_take("t"), Slot::FirstDrop);
-    assert_eq!(budget.try_take("t"), Slot::Dropped);
+    assert_eq!(budget.try_take("t", limit), Slot::FirstDrop);
+    assert_eq!(budget.try_take("t", limit), Slot::Dropped);
+}
+
+#[test]
+fn a_drop_at_a_different_cap_is_noted_again() {
+    let mut budget = Budget::default();
+    let cap = |n| WatchNoticeLimit::try_from(Some(n)).expect("valid cap");
+    assert!(matches!(budget.try_take("t", cap(1)), Slot::Taken(_)));
+    assert_eq!(budget.try_take("t", cap(1)), Slot::FirstDrop);
+    assert_eq!(budget.try_take("t", cap(1)), Slot::Dropped);
+    assert!(matches!(budget.try_take("t", cap(3)), Slot::Taken(_)));
+    assert_eq!(budget.try_take("t", cap(2)), Slot::FirstDrop);
+    assert_eq!(budget.try_take("t", cap(2)), Slot::Dropped);
+}
+
+#[test]
+fn unlimited_budget_keeps_sending_past_the_largest_configurable_cap() {
+    let mut budget = Budget::default();
+    for _ in 0..=WatchNoticeLimit::MAX {
+        assert!(matches!(
+            budget.try_take("t", WatchNoticeLimit::UNLIMITED),
+            Slot::Taken(_)
+        ));
+    }
 }
 
 #[test]
@@ -311,7 +335,7 @@ async fn a_dropped_reader_hands_back_a_notice_held_back_at_exit() {
 fn closing_a_session_cancels_its_notices_and_forgets_its_budget() {
     let terminals = Terminals::default();
     let entry = staged(&terminals, "t");
-    terminals.watch_budget(|budget| budget.try_take("t"));
+    terminals.watch_budget(|budget| budget.try_take("t", WatchNoticeLimit::default()));
     terminals.close_thread("t");
     assert!(!end(&entry), "a deleted session's command sends no notice");
     assert_eq!(entry.take_watch_exit(), None);

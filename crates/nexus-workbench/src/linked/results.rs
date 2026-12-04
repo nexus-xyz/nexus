@@ -56,7 +56,7 @@ pub enum ResultStatus {
 }
 
 impl ResultStatus {
-    fn of(status: TurnStatus) -> ResultStatus {
+    pub(crate) fn of(status: TurnStatus) -> ResultStatus {
         match status {
             TurnStatus::Completed => ResultStatus::Completed,
             TurnStatus::Interrupted => ResultStatus::Stopped,
@@ -256,6 +256,9 @@ pub struct ChildInfo {
     pub cost_usd: f64,
     /// Its last result is newer than what the parent read.
     pub has_result: bool,
+    /// Where it runs. Absent: on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<super::cloud::ChildTransport>,
 }
 
 /// What a parent may still do before its tree pauses or a limit refuses. `None` (`null` on the wire): no limit.
@@ -947,6 +950,7 @@ impl Workbench {
             summary.status = ThreadStatus::Approval;
         }
         summary.at_depth_limit = summary.depth >= self.config().orchestration.depth();
+        summary.opencode_mcp_reads = self.live_opencode_mcp_reads(&summary.id);
         (summary.crew_paused, summary.crew_spend_trip) = self.crew_pause(summary);
         summary.crew_tripped = summary.crew_spend_trip.is_some();
         let running = self.running_work(&summary.id);
@@ -2074,6 +2078,7 @@ impl Workbench {
                 depth: summary.depth,
                 cost_usd: summary.cost_usd,
                 has_result: view.unread(),
+                location: None,
             });
         }
         let root = self.root_of(&parent)?;

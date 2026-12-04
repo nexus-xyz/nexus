@@ -39,7 +39,7 @@ export default function ModelCatalog() {
       .finally(() => setTesting(null));
   };
 
-  const head = customize ? <CustomizeTabs active="/model-catalog" /> : <AdminHead title="Catalogue" purpose="Every model Nexus names, in USD per million tokens. Tap one to test it against your policies." />;
+  const head = customize ? <CustomizeTabs /> : <AdminHead title="Catalogue" purpose="Every model Nexus names, in USD per million tokens. Tap one to test it against your policies." />;
   if (!models) {
     return (
       <Page>

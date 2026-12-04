@@ -103,10 +103,7 @@ pub fn start(cx: &mut App) {
     .detach();
     // Development and checks: a recording `NEXUS_DESKTOP_RECORD` seconds long, five seconds after launch, as the
     // shortcut pressed twice does.
-    if let Some(seconds) = std::env::var("NEXUS_DESKTOP_RECORD")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-    {
+    if let Some(seconds) = crate::services::config::record_seconds() {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
             cx.update(toggle);

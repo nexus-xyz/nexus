@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createArtifactsClient } from "./artifacts";
+import { isPageId } from "./pages";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -124,4 +125,22 @@ it("requests the selected Site version as ZIP and lets the caller cancel", async
   await vi.waitFor(() => expect(started).toHaveBeenCalledWith("http://gateway.invalid/v1/pages/pag_1/export?format=zip&version=7"));
   controller.abort();
   await canceled;
+});
+
+// `/a/<page id>`: the phone app asks where the page's link goes, and falls back to the artifact screen when it rejects.
+it("asks where a page's short link goes, and rejects a 404 from an older Gateway", async () => {
+  const urls: string[] = [];
+  let status = 200;
+  const client = createArtifactsClient({
+    baseUrl: "http://gateway.invalid",
+    fetch: async (url) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify(status === 200 ? { pageId: "pag_1", artifactId: "art_1" } : { error: { message: "not found" } }), { status });
+    },
+  });
+  expect(await client.pageLink("pag_1")).toEqual({ pageId: "pag_1", artifactId: "art_1" });
+  status = 404;
+  await expect(client.pageLink("pag_1")).rejects.toThrow();
+  expect(urls).toEqual(["http://gateway.invalid/v1/pages/pag_1/link", "http://gateway.invalid/v1/pages/pag_1/link"]);
+  expect(["pag_1", "pag_a-B_9", "art_1", "pag_", "pag_1/frame"].map(isPageId)).toEqual([true, true, false, false, false]);
 });

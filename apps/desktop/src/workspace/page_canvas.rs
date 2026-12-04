@@ -3,8 +3,17 @@
 //! A canvas posts `{nexusDesign: 1, type}` to its parent frame (`canvas-runtime.ts` and `slides-runtime.ts` in
 //! pages-host). Nexus UI frames the page, so it hears them. Here the page is the top document of its [`WebView`], so
 //! it has no parent. [`STARTUP`] gives it one before the page's own scripts run: a `window.parent` whose
-//! `postMessage` sends the four messages the app acts on to a DevTools binding. They come back as
+//! `postMessage` sends the messages the app acts on to a DevTools binding. They come back as
 //! `Runtime.bindingCalled` events, which [`parse`] reads. On Servo the page has no binding and posts nothing.
+//!
+//! That parent lists those messages as `accepts`. The canvas hides each tool whose message is not on the list
+//! (`parentDrops` in pages-host): a deck's Edit and Presenter view, whose work would go nowhere here. Comment
+//! (`pin`) stays: a pin placed or clicked opens the comment card at the click (`page_comment_card.rs`), and the rail
+//! (`page_comments.rs`) sends the threads' pins back. The parent adds the click's point to those messages. A deck's
+//! Present opens the panel's full view, as Nexus UI does where full screen is refused.
+//!
+//! A doc has no canvas. Its script (`page_doc_comments.js`) reports the selected passage, marks the open threads'
+//! passages, and says which one was clicked.
 //!
 //! A board's ⋯ posts `board`: Regenerate, Make 3 variants or Keep this variant. The page's own
 //! scripts can post it too, so the page panel only stages it, and acts on a click in its own bar (`page_panel.rs`).
@@ -14,22 +23,38 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
+use super::page_comment_anchors::{self as anchors, Anchor};
 use crate::web::Startup;
 
 /// The function the page calls with a message, as JSON text.
 const BINDING: &str = "__nexusPageMessage";
 
 /// Runs first in each document of a Nexus page. Only the top document gets a parent: a frame inside the page keeps
-/// its own. Only `fullscreen`, `escape`, `ready` and `board` go to the app, so the pointer's moves cost nothing.
-const SCRIPT: &str = r#"(function () {
+/// its own. Only `fullscreen`, `present`, `escape`, `ready`, `board` and the comment pins' messages go to the app, so
+/// the pointer's moves cost nothing. `__nexusToPage` is the way back: the app's `pins` and `focus` arrive as messages
+/// from that parent, as a framed canvas hears them. Then a doc's comment script (`page_doc_comments.js`).
+const SCRIPT: &str = concat!(
+    r#"(function () {
   if (window.parent !== window) return;
-  var name = "__nexusPageMessage", wanted = { fullscreen: 1, escape: 1, ready: 1, board: 1 };
+  var name = "__nexusPageMessage";
+  var wanted = { fullscreen: 1, present: 1, escape: 1, ready: 1, board: 1, pin: 1, "pin-open": 1, "pin-cancel": 1 };
+  // Where the pointer last went down, and when: a pin placed or opened by a click carries it as `point`, so the
+  // app opens its comment card there.
+  var pressed = null;
+  window.addEventListener("pointerdown", function (event) {
+    pressed = { x: Math.round(event.clientX), y: Math.round(event.clientY), at: Date.now() };
+  }, true);
   var parent = {
+    accepts: Object.keys(wanted),
     postMessage: function (data) {
       if (data && data.nexusDesign === 1) {
         var send = window[name];
         if (wanted[data.type] === 1 && typeof send === "function") {
-          try { send(JSON.stringify(data)); } catch (error) {}
+          var out = data;
+          if ((data.type === "pin" || data.type === "pin-open") && pressed && Date.now() - pressed.at < 1000) {
+            out = Object.assign({}, data, { point: [pressed.x, pressed.y] });
+          }
+          try { send(JSON.stringify(out)); } catch (error) {}
         }
         return;
       }
@@ -41,7 +66,15 @@ const SCRIPT: &str = r#"(function () {
     }
   };
   try { Object.defineProperty(window, "parent", { value: parent, configurable: true }); } catch (error) {}
-})();"#;
+  window.__nexusToPage = function (text) {
+    var event = new MessageEvent("message", { data: JSON.parse(text) });
+    try { Object.defineProperty(event, "source", { value: parent }); } catch (error) {}
+    window.dispatchEvent(event);
+  };
+})();
+"#,
+    include_str!("page_doc_comments.js")
+);
 
 pub(super) const STARTUP: Startup = Startup {
     source: SCRIPT,
@@ -54,9 +87,9 @@ pub(super) enum Kind {
     Slides,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Message {
-    /// The canvas's Full view button.
+    /// The canvas's Full view button, or a deck's Present.
     FullView,
     /// Escape, with nothing on the canvas to clear.
     Escape,
@@ -64,6 +97,19 @@ pub(super) enum Message {
     Ready(Kind),
     /// A board's ⋯ asks for `ask` on `board`, its `data-id`.
     Board { ask: Ask, board: String },
+    /// The canvas's Comment tool placed a pin (Gateway's `PagePin`) on the board named `name`; `point` is where the
+    /// click was, in the page's pixels, when a click placed it.
+    Pin {
+        pin: serde_json::Value,
+        name: String,
+        point: Option<(f32, f32)>,
+    },
+    /// The canvas dropped the pin it was placing.
+    PinCancel,
+    /// The reader clicked a thread's pin or a doc's marked passage, at `point` in the page's pixels when known.
+    OpenThread(String, Option<(f32, f32)>),
+    /// A doc's selection: its passage and the point under its end, in the page's pixels; `None` when it cleared.
+    Selection(Option<(Anchor, (f32, f32))>),
 }
 
 /// What a board's ⋯ asks for: Gateway's `PageBoardAsk` (`@nexus/kit`).
@@ -134,7 +180,7 @@ pub(super) fn parse(cdp: &str) -> Option<Message> {
         return None;
     }
     match message["type"].as_str()? {
-        "fullscreen" => Some(Message::FullView),
+        "fullscreen" | "present" => Some(Message::FullView),
         "escape" => Some(Message::Escape),
         // As Nexus UI's `pages.ts`: the list the canvas names says which it is.
         "ready" if message["artboards"].is_array() => Some(Message::Ready(Kind::Design)),
@@ -152,8 +198,67 @@ pub(super) fn parse(cdp: &str) -> Option<Message> {
                 board: board.to_string(),
             })
         }
+        "pin" => {
+            let pin = anchors::pin_of(&message["pin"])?;
+            let name = message["name"]
+                .as_str()
+                .filter(|name| !name.trim().is_empty() && name.chars().count() <= 200)
+                .or(pin["board"].as_str())?
+                .to_string();
+            Some(Message::Pin {
+                pin,
+                name,
+                point: point_of(&message["point"]),
+            })
+        }
+        "pin-cancel" => Some(Message::PinCancel),
+        "pin-open" | "quote-open" => {
+            let id = message["id"].as_str().filter(|id| anchors::thread_id(id))?;
+            Some(Message::OpenThread(id.to_string(), point_of(&message["point"])))
+        }
+        "quote" if message.get("quote").is_none() => Some(Message::Selection(None)),
+        "quote" => {
+            let anchor = anchors::quote_of(&message)?;
+            let at = &message["at"];
+            let point = (at[0].as_f64()? as f32, at[1].as_f64()? as f32);
+            Some(Message::Selection(Some((anchor, point))))
+        }
         _ => None,
     }
+}
+
+/// A point the page reported, `[x, y]` in its pixels: two numbers on the page, or none.
+fn point_of(value: &serde_json::Value) -> Option<(f32, f32)> {
+    let point = value.as_array().filter(|point| point.len() == 2)?;
+    let number = |value: &serde_json::Value| {
+        value
+            .as_f64()
+            .filter(|number| (0.0..=100_000.0).contains(number))
+            .map(|number| number as f32)
+    };
+    Some((number(&point[0])?, number(&point[1])?))
+}
+
+/// The script that hands the page `message` from its parent (`pins`, `focus`), as a framed canvas hears it.
+pub(super) fn to_page(message: &serde_json::Value) -> String {
+    call("__nexusToPage", &message.to_string())
+}
+
+/// The script that marks a doc's open passages (`page_comment_anchors::quote_marks`).
+pub(super) fn mark_quotes(marks: &serde_json::Value) -> String {
+    call("__nexusMarkQuotes", &marks.to_string())
+}
+
+/// The script that brings thread `id`'s passage into view in a doc.
+pub(super) fn focus_quote(id: &str) -> String {
+    call("__nexusFocusQuote", id)
+}
+
+/// `name(text)`, when the page has `name`: a page whose scripts did not run, or that is not a doc, does nothing.
+fn call(name: &str, text: &str) -> String {
+    // A JSON string is a JavaScript string literal.
+    let text = serde_json::Value::from(text).to_string();
+    format!("typeof window.{name} === \"function\" && window.{name}({text})")
 }
 
 /// The pages that opened in full view, once each: a new version or a reload does not put back a full view the person
@@ -195,6 +300,8 @@ mod tests {
     fn reads_the_canvas_messages_the_app_acts_on() {
         let full = called(BINDING, serde_json::json!({ "nexusDesign": 1, "type": "fullscreen" }));
         assert_eq!(parse(&full), Some(Message::FullView));
+        let present = called(BINDING, serde_json::json!({ "nexusDesign": 1, "type": "present" }));
+        assert_eq!(parse(&present), Some(Message::FullView));
         let escape = called(BINDING, serde_json::json!({ "nexusDesign": 1, "type": "escape" }));
         assert_eq!(parse(&escape), Some(Message::Escape));
         let design = serde_json::json!({ "nexusDesign": 1, "type": "ready", "artboards": ["Home"], "source": "ab" });
@@ -275,5 +382,124 @@ mod tests {
     fn the_script_names_the_binding() {
         assert!(SCRIPT.contains(BINDING));
         assert_eq!(STARTUP.binding, Some(BINDING));
+    }
+
+    #[test]
+    fn a_pin_placed_or_opened_carries_the_clicks_point() {
+        assert!(SCRIPT.contains(r#"window.addEventListener("pointerdown""#));
+        assert!(SCRIPT.contains(r#"(data.type === "pin" || data.type === "pin-open") && pressed"#));
+        // A doc's marked passage says where it was clicked.
+        assert!(SCRIPT.contains(r#"type: "quote-open", id: marks[i].id, point:"#));
+    }
+
+    #[test]
+    fn the_parent_lists_exactly_what_it_forwards() {
+        // The canvas hides a tool whose message is not on the list: Edit, Comment and Presenter view here.
+        assert!(SCRIPT.contains("accepts: Object.keys(wanted)"));
+        assert!(SCRIPT.contains(
+            r#"wanted = { fullscreen: 1, present: 1, escape: 1, ready: 1, board: 1, pin: 1, "pin-open": 1, "pin-cancel": 1 }"#
+        ));
+    }
+
+    #[test]
+    fn reads_the_comment_messages() {
+        let message = |payload: serde_json::Value| parse(&called(BINDING, payload));
+        let pin = serde_json::json!({ "board": "L1", "x": 4, "y": 5, "layer": "Hero" });
+        assert_eq!(
+            message(serde_json::json!({ "nexusDesign": 1, "type": "pin", "pin": pin, "name": "Home" })),
+            Some(Message::Pin {
+                pin: pin.clone(),
+                name: "Home".into(),
+                point: None
+            })
+        );
+        // No name: the board's.
+        assert_eq!(
+            message(serde_json::json!({ "nexusDesign": 1, "type": "pin", "pin": pin })),
+            Some(Message::Pin {
+                pin: pin.clone(),
+                name: "L1".into(),
+                point: None
+            })
+        );
+        // The click's point, beside the pin: the card opens there.
+        assert_eq!(
+            message(serde_json::json!({ "nexusDesign": 1, "type": "pin", "pin": pin, "point": [320, 140] })),
+            Some(Message::Pin {
+                pin: pin.clone(),
+                name: "L1".into(),
+                point: Some((320., 140.))
+            })
+        );
+        // A point that is not two numbers on the page is dropped, not the pin.
+        for point in [
+            serde_json::json!([1]),
+            serde_json::json!([-4, 2]),
+            serde_json::json!(["1", 2]),
+            serde_json::json!({ "x": 1 }),
+        ] {
+            assert_eq!(
+                message(serde_json::json!({ "nexusDesign": 1, "type": "pin", "pin": pin, "point": point })),
+                Some(Message::Pin {
+                    pin: pin.clone(),
+                    name: "L1".into(),
+                    point: None
+                })
+            );
+        }
+        let bad = serde_json::json!({ "board": "L1", "x": 4, "y": 5, "body": "x" });
+        assert_eq!(
+            message(serde_json::json!({ "nexusDesign": 1, "type": "pin", "pin": bad })),
+            None
+        );
+        assert_eq!(
+            message(serde_json::json!({ "nexusDesign": 1, "type": "pin-cancel" })),
+            Some(Message::PinCancel)
+        );
+        for kind in ["pin-open", "quote-open"] {
+            assert_eq!(
+                message(serde_json::json!({ "nexusDesign": 1, "type": kind, "id": "pcm_a" })),
+                Some(Message::OpenThread("pcm_a".into(), None))
+            );
+            assert_eq!(
+                message(serde_json::json!({ "nexusDesign": 1, "type": kind, "id": "pcm_a", "point": [8, 9.5] })),
+                Some(Message::OpenThread("pcm_a".into(), Some((8., 9.5))))
+            );
+            assert_eq!(
+                message(serde_json::json!({ "nexusDesign": 1, "type": kind, "id": "../x" })),
+                None
+            );
+        }
+        let quote = serde_json::json!({ "nexusDesign": 1, "type": "quote", "quote": "p99", "prefix": "The ",
+                                        "suffix": "", "at": [120, 48] });
+        assert_eq!(
+            message(quote),
+            Some(Message::Selection(Some((
+                Anchor::Quote {
+                    quote: "p99".into(),
+                    prefix: "The ".into(),
+                    suffix: "".into()
+                },
+                (120., 48.)
+            ))))
+        );
+        assert_eq!(
+            message(serde_json::json!({ "nexusDesign": 1, "type": "quote" })),
+            Some(Message::Selection(None))
+        );
+    }
+
+    #[test]
+    fn the_app_calls_the_page_with_json_text() {
+        let script = to_page(&serde_json::json!({ "id": "a\"b" }));
+        assert_eq!(
+            script,
+            r#"typeof window.__nexusToPage === "function" && window.__nexusToPage("{\"id\":\"a\\\"b\"}")"#
+        );
+        assert!(focus_quote("pcm_a").ends_with(r#"window.__nexusFocusQuote("pcm_a")"#));
+        // The page has the functions the app calls.
+        for name in ["__nexusToPage", "__nexusMarkQuotes", "__nexusFocusQuote"] {
+            assert!(SCRIPT.contains(&format!("window.{name} = function")), "{name}");
+        }
     }
 }

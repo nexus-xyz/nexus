@@ -100,11 +100,14 @@ fn host_version() {
 /// macro reads them. A file missing from `assets/` stops the build, unless the build opts in with NEXUS_HELD_STAND_INS=1.
 /// This repository does (its .cargo/config.toml): it leaves out the logos pending clearance, so each gets
 /// `assets/held/stand-in.svg` (or `.png`), a plain ring, or its own neutral stand-in there (`app-mark.svg`). Any
-/// stand-in sets `cfg(nexus_marks_held)`, so the tests that check a real mark's drawing skip.
+/// stand-in sets `cfg(nexus_marks_held)`, so the tests that check a real mark's drawing skip. A stand-in for the
+/// wordmark also sets `cfg(nexus_wordmark_held)`: the sidebar then leaves out "by NEXUS", since a ring after "by" reads
+/// as a broken image.
 fn held_assets() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("held");
     println!("cargo::rustc-check-cfg=cfg(nexus_marks_held)");
+    println!("cargo::rustc-check-cfg=cfg(nexus_wordmark_held)");
     let mut names = std::collections::BTreeSet::new();
     for source in ["src/assets.rs", "src/tray.rs"] {
         println!("cargo::rerun-if-changed={source}");
@@ -116,6 +119,7 @@ fn held_assets() {
         }
     }
     let mut stand_ins = 0;
+    let mut wordmark_held = false;
     for name in &names {
         let real = manifest.join("assets").join(name);
         let bytes = match std::fs::read(&real) {
@@ -125,6 +129,7 @@ fn held_assets() {
             }
             Err(_) => {
                 stand_ins += 1;
+                wordmark_held |= name == "brand/nexus-wordmark.svg";
                 // Its own stand-in when assets/held/ has one by the same file name (`app-mark.svg`: the layered mark
                 // the animations cut up), else the generic ring.
                 let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("svg");
@@ -157,6 +162,9 @@ fn held_assets() {
         // A folder that comes back (a new mark) reruns this, so the real file replaces its stand-in.
         println!("cargo::rerun-if-changed=assets");
         println!("cargo::rustc-cfg=nexus_marks_held");
+        if wordmark_held {
+            println!("cargo::rustc-cfg=nexus_wordmark_held");
+        }
         println!(
             "cargo::warning={stand_ins} of {} logos are not in the tree: they build as a generic stand-in",
             names.len()

@@ -1,27 +1,64 @@
-//! A linked session's message in a Code session's transcript, as the Nexus app's `session-message.tsx` draws it. It
-//! never looks like a message the person wrote: "Message from <its session>", its text as plain text, and
-//! Copy. A batch of its children's results shows one card per child instead, with the child's title, agent and how it
-//! ended. The batch rule is `nexus_workbench::session_results`; this file only draws it.
+//! A linked session's message in a Code session's transcript. It never looks like a message the person wrote: it is a
+//! fold, in the same grammar as a thought or a run of work (`code_folds.rs`). Its row says "Message from <its
+//! session>" with the session's agent and age; two lines of the text, run together, hang under it, and a click opens
+//! the whole text as written. Every message starts folded, but one short line with no images shows whole, unfolded. Under the pointer the row's fill fades in, and Open session and Copy fade in on it.
+//!
+//! A batch of its children's results is one fold that starts open, with one folded row per child: how it ended, its
+//! title and agent, and one line of its report. The batch rule is `nexus_workbench::session_results`; this file only
+//! draws it.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_workbench::event::Sender;
+use nexus_workbench::event::{Sender, SessionAgent};
+use nexus_workbench::linked::results::ResultStatus;
 use nexus_workbench::session_results::{ReadResult, own_results, session_results};
 
-use super::{View, Workspace, glyph};
+use super::{View, Workspace, disclosure, glyph};
 use crate::i18n::tr;
+use crate::motion;
 use crate::palette::Palette;
 
+/// How many lines of a folded message show under its row.
+const PREVIEW_LINES: usize = 2;
+
+/// A message's line height (`message_body`).
+const LINE_HEIGHT: f32 = 22.;
+
+/// The longest one-line message that shows whole, with no fold: about one row of the transcript's column.
+const FOLD_CHARS: usize = 160;
+
+/// A folded excerpt: the text as one paragraph, its line breaks and runs of spaces made single spaces. GPUI's
+/// `line_clamp` counts only the wraps inside one paragraph, and still lays out every line after a `\n`, so a clamp on
+/// the text as written shows all of it.
+fn excerpt(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// How many lines the text has as written, blank ones at its ends aside.
+fn line_count(text: &str) -> usize {
+    text.trim().lines().count()
+}
+
+/// Whether a message folds: it has more than one line, or more than about one row of text. A shorter one shows whole.
+fn foldable(text: &str) -> bool {
+    line_count(text) > 1 || text.trim().chars().count() > FOLD_CHARS
+}
+
 impl Workspace {
-    /// The message `text` (event `seq`) that session `from` wrote into the session on screen.
+    /// The message `text` (event `seq`, sent at `at`, list row `ix`) that session `from` wrote into the session on
+    /// screen. `images`: the `count` images sent with it, drawn under its text once it is open.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_session_message(
         &self,
+        ix: usize,
         seq: i64,
+        at: i64,
         text: &str,
         from: &Sender,
+        (images, count): (Option<AnyElement>, usize),
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -32,149 +69,482 @@ impl Workspace {
         let results = own_results(session_results(text), thread_id, Some(view.id.as_str()), |id| {
             self.session_by_id(id).map(|session| session.parent.as_deref())
         });
-        // The session's first message from the one that handed its work to it is that handoff.
-        let handoff = self
-            .code_session()
-            .and_then(|session| session.handoff_from.as_ref())
-            .filter(|from| from.thread_id == *thread_id);
-        let agent = handoff
-            .map(|from| from.agent)
-            .or_else(|| self.session_by_id(thread_id).map(|session| session.agent));
-        let head = match &results {
-            Some(_) => from_line(palette).child(tr("Received results from subsessions")),
-            None => from_line(palette)
-                .gap(px(6.))
-                .child(if handoff.is_some() {
+        let shown = view.hovered_message == Some(seq) || view.copied == Some(seq);
+        let age = (at > 0).then(|| crate::code::age(at, crate::code::now_ms()));
+        let body = match results {
+            Some(results) => {
+                // A batch starts open: its rows are already folded.
+                let open = !view.messages_turned.contains(&(seq, None));
+                let children: Vec<AnyElement> = results
+                    .iter()
+                    .enumerate()
+                    .map(|(child, result)| {
+                        let open = view.messages_turned.contains(&(seq, Some(child)));
+                        self.result_row(ix, seq, child, result, open, palette, cx)
+                    })
+                    .collect();
+                let head = fold_head(format!("session-message-{seq}"), Some(open), palette)
+                    .child(label(
+                        tr("Received results from subsessions"),
+                        format!("session-message-{seq}"),
+                        palette,
+                    ))
+                    .child(div().flex_1())
+                    .children(age.map(|age| facts(age, palette)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_message(ix, seq, None, cx)));
+                v_flex().w_full().child(head).child(motion::reveal(
+                    ("session-message-body", seq as u64),
+                    open,
+                    open.then(|| {
+                        rail(palette)
+                            .gap(px(2.))
+                            .pt(px(2.))
+                            .children(children)
+                            .children(images)
+                            .into_any_element()
+                    }),
+                ))
+            }
+            None => {
+                // A short message with no images shows whole; it has nothing to fold.
+                let folds = count > 0 || foldable(text);
+                let open = !folds || view.messages_turned.contains(&(seq, None));
+                // The session's first message from the one that handed its work to it is that handoff.
+                let handoff = self
+                    .code_session()
+                    .and_then(|session| session.handoff_from.as_ref())
+                    .filter(|from| from.thread_id == *thread_id);
+                let agent = handoff
+                    .map(|from| from.agent)
+                    .or_else(|| self.session_by_id(thread_id).map(|session| session.agent));
+                let route = self
+                    .crew()
+                    .map_or(0, |crew| crate::crew_route::route_of(crew, thread_id));
+                let group = format!("session-message-{seq}");
+                let verb = if handoff.is_some() {
                     tr("Handoff from ")
                 } else {
                     tr("Message from ")
-                })
-                .child(session_link(
-                    ("session-from", seq as u64),
-                    thread_id,
-                    title,
+                };
+                let actions = h_flex()
+                    .flex_none()
+                    .gap(px(2.))
+                    .child(self.open_button(("session-message-open", seq as u64), thread_id, palette, cx))
+                    .child(self.copy_button(seq, text, view.copied == Some(seq), palette, cx));
+                let head = fold_head(group.clone(), folds.then_some(open), palette)
+                    .child(label(SharedString::from(verb.trim_end().to_string()), group, palette))
+                    // A session in this one's crew wears its route's hue, as in the Agents tab and the mini map.
+                    .when(route > 0, |row| {
+                        row.child(div().flex_none().size(px(8.)).rounded_full().bg(Palette::route(route)))
+                    })
+                    .child(session_title(title, palette))
+                    .when_some(agent, |row, agent| row.child(agent_tag(agent, palette)))
+                    .child(div().flex_1())
+                    .child(motion::fade_to(
+                        actions,
+                        ("session-message-actions", seq as u64),
+                        if shown { 1. } else { 0. },
+                    ))
+                    // Folded, the row says how many lines and images wait inside.
+                    .when(!open, |row| row.children(lines_count(text, palette)))
+                    .when(!open && count > 0, |row| row.child(image_count(count, palette)))
+                    .children(age.map(|age| facts(age, palette)))
+                    .when(folds, |row| {
+                        row.on_click(cx.listener(move |this, _, _, cx| this.toggle_message(ix, seq, None, cx)))
+                    });
+                text_fold(seq, head, text, open, images, palette)
+            }
+        };
+        let message = self.track_hover(body, seq, cx);
+        // A message that lands while the session is on screen pops in; one that loads with it sits still.
+        if arrived_now(at, crate::code::now_ms()) {
+            motion::pop(message, ("session-message-pop", seq as u64)).into_any_element()
+        } else {
+            message.into_any_element()
+        }
+    }
+
+    /// One child's report in a batch: how it ended, its title and agent, then one line of its report, or all of it
+    /// once opened.
+    #[allow(clippy::too_many_arguments)]
+    fn result_row(
+        &self,
+        ix: usize,
+        seq: i64,
+        child: usize,
+        result: &ReadResult,
+        open: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let group = format!("session-result-{seq}-{child}");
+        let key = (seq as u64) << 8 | child as u64;
+        let shown = matches!(&self.view, View::Code(view) if view.hovered_result == Some((seq, child)));
+        // Open fades in and out on the same motion as a single message's actions.
+        let head = fold_head(group, Some(open), palette)
+            .child(status_mark(result.status, palette))
+            .child(session_title(&result.title, palette))
+            .child(agent_tag(result.agent, palette))
+            .child(div().flex_1())
+            .child(motion::fade_to(
+                div().flex_none().child(self.open_button(
+                    ("session-result-open", key),
+                    &result.session_id,
                     palette,
                     cx,
-                ))
-                .when_some(agent, |line, agent| line.child(agent_tag(agent, palette))),
-        };
-        let body: AnyElement = match results {
-            Some(results) => v_flex()
-                .gap(px(12.))
-                .children(
-                    results
-                        .iter()
-                        .enumerate()
-                        .map(|(index, result)| result_card(seq, index, result, palette, cx)),
+                )),
+                ("session-result-actions", key),
+                if shown { 1. } else { 0. },
+            ))
+            .child(facts(tr(result.status_label()).to_string(), palette))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if let View::Code(view) = &mut this.view {
+                    if *hovered {
+                        view.hovered_result = Some((seq, child));
+                    } else if view.hovered_result == Some((seq, child)) {
+                        view.hovered_result = None;
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_message(ix, seq, Some(child), cx)));
+        let preview = (!open).then(|| {
+            rail(palette)
+                .child(
+                    message_body(excerpt(&result.text), palette.muted)
+                        .line_clamp(1)
+                        .text_ellipsis()
+                        .max_h(px(LINE_HEIGHT)),
                 )
-                .into_any_element(),
-            None => card(palette).child(message_body(text.to_string())).into_any_element(),
-        };
-        let group: SharedString = format!("session-message-{seq}").into();
-        let copied = view.copied == Some(seq);
-        let copy = {
-            let text = text.to_string();
-            div()
-                .id(("session-message-copy", seq as u64))
-                .size(px(24.))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|style| style.bg(palette.hover))
-                .active(|style| style.opacity(0.7))
-                .tooltip(move |window, cx| {
-                    Tooltip::new(if copied { tr("Copied") } else { tr("Copy agent message") }).build(window, cx)
-                })
-                .child(glyph(if copied { Lucide::Check } else { Lucide::Copy }, palette.faint))
-                .on_click(cx.listener(move |this, _, _, cx| this.copy_message(seq, text.clone(), cx)))
-        };
+                .into_any_element()
+        });
+        let full = open.then(|| {
+            rail(palette)
+                .pt(px(4.))
+                .child(message_body(result.text.clone(), palette.foreground))
+                .into_any_element()
+        });
         v_flex()
-            .group(group.clone())
             .w_full()
-            .py(px(8.))
             .child(head)
-            .child(body)
-            .child(
-                h_flex()
-                    .pt(px(4.))
-                    .when(!copied, |row| {
-                        row.opacity(0.).group_hover(group.clone(), |style| style.opacity(1.))
-                    })
-                    .child(copy),
-            )
+            .child(motion::reveal(("session-result-preview", key), !open, preview))
+            .child(motion::reveal(("session-result-body", key), open, full))
             .into_any_element()
+    }
+
+    /// Open or fold message `seq` (list row `ix`), or its batch's child `child`.
+    fn toggle_message(&mut self, ix: usize, seq: i64, child: Option<usize>, cx: &mut Context<Self>) {
+        if let View::Code(view) = &mut self.view {
+            if !view.messages_turned.remove(&(seq, child)) {
+                view.messages_turned.insert((seq, child));
+            }
+            view.list.remeasure_items(ix..ix + 1);
+            cx.notify();
+        }
+    }
+
+    /// Open the session that wrote it. The only control on the row that leaves this session.
+    fn open_button(
+        &self,
+        id: impl Into<ElementId>,
+        thread: &str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let thread = thread.to_string();
+        icon_button(id, Lucide::ArrowUpRight, tr("Open session"), palette).on_click(cx.listener(
+            move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_code(&thread, window, cx);
+            },
+        ))
+    }
+
+    /// Copy the message as written; a check and "Copied" for a moment after.
+    fn copy_button(
+        &self,
+        seq: i64,
+        text: &str,
+        copied: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let text = text.to_string();
+        let (icon, tip) = if copied {
+            (Lucide::Check, tr("Copied"))
+        } else {
+            (Lucide::Copy, tr("Copy agent message"))
+        };
+        icon_button(("session-message-copy", seq as u64), icon, tip, palette)
+            .debug_selector(move || format!("session-message-copy-{seq}"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.copy_message(seq, text.clone(), cx);
+            }))
+    }
+    /// Track the pointer over message `key`, so its row's actions fade in.
+    fn track_hover(&self, body: Div, key: i64, cx: &mut Context<Self>) -> Stateful<Div> {
+        body.id(("session-message", key as u64))
+            .w_full()
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if let View::Code(view) = &mut this.view {
+                    if *hovered {
+                        view.hovered_message = Some(key);
+                    } else if view.hovered_message == Some(key) {
+                        view.hovered_message = None;
+                    }
+                    cx.notify();
+                }
+            }))
+    }
+
+    /// In a sub-agent's view (`agent_view.rs`): the lead's messages to it (its task, then any later one), or its
+    /// report back once it ended. Two agents talk, so it folds as a linked session's message does, never as the
+    /// person's.
+    pub(super) fn render_agent_words(
+        &self,
+        ix: usize,
+        block: &crate::code::Block,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let View::Code(view) = &self.view else {
+            return div().into_any_element();
+        };
+        let (says, text, role) = match block {
+            crate::code::Block::Agent(row) => (
+                tr("Message from the lead"),
+                row.prompt.clone().unwrap_or_else(|| row.title.clone()),
+                row.role.clone(),
+            ),
+            // A later message in its own part: the lead wrote it (`CodeView::focus_edge`).
+            crate::code::Block::User { text, .. } => (tr("Message from the lead"), text.clone(), None),
+            crate::code::Block::AgentEnd(end) => {
+                (tr("Sent to the lead"), end.outcome.clone().unwrap_or_default(), None)
+            }
+            _ => return div().into_any_element(),
+        };
+        // Its own key in the copied, hovered and opened slots, apart from the events' seqs and the turns' keys.
+        let key = i64::MIN + ix as i64;
+        let folds = foldable(&text);
+        let open = !folds || view.messages_turned.contains(&(key, None));
+        let copied = view.copied == Some(key);
+        let shown = view.hovered_message == Some(key) || copied;
+        let group = format!("session-message-{key}");
+        let head = fold_head(group.clone(), folds.then_some(open), palette)
+            .child(label(says, group, palette))
+            .when_some(role, |row, role| row.child(tag(role, palette)))
+            .child(div().flex_1())
+            .child(motion::fade_to(
+                self.copy_button(key, &text, copied, palette, cx),
+                ("session-message-actions", key as u64),
+                if shown { 1. } else { 0. },
+            ))
+            .when(!open, |row| row.children(lines_count(&text, palette)))
+            .when(folds, |row| {
+                row.on_click(cx.listener(move |this, _, _, cx| this.toggle_message(ix, key, None, cx)))
+            });
+        let body = text_fold(key, head, &text, open, None, palette);
+        self.track_hover(body, key, cx).into_any_element()
     }
 }
 
-/// One child's report: its title (opening it), agent and how it ended, then its text.
-fn result_card(
-    seq: i64,
-    index: usize,
-    result: &ReadResult,
+/// A folded text under its row `head`: two lines of its excerpt, or all of it as written with its `images` once
+/// `open`. The excerpt is one paragraph clamped with an ellipsis, and its box is capped at two lines besides.
+fn text_fold(
+    key: i64,
+    head: Stateful<Div>,
+    text: &str,
+    open: bool,
+    images: Option<AnyElement>,
     palette: Palette,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let id = SharedString::from(format!("session-result-{seq}-{index}"));
-    card(palette)
-        .child(
-            from_line(palette)
-                .gap(px(6.))
-                .child(session_link(id, &result.session_id, &result.title, palette, cx))
-                .child(agent_tag(result.agent, palette))
-                .child(result.status_label().to_string()),
-        )
-        .child(message_body(result.text.clone()))
-        .into_any_element()
-}
-
-/// Another session's words, set apart from the person's own: a bordered card, never a bubble.
-fn card(palette: Palette) -> Div {
+) -> Div {
+    let preview = (!open).then(|| {
+        rail(palette)
+            .child(
+                message_body(excerpt(text), palette.muted)
+                    .line_clamp(PREVIEW_LINES)
+                    .text_ellipsis()
+                    .max_h(px(LINE_HEIGHT * PREVIEW_LINES as f32))
+                    .debug_selector(move || format!("session-message-preview-{key}")),
+            )
+            .into_any_element()
+    });
+    let full = open.then(|| {
+        rail(palette)
+            .pt(px(4.))
+            .gap(px(8.))
+            .child(
+                message_body(text.to_string(), palette.foreground)
+                    .debug_selector(move || format!("session-message-body-{key}")),
+            )
+            .children(images)
+            .into_any_element()
+    });
     v_flex()
         .w_full()
-        .p(px(12.))
-        .rounded(px(12.))
-        .border_1()
+        .debug_selector(move || format!("session-message-fold-{key}"))
+        .child(head)
+        // The preview gives way to the whole text as the row opens, and comes back as it closes.
+        .child(motion::reveal(("session-message-preview", key as u64), !open, preview))
+        .child(motion::reveal(("session-message-body", key as u64), open, full))
+}
+
+/// How soon after it was sent a message still pops in as it draws: later, it loaded with the session or scrolled back
+/// into view, and sits still.
+const ARRIVAL_WINDOW_MS: i64 = 1_500;
+
+/// Whether a message sent at `at` is landing now, at `now` (both ms since 1970).
+fn arrived_now(at: i64, now: i64) -> bool {
+    at > 0 && (0..ARRIVAL_WINDOW_MS).contains(&(now - at))
+}
+
+/// "8 lines": the lines a folded message holds, when it has more than one.
+fn lines_count(text: &str, palette: Palette) -> Option<Div> {
+    let lines = line_count(text);
+    (lines > 1).then(|| facts(tr("{count} lines").replace("{count}", &lines.to_string()), palette))
+}
+
+/// "2" beside an image mark: the images a folded message holds.
+fn image_count(count: usize, palette: Palette) -> Div {
+    h_flex()
+        .flex_none()
+        .gap(px(4.))
+        .child(glyph(Lucide::Image, palette.faint))
+        .child(facts(count.to_string(), palette))
+}
+
+/// Keyboard focus on a fold's row: Tab reaches it, and Enter or Space clicks it (GPUI synthesizes the click), with
+/// the focus ring outside its box.
+fn focusable(element: Stateful<Div>, palette: Palette) -> Stateful<Div> {
+    element
+        .tab_index(0)
+        .focus_visible(move |style| style.shadow(vec![palette.focus_ring()]))
+}
+
+/// A fold's row: the hover fill fading under it, then its turning chevron. Its owner adds what it says. `open` is
+/// None for a message too short to fold: no chevron (its space stays, so the rows line up), no keyboard stop, no hand.
+fn fold_head(group: String, open: Option<bool>, palette: Palette) -> Stateful<Div> {
+    let id = SharedString::from(group);
+    let selector = id.to_string();
+    let row = h_flex().id(id.clone());
+    let row = if open.is_some() {
+        focusable(row, palette).cursor_pointer()
+    } else {
+        row
+    };
+    row.debug_selector(move || selector)
+        .group(id.clone())
+        .relative()
+        .w_full()
+        .min_h(px(28.))
+        .px(px(6.))
+        .mx(px(-6.))
+        .gap(px(8.))
+        .text_size(px(14.))
+        .child(motion::hover_fill(
+            SharedString::from(format!("{id}-fill")),
+            palette.hover,
+            8.,
+        ))
+        .child(match open {
+            Some(open) => {
+                disclosure(SharedString::from(format!("{id}-chevron")), open, palette.faint).into_any_element()
+            }
+            None => div().flex_none().size(px(14.)).into_any_element(),
+        })
+}
+
+/// What the row says: muted, and full ink under the pointer.
+fn label(text: SharedString, group: String, palette: Palette) -> Div {
+    div()
+        .flex_none()
+        .text_color(palette.muted)
+        .group_hover(SharedString::from(group), |style| style.text_color(palette.foreground))
+        .child(text)
+}
+
+/// A session's title: plain, one line, cut short when the column is narrow.
+fn session_title(title: &str, palette: Palette) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_color(palette.secondary)
+        .child(title.to_string())
+}
+
+/// The row's age or a child's ending, faint at its end.
+fn facts(text: String, palette: Palette) -> Div {
+    div()
+        .flex_none()
+        .text_size(px(13.))
+        .text_color(palette.faint)
+        .child(text)
+}
+
+/// How a child ended: a check when it finished, a red cross when it failed, a square when it was stopped.
+fn status_mark(status: ResultStatus, palette: Palette) -> Icon {
+    match status {
+        ResultStatus::Completed => glyph(Lucide::Check, Palette::success()),
+        ResultStatus::Failed => glyph(Lucide::X, palette.status_failed),
+        ResultStatus::Stopped => glyph(Lucide::Square, palette.faint),
+    }
+}
+
+/// The rail an open fold's content hangs on: a 1 px line under the chevron, as sub-agents' rows hang.
+/// No `w_full()`: with its left margin that overflowed the column by 6.5 px. Every caller puts it in a
+/// `motion::reveal`, whose full-width box stretches it to the column.
+fn rail(palette: Palette) -> Div {
+    v_flex()
+        .ml(px(6.5))
+        .pl(px(15.5))
+        .border_l_1()
         .border_color(palette.border)
 }
 
-/// The agent a session runs, as a small tag beside its title: a person sees which session is Claude and which Codex.
-fn agent_tag(agent: nexus_workbench::event::SessionAgent, palette: Palette) -> impl IntoElement {
-    div()
-        .px(px(6.))
-        .rounded(px(4.))
-        .bg(palette.hover)
-        .text_color(palette.secondary)
-        .child(super::code_dock::agent_name(agent))
-}
-
-/// The small muted line over a message or a report (`.wb-session-message-from`).
-fn from_line(palette: Palette) -> Div {
-    h_flex().flex_wrap().mb(px(8.)).text_xs().text_color(palette.muted)
-}
-
-/// A session's title, underlined, opening that session.
-fn session_link(
-    id: impl Into<ElementId>,
-    thread: &str,
-    title: &str,
-    palette: Palette,
-    cx: &mut Context<Workspace>,
-) -> impl IntoElement {
-    let thread = thread.to_string();
+/// A small square button on the row; its tooltip names it.
+fn icon_button(id: impl Into<ElementId>, icon: Lucide, tip: SharedString, palette: Palette) -> Stateful<Div> {
+    // Not a tab stop: it shows only under the pointer. The row itself takes the keyboard.
     div()
         .id(id)
-        .text_color(palette.foreground)
-        .underline()
+        .flex_none()
+        .size(px(24.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
         .cursor_pointer()
-        .child(title.to_string())
-        .on_click(cx.listener(move |this, _, window, cx| this.open_code(&thread, window, cx)))
+        .hover(|style| style.bg(palette.hover))
+        .active(|style| style.opacity(0.7))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .child(glyph(icon, palette.faint))
 }
 
-/// The text as written, never as markup (`.wb-session-message-body`).
-fn message_body(text: String) -> impl IntoElement {
-    div().w_full().text_size(px(14.)).line_height(px(22.)).child(text)
+/// The agent a session runs, as a small tag beside its title: a person sees which session is Claude and which Codex.
+fn agent_tag(agent: SessionAgent, palette: Palette) -> impl IntoElement {
+    tag(super::code_dock::agent_name(agent), palette)
+}
+
+/// A small tag beside who wrote a message: the agent a session runs, or a sub-agent's type.
+fn tag(text: impl Into<SharedString>, palette: Palette) -> impl IntoElement {
+    div()
+        .flex_none()
+        .px(px(6.))
+        .rounded(px(4.))
+        .text_size(px(12.))
+        .bg(palette.hover)
+        .text_color(palette.muted)
+        .child(text.into())
+}
+
+/// The text as written, never as markup.
+fn message_body(text: String, color: Hsla) -> Div {
+    div()
+        .w_full()
+        .text_size(px(14.))
+        .line_height(px(LINE_HEIGHT))
+        .text_color(color)
+        .child(text)
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@
 
 pub mod grant;
 pub mod http;
+mod list_projects;
 pub mod tools;
 
 use std::path::Path;
@@ -37,6 +38,8 @@ pub const CONTROLS_FEATURE: &str = "orchestration-controls";
 
 /// A local desktop service supports reloading the saved bounds from its own settings.
 pub const LIMITS_FEATURE: &str = "linked-session-limits";
+/// The reload also applies the limit on wake-ups from watched commands.
+pub const WATCH_NOTICE_LIMIT_FEATURE: &str = "watch-notice-limit";
 pub const RELOAD_LIMITS_CALL: &str = "host_reload_linked_limits";
 /// How long an agent lets one call run: past the longest wait (600 s).
 pub const TOOL_TIMEOUT: Duration = Duration::from_secs(660);
@@ -74,18 +77,32 @@ pub fn allowed_tools() -> Vec<String> {
         .collect()
 }
 
-/// Adds the server to an agent's spawn: its arguments name the server and its URL, its environment holds the token
-/// (never an argument), and `127.0.0.1` joins `NO_PROXY` and `no_proxy`, so no proxy setting ever sees the token.
-/// Claude Code gets a second `--mcp-config` and the tools pre-allowed (never the server's prefix); Codex gets a
-/// `-c` override before `app-server`, where it reads its options, with only this server's tools approved.
-pub fn inject(spawn: &mut Spawn, agent: SessionAgent, grant: &Grant, port: u16) {
-    inject_tools(spawn, harness(agent).app_tools(), grant, port);
+/// The tools available under this run's grant, as listed by the server.
+pub(crate) fn definitions(
+    toolsets: Toolsets,
+    steers_mid_turn: bool,
+    agents: crate::linked::SubsessionAgents,
+) -> Vec<Value> {
+    let mut listed = if toolsets.crew { tools::list(agents) } else { Vec::new() };
+    if toolsets.report {
+        listed.push(tools::report_definition());
+    }
+    if toolsets.terminal {
+        listed.extend(crate::terminal::definitions(steers_mid_turn));
+    }
+    listed
 }
 
-fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) {
+/// Adds the app server to an agent's launch config. The token stays in the environment.
+/// Include loopback in both proxy exclusions so the credential reaches the app directly.
+pub fn inject(spawn: &mut Spawn, agent: SessionAgent, grant: &Grant, port: u16) -> Option<Value> {
+    inject_tools(spawn, harness(agent).app_tools(), grant, port)
+}
+
+fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) -> Option<Value> {
     let url = format!("http://127.0.0.1:{port}/mcp/{}", grant.agent_id);
     let timeout = TOOL_TIMEOUT.as_secs();
-    match tools {
+    let entry = match tools {
         AppTools::ClaudeOptions {
             disallow_native_shell, ..
         } => {
@@ -125,6 +142,7 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) {
             spawn
                 .env
                 .insert(TIMEOUT_VAR.into(), tool_timeout_ms(inherited.as_deref()).to_string());
+            None
         }
         AppTools::CodexOverride => {
             let server = format!(
@@ -144,10 +162,20 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) {
                 overrides.extend(["-c".to_string(), "features.shell_tool=false".to_string()]);
             }
             spawn.args.splice(at..at, overrides);
+            None
         }
-        AppTools::NotOffered => return,
+        // ACP registers the server directly, independently of OpenCode's merged configuration.
+        AppTools::AcpHttp => Some(json!({
+            "type": "http",
+            "name": SERVER,
+            "url": url,
+            "headers": [{"name": "Authorization", "value": format!("Bearer {}", grant.token)}],
+        })),
+        AppTools::NotOffered => return None,
+    };
+    if entry.is_none() {
+        spawn.env.insert(TOKEN_VAR.into(), grant.token.clone());
     }
-    spawn.env.insert(TOKEN_VAR.into(), grant.token.clone());
     // Each keeps its own value, or the other's when it has none, with the loopback added.
     let (upper, lower) = (spawn.env.get("NO_PROXY").cloned(), spawn.env.get("no_proxy").cloned());
     for (name, value) in [
@@ -156,6 +184,7 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) {
     ] {
         spawn.env.insert(name.into(), with_loopback(value.as_deref()));
     }
+    entry
 }
 
 /// `MCP_TOOL_TIMEOUT` for a Claude run: the inherited value when it is longer than [`TOOL_TIMEOUT`], else that.
@@ -279,7 +308,13 @@ impl Workbench {
     /// Gives the run its tools between launch and spawn. Children can report at any depth. The crew tools require
     /// orchestration and room below the session. A Claude session whose folder names `nexus_app` starts
     /// without them, and so does any session when the server can't be bound; its log says why.
-    pub(crate) async fn arm(&self, record: &ThreadRecord, live: &Live, spawn: &mut Spawn) {
+    pub(crate) async fn arm(
+        &self,
+        record: &ThreadRecord,
+        live: &Live,
+        spawn: &mut Spawn,
+        mcp: &mut crate::mcp_servers::SessionMcp,
+    ) {
         let summary = &record.summary;
         let tools = harness(summary.agent).app_tools();
         if !tools.offered() {
@@ -313,6 +348,30 @@ impl Workbench {
                 return;
             }
         }
+        if tools == AppTools::AcpHttp {
+            use crate::harness::opencode_launch;
+            let config = spawn.clone();
+            let roots = self.inner.host.opencode_config_roots(&spawn.env);
+            let checked = tokio::task::spawn_blocking(move || opencode_launch::check_app_config(&config, &roots))
+                .await
+                .unwrap_or_else(|_| {
+                    Err("Nexus skipped its app tools because it could not check the OpenCode config.".into())
+                });
+            if let Err(text) = checked {
+                notice(text);
+                return;
+            }
+            let Some(probe) = opencode_launch::check_http(spawn).await else {
+                notice(opencode_launch::HTTP_UNCHECKED.into());
+                return;
+            };
+            let supported = probe.supported;
+            live.protocol().app_http_capability(probe);
+            if !supported {
+                notice(opencode_launch::HTTP_UNAVAILABLE.into());
+                return;
+            }
+        }
         let port = match self.orchestra().await {
             Ok(port) => port,
             Err(error) => {
@@ -332,7 +391,12 @@ impl Workbench {
             grant.choice_identity = self.inner.host.session_choice_identity();
             grant.clone()
         };
-        inject_tools(spawn, tools, &grant, port);
+        if let Some(server) = inject_tools(spawn, tools, &grant, port) {
+            mcp.servers.retain(|entry| entry["name"] != SERVER);
+            mcp.servers.push(server);
+            mcp.app_servers.session_tools = Some(grant.toolsets);
+            live.protocol().app_http_discovery(grant.tools_discovered);
+        }
     }
 
     /// Whether the session's current run still has the grant `agent_id`: not stopped, exited or restarted since.
@@ -407,7 +471,7 @@ mod tests {
                      \"headers\":{{\"Authorization\":\"Bearer ${{NEXUS_APP_MCP_TOKEN}}\"}}}}}}}}"
                 ),
                 "--allowedTools=mcp__nexus_app__start_session,mcp__nexus_app__message_session,\
-                 mcp__nexus_app__wait_sessions,mcp__nexus_app__list_sessions,mcp__nexus_app__stop_session,\
+                 mcp__nexus_app__wait_sessions,mcp__nexus_app__list_sessions,mcp__nexus_app__list_projects,mcp__nexus_app__stop_session,\
                  mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__schedule_session,mcp__nexus_app__list_schedules,mcp__nexus_app__cancel_schedule"
                     .to_string(),
             ]

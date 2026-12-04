@@ -111,7 +111,7 @@ impl Workspace {
                 .when(available, |row| row.cursor_pointer())
                 .when(!available, |row| row.text_color(palette.faint))
                 .hover(|style| crate::workspace::menu_item_hover(style, palette))
-                .child(glyph(Lucide::ExternalLink, palette.icon).size(px(15.)))
+                .child(glyph(Lucide::ExternalLink, palette.icon).size(px(14.)))
                 .child(label)
         };
         let mut body = v_flex()

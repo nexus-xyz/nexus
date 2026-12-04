@@ -1,5 +1,5 @@
 //! The chat column's width in this window: a share of the room beside the sidebar, the side pane and the
-//! page panel, as Settings › Appearance chose (`chat_width.rs`). `render` measures it once a frame from the window's
+//! page panel, as Settings › Appearance chose (`ui/chat_width.rs`). `render` measures it once a frame from the window's
 //! size and the choice, both cheap to read; the chat, a Code session, the new session form and the composer draw with
 //! it. Settings' row for the choice is here too: the presets, Custom's two sliders and a preview at this window's size.
 
@@ -57,19 +57,17 @@ impl Default for ChatColumn {
 }
 
 impl Workspace {
-    /// The width the main area has: the window's, less the sidebar, the side pane and the page panel when open.
+    /// The width the main area has: the window's, less the sidebar and the docked side pane when open. A drawer floats
+    /// over the session and leaves it its room.
     fn chat_room(&self, window: &Window) -> f32 {
         let mut room = f32::from(window.viewport_size().width);
         if self.panel {
             return room;
         }
-        if self.sidebar_open {
+        if self.sidebar.open {
             room -= self.sidebar_room();
         }
-        if self.side.open && !self.side.maximized {
-            room -= self.side_width(window);
-        }
-        room
+        room - self.side_room(window)
     }
 
     /// Measure this frame's widths. A new choice keeps the lists' width, so they lay out their rows again; a new room
@@ -259,7 +257,7 @@ impl Workspace {
         } else {
             0.
         };
-        let sidebar = if self.sidebar_open {
+        let sidebar = if self.sidebar.open {
             self.sidebar_room() * scale
         } else {
             0.

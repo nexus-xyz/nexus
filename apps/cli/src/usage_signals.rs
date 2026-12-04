@@ -156,7 +156,7 @@ fn spawn(work: impl FnOnce() + Send + 'static) -> Option<std::thread::JoinHandle
 pub fn local_only(argv: &[String]) -> bool {
     match argv.iter().find(|arg| !arg.starts_with('-')).map(String::as_str) {
         None => !argv.is_empty(),
-        Some(word) => matches!(word, "__agent" | "__complete" | "completion"),
+        Some(word) => matches!(word, "__agent" | "__complete" | "completion" | "__claude_hook"),
     }
 }
 
@@ -214,7 +214,7 @@ pub fn counts_as_command(argv: &[String]) -> bool {
         None => false,
         Some(word) => {
             Agent::from_command(word).is_none_or(|agent| !crate::agents::launch_available(agent))
-                && !matches!(word, "__agent" | "__complete" | "completion")
+                && !matches!(word, "__agent" | "__complete" | "completion" | "__claude_hook")
         }
     }
 }

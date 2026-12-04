@@ -1,17 +1,20 @@
 # Patched GPUI crates
 
 These are copies of six of GPUI's crates from crates.io, at the version gpui-kit 0.9.0 pins (0.3.11), and of
-`global-hotkey` 0.8.0. `Cargo.toml` uses them in place of the published ones (`[patch.crates-io]`). They add six
+`global-hotkey` 0.8.0. `Cargo.toml` uses them in place of the published ones (`[patch.crates-io]`). They add seven
 things. A GPU texture made outside GPUI's renderer, drawn as a surface on Linux and Windows. On Linux the app draws
 web pages' frames this way (`src/web/frames/linux.rs`), with no copy through the CPU. On Windows only a self-test uses it so far
 (`src/web/d3d11_selftest.rs`). A BGRA IOSurface drawn as a surface on macOS, for the same frames later. And X11 loops
-that sleep while nothing changes. And a zoom for the whole window (`src/zoom.rs`). And a backdrop blur (frosted
+that sleep while nothing changes. And a zoom for the whole window (`apps/desktop/src/ui/zoom.rs`). And a backdrop blur (frosted
 glass) on Linux, Windows and macOS. And a mouse wheel's notch that glides as in Chromium.
+Linux notifications also share one D-Bus connection.
 
-The copies leave out the crates' examples, benches and tests, and the `[[example]]`, `[[bench]]` and `[[test]]`
-entries that name them. Every other change has a comment that starts with "Nexus":
+The copies omit upstream examples, benches, tests, and their manifest entries.
+Nexus adds Linux notification regression tests. Every other change has a comment that starts with "Nexus":
 
 - `gpui-pre/src/elements/animation.rs`: `animate_with_reduced_motion()` lets the sidebar pulse its active marks in place.
+- `gpui-pre/src/text_system/line_layout.rs`: `CacheKey` and `CacheKeyRef` include `max_lines`. Upstream omits it, so an
+  unclamped wrapped line reuses a `line_clamp` entry from the current or previous frame and overflows horizontally.
 - `gpui-pre-apple/src/text_system.rs`: query CoreText's family names directly, and start the first query before AppKit
   finishes launching. Later queries still see installed fonts and fonts registered in memory.
 - `gpui-pre/src/scene.rs`: `PaintSurface` has a `texture` field on platforms other than macOS and iOS. Its type is
@@ -21,6 +24,8 @@ entries that name them. Every other change has a comment that starts with "Nexus
   It creates no frame demand. Re-arming it leaves idle windows asleep.
   `app/test_context.rs` exposes `test_window` so downstream tests inspect native frame demand.
   `defer_draws_to_platform` disables synchronous test draws so tests exercise native frame delivery.
+- `gpui-pre/src/window.rs`: `Window::is_refreshing()`, whether this frame draws every view again. `Workspace::render`
+  reads it to skip its bookkeeping on frames where only a view inside it changed.
 - `gpui-pre/src/scene.rs`: on macOS and iOS, `PaintSurface` has an `owner` field, a value the renderer keeps until
   the GPU has finished the frame. `gpui-pre/src/window.rs`: `Window::paint_surface_with_owner(bounds, image_buffer,
   owner)` sets it. When the owner drops, the buffer's producer may write the buffer again.
@@ -32,6 +37,9 @@ entries that name them. Every other change has a comment that starts with "Nexus
 - `gpui-pre/src/interactive.rs`: `scroll_event_time()`, when the device sensed the scroll event being handled
   (`set_scroll_event_time`, `monotonic_ms_instant`). The app resamples touchpad scrolling by it (`src/web/resample.rs`),
   as Chromium does; the time the event reached the app is up to a few milliseconds off.
+- `gpui-pre-linux/src/linux/system_notifications.rs` and `system_notifications/`: Linux notifications share one D-Bus
+  connection. The task handles actions, replacement and dismissal. It keeps expired popups in desktop history.
+  The Linux desktop CI job runs the notification tests against a dedicated D-Bus daemon.
 - `gpui-pre-linux/src/linux/wayland/client.rs`: scroll events carry the axis events' time. `wl_pointer.axis_stop`
   (fingers off the touchpad), which upstream drops, comes as a zero-delta scroll with `TouchPhase::Ended`: the app
   starts a fling there.
@@ -105,6 +113,8 @@ entries that name them. Every other change has a comment that starts with "Nexus
   20 wakeups a second for the life of the app. The crate's `Cargo.toml` adds `libc` for `poll`.
 - `gpui-pre-macos/src/window.rs`: three calls to `Option::map_or_default` become `.map(f).unwrap_or_default()`.
   `map_or_default` is unstable on the pinned Rust (1.97), so the macOS build failed without this.
+- `gpui-pre-macos/src/window.rs`: a window with no title bar gets `NSWindowStyleMask::Resizable` when
+  `is_resizable` is set. Upstream drops it, so the panel did not resize from its edges on macOS.
 - `gpui-pre-apple/src/shaders.metal` and `metal_renderer.rs`: a surface can also be a one-plane BGRA pixel buffer
   (`kCVPixelFormatType_32BGRA`), a web page's frame. Its own pipeline (`surface_bgra_fragment`) samples it as
   `BGRA8Unorm`, as an image's bytes. A surface the renderer can't draw is skipped, logged once per format. Upstream
@@ -134,7 +144,8 @@ entries that name them. Every other change has a comment that starts with "Nexus
 - `gpui-pre/src/layout_dump.rs` (new): the layout dump for the polish tools (`polish/README.md`). When the app turns it
   on (`NEXUS_LAYOUT_DUMP`), `Interactivity::paint` (`elements/div.rs`), `Svg`, `Img`, `ShapedLine` and `WrappedLine`
   record each painted box and text line with its bounds, style and source line; `window.rs` brackets each frame, and
-  `view.rs` skips the view cache so every element paints. Off, each hook is one atomic load.
+  `view.rs` keeps what a cached view recorded and records it again on a frame that reuses the view's paint, so the
+  view cache works while it records, as it does for a person. Off, each hook is one atomic load.
 - Backdrop blur, ported from zui (Zeron's GPUI, <https://github.com/zeronsh/zui>, Apache-2.0, as GPUI is). The
   ported code keeps a comment that names zui.
   - `gpui-pre/src/scene.rs`: `BackdropBlur` and the scene's `backdrop_blurs`. Batches split at each blur's order, so

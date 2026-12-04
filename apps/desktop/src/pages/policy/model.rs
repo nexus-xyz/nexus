@@ -65,9 +65,9 @@ impl Kind {
 
     pub(super) fn path(self) -> &'static str {
         match self {
-            Kind::Chat => "/v1/policies/organization",
-            Kind::Claude => "/v1/policies/agents/claude",
-            Kind::Codex => "/v1/policies/agents/codex",
+            Kind::Chat => nexus_client::policies::ORGANIZATION,
+            Kind::Claude => nexus_client::policies::CLAUDE,
+            Kind::Codex => nexus_client::policies::CODEX,
         }
     }
 

@@ -11,7 +11,11 @@ use crate::agents::local;
 
 pub(crate) mod claude;
 pub(crate) mod codex;
+mod codex_project;
 mod marked;
+mod scoped;
+
+pub use scoped::{ExchangeScope, export_scoped, import_scoped};
 
 pub fn supported(agent: Agent) -> bool {
     matches!(agent, Agent::Claude | Agent::Codex)
@@ -50,7 +54,7 @@ pub fn import(store: &Store, agent: Agent, profiles: &[impl AsRef<Path>], cwd: &
     if agent == Agent::Codex
         && let Some(repo) = &repo
     {
-        notes.extend(codex::read_project(cwd, repo)?);
+        notes.extend(codex_project::read_worktrees(cwd, repo)?);
     }
     store.import(repo.as_ref(), agent.as_str(), notes)
 }

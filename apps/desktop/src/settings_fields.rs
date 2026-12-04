@@ -148,6 +148,17 @@ impl SettingsFields {
             .detach();
         }
         let palette = crate::pages::palette(cx);
+        // The ring draws outside the row, as a shadow, so the row's text keeps the column's x. A 2 px border would
+        // push every setting 2 px right of its section head.
+        let ring = move || {
+            vec![BoxShadow {
+                color: palette.muted,
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(2.),
+                inset: false,
+            }]
+        };
         let row = v_flex()
             .id(SharedString::from(format!("settings-field-{id}")))
             .w_full()
@@ -157,10 +168,8 @@ impl SettingsFields {
             .tab_index(0)
             .tab_stop(false)
             .anchor_scroll(Some(anchor))
-            .border_2()
-            .rounded(px(8.))
-            .border_color(transparent_black())
-            .focus_visible(|style| style.border_color(palette.muted))
+            .rounded(px(crate::tokens::radius::CONTROL))
+            .focus_visible(move |style| style.shadow(ring()))
             .child(body);
         let row = match arrival {
             None => row.into_any_element(),

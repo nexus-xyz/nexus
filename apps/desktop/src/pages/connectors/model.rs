@@ -1,4 +1,5 @@
 use super::*;
+use nexus_client::connectors as wire;
 
 // ------------------------------------------------------------------ What Gateway sends
 
@@ -12,11 +13,7 @@ pub(super) struct Rights {
 }
 
 pub(super) fn parse_rights(me: &Value) -> Rights {
-    let has = |name: &str| {
-        me.get("permissions")
-            .and_then(Value::as_array)
-            .is_some_and(|list| list.iter().any(|item| item.as_str() == Some(name)))
-    };
+    let has = |name: &str| list(me, "permissions").iter().any(|item| item.as_str() == Some(name));
     Rights {
         manage: has("policy.manage"),
         own: has("connections.manage_own"),
@@ -87,20 +84,16 @@ pub(super) struct Availability {
 }
 
 pub(super) fn string(value: &Value, key: &str) -> Option<String> {
+    text(value.get(key).and_then(Value::as_str).map(String::from))
+}
+
+/// Gateway's text, trimmed. Blank reads as absent.
+fn text(value: Option<String>) -> Option<String> {
     value
-        .get(key)
-        .and_then(Value::as_str)
+        .as_deref()
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(String::from)
-}
-
-pub(super) fn strings(value: &Value, key: &str) -> Vec<String> {
-    value
-        .get(key)
-        .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(Value::as_str).map(String::from).collect())
-        .unwrap_or_default()
 }
 
 pub(super) fn list<'a>(answer: &'a Value, key: &str) -> &'a [Value] {
@@ -111,12 +104,8 @@ pub(super) fn list<'a>(answer: &'a Value, key: &str) -> &'a [Value] {
         .unwrap_or_default()
 }
 
-pub(super) fn parse_fields(form: &Value) -> Vec<Field> {
-    let required = strings(form, "required");
-    let Some(properties) = form.get("properties").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-    properties
+pub(super) fn parse_fields(form: &wire::Form) -> Vec<Field> {
+    form.properties
         .iter()
         .map(|(name, property)| {
             let spaced = name.replace('_', " ");
@@ -128,96 +117,98 @@ pub(super) fn parse_fields(form: &Value) -> Vec<Field> {
             Field {
                 name: name.clone(),
                 label,
-                description: string(property, "description"),
-                placeholder: property
-                    .get("examples")
-                    .and_then(Value::as_array)
-                    .and_then(|examples| examples.first())
-                    .and_then(Value::as_str)
-                    .map(String::from),
-                required: required.iter().any(|item| item == name),
-                secret: property.get("x-nexus-secret").and_then(Value::as_bool) == Some(true),
+                description: text(property.description.clone()),
+                placeholder: property.example.clone(),
+                required: form.required.iter().any(|item| item == name),
+                secret: property.secret == Some(true),
             }
         })
         .collect()
 }
 
 pub(super) fn parse_connectors(answer: &Value) -> Vec<Connector> {
-    list(answer, "connectors")
-        .iter()
+    wire::read::<wire::Catalog>(answer)
+        .connectors
+        .into_iter()
         .filter_map(|item| {
-            let name = string(item, "name")?;
-            let form = item.get("form").filter(|form| form.is_object());
+            let name = text(item.name)?;
             Some(Connector {
                 name,
-                description: string(item, "description").unwrap_or_default(),
-                operations: list(item, "operations")
-                    .iter()
-                    .filter_map(|operation| {
-                        Some((
-                            string(operation, "name")?,
-                            string(operation, "summary").unwrap_or_default(),
-                        ))
-                    })
+                description: text(item.description).unwrap_or_default(),
+                operations: item
+                    .operations
+                    .into_iter()
+                    .filter_map(|operation| Some((text(operation.name)?, text(operation.summary).unwrap_or_default())))
                     .collect(),
-                offered: item.get("offered").and_then(Value::as_bool) != Some(false),
-                usable: match item.get("usable") {
-                    None | Some(Value::Bool(true)) => Access::Usable,
-                    Some(Value::Bool(false)) => Access::Unavailable,
-                    Some(_) => Access::Unknown,
+                offered: item.offered != Some(false),
+                usable: match item.usable {
+                    wire::MemberAccess::Usable => Access::Usable,
+                    wire::MemberAccess::Unavailable => Access::Unavailable,
+                    wire::MemberAccess::Unknown => Access::Unknown,
                 },
-                connects: strings(item, "connects"),
-                keyed: form.is_some(),
-                fields: form.map(parse_fields).unwrap_or_default(),
-                oauth: item.get("oauth").and_then(Value::as_bool) == Some(true),
+                connects: item.connects,
+                keyed: item.form.is_some(),
+                fields: item.form.as_ref().map(parse_fields).unwrap_or_default(),
+                oauth: item.oauth == Some(true),
             })
         })
         .collect()
 }
 
-pub(super) fn parse_connection(item: &Value) -> Option<Connection> {
-    let account = string(item, "account")?;
+pub(super) fn parse_connection(item: wire::Connection) -> Option<Connection> {
+    let account = text(item.account)?;
     Some(Connection {
-        connector: string(item, "connector")?,
-        scope: if string(item, "scope").as_deref() == Some("org") {
+        connector: text(item.connector)?,
+        scope: if text(item.scope).as_deref() == Some("org") {
             "org".into()
         } else {
             "user".into()
         },
-        name: string(item, "name").unwrap_or_else(|| account.clone()),
+        name: text(item.name).unwrap_or_else(|| account.clone()),
         account,
-        identity: string(item, "identity"),
-        needs_reconnect: string(item, "status").as_deref() == Some("needs_reconnect"),
-        suspended: item.get("suspended").and_then(Value::as_bool) == Some(true),
-        last4: string(item, "last4"),
-        created_at: string(item, "createdAt").unwrap_or_default(),
+        identity: text(item.identity),
+        needs_reconnect: text(item.status).as_deref() == Some("needs_reconnect"),
+        suspended: item.suspended == Some(true),
+        last4: text(item.last4),
+        created_at: text(item.created_at).unwrap_or_default(),
     })
 }
 
 pub(super) fn parse_connections(answer: &Value) -> Vec<Connection> {
-    list(answer, "connections")
-        .iter()
+    wire::read::<wire::Connections>(answer)
+        .connections
+        .into_iter()
         .filter_map(parse_connection)
         .collect()
 }
 
-pub(super) fn parse_one_availability(item: &Value) -> Option<Availability> {
-    let level = string(item, "availability")?;
+/// The account name in a disconnect's answer.
+pub(super) fn parse_disconnected(answer: &Value) -> Option<String> {
+    text(wire::read::<wire::Disconnected>(answer).disconnected?.name)
+}
+
+fn availability_item(item: wire::Availability) -> Option<Availability> {
+    let level = text(item.availability)?;
     if !matches!(level.as_str(), "disabled" | "available" | "enabled_for_all") {
         return None;
     }
     Some(Availability {
-        name: string(item, "name")?,
+        name: text(item.name)?,
         level,
-        teams: strings(item, "teams"),
-        default: item.get("default").and_then(Value::as_bool) == Some(true),
+        teams: item.teams,
+        default: item.default == Some(true),
     })
 }
 
+pub(super) fn parse_one_availability(answer: &Value) -> Option<Availability> {
+    availability_item(wire::read(answer))
+}
+
 pub(super) fn parse_availability(answer: &Value) -> Vec<Availability> {
-    list(answer, "connectors")
-        .iter()
-        .filter_map(parse_one_availability)
+    wire::read::<wire::Availabilities>(answer)
+        .connectors
+        .into_iter()
+        .filter_map(availability_item)
         .collect()
 }
 
@@ -230,13 +221,14 @@ pub(super) struct Ability {
 }
 
 pub(super) fn parse_abilities(answer: &Value) -> Vec<Ability> {
-    list(answer, "operations")
-        .iter()
+    wire::read::<wire::Detail>(answer)
+        .operations
+        .into_iter()
         .filter_map(|operation| {
-            let name = string(operation, "name")?;
+            let name = text(operation.name)?;
             Some(Ability {
-                changes: string(operation, "effect").as_deref() == Some("mutate"),
-                text: string(operation, "summary")
+                changes: text(operation.effect).as_deref() == Some("mutate"),
+                text: text(operation.summary)
                     .map(|summary| plain_summary(&summary))
                     .unwrap_or_else(|| name.replace('_', " ")),
             })
@@ -264,5 +256,5 @@ pub(super) fn plain_summary(summary: &str) -> String {
 
 /// Chat's master switch, from `GET /v1/policies/chat-writes`.
 pub(super) fn parse_chat(answer: &Value) -> Option<bool> {
-    answer.get("enabled").and_then(Value::as_bool)
+    wire::read::<wire::ChatWrites>(answer).enabled
 }

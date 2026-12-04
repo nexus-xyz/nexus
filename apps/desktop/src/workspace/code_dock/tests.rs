@@ -1,7 +1,8 @@
 // Not `super::*`: GPUI's prelude has a `test` attribute of its own.
 use super::{
-    KEEP_PLANNING, PLAN_ANSWERS, PermissionMode, PermissionSuggestion, Value, describe_all, next_step, plan_body,
-    plan_title, question_answers, question_receipt, question_values, questions_of, receipt_rows,
+    KEEP_PLANNING, MODES, PLAN_ANSWERS, PermissionMode, PermissionSuggestion, SessionAgent, Value, describe_all,
+    mode_tip, mode_words, next_prompt_mode, next_step, plan_body, plan_title, question_answers, question_receipt,
+    question_values, questions_of, receipt_rows,
 };
 use serde_json::json;
 
@@ -188,4 +189,88 @@ fn a_plan_offers_the_canons_four_answers_each_setting_its_mode() {
         ]
     );
     assert_eq!(KEEP_PLANNING, "No, keep planning");
+}
+
+#[test]
+fn opencode_reads_its_modes_in_claudes_words() {
+    // OpenCode now has real permission modes (no settings-only row), so it takes the default words.
+    assert_eq!(
+        mode_words(SessionAgent::Opencode, PermissionMode::Default),
+        ("Manual", "Asks before each edit and command.")
+    );
+}
+
+#[test]
+fn modes_read_in_claudes_words_and_order() {
+    let names: Vec<_> = MODES.iter().map(|(_, name, _)| *name).collect();
+    assert_eq!(names, ["Manual", "Accept edits", "Plan", "Auto", "Bypass permissions"]);
+    assert_eq!(
+        mode_words(SessionAgent::Claude, PermissionMode::Auto),
+        ("Auto", "Runs without asking. A safety check reviews each action first.")
+    );
+    assert_eq!(
+        mode_words(SessionAgent::Claude, PermissionMode::Default),
+        ("Manual", "Asks before each edit and command.")
+    );
+    assert_eq!(
+        mode_words(SessionAgent::Claude, PermissionMode::BypassPermissions).1,
+        "Never asks. Use it only in a sandbox or a virtual machine."
+    );
+}
+
+#[test]
+fn codex_and_cursor_keep_their_own_words() {
+    assert_eq!(
+        mode_words(SessionAgent::Codex, PermissionMode::Default).0,
+        "Ask for approval"
+    );
+    assert_eq!(
+        mode_words(SessionAgent::Codex, PermissionMode::Auto).0,
+        "Approve for me"
+    );
+    assert_eq!(
+        mode_words(SessionAgent::Codex, PermissionMode::BypassPermissions).0,
+        "Full access"
+    );
+    assert_eq!(mode_words(SessionAgent::Cursor, PermissionMode::AcceptEdits).0, "Agent");
+    assert_eq!(
+        mode_words(SessionAgent::Cursor, PermissionMode::Plan).1,
+        "Writes a plan you review before any code."
+    );
+}
+
+#[test]
+fn the_mode_tooltip_names_the_mode() {
+    assert_eq!(super::mode_tip_with_shift_tab("Auto", true), "Mode · Auto · ⇧Tab");
+    assert_eq!(super::mode_tip_with_shift_tab("Auto", false), "Mode · Auto");
+}
+
+#[test]
+fn shift_tab_cycles_in_menu_order_and_skips_bypass() {
+    let every = MODES.map(|(mode, ..)| mode);
+    // Same order as Mod+Alt+Shift+A (`cycle::CYCLED_MODES`): Default → Auto → Accept edits → Plan.
+    assert_eq!(
+        next_prompt_mode(PermissionMode::Default, &every),
+        Some(PermissionMode::Auto)
+    );
+    assert_eq!(
+        next_prompt_mode(PermissionMode::Auto, &every),
+        Some(PermissionMode::AcceptEdits)
+    );
+    assert_eq!(
+        next_prompt_mode(PermissionMode::AcceptEdits, &every),
+        Some(PermissionMode::Plan)
+    );
+    assert_eq!(
+        next_prompt_mode(PermissionMode::BypassPermissions, &every),
+        Some(PermissionMode::Default)
+    );
+    // Cursor's two.
+    let cursor = [PermissionMode::AcceptEdits, PermissionMode::Plan];
+    assert_eq!(
+        next_prompt_mode(PermissionMode::Plan, &cursor),
+        Some(PermissionMode::AcceptEdits)
+    );
+    // One mode: nothing to move to.
+    assert_eq!(next_prompt_mode(PermissionMode::Plan, &[PermissionMode::Plan]), None);
 }

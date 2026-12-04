@@ -184,7 +184,7 @@ fn newly_accepted_account_cannot_admit_a_stale_reader_and_runner(cx: &mut TestAp
     workspace.update(cx, |workspace, cx| {
         let current = account("org-b");
         workspace.accept_navigation_identity(&current, cx);
-        workspace.account = Some(current);
+        workspace.org_scope.account = Some(current);
         workspace.gateway_account_authority = Some(ExecutionAuthority::from_read(
             probe.epoch.clone(),
             probe.epoch.load(Ordering::SeqCst),

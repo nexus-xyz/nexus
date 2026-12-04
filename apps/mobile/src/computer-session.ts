@@ -2,10 +2,12 @@ import { CoreError, type CoreClient, type E2eDevice } from "@nexus/kit";
 import { deviceTrustMode, type DeviceTrustMode } from "@nexus/kit/device-trust";
 import type { DeviceKey } from "@nexus/kit/e2e";
 import type { ComputerAgent, ComputerAgentChoices, ComputerBranchList, ComputerEffort, ComputerHandoffChoices, ComputerOperation, ComputerPresence, ComputerProjectChoice, ComputerRequest, ComputerRequestEnvelope, ComputerScope, ComputerSelection, ComputerSessionChanges, ComputerSessionSettings, ExecutionOrigin } from "@nexus/kit/computer-types";
-import { isComputerEffort, openComputerReply, sealComputerRequest, verifyComputerPresence } from "@nexus/kit/computer-sessions";
+import { checkComputerPresence, type ComputerProblem, isComputerEffort, openComputerReply, sealComputerRequest } from "@nexus/kit/computer-sessions";
 import { thisDevice } from "@nexus/kit/pairing";
 import { followComputerEvents } from "@nexus/kit/synced-follow";
+import { computerIssue, issueText } from "./computer-status";
 import { connectionSignal, RECONNECT_MS } from "./reconnect";
+import { shownError } from "./shown-error";
 
 export interface ComputerSaved {
   draft: string;
@@ -48,6 +50,8 @@ export interface ComputerState {
   pending?: { envelope: ComputerRequestEnvelope; kind: ComputerOperation["kind"]; state: "sending" | "queued" | "claimed" | "unknown" | "uncertain" };
   error?: string;
   notice?: string;
+  /** Gateway lists this computer, but it does not verify here: why (`computer-status.ts`). */
+  problem?: ComputerProblem;
   /** `stalled`: no synced key after {@link CREATED_WAIT_MS}; the computer may not sync this session. */
   created?: { threadId: string; origin: ExecutionOrigin; ready: boolean; stalled?: boolean };
   loaded: boolean;
@@ -228,16 +232,19 @@ export class ComputerSession {
     // The mode of the list just read: with `gateway`, a computer Gateway lists as trusted is trusted.
     const trust = deviceTrustMode(directory);
     const computers: ComputerPresence[] = [];
+    let problem: ComputerProblem | undefined;
     for (const presence of listed.computers) {
-      try { computers.push(await verifyComputerPresence({ presence, scope, reader: { ...sender, trust }, devices: directory.devices })); }
-      catch { /* An unverified computer is never a destination. */ }
+      // An unverified computer is never a destination. When it is this one, the composer says why.
+      const checked = await checkComputerPresence({ presence, scope, reader: { ...sender, trust }, devices: directory.devices });
+      if ("presence" in checked) computers.push(checked.presence);
+      else if (computerIssue(presence, checked.problem).computerId === this.options.computerId) problem = checked.problem;
     }
     if (signal?.aborted) return;
     this.directory = directory.devices;
     this.trust = trust;
     this.serverTime = listed.serverTime;
     this.checkedAt = Date.now();
-    this.update({ computers });
+    this.update({ computers, problem: computers.some((each) => each.computerId === this.options.computerId) ? undefined : problem });
     const computer = computers.find((each) => each.computerId === this.options.computerId);
     if (!computer || !this.awake(computer)) this.needsDescription = true;
   }
@@ -362,6 +369,7 @@ export class ComputerSession {
       const computer = this.state.computers.find((c) => c.computerId === this.options.computerId);
       const reach = computer ? this.reach(computer) : "offline";
       if (reach === "off") throw new Error(`Turn on Remote control on ${computer?.name ?? "this computer"}.`);
+      if (!computer && this.state.problem) throw new Error(issueText(this.state.problem));
       if (!computer || reach !== "awake") throw new Error("Waiting for the computer. Reconnects automatically when Nexus is available.");
       if ((operation.kind === "describeSession" || operation.kind === "describeHandoff" || operation.kind === "compactSession" || operation.kind === "updateSession" || operation.kind === "startSession" && operation.selection) && !computer.capabilities.includes("settings")) throw new Error("Update Nexus on this computer to choose models and payment routes.");
       const now = this.now();
@@ -500,7 +508,8 @@ export function availableBranches(state: Pick<ComputerState, "branches">, projec
   return list && project && list.projectId === project.id && list.revision === project.revision ? list.branches : undefined;
 }
 
-function message(e: unknown) { if (e instanceof CoreError && e.status === 404) return "Update Nexus Gateway to connect computers from this phone."; return e instanceof Error ? e.message : String(e); }
+// Gateway's words that send the person to pay become a fact (`shown-error.ts`); the app's own words stay.
+function message(e: unknown) { if (e instanceof CoreError) return e.status === 404 ? "Update Nexus Gateway to connect computers from this phone." : shownError(e); return e instanceof Error ? e.message : String(e); }
 
 const owners = new WeakMap<CoreClient, Map<string, Promise<ComputerSession>>>();
 /** A route releases only its foreground lease; the same account and phone reacquire the unresolved request. */

@@ -19,6 +19,12 @@ pub fn antigravity_settings(home: &Path) -> PathBuf {
     crate::shell::profile_under(Agent::Antigravity, home).join("settings.json")
 }
 
+/// Antigravity's shared configuration file under `home` (`~/.gemini/config/config.json`), where `agy acp` reads
+/// `userSettings.globalPermissionGrants`.
+pub fn antigravity_config(home: &Path) -> PathBuf {
+    home.join(".gemini").join("config").join("config.json")
+}
+
 /// Whether Antigravity's settings file under `home` makes `agy` bill an API key, read without running `agy`. A
 /// `modelProvider` there does ([`Login::ApiKey`]), and with the key gone it refuses to start rather than use the plan.
 /// Without one it uses the person's Google sign-in, which its check reads (`/usage`): `None` here. No home folder
@@ -41,6 +47,12 @@ impl LocalAgentT for Antigravity {
         _dir: &'a std::path::Path,
     ) -> super::CatalogFuture<'a> {
         Box::pin(async { None })
+    }
+
+    /// ACP refuses unlisted IDs. Older versions accept only the Gemini models in their list.
+    /// Without a parsed version, the Gemini list may omit models ACP accepts.
+    fn models_are_complete(&self, version: Option<&str>) -> bool {
+        version.and_then(crate::read_version).is_some()
     }
 
     fn models<'a>(

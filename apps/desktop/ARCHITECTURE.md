@@ -1,0 +1,107 @@
+# Desktop architecture
+
+This file describes how the desktop app is built today and where it must go.
+People and agents who change `apps/desktop` read it before they add a feature or move code.
+[AGENTS.md](AGENTS.md) holds the day-to-day rules. [README.md](README.md) covers install, run and package.
+
+## Today
+
+`Workspace` (`src/workspace/mod.rs`) is the root view of a window.
+It also holds the state of almost every feature.
+Measured on 2026-12-01 (`src/` and `src/workspace/`):
+
+- `Workspace` has 242 fields.
+- 229 files contain `impl Workspace`.
+- `src/workspace/` has 445 files.
+- 92 calls to `self.sync_*(` repair state.
+- 537 lines contain a `"/v1/` Gateway path.
+- 98 distinct `NEXUS_*` names appear in `src/`. The check now counts only the ones outside `services/config.rs`.
+- 115 Rust files sit directly in `src/`.
+
+One struct that owns everything causes four kinds of bugs.
+
+- A change in one feature breaks another, because both write the same fields.
+- State goes stale when the organization, session or view changes.
+  `leave_org` (`src/workspace/org_scope.rs`) resets fields one by one.
+  A new field that nobody adds to that list leaks into the next organization.
+- Views repair state while they draw. The `sync_*` calls do this.
+  A repair in `render` hides the real bug and costs frame time.
+- Any `cx.notify()` on `Workspace` redraws the whole window.
+
+Some code already follows the target shape.
+
+- `src/pages/` and `src/side/` hold self-contained views. They never add fields to `Workspace`.
+- `src/workspace/overlay.rs` keeps the open menu or dialog in one `Option<Overlay>`.
+  Esc closes every overlay through one path.
+
+## Target
+
+The app has five layers. A layer may use the layers below it, never the layers above it.
+
+```text
+app        windows, tray, updates, thin Workspace shell
+features   one folder per area, views that read models
+models     state without a view, one owner per domain
+services   Gateway client, config, OS integrations
+ui         widgets, tokens, motion, formatters
+```
+
+- **ui** holds widgets, tokens, motion and formatters. It has no app state and never calls Gateway.
+- **services** holds the typed Gateway client (`nexus-client`), the config and the OS integrations.
+  The config is one typed struct that reads every `NEXUS_*` setting. Services have no views.
+- **models** hold state without a view. Each domain has one owner:
+  account and organization scope, Code sessions, chats, catalog and spend, notices, navigation.
+  A model is a GPUI `Entity`. It changes only through its own methods.
+  It reports changes as typed events (`EventEmitter`).
+- **features** have one folder per area: home and new session, chat, Code session, Assistant,
+  library, inbox, palette, sidebar, composer, pages and side tools.
+  A view reads models and subscribes to their events.
+- **app** holds `main`, windows, the tray and updates.
+  It also holds the thin `Workspace` shell: layout, routing (one `set_view`) and the one overlay.
+  The shell owns no feature state.
+
+The target layout of `src/`:
+
+```text
+src/
+  main.rs
+  app/          windows, tray, updates, workspace shell, set_view, overlay
+  features/     home, chat, code_session, assistant, library, inbox, palette,
+                sidebar, composer, pages, side
+  models/       account, code_sessions, chats, catalog, notices, navigation
+  services/     config, os, gateway wrappers over nexus-client
+  ui/           widgets, tokens, motion, format
+```
+
+## Rules
+
+- One state has one owner. Change it through that owner's methods.
+- Model one-of-many state as an enum, not as several `bool` or `Option` fields.
+- Reset scoped state by replacing its model. Do not clear it field by field.
+- A feature never reaches into another feature's state. It sends an event or calls the owning model.
+- No `"/v1/` path outside the client.
+- No `NEXUS_*` read outside the config.
+- `render` only builds elements. It never repairs, fetches or syncs state.
+
+## How we get there
+
+Each step ships on its own. The app builds and passes tests after every step.
+
+1. **Docs and guardrails.** Write this file and AGENTS.md. Add the check that stops the counts from growing.
+2. **Moves that keep old paths.** A moved module stays reachable at its old path.
+   A `pub(crate) use` re-export at the crate root does this, so open branches keep compiling.
+3. **One extraction at a time from `Workspace`.** Order:
+   navigation (`set_view`), organization scope, composer and model picker, sidebar, chat,
+   Code session, new-session form, palette, notices.
+   Each extraction moves fields into a model and deletes them from `Workspace`.
+4. **Split features into crates.** Do this last, once `Workspace` is thin.
+   Rust keeps all `impl` blocks of a type in the crate that defines it.
+   So the split waits until no feature adds `impl Workspace`.
+
+## Guardrail
+
+`scripts/architecture_check.py` counts the numbers in "Today" and compares them with a baseline file.
+A count may go down. It may never go up.
+When one grows, the check prints what is new and where it belongs.
+It runs in its own CI job, `architecture`, and takes seconds.
+Run it before you push. See `scripts/architecture_check.py`.

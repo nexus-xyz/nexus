@@ -530,7 +530,7 @@ fn toolbar(input: &Entity<InputState>, refresh: Stateful<Div>, locked: bool, pal
                 .h(px(ui::CONTROL_HEIGHT))
                 .gap(px(8.))
                 .px(px(10.))
-                .rounded(px(8.))
+                .rounded(px(crate::tokens::radius::CONTROL))
                 .bg(palette.hover)
                 .text_size(px(13.))
                 .child(ui::icon(Lucide::Search, palette.icon))

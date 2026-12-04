@@ -651,6 +651,7 @@ mod tests {
             args: vec!["__agent".into()],
             scope: "https://gateway.example|acme".into(),
             prompt_counts: None,
+            memory_sharing: Default::default(),
         };
         let launched = launch(
             &request,

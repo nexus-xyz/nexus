@@ -27,7 +27,7 @@ pub fn build(ctx: DeviceCtx, account: Option<super::Ctx>, _window: &mut Window, 
             if let Some(gateway) = gateway {
                 read(
                     cx,
-                    gateway.query("/v1/tenants/me".into()),
+                    gateway.query(nexus_client::account::TENANT.into()),
                     |this: &mut PrivacyPage, answer, _| {
                         this.account = Some(match answer {
                             Ok(answer) => account_access(&answer)

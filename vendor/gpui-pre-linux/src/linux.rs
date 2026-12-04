@@ -5,6 +5,8 @@ mod keyboard;
 mod platform;
 #[cfg(any(feature = "wayland", feature = "x11"))]
 mod power;
+// Nexus: The D-Bus backend requires ashpd.
+#[cfg(any(feature = "wayland", feature = "x11"))]
 mod system_notifications;
 #[cfg(any(feature = "wayland", feature = "x11"))]
 mod text_system;

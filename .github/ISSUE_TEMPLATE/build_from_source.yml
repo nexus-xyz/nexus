@@ -1,0 +1,46 @@
+name: Build from source problem
+description: The build fails, or the built app does not start.
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read CONTRIBUTING.md first. Then use this form for a build that fails on a clean checkout.
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Give the OS, its version and the CPU architecture. For example Ubuntu 24.04 x86_64 or macOS 15 arm64.
+    validations:
+      required: true
+  - type: input
+    id: rustc
+    attributes:
+      label: Rust toolchain
+      description: Paste the output of `rustc -V`.
+      placeholder: rustc 1.90.0 (1159e78c4 2025-09-14)
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: Paste the output of `git rev-parse HEAD`.
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      description: The command you ran.
+      placeholder: cargo build --release
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Full error
+      description: Paste the whole output, not only the last lines. Remove tokens and private data.
+      render: shell
+    validations:
+      required: true

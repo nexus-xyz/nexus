@@ -152,7 +152,7 @@ impl Workspace {
                         return;
                     }
                     if let Err(error) = this.detach_browser(window, cx) {
-                        this.composer_note = Some(error.into());
+                        this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
                     }
                     cx.notify();
                 },

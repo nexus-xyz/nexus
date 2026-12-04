@@ -9,26 +9,35 @@ use gpui_kit::*;
 
 use super::Workspace;
 use crate::i18n::tr;
-use crate::palette::Palette;
 
-/// Whether the question was answered in this run, even if the answer could not be saved: it is asked again next start.
+/// The question, as its own view: it owns whether it was answered in this run, even if the answer could not be saved
+/// (it is asked again next start), and saves the answer itself. Nothing else in the window hears of it.
 #[derive(Default)]
 pub struct UsagePrompt {
     answered: bool,
 }
 
-impl Workspace {
-    fn answer_usage(&mut self, on: bool, cx: &mut Context<Self>) {
-        // A failed save leaves the setting unchosen, so the next start asks again.
-        let _ = crate::paths::save_usage_data(on);
-        self.usage_prompt.answered = true;
-        cx.notify();
+impl UsagePrompt {
+    /// The window's question, drawn only while it is unanswered and this build asks.
+    pub(super) fn mount(cx: &mut Context<Workspace>) -> Entity<Self> {
+        cx.new(|_| Self::default())
     }
 
-    pub(super) fn render_usage_prompt(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.usage_prompt.answered || !crate::paths::asks_usage_data() {
-            return None;
+    fn answer(&mut self, on: bool, cx: &mut Context<Self>) {
+        // A failed save leaves the setting unchosen, so the next start asks again.
+        let _ = crate::paths::save_usage_data(on);
+        self.answered = true;
+        cx.notify();
+    }
+}
+
+impl Render for UsagePrompt {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.answered || !crate::paths::asks_usage_data() {
+            return div().into_any_element();
         }
+        // The workspace sets the window's colours before its children draw (`pages::Theme`).
+        let palette = crate::pages::palette(cx);
         let button = |id: &'static str, label: SharedString| {
             div()
                 .id(id)
@@ -72,30 +81,28 @@ impl Workspace {
                     .justify_end()
                     .child(
                         button("usage-dont-send", tr("Don't send"))
-                            .on_click(cx.listener(|this, _, _, cx| this.answer_usage(false, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))),
                     )
                     .child(
                         button("usage-send", tr("Send usage data"))
-                            .on_click(cx.listener(|this, _, _, cx| this.answer_usage(true, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))),
                     ),
             );
-        Some(
-            deferred(
-                div()
-                    .id("usage-overlay")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .occlude()
-                    .bg(palette.scrim)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(dialog),
-            )
-            .with_priority(3)
-            .into_any_element(),
+        deferred(
+            div()
+                .id("usage-overlay")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .bg(palette.scrim)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(dialog),
         )
+        .with_priority(3)
+        .into_any_element()
     }
 }

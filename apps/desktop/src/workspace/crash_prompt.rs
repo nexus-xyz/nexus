@@ -17,15 +17,14 @@ use serde_json::Value;
 use super::{Workspace, glyph};
 use crate::crash::{self, SeenCrash};
 use crate::gateway::Verb;
-use crate::palette::Palette;
 
 /// How long the "report went" note stays.
 const SENT_NOTE_FOR: Duration = Duration::from_secs(6);
 const SENT_NOTE: &str = "Nexus quit unexpectedly last time. A crash report went to the Nexus team.";
-const ENDPOINT: &str = "/v1/diagnostics/feedback";
+const ENDPOINT: &str = nexus_client::diagnostics::FEEDBACK;
 
 /// A crash waiting for the person's answer.
-pub struct Open {
+struct Open {
     crash: SeenCrash,
     os_version: String,
     report: Value,
@@ -35,12 +34,22 @@ pub struct Open {
     details: bool,
 }
 
-/// The prompt, or the note after a send without asking.
+/// What the prompt asks of its window.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum CrashEvent {
+    /// "Send report": the window sends this body and answers with `finished`.
+    Send(Value),
+}
+
+impl EventEmitter<CrashEvent> for CrashPrompt {}
+
+/// The prompt after a crash, or the note after a send without asking: its own view, which owns the question, the note
+/// the person typed and where a send stands. The window finds the crash, sends, and hears back as a `CrashEvent`.
 #[derive(Default)]
 pub struct CrashPrompt {
     open: Option<Open>,
     sent_note: bool,
-    _task: Option<Task<()>>,
+    _note_task: Option<Task<()>>,
 }
 
 /// The words for a failed send (`feedback::failure`), naming crash reports.
@@ -48,30 +57,24 @@ fn failure(error: &str) -> SharedString {
     crate::feedback::failure(error, "Crash reports").into()
 }
 
-impl Workspace {
-    /// Once per start, after the first sign-in: take the last run's crash, then send it or ask.
-    pub(super) fn take_crash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        static TAKEN: AtomicBool = AtomicBool::new(false);
-        if TAKEN.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        self.crash_prompt._task = Some(cx.spawn_in(window, async move |this, cx| {
-            // The file and the OS version are read off the UI thread.
-            let found = cx
-                .background_spawn(async { crash::take().map(|seen| (seen, crash::os_version())) })
-                .await;
-            let Some((seen, os_version)) = found else { return };
-            let _ = this.update_in(cx, |this, window, cx| {
-                if crate::paths::error_reports() {
-                    this.send_crash_unasked(seen, os_version, window, cx);
-                } else {
-                    this.ask_crash(seen, os_version, None, window, cx);
-                }
-            });
-        }));
+impl CrashPrompt {
+    /// The window's prompt, whose send reaches `send_crash_report`.
+    pub(super) fn mount(
+        subscriptions: &mut Vec<Subscription>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Entity<Self> {
+        let prompt = cx.new(|_| Self::default());
+        subscriptions.push(
+            cx.subscribe_in(&prompt, window, |this, _, event: &CrashEvent, _, cx| match event {
+                CrashEvent::Send(body) => this.send_crash_report(body.clone(), cx),
+            }),
+        );
+        prompt
     }
 
-    fn ask_crash(
+    /// Ask about `crash`, with `problem` under the note when a send without asking failed.
+    pub(super) fn ask(
         &mut self,
         crash: SeenCrash,
         os_version: String,
@@ -85,7 +88,7 @@ impl Workspace {
                 .rows(3)
         });
         let report = crash::report(&crash, &os_version);
-        self.crash_prompt.open = Some(Open {
+        self.open = Some(Open {
             crash,
             os_version,
             report,
@@ -95,6 +98,81 @@ impl Workspace {
             details: false,
         });
         cx.notify();
+    }
+
+    /// The note after a send without asking, for a few seconds.
+    pub(super) fn show_sent_note(&mut self, cx: &mut Context<Self>) {
+        self.sent_note = true;
+        cx.notify();
+        self._note_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SENT_NOTE_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                this.sent_note = false;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// "Send report": the crash and the note go to the window, once at a time.
+    fn send(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if open.busy {
+            return;
+        }
+        let note = open.note.read(cx).value().to_string();
+        let body = crash::feedback(&open.crash, &open.os_version, &note);
+        open.busy = true;
+        open.problem = None;
+        cx.emit(CrashEvent::Send(body));
+        cx.notify();
+    }
+
+    /// The send's answer: the prompt closes once it went; a failure stays under the note to try again.
+    pub(super) fn finished(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+        match result {
+            Ok(()) => self.open = None,
+            Err(error) => {
+                if let Some(open) = self.open.as_mut() {
+                    open.busy = false;
+                    open.problem = Some(failure(&error));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if self.open.as_ref().is_some_and(|open| !open.busy) {
+            self.open = None;
+            cx.notify();
+        }
+    }
+}
+
+impl Workspace {
+    /// Once per start, after the first sign-in: take the last run's crash, then send it or ask.
+    pub(super) fn take_crash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        static TAKEN: AtomicBool = AtomicBool::new(false);
+        if TAKEN.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        self.prompts.crash_task = Some(cx.spawn_in(window, async move |this, cx| {
+            // The file and the OS version are read off the UI thread.
+            let found = cx
+                .background_spawn(async { crash::take().map(|seen| (seen, crash::os_version())) })
+                .await;
+            let Some((seen, os_version)) = found else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if crate::paths::error_reports() {
+                    this.send_crash_unasked(seen, os_version, window, cx);
+                } else {
+                    let prompt = this.prompts.crash_prompt.clone();
+                    prompt.update(cx, |prompt, cx| prompt.ask(seen, os_version, None, window, cx));
+                }
+            });
+        }));
     }
 
     /// "Send crash and error reports" is on: it goes, and a note says so; a failure asks instead.
@@ -110,93 +188,62 @@ impl Workspace {
         };
         let body = crash::feedback(&crash, &os_version, "");
         let request = account_gateway.request(Verb::Post, ENDPOINT.into(), Some(body));
-        self.crash_prompt._task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.prompts.crash_task = Some(cx.spawn_in(window, async move |this, cx| {
             let sent = request.await;
-            let _ = this.update_in(cx, |this, window, cx| match sent {
-                Ok(_) => this.show_sent_note(window, cx),
-                Err(error) => this.ask_crash(crash, os_version, Some(failure(&error)), window, cx),
+            let _ = this.update_in(cx, |this, window, cx| {
+                let prompt = this.prompts.crash_prompt.clone();
+                prompt.update(cx, |prompt, cx| match sent {
+                    Ok(_) => prompt.show_sent_note(cx),
+                    Err(error) => prompt.ask(crash, os_version, Some(failure(&error)), window, cx),
+                });
             });
         }));
     }
 
-    fn show_sent_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.crash_prompt.sent_note = true;
-        cx.notify();
-        self.crash_prompt._task = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(SENT_NOTE_FOR).await;
-            let _ = this.update(cx, |this, cx| {
-                this.crash_prompt.sent_note = false;
-                cx.notify();
-            });
-        }));
-    }
-
-    /// "Send report": the crash and the note; the prompt closes once it went.
-    fn send_crash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The prompt's "Send report": send `body`, and tell the prompt how it went.
+    fn send_crash_report(&mut self, body: Value, cx: &mut Context<Self>) {
+        let prompt = self.prompts.crash_prompt.clone();
         let Some(account_gateway) = self.account_gateway() else {
-            return;
-        };
-        let Some(open) = self.crash_prompt.open.as_mut() else {
-            return;
-        };
-        if open.busy {
-            return;
-        }
-        let note = open.note.read(cx).value().to_string();
-        let body = crash::feedback(&open.crash, &open.os_version, &note);
-        open.busy = true;
-        open.problem = None;
-        let request = account_gateway.request(Verb::Post, ENDPOINT.into(), Some(body));
-        cx.notify();
-        self.crash_prompt._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let sent = request.await;
-            let _ = this.update(cx, |this, cx| {
-                match sent {
-                    Ok(_) => this.crash_prompt.open = None,
-                    Err(error) => {
-                        if let Some(open) = this.crash_prompt.open.as_mut() {
-                            open.busy = false;
-                            open.problem = Some(failure(&error));
-                        }
-                    }
-                }
-                cx.notify();
+            prompt.update(cx, |prompt, cx| {
+                prompt.finished(Err("Sign in to send a crash report.".into()), cx)
             });
+            return;
+        };
+        let request = account_gateway.request(Verb::Post, ENDPOINT.into(), Some(body));
+        self.prompts.crash_task = Some(cx.spawn(async move |_, cx| {
+            let sent = request.await;
+            let _ = prompt.update(cx, |prompt, cx| prompt.finished(sent.map(|_| ()), cx));
         }));
     }
+}
 
-    fn close_crash(&mut self, cx: &mut Context<Self>) {
-        if self.crash_prompt.open.as_ref().is_some_and(|open| !open.busy) {
-            self.crash_prompt.open = None;
-            cx.notify();
-        }
-    }
-
-    /// The prompt over the window, or the note after a send without asking.
-    pub(super) fn render_crash_prompt(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.crash_prompt.sent_note && self.crash_prompt.open.is_none() {
-            return Some(
-                deferred(
-                    div().absolute().bottom(px(24.)).left_0().w_full().child(
-                        h_flex().w_full().justify_center().child(
-                            div()
-                                .px(px(14.))
-                                .py(px(10.))
-                                .rounded(px(10.))
-                                .floating_ground(10., palette.pop, true, &palette)
-                                .border_1()
-                                .border_color(palette.border)
-                                .shadow(palette.pop_shadow(palette.border))
-                                .text_size(px(13.))
-                                .child(SENT_NOTE),
-                        ),
+impl Render for CrashPrompt {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The workspace sets the window's colours before its children draw (`pages::Theme`).
+        let palette = crate::pages::palette(cx);
+        if self.sent_note && self.open.is_none() {
+            return deferred(
+                div().absolute().bottom(px(24.)).left_0().w_full().child(
+                    h_flex().w_full().justify_center().child(
+                        div()
+                            .px(px(14.))
+                            .py(px(10.))
+                            .rounded(px(10.))
+                            .floating_ground(10., palette.pop, true, &palette)
+                            .border_1()
+                            .border_color(palette.border)
+                            .shadow(palette.pop_shadow(palette.border))
+                            .text_size(px(13.))
+                            .child(SENT_NOTE),
                     ),
-                )
-                .with_priority(3)
-                .into_any_element(),
-            );
+                ),
+            )
+            .with_priority(3)
+            .into_any_element();
         }
-        let open = self.crash_prompt.open.as_ref()?;
+        let Some(open) = self.open.as_ref() else {
+            return div().into_any_element();
+        };
         let always = crate::paths::error_reports();
         let button = |id: &'static str, label: &'static str, primary: bool| {
             div()
@@ -252,7 +299,7 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(|style| style.bg(palette.hover))
                             .child(glyph(Lucide::X, palette.icon))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_crash(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                     ),
             )
             .child(div().text_size(px(13.)).text_color(palette.muted).child(
@@ -291,7 +338,7 @@ impl Workspace {
                     ))
                     .child("What the report holds")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(open) = this.crash_prompt.open.as_mut() {
+                        if let Some(open) = this.open.as_mut() {
                             open.details = !open.details;
                             cx.notify();
                         }
@@ -351,31 +398,29 @@ impl Workspace {
                     .justify_end()
                     .child(
                         button("crash-dont-send", "Do not send", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.close_crash(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                     )
                     .child(
                         button("crash-send", if open.busy { "Sending…" } else { "Send report" }, true)
-                            .on_click(cx.listener(|this, _, window, cx| this.send_crash(window, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                     ),
             );
-        Some(
-            deferred(
-                div()
-                    .id("crash-overlay")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .occlude()
-                    .bg(palette.scrim)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(dialog),
-            )
-            .with_priority(3)
-            .into_any_element(),
+        deferred(
+            div()
+                .id("crash-overlay")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .bg(palette.scrim)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(dialog),
         )
+        .with_priority(3)
+        .into_any_element()
     }
 }
 

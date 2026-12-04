@@ -312,12 +312,12 @@ impl Workspace {
     }
 
     pub(super) fn render_chat(&mut self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.entries.is_empty() && !self.opening;
+        let empty = self.entries.is_empty() && !self.chat_open.loading;
         if self.find.open && empty {
             self.find.open = false;
         }
         self.refresh_find(cx);
-        let open = self.chat_rewind.as_ref().map(|open| {
+        let open = self.chat_edits.rewind.as_ref().map(|open| {
             let mut hasher = DefaultHasher::new();
             let lines = open
                 .editor
@@ -327,11 +327,13 @@ impl Workspace {
             (open.entry, hasher.finish())
         });
         self.chat_list
-            .sync_open(&self.entries, open, self.opening, &self.notice);
+            .sync_open(&self.entries, open, self.chat_open.loading, &self.notice);
         let chat = v_flex().flex_1().min_w(px(0.)).h_full();
         if empty {
-            // A new chat: the launch head and the composer together in the middle, as the Nexus app's new session with
-            // No project picked (`new_code.rs`).
+            // An empty Gateway chat: the launch head and the composer together in the middle. New session (`new_code.rs`)
+            // is the only way in from the app now; this stays for the panel and the history's first place.
+            // TODO: move the open Gateway chat's transcript and composer into `code_view.rs`, then delete
+            // this branch, `session_picker.rs` and `Workspace::new_chat`.
             let heading = self.render_launch_head(palette).into_any_element();
             // The art behind the window marks this screen, and its "Background" button is last, over the column, so it
             // takes its clicks.
@@ -351,7 +353,7 @@ impl Workspace {
                             .w_full()
                             .max_w(px(self.chat_widths().composer))
                             .gap(px(8.))
-                            .child(self.render_composer(palette, cx))
+                            .child(self.composer.element())
                             // The where line under the box, as on Code's Home: "No project" and where it runs.
                             .child(self.render_where_line(true, palette, cx)),
                     )
@@ -383,7 +385,7 @@ impl Workspace {
                         // The Nexus app keeps its composer about 30px off the window's foot.
                         .pb(px(28.))
                         .children(self.render_move_here(palette, cx))
-                        .child(self.render_composer(palette, cx));
+                        .child(self.composer.element());
                     self.floating_dock(dock, palette, cx)
                 }),
         )
@@ -392,7 +394,7 @@ impl Workspace {
     /// The chat's transcript: the list of messages, the fade under the title, the minimap, the find bar and the jump
     /// to the latest. Drawn in its own pane (`pane.rs`).
     pub(super) fn render_chat_scroll(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let away = !self.chat_list.list.is_following_tail() && !self.opening;
+        let away = !self.chat_list.list.is_following_tail() && !self.chat_open.loading;
         let state = self.chat_list.list.clone();
         div()
             .relative()
@@ -427,7 +429,7 @@ impl Workspace {
                 column.pt(top).child(self.render_entry(entry, last, palette, cx))
             }
             None => {
-                let loading = self.opening;
+                let loading = self.chat_open.loading;
                 let notice = self.notice.clone();
                 // Room for the composer floating over the list's foot.
                 let column = column.pb(px(36.) + self.dock_room());
@@ -482,7 +484,7 @@ impl Workspace {
     /// other link opens in the browser.
     fn link_opener(&self) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
         let gateway = self.account_gateway();
-        let org = self.account.as_ref().map(|account| account.org.clone());
+        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
         move |href, _, _, cx| match crate::library::page_link(href) {
             Some(id) if let Some(gateway) = &gateway => {
                 let path = match &org {
@@ -503,10 +505,7 @@ impl Workspace {
             return;
         };
         let id = page.page_id.clone();
-        let path = match self.account.as_ref().map(|account| account.org.clone()) {
-            Some(org) => format!("/app/{org}/pages/{id}"),
-            None => format!("/app?next=/pages/{id}"),
-        };
+        let path = self.page_path(&id);
         self.page_opening = Some((id.clone(), page.version));
         // A version the person had open lately is still loaded: it shows at once, without asking Gateway.
         if !auto && self.show_kept_page(&format!("{id}@{}", page.version), cx) {
@@ -704,7 +703,8 @@ impl Workspace {
             Role::User => {
                 // Rewind's confirmation keeps the actions showing, as the Nexus app's open popover does.
                 let confirming = self
-                    .chat_rewind
+                    .chat_edits
+                    .rewind
                     .as_ref()
                     .is_some_and(|open| open.entry == entry.id && open.editor.is_none());
                 let prompt_actions = self.render_prompt_actions(entry, palette, cx);
@@ -841,7 +841,9 @@ impl Workspace {
                                             actions(last)
                                                 .flex_none()
                                                 .when(done, |row| row.child(copy))
-                                                .when(done && last && self.asking.is_none(), |row| row.child(again))
+                                                .when(done && last && self.chat_turns.asking.is_none(), |row| {
+                                                    row.child(again)
+                                                })
                                                 .when(entry.stopped, |row| {
                                                     row.child(
                                                         div()

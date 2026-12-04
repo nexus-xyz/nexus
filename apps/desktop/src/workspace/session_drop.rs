@@ -6,6 +6,10 @@
 //! landing among the others unpins it. Dropped on a group, it goes in that group; dropped on its own project's head or
 //! foot, it comes back on top. A drag of a picked row carries the other picked sessions: each goes where
 //! it goes, by [`plan_one`].
+//!
+//! A section the person made (`session_sections.rs`) is one more list: any session lands in it, from any project, on
+//! its rows or its head; dropped on its own project's head or rows, it leaves the section. A project still takes back
+//! only its own sessions. The session menu's Move to section asks the same rule.
 
 use std::rc::Rc;
 
@@ -18,8 +22,17 @@ use crate::code::Aside;
 pub(super) enum Place {
     /// A Code project, by its lead's id (`repo_groups.rs`).
     Project(String),
+    /// A section the person made, by its id.
+    Section(String),
     Aside(Aside),
     Archived,
+}
+
+impl Place {
+    /// Whether it is a list a session lives in, a project or a section, rather than a group it was put aside in.
+    fn listed(&self) -> bool {
+        matches!(self, Place::Project(_) | Place::Section(_))
+    }
 }
 
 /// What a drop needs to know of the dragged session.
@@ -43,12 +56,14 @@ impl Facts {
     }
 }
 
-/// A spot in a project's list: before or after one of its sessions.
+/// A spot in a project's or a section's list: before or after one of its sessions.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Spot {
-    /// The project, by its lead's id: its order is kept under it (`project_groups.rs`).
+    /// The list's order key: a project's lead's id, or a section's `project_groups::section_key` (`project_groups.rs`).
     pub project: String,
-    /// The project's Code projects: one per copy of the repository.
+    /// The section the list is, if it is one: it takes any session.
+    pub section: Option<String>,
+    /// The project's Code projects: one per copy of the repository. None for a section.
     pub members: Rc<[String]>,
     /// The project's sessions in their order on screen.
     pub listed: Rc<[String]>,
@@ -64,8 +79,10 @@ pub(super) struct Spot {
 pub(super) enum Target {
     /// A row of a project: the session lands at this spot.
     Row(Spot),
-    /// A project's head or foot: a session put aside comes back to it.
+    /// A project's head or foot: a session put aside comes back to it, and one in a section leaves it.
     Project { lead: String, members: Rc<[String]> },
+    /// A section's head, or its empty line: the session goes in it, at the top.
+    Section(String),
     /// "Settled", "Snoozed" or "Archived".
     Group(Place),
     /// One of the snooze presets shown under "Snoozed" during a drag: snoozed until this time (ms).
@@ -78,6 +95,7 @@ impl Target {
         match self {
             Target::Row(_) | Target::SnoozeUntil(_) => None,
             Target::Project { lead, .. } => Some(Place::Project(lead.clone())),
+            Target::Section(id) => Some(Place::Section(id.clone())),
             Target::Group(place) => Some(place.clone()),
         }
     }
@@ -96,12 +114,21 @@ pub(super) enum Put {
     Return,
 }
 
-/// What a drop does: where the session goes, whether it is pinned or unpinned, and the spot it lands at.
+/// Which list a session is filed in: a section, or its own project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum File {
+    Section(String),
+    Project,
+}
+
+/// What a drop does: where the session goes, whether it is pinned or unpinned, the spot it lands at, and the list it
+/// is filed in when that changes.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Plan {
     pub put: Put,
     pub pin: Option<bool>,
     pub spot: Option<Spot>,
+    pub file: Option<File>,
 }
 
 /// What dropping `drag` on `target` does to the dragged session itself; None when that target does not take it. A
@@ -125,20 +152,27 @@ pub(super) fn plan_one(drag: &Facts, target: &Target) -> Option<Plan> {
         put,
         pin: None,
         spot: None,
+        file: None,
     };
+    // A listed session stays listed; one put aside or archived comes back.
+    let come = if from.listed() { Put::Stay } else { Put::Return };
     match target {
         Target::Row(spot) => {
-            if drag.linked || drag.all().any(|one| one.id == spot.id) || !spot.members.contains(&drag.project) {
+            if drag.linked || drag.all().any(|one| one.id == spot.id) {
                 return None;
             }
+            let file = match &spot.section {
+                // A section takes any session.
+                Some(section) => (*from != Place::Section(section.clone())).then(|| File::Section(section.clone())),
+                // A project takes only its own, and one from a section leaves it.
+                None if !spot.members.contains(&drag.project) => return None,
+                None => matches!(from, Place::Section(_)).then_some(File::Project),
+            };
             Some(Plan {
-                put: if matches!(from, Place::Project(_)) {
-                    Put::Stay
-                } else {
-                    Put::Return
-                },
+                put: come,
                 pin: (spot.pinned != drag.pinned).then_some(spot.pinned),
                 spot: Some(spot.clone()),
+                file,
             })
         }
         Target::Group(Place::Aside(Aside::Settled)) => {
@@ -149,9 +183,28 @@ pub(super) fn plan_one(drag: &Facts, target: &Target) -> Option<Plan> {
         }
         Target::SnoozeUntil(at) => (*from != Place::Aside(Aside::Snoozed)).then(|| put(Put::Snooze(Some(*at)))),
         Target::Group(Place::Archived) => (*from != Place::Archived).then(|| put(Put::Archive)),
-        Target::Group(Place::Project(_)) => None,
+        Target::Group(Place::Project(_) | Place::Section(_)) => None,
         Target::Project { members, .. } => {
-            (members.contains(&drag.project) && !matches!(from, Place::Project(_))).then(|| put(Put::Return))
+            if !members.contains(&drag.project) {
+                return None;
+            }
+            match from {
+                Place::Project(_) => None,
+                Place::Section(_) => Some(Plan {
+                    file: Some(File::Project),
+                    ..put(Put::Stay)
+                }),
+                Place::Aside(_) | Place::Archived => Some(put(Put::Return)),
+            }
+        }
+        Target::Section(id) => {
+            if drag.linked || *from == Place::Section(id.clone()) {
+                return None;
+            }
+            Some(Plan {
+                file: Some(File::Section(id.clone())),
+                ..put(come)
+            })
         }
     }
 }

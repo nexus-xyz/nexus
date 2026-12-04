@@ -38,6 +38,9 @@ pub(super) struct RepoGroup<'a, T> {
     pub lead: &'a CodeProject,
     pub members: Vec<&'a CodeProject>,
     pub sessions: Vec<T>,
+    /// A Gateway project's group (`project_store.rs`): `lead` stands for the Gateway project, `gw:<id>`, and is none of
+    /// the members.
+    pub gateway: bool,
 }
 
 impl<'a, T> RepoGroup<'a, T> {
@@ -78,6 +81,7 @@ pub(super) fn group<'a>(listed: Vec<(&'a CodeProject, Vec<&'a CodeSession>)>) ->
                     lead: project,
                     members: vec![project],
                     sessions,
+                    gateway: false,
                 });
             }
         }
@@ -91,15 +95,23 @@ pub(super) fn group<'a>(listed: Vec<(&'a CodeProject, Vec<&'a CodeSession>)>) ->
 }
 
 /// All the projects, one per repository, with no sessions: the new session's project menu.
+/// The empty workspace (`CodeProject::empty_workspace`) is no project to pick, so it is left out.
 pub(super) fn group_projects(projects: &[CodeProject]) -> Vec<RepoGroup<'_, ()>> {
-    group(projects.iter().map(|project| (project, Vec::new())).collect())
-        .into_iter()
-        .map(|group| RepoGroup {
-            lead: group.lead,
-            members: group.members,
-            sessions: Vec::new(),
-        })
-        .collect()
+    group(
+        projects
+            .iter()
+            .filter(|project| !project.empty_workspace)
+            .map(|project| (project, Vec::new()))
+            .collect(),
+    )
+    .into_iter()
+    .map(|group| RepoGroup {
+        lead: group.lead,
+        members: group.members,
+        sessions: Vec::new(),
+        gateway: false,
+    })
+    .collect()
 }
 
 #[cfg(test)]
@@ -124,6 +136,7 @@ mod tests {
             sessions: Vec::new(),
             machine: machine.map(String::from),
             added_at: 0,
+            empty_workspace: false,
         }
     }
 

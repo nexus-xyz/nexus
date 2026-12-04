@@ -1,4 +1,5 @@
 use core::prelude::v1::test;
+use std::rc::Rc;
 
 use super::*;
 
@@ -69,6 +70,7 @@ fn a_snooze_preset_names_its_time() {
 fn spot(id: &str, members: &[&str], pinned: bool) -> Spot {
     Spot {
         project: "repo".into(),
+        section: None,
         members: members.iter().map(|member| member.to_string()).collect(),
         listed: ["a", "b", "c"].map(String::from).into_iter().collect(),
         id: id.into(),
@@ -193,6 +195,7 @@ fn a_drop_changes_only_what_it_must() {
         put: Put::Stay,
         pin: None,
         spot: None,
+        file: None,
     };
     assert!(
         changes("a", &from_project, &stay, None).is_none(),
@@ -245,4 +248,72 @@ fn a_drop_changes_only_what_it_must() {
         changes("a", &from_project, &archive, None).is_none(),
         "archive.rs archives"
     );
+}
+
+/// A spot in section `week`'s list, next to `id`.
+fn section_spot(id: &str, pinned: bool) -> Target {
+    Target::Row(Spot {
+        project: crate::project_groups::section_key("week"),
+        section: Some("week".into()),
+        members: Rc::from(Vec::new()),
+        ..spot(id, &[], pinned)
+    })
+}
+
+#[test]
+fn a_section_takes_any_session_from_any_project() {
+    let file = |plan: Option<Plan>| plan.and_then(|plan| plan.file);
+    let week = || Some(File::Section("week".into()));
+    for project in ["repo", "other"] {
+        let listed = Facts {
+            project: project.into(),
+            ..drag(Place::Project(project.into()))
+        };
+        // On its head, and on its rows.
+        let on_head = plan(&listed, &Target::Section("week".into())).expect("it goes in");
+        assert_eq!((on_head.put, on_head.file.clone()), (Put::Stay, week()));
+        let on_row = plan(&listed, &section_spot("b", false)).expect("it goes in");
+        assert_eq!(on_row.file, week(), "from {project}");
+        assert!(on_row.spot.is_some(), "at the spot");
+    }
+    // One already there moves among its rows, and its head takes it no more.
+    let there = drag(Place::Section("week".into()));
+    assert_eq!(plan(&there, &Target::Section("week".into())), None);
+    let moved = plan(&there, &section_spot("b", false)).expect("it moves");
+    assert_eq!((moved.put, moved.file), (Put::Stay, None));
+    // From another section, it changes section.
+    let elsewhere = drag(Place::Section("later".into()));
+    assert_eq!(file(plan(&elsewhere, &Target::Section("week".into()))), week());
+    // Put aside, it comes back, into the section.
+    let snoozed = drag(Place::Aside(Aside::Snoozed));
+    let back = plan(&snoozed, &Target::Section("week".into())).unwrap();
+    assert_eq!((back.put, back.file), (Put::Return, week()));
+    // A linked session moves with its family only.
+    let linked = Facts {
+        linked: true,
+        ..drag(Place::Project("repo".into()))
+    };
+    assert_eq!(plan(&linked, &Target::Section("week".into())), None);
+    assert_eq!(plan(&linked, &section_spot("b", false)), None);
+    // Pinned edges hold in a section as in a project.
+    let listed = drag(Place::Project("repo".into()));
+    assert_eq!(plan(&listed, &section_spot("b", true)).unwrap().pin, Some(true));
+}
+
+#[test]
+fn a_session_leaves_its_section_only_for_its_own_project() {
+    let in_section = drag(Place::Section("week".into()));
+    let head = |members: &[&str]| Target::Project {
+        lead: "repo".into(),
+        members: members.iter().map(|member| member.to_string()).collect(),
+    };
+    let out = plan(&in_section, &head(&["repo"])).expect("its project takes it back");
+    assert_eq!((out.put, out.file.clone()), (Put::Stay, Some(File::Project)));
+    let on_row = plan(&in_section, &row("b", false)).expect("onto its project's row");
+    assert_eq!(on_row.file, Some(File::Project));
+    // A Gateway project, or any other, takes only its own sessions.
+    assert_eq!(plan(&in_section, &head(&["other"])), None);
+    assert_eq!(plan(&in_section, &Target::Row(spot("b", &["other"], false))), None);
+    // Filing alone changes no field of the session: the store keeps it.
+    assert!(changes("a", &in_section.from, &out, None).is_none());
 }
