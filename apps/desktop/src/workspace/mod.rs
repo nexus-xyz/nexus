@@ -2516,18 +2516,20 @@ impl Workspace {
                 }
             }
             let local = local.or_else(|| reopened.as_ref().map(CodeStore::reader));
-            let (projects, archived, archived_projects) = match local {
+            let (projects, archived, archived_projects, children) = match local {
                 Some(reader) => {
                     let (projects, archived) = reader.overview();
-                    (projects, archived, reader.archived_projects())
+                    (projects, archived, reader.archived_projects(), reader.cloud_children())
                 }
                 None => match opening_error {
-                    Some(error) => (Err(error), Ok(Vec::new()), Ok(Vec::new())),
-                    None => (Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())),
+                    Some(error) => (Err(error), Ok(Vec::new()), Ok(Vec::new()), Vec::new()),
+                    None => (Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new()), Vec::new()),
                 },
             };
             let (mut projects, local_error) =
                 code_recovery::with_remote(projects, if only_local { Vec::new() } else { machines.projects() });
+            // A cloud child sits in its local parent's tree, not in a cloud project of its own.
+            crate::code::cloud_children::adopt(&mut projects, &children, &machines.cloud());
             // One order for this computer's, the servers' and the cloud's projects; activity never moves one.
             projects.sort_by(crate::code::project_order);
             let archived = archived.map(|mut archived| {

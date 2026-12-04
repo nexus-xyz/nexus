@@ -19,6 +19,7 @@ use nexus_workbench::store::Store;
 use nexus_workbench::subagent::{self, Nest, Slot};
 use serde_json::Value;
 
+pub mod cloud_children;
 #[cfg(test)]
 mod overview_tests;
 mod subagents;
@@ -909,6 +910,11 @@ impl CodeReader {
             .map(|projects| group(projects, active, None))
             .map_err(|error| error.to_string());
         (projects, Ok(archived))
+    }
+
+    /// The cloud children this computer's sessions started ([`cloud_children::adopt`] files them).
+    pub fn cloud_children(&self) -> Vec<nexus_workbench::linked::cloud::CloudChild> {
+        self.store().cloud_children().unwrap_or_default()
     }
 
     #[cfg(test)]

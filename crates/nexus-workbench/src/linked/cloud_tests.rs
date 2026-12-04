@@ -248,6 +248,11 @@ async fn a_gateway_child_starts_as_a_cloud_session_under_its_parent() {
         s.workbench.cloud_children("t_parent").expect("children"),
         vec![started.clone()]
     );
+    // The app's reader lists it too, to file it under its parent.
+    assert_eq!(
+        s.workbench.store().reader().cloud_children().expect("read"),
+        vec![started.clone()]
+    );
     // No local session: the child is only Gateway's.
     assert!(
         s.workbench

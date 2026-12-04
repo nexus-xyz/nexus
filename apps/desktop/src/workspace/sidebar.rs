@@ -26,6 +26,9 @@ use crate::motion;
 use crate::palette::Palette;
 
 #[cfg(test)]
+#[path = "cloud_child_tree_tests.rs"]
+mod cloud_child_tree_tests;
+#[cfg(test)]
 #[path = "project_gap_tests.rs"]
 mod project_gap_tests;
 #[cfg(test)]
