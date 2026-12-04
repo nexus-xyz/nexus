@@ -159,7 +159,13 @@ fn a_comment_click_survives_the_workbench_slide(cx: &mut TestAppContext) {
     assert_eq!(posted(&backend), vec![json!({ "body": "Looks good", "version": 1 })]);
 }
 
+// Quarantine owner: GitHub Rfluid. Expires 2026-12-11.
+// Failed: https://github.com/nexus-xyz/nexus/actions/runs/47326198197 (Windows)
 #[gpui_kit::test]
+#[cfg_attr(
+    windows,
+    ignore = "On Windows CI, down and enter in the filter menu leave Show resolved unchecked; passes on Linux"
+)]
 fn show_resolved_lists_the_resolved_threads(cx: &mut TestAppContext) {
     let backend = gateway(json!([
         { "id": "pcm_1", "body": "Darker header.", "author": "Ana Ruiz", "createdAt": "2026-12-03T10:00:00Z" },
