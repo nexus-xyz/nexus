@@ -170,10 +170,9 @@ mod tests {
         );
     }
 
-    /// The vector the kit's pin checks too (`packages/kit/src/device-trust-pin.ts`). Cases with no memory run once
-    /// `settle_trust` drops its new-computer arm: the vector already holds the rule after that.
+    /// The vector the kit's pin checks too (`packages/kit/src/device-trust-pin.ts`), every case.
     #[test]
-    fn the_shared_vector_holds_with_approval_memory() {
+    fn the_shared_vector_holds() {
         let vector: serde_json::Value =
             serde_json::from_str(include_str!("../../../tests/fixtures/device-trust-pin.json")).expect("fixture");
         let mode = |value: &serde_json::Value| match value.as_str() {
@@ -188,7 +187,8 @@ mod tests {
             match case["memory"].as_str() {
                 Some("verified") => relied(&keys, OWNER),
                 Some("anchor") => confirmed_approver(&keys, OWNER),
-                _ => continue,
+                Some("none") => {}
+                other => panic!("unknown memory {other:?}"),
             }
             for step in case["steps"].as_array().expect("steps") {
                 let owner = step["owner"]
@@ -206,7 +206,7 @@ mod tests {
             }
             ran += 1;
         }
-        assert!(ran >= 4, "the vector's cases with approval memory ran");
+        assert_eq!(ran, vector["cases"].as_array().expect("cases").len(), "every case ran");
     }
 
     #[test]
