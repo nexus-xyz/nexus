@@ -1,6 +1,6 @@
 ## What
 
-<!-- What does this change do, and why? Link the issue: Closes #123. This text is public: no internal ticket ids, links or private repository names. -->
+<!-- What does this change do, and why? Link the issue: Closes #123 -->
 
 ## How I tested it
 
