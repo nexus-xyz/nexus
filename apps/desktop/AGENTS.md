@@ -16,6 +16,8 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   the clone form and the server folder form; ask `clones.busy(cx)` and close both with `clones.clear()`).
   The clone form is its own entity (`CloneForm`, `clones.form()`): it owns its fields and its progress poll, and asks
   the window to clone with `CloneEvent::Submit`.
+  The server folder form is one too (`ServerFolder`, `clones.server()`): it owns its fields, its clone poll and
+  the server calls, and tells the window with `ServerFolderEvent` (submit a folder, submit a clone, opened a folder).
   `NoticeHost` (`workspace/notice_host.rs`), `Sidebar` (`workspace/sidebar.rs`, `sidebar.view`) and `SearchPalette`
   (`workspace/palette_view.rs`) are their own entities, as are the dialogs `FeedbackDialog` (`feedback_dialog.rs`),
   `CrashPrompt`, `UsagePrompt` and `OutsidePrompt`. A dialog in `Overlay` holds its view and subscription together.

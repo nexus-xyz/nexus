@@ -472,8 +472,8 @@ impl Workspace {
             .map(|form| (&form.source, &form.parent, &form.progress, &form.problem))
             .or_else(|| {
                 self.clones
-                    .server
-                    .as_ref()
+                    .server()
+                    .map(|folder| folder.read(cx))
                     .and_then(|form| form.clone.as_ref())
                     .map(|form| (&form.source, &form.parent, &form.progress, &form.problem))
             });
@@ -531,8 +531,8 @@ impl Workspace {
         let clone = dialog.mode == Mode::Clone;
         let uncertain = self
             .clones
-            .server
-            .as_ref()
+            .server()
+            .map(|folder| folder.read(cx))
             .and_then(|form| form.clone.as_ref())
             .is_some_and(|clone_form| clone && clone_form.uncertain);
         let browser = dialog.browser.as_ref().filter(|_| !clone);
