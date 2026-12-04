@@ -27,6 +27,12 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   takes the dialog back to step one.
   has no copy. Read it with `cloud_ui.missing_repo(cx)` and `missing_on(cx)`, open it with `set_missing`; it sends
   `MissingEvent` (clone, cloud, cancel).
+  Add a project is its own view too (`ProjectDialog`, `workspace/project_dialog/dialog.rs`, field `project_dialog`,
+  read with `project_dialog_view()`). It owns the mode, the chosen computer and its menu, the typed repository, the
+  folder field, the adding flag and the focus, and follows the servers itself. Open it with `open_project_dialog`. It
+  sends `ProjectDialogEvent` (close, open settings, open forms, clear forms, start a clone, add the folder), and the
+  window answers in `project_dialog.rs`. On open forms the window opens the clone form in `clones` and hands it back
+  weakly (`ProjectDialog::forms_opened`) in the same step, which moves the focus to its first field.
   The sign-in page is its own view (`SignIn`, `workspace/sign_in_view.rs`, field `sign_in.view`). It owns the form, the
   code's countdown and the sidebar's collapse onto it, and sends `SignInEvent` (submit, cancel, new code, switched,
   continue without an account, tick). The window answers in `sign_in.rs` and hands it what it shows with `show`.

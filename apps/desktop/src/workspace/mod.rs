@@ -630,7 +630,7 @@ pub struct Workspace {
     /// The one title being renamed in place: a session's or chat's row, a session's title or the open chat's
     /// (`rename_form.rs`).
     rename: Option<rename_form::RenameSlot>,
-    project_dialog: Option<project_dialog::ProjectDialog>,
+    project_dialog: Option<project_dialog::ProjectDialogSlot>,
     /// Add artifacts, or Add to a session (`artifact_picker.rs`), while open or leaving.
     artifact_picker: Option<artifact_picker::ArtifactPicker>,
     /// Which side of its chip the where line's open menu takes (`menu_side.rs`).
@@ -4510,7 +4510,7 @@ impl Render for Workspace {
             .child(self.prompts.usage_prompt.clone())
             .children(self.render_link_menu())
             .children(self.render_feedback())
-            .children(self.render_project_dialog(palette, cx))
+            .children(self.render_project_dialog())
             .children(self.groups.new_project.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.groups.import_sheet.as_ref().map(|(sheet, _)| sheet.clone()))
             .children(self.render_missing_dialog(palette, cx))
