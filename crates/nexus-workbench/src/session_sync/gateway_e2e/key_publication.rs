@@ -86,7 +86,8 @@ async fn a_copy_received_without_acknowledgement_remains_an_exposure_before_the_
         true,
     )
     .await
-    .expect("runner");
+    .expect("runner")
+    .allowing_every_holder();
     let thread = uuid::Uuid::new_v4().to_string();
     let initial = backend
         .key(&thread, None, ContentPolicy::UserOnly)

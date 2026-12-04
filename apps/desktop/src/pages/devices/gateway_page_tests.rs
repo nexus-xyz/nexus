@@ -86,6 +86,7 @@ fn open(cx: &mut TestAppContext) -> Page<'_> {
         link_outcome: None,
         approver: Load::Loading,
         org_key: Load::Loading,
+        key_notices: Load::Loading,
         _subscriptions: Vec::new(),
     });
     page.update(cx, |page, cx| page.load(cx));
@@ -435,4 +436,78 @@ fn refuse_the_rest(gateway: &BackendFixture, cx: &mut VisualTestContext) {
         }
         cx.run_until_parked();
     }
+}
+
+/// A device waiting for `owner`'s session keys, written to the app's key store as session sync records it.
+fn waiting_device(owner: &str, id: &str, name: &str, key: &DeviceKey) {
+    // Opening the store makes its tables.
+    super::approver::store().expect("store");
+    let path = crate::paths::data_dir()
+        .expect("data folder")
+        .join(nexus_desktop_core::session_sync::KEYS_FILE);
+    rusqlite::Connection::open(path)
+        .expect("key store")
+        .execute(
+            "insert into sync_holder_choices (owner, device_id, encryption, signing, name, choice)
+             values (?1, ?2, ?3, ?4, ?5, 'pending')",
+            rusqlite::params![owner, id, &key.encryption_key()[..], &key.signing_key()[..], name],
+        )
+        .expect("waiting device");
+}
+
+#[gpui_kit::test]
+fn a_device_waiting_for_session_keys_is_allowed_or_refused_on_the_page(cx: &mut TestAppContext) {
+    use nexus_workbench::session_sync::holder_notice::{self, Choice, copy};
+    let Page {
+        page,
+        cx,
+        gateway,
+        handed,
+        _store,
+        ..
+    } = open(cx);
+    let owner = format!("https://gw.test|{}", person());
+    let (phone, tablet) = (DeviceKey::generate(), DeviceKey::generate());
+    waiting_device(&owner, "dev_phone", "Ada's phone", &phone);
+    waiting_device(&owner, "dev_tablet", "Ada's tablet", &tablet);
+    let store = super::approver::store().expect("store");
+    let waiting = holder_notice::waiting(&store, &owner).expect("waiting");
+    assert_eq!(waiting.len(), 2);
+    // The code the card shows is computed here from the device's keys: the code that device shows for itself.
+    assert_eq!(
+        (waiting[0].name.as_str(), waiting[0].code.clone()),
+        ("Ada's phone", e2e::short_code(&phone.fingerprint()))
+    );
+    page.update(cx, |page, cx| {
+        page.key_notices = Load::Ready((owner.clone(), waiting.clone()));
+        assert!(
+            page.render_key_notices(cx).is_some(),
+            "the card shows while devices wait"
+        );
+        page.answer_key_notice(waiting[0].clone(), true, cx);
+    });
+    wait(&page, cx, |page| !page.busy);
+    // Allowing tells session sync to read the list again, so the device gets its keys on the next pass.
+    assert_eq!(handed.get(), 1);
+    page.update(cx, |page, cx| page.answer_key_notice(waiting[1].clone(), false, cx));
+    wait(&page, cx, |page| !page.busy);
+    assert_eq!(handed.get(), 1, "a refusal changes nothing for session sync");
+    page.update(cx, |page, cx| {
+        assert!(page.render_key_notices(cx).is_none(), "no device waits any more");
+        let outcome = page.outcome.as_ref().map(|(_, text, error)| (text.clone(), *error));
+        assert_eq!(outcome, Some((copy::REFUSED.to_string(), false)));
+    });
+    let answered: Vec<_> = holder_notice::all(&store, &owner)
+        .expect("answers")
+        .into_iter()
+        .map(|notice| (notice.id, notice.choice))
+        .collect();
+    assert_eq!(
+        answered,
+        [
+            ("dev_phone".to_string(), Choice::Accepted),
+            ("dev_tablet".to_string(), Choice::Refused)
+        ]
+    );
+    refuse_the_rest(&gateway, cx);
 }

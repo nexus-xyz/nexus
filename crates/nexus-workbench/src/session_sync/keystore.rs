@@ -13,6 +13,9 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use super::org_key::OrgKey;
 use super::trust::{Holder, Keys, Memory};
 
+mod holder_choice;
+pub use holder_choice::Choice;
+pub(crate) use holder_choice::Recorded;
 mod provenance;
 pub(crate) use provenance::{Audience, Recipient};
 mod trust_pin;
@@ -110,9 +113,10 @@ impl KeyStore {
 
     fn with(db: Connection) -> crate::Result<KeyStore> {
         db.execute_batch(&format!(
-            "pragma journal_mode = wal; pragma synchronous = full; {SCHEMA} {} {}",
+            "pragma journal_mode = wal; pragma synchronous = full; {SCHEMA} {} {} {}",
             provenance::SCHEMA,
-            trust_pin::SCHEMA
+            trust_pin::SCHEMA,
+            holder_choice::SCHEMA
         ))
         .map_err(|_| FAILED.to_string())?;
         Ok(KeyStore { db: Mutex::new(db) })

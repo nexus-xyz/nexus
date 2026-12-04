@@ -29,7 +29,8 @@ async fn newly_paired_phone_opens_idle_history_without_another_event() {
             true,
         )
         .await
-        .expect("backend"),
+        .expect("backend")
+        .allowing_every_holder(),
     );
     let path = root.join("workbench.sqlite3");
     let wb = Workbench::new(
@@ -147,7 +148,8 @@ async fn a_phone_approved_later_gets_every_idle_sessions_keys_at_the_next_pass()
             true,
         )
         .await
-        .expect("backend"),
+        .expect("backend")
+        .allowing_every_holder(),
     );
     let wb = Workbench::new(
         Store::open(&root.join("workbench.sqlite3")).expect("store"),

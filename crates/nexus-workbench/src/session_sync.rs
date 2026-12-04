@@ -50,6 +50,7 @@ pub mod control_loop;
 pub mod control_records;
 mod explain;
 mod gateway;
+pub mod holder_notice;
 mod keystore;
 pub mod org_key;
 pub mod slot;

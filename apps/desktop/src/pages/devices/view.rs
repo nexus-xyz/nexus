@@ -1118,7 +1118,7 @@ fn device_lines(name: &str, pill: Option<&'static str>, detail: impl IntoElement
 }
 
 /// A code in its groups of four, spaced so two screens are easy to compare.
-fn code_groups(code: &str, size: f32, palette: Palette) -> Div {
+pub(super) fn code_groups(code: &str, size: f32, palette: Palette) -> Div {
     h_flex()
         .flex_wrap()
         .gap(px((size * 0.45).round()))
@@ -1193,7 +1193,7 @@ fn warning_banner(title: impl Into<SharedString>, detail: impl Into<SharedString
 }
 
 /// A card's last strip: a note on the left, its buttons on the right.
-fn actions_footer(note: &'static str, buttons: Div, palette: Palette) -> Div {
+pub(super) fn actions_footer(note: &'static str, buttons: Div, palette: Palette) -> Div {
     h_flex()
         .flex_wrap()
         .gap(px(12.))
@@ -1311,6 +1311,9 @@ impl Render for DevicesPage {
             ));
         }
         if trusted_here {
+            if let Some(notices) = self.render_key_notices(cx) {
+                column = column.child(notices).children(self.outcome_under(Part::KeyNotices, p));
+            }
             if let Some(org_key) = self.render_org_key(cx) {
                 column = column.child(org_key).children(self.outcome_under(Part::OrgKey, p));
             }
