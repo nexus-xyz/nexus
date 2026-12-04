@@ -26,6 +26,9 @@ pub(super) struct CodeSessionState {
     pub(super) code_page_seen: Option<(String, i64)>,
     /// How much the open Code session's top bar sheds to fit (`title_fit.rs`).
     pub(super) title_fit: code_title::title_fit::TitleFit,
+    /// The sub-agent line under each session's transcript, by session id: open or closed, Stop all asking, the row
+    /// the keys rest on (`agents_tool/crew_waiting.rs`). A line that leaves drops its entry.
+    pub(super) crew_lines: HashMap<String, super::agents_tool::CrewLine>,
     /// Each session's or project's commands in tests, in place of the runner (`runs.rs`).
     #[cfg(test)]
     pub(super) run_fixtures: HashMap<String, super::runs::Runs>,
@@ -43,6 +46,7 @@ impl CodeSessionState {
             diff_comments: HashMap::new(),
             code_page_seen: None,
             title_fit: Default::default(),
+            crew_lines: HashMap::new(),
             #[cfg(test)]
             run_fixtures: HashMap::new(),
         }

@@ -177,7 +177,7 @@ impl Workspace {
         let leaving_key = format!("crew-line-{session}");
         let phase = motion::presence_of_for(leaving_key, words.clone(), motion::UI_EXIT, cx)
             .filter(|_| !working || words.is_some());
-        let entry = self.crew_lines.get(&session);
+        let entry = self.code_state.crew_lines.get(&session);
         let Some(crew) = shown else {
             return phase.map(|(_, words)| {
                 motion::fade_out(
@@ -278,12 +278,12 @@ impl Workspace {
             return;
         };
         if !keeps_line(crew) {
-            self.crew_lines.remove(&session);
+            self.code_state.crew_lines.remove(&session);
             return;
         }
         let (agents, sessions) = model::live_split(crew);
         let words = waiting_line(agents, sessions, crew.needs.len());
-        match self.crew_lines.get_mut(&session) {
+        match self.code_state.crew_lines.get_mut(&session) {
             Some(line) if line.words != words => {
                 line.words = words;
                 line.state.retitled = Some(Instant::now());
@@ -291,21 +291,21 @@ impl Workspace {
             Some(_) => {}
             None => {
                 let line = CrewLine::new(words, cx);
-                self.crew_lines.insert(session, line);
+                self.code_state.crew_lines.insert(session, line);
             }
         }
     }
 
     /// Session `id`'s line, kept from now on if it was not yet.
     fn crew_line_mut(&mut self, id: &str, cx: &mut Context<Self>) -> Option<&mut CrewLine> {
-        if !self.crew_lines.contains_key(id) {
+        if !self.code_state.crew_lines.contains_key(id) {
             let crew = self.crew()?;
             let (agents, sessions) = model::live_split(crew);
             let words = waiting_line(agents, sessions, crew.needs.len());
             let line = CrewLine::new(words, cx);
-            self.crew_lines.insert(id.to_string(), line);
+            self.code_state.crew_lines.insert(id.to_string(), line);
         }
-        self.crew_lines.get_mut(id)
+        self.code_state.crew_lines.get_mut(id)
     }
 
     /// The head: the ring, the words, the clock and the chevron; open, Stop all (or its question) at its end.
@@ -589,7 +589,7 @@ impl Workspace {
                     )
                     .child(h_flex().w(px(64.)).flex_none().justify_end().children(action))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if let Some(line) = this.crew_lines.get_mut(&hover).map(|line| &mut line.state) {
+                        if let Some(line) = this.code_state.crew_lines.get_mut(&hover).map(|line| &mut line.state) {
                             let next = if *hovered {
                                 Some(ix)
                             } else if line.hover_row == Some(ix) {
@@ -676,7 +676,7 @@ impl Workspace {
 
     /// Stop all asks (`ask`), or Cancel puts it back.
     fn crew_line_ask(&mut self, id: &str, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(line) = self.crew_lines.get_mut(id) {
+        if let Some(line) = self.code_state.crew_lines.get_mut(id) {
             line.state.asking = ask;
             if ask {
                 line.state.asked += 1;
@@ -703,12 +703,12 @@ impl Workspace {
             .as_ref()
             .and_then(|state| state.summary.as_ref())
             .and_then(|summary| summary.capabilities.as_deref());
-        let Some(since) = self.crew_lines.get(id).map(|line| line.state.since) else {
+        let Some(since) = self.code_state.crew_lines.get(id).map(|line| line.state.since) else {
             return false;
         };
         let rows = line_rows(crew, since, caps);
         let shown = group_split(rows.len()).0;
-        let Some(line) = self.crew_lines.get_mut(id).map(|line| &mut line.state) else {
+        let Some(line) = self.code_state.crew_lines.get_mut(id).map(|line| &mut line.state) else {
             return false;
         };
         let opening = line.open;
@@ -721,7 +721,7 @@ impl Workspace {
             }
             Act::Toggle => {
                 self.crew_line_toggle(id, window, cx);
-                if let Some(line) = self.crew_lines.get_mut(id)
+                if let Some(line) = self.code_state.crew_lines.get_mut(id)
                     && line.state.open
                     && shown > 0
                 {
@@ -756,7 +756,7 @@ impl Workspace {
         if let Some(runs) = self.runs(session) {
             runs.stop(session.to_string());
         }
-        if let Some(line) = self.crew_lines.get_mut(session) {
+        if let Some(line) = self.code_state.crew_lines.get_mut(session) {
             line.state.asking = false;
             line.focus.clone().focus(window, cx);
         }

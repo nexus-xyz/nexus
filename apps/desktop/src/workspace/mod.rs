@@ -599,9 +599,6 @@ pub struct Workspace {
     /// What the sidebar's "Archived" group holds.
     archived_chats: Option<Result<Vec<SessionSummary>, String>>,
     archived_code: Vec<crate::code::CodeSession>,
-    /// The sub-agent line under each session's transcript, by session id: open or closed, Stop all asking, the row
-    /// the keys rest on (`agents_tool/crew_waiting.rs`). A line that leaves drops its entry.
-    crew_lines: HashMap<String, agents_tool::CrewLine>,
     /// This computer's archived projects, each with Unarchive in the "Archived" group.
     archived_projects: Vec<crate::code::ArchivedProject>,
     renaming: Option<session_menu::Renaming>,
@@ -1186,7 +1183,6 @@ impl Workspace {
             chat_archived: false,
             archived_chats: None,
             archived_code: Vec::new(),
-            crew_lines: HashMap::new(),
             archived_projects: Vec::new(),
             renaming: None,
             clone_form: None,

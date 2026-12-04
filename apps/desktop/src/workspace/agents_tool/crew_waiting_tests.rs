@@ -55,7 +55,7 @@ fn waiting_on_a_subagent(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Vi
 }
 
 fn open(workspace: &Workspace, id: &str) -> Option<bool> {
-    workspace.crew_lines.get(id).map(|line| line.state.open)
+    workspace.code_state.crew_lines.get(id).map(|line| line.state.open)
 }
 
 #[gpui_kit::test]
@@ -84,7 +84,7 @@ fn each_session_keeps_its_own_open_state(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.sync_crew_line(cx);
         let other = CrewLine::new("Waiting on 2 sub-agents".into(), cx);
-        workspace.crew_lines.insert("other".into(), other);
+        workspace.code_state.crew_lines.insert("other".into(), other);
         workspace.crew_line_toggle(ID, window, cx);
         assert_eq!(open(workspace, ID), Some(true));
         assert_eq!(
@@ -122,14 +122,14 @@ fn the_head_words_change_with_the_crew(cx: &mut TestAppContext) {
     let (workspace, cx) = waiting_on_a_subagent(cx);
     workspace.update(cx, |workspace, cx| {
         workspace.sync_crew_line(cx);
-        let line = &workspace.crew_lines[ID];
+        let line = &workspace.code_state.crew_lines[ID];
         assert_eq!(line.words, "Waiting on 1 sub-agent");
         assert!(line.state.retitled.is_none(), "nothing moves when the line first shows");
         let crew = workspace.side.agents.as_mut().unwrap().crew.as_mut().unwrap();
         let id = crew.nodes[1].id.clone();
         crew.needs.push(id);
         workspace.sync_crew_line(cx);
-        let line = &workspace.crew_lines[ID];
+        let line = &workspace.code_state.crew_lines[ID];
         assert_eq!(line.words, "Waiting on 1 sub-agent, it needs you");
         assert!(line.state.retitled.is_some(), "the new words rise into place");
     });
