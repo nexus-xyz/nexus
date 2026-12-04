@@ -90,6 +90,62 @@ fn a_client_for_another_gateway_never_authorizes_a_session() {
     assert_eq!(error, "Sign in to Nexus to start Codex.");
 }
 
+#[cfg(unix)]
+#[test]
+fn opencode_read_permissions_reach_desktop_and_the_services_sign_in_paths() {
+    use nexus_desktop_core::settings::{self, Settings};
+
+    struct Restore(PathBuf, Option<Vec<u8>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(bytes) = &self.1 {
+                let _ = std::fs::write(&self.0, bytes);
+            } else {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+    }
+    let file = crate::desktop_settings::file().expect("test settings");
+    let _restore = Restore(file.clone(), std::fs::read(&file).ok());
+
+    nexus_client::install_tls();
+    let client = Client::new(crate::gateway::client_options(GATEWAY, Some("fixture-token".into())));
+    let signed_in = host(GATEWAY, Arc::new(move || Some(client.clone())));
+    let mut signed_out = host(GATEWAY, Arc::new(|| None));
+    signed_out.scope = Arc::new(RwLock::new("|".into()));
+    signed_out.local_providers_opt_in = LocalProvidersOptIn::Enabled(nexus_workbench::provider::LocalProviders {
+        keys: Arc::new(nexus_desktop_core::provider_keys::OsProviderKeys),
+    });
+
+    for (saved, expected) in [(None, false), (Some(true), true), (Some(false), false)] {
+        let settings = Settings {
+            opencode_allow_mcp_reads: saved,
+            ..Settings::default()
+        };
+        settings::save(&file, &settings).expect("save Nexus settings");
+
+        assert_eq!(signed_in.opencode_allow_mcp_reads(), expected);
+        assert_eq!(signed_out.opencode_allow_mcp_reads(), expected);
+        let handed = |hello: Value, field: &str| {
+            serde_json::from_value::<nexus_workbench::mcp_servers::Handed>(hello[field].clone())
+                .expect("MCP handoff")
+                .opencode_allow_mcp_reads
+        };
+        assert_eq!(handed(signed_in.sign_in().expect("sign-in"), "mcp"), expected);
+        assert_eq!(
+            handed(signed_out.service_session().expect("signed-out hello"), "localMcp"),
+            expected
+        );
+        assert_eq!(
+            handed(
+                json!({"mcp": crate::mcp::for_service(&settings.mcp_servers, settings.opencode_allows_mcp_reads())}),
+                "mcp"
+            ),
+            expected
+        );
+    }
+}
+
 #[test]
 fn an_early_sign_in_keeps_saved_providers_signed_out() {
     const LOCAL_SCOPE: &str = "|";

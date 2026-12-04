@@ -153,6 +153,51 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+#[tokio::test]
+async fn opencode_reads_the_opt_in_when_it_starts_and_only_allows_reads_for_app_servers() {
+    use std::sync::atomic::Ordering;
+
+    use nexus_workbench::mcp_servers::{AppServers, SessionMcp};
+    use serde_json::json;
+
+    let s = setup("opencode-read-opt-in", Default::default());
+    for (allow_reads, app_added, expected) in [(false, true, None), (true, true, Some("allow")), (true, false, None)] {
+        s.host.opencode_allow_mcp_reads.store(allow_reads, Ordering::SeqCst);
+        *s.host.session_mcp.lock().expect("MCP") = SessionMcp {
+            servers: vec![json!({"name":"nexus","command":"fixture","args":[],"env":[]})],
+            app_servers: AppServers {
+                nexus: app_added,
+                browser: false,
+            },
+            ..SessionMcp::default()
+        };
+        let session = root(
+            &s,
+            NewThread {
+                agent: SessionAgent::Opencode,
+                via: Via::Subscription,
+                permission_mode: PermissionMode::Default,
+                orchestration: false,
+                ..new_root(&s.project, "hello")
+            },
+        )
+        .await;
+        let configs = opencode_configs(&s);
+        let config = configs.last().expect("the stand-in recorded its start");
+        assert_eq!(config["permission"]["nexus_*"], "ask");
+        assert_eq!(config["permission"]["nexus_recall"].as_str(), expected);
+        assert_eq!(config["agent"]["plan"]["permission"]["nexus_recall"].as_str(), expected);
+        assert_eq!(
+            s.workbench.runs_as(&session)["Built-in read-only MCP tools"],
+            if allow_reads { "allow" } else { "ask" }
+        );
+        s.workbench.stop(&session.id).unwrap_or_else(|e| panic!("{e}"));
+        until_stopped(&s.workbench, &session.id).await;
+    }
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// Each start's `OPENCODE_DISABLE_PROJECT_CONFIG`, as the stand-in recorded it (empty: unset).
 fn project_config_off(s: &Setup) -> Vec<String> {
     std::fs::read_to_string(s.host.memory.join("project_config_off"))

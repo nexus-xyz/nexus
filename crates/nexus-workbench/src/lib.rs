@@ -350,6 +350,10 @@ pub trait Host: Send + Sync + 'static {
     fn antigravity_sandbox(&self) -> bool {
         false
     }
+    /// The OpenCode read-only MCP opt-in, read when the agent starts.
+    fn opencode_allow_mcp_reads(&self) -> bool {
+        false
+    }
     fn emit(&self, emit: Emit);
 }
 
@@ -5308,6 +5312,7 @@ impl Workbench {
                 &mut launch.spawn.env,
                 record.summary.permission_mode,
                 &launch.session_mcp,
+                self.inner.host.opencode_allow_mcp_reads(),
             );
         }
         let mut local_run = launch.local_run.take().map(|id| LocalRun {

@@ -451,6 +451,7 @@ pub fn args(agent: SessionAgent, start: &Start, sandbox: bool, auto: Option<bool
     let run = RunFacts {
         sandbox,
         auto_offered: auto,
+        opencode_allow_mcp_reads: false,
     };
     harness(agent).args(start, &run)
 }

@@ -756,6 +756,13 @@ pub struct Handed {
     pub servers: Vec<McpServer>,
     #[serde(default)]
     pub values: Values,
+    /// Settings' OpenCode read-only MCP opt-in for new runs.
+    #[serde(
+        default,
+        rename = "opencodeAllowMcpReads",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub opencode_allow_mcp_reads: bool,
 }
 
 /// The names of each server's values, never the values: what [`Handed`]'s `{:?}` shows.
@@ -818,7 +825,11 @@ pub fn handed(servers: &[McpServer], values: &Values) -> Handed {
             (!own.is_empty()).then(|| (server.name.clone(), own))
         })
         .collect();
-    Handed { servers, values }
+    Handed {
+        servers,
+        values,
+        ..Handed::default()
+    }
 }
 
 #[cfg(test)]
@@ -845,6 +856,7 @@ mod tests {
         let handed = Handed {
             servers: Vec::new(),
             values: BTreeMap::from([("db".into(), BTreeMap::from([("DB_KEY".into(), "handed_secret".into())]))]),
+            ..Handed::default()
         };
         let shown = format!("{launchable:?} {session:?} {handed:?}");
         for secret in ["launch_secret", "session_secret", "handed_secret"] {

@@ -61,8 +61,10 @@ On Linux, Nexus Desktop can also start OpenCode locally with the provider config
 Signed-in sessions on this computer or a remote server linked to Desktop can use Nexus tools and the Browser tab.
 Nexus tools include shared memory locally.
 Ask first and Accept edits ask before Settings tools, unless your OpenCode config allows them.
-They ask before browser tools that do more than read. They also ask before Nexus tools that change data or spend model budget.
-Plan only blocks those tools. Full access allows them.
+They also ask before built-in Nexus and browser tools, including reads.
+Plan only blocks these tools by default. Full access allows them.
+To allow built-in read-only tools without asking, turn on the option in Settings > Agents > OpenCode.
+The setting applies to new OpenCode sessions.
 OpenCode can switch live between Ask first and Plan only.
 Restart the session to switch from Accept edits or Full access to Plan only.
 OpenCode sessions on cloud machines have no Nexus tools.

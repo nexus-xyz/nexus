@@ -29,7 +29,7 @@ fn each_modes_serialized_rules_put_reads_after_the_server_wildcards() {
     let snapshot = include_str!("../../tests/fixtures/opencode-mcp-read-allows.txt");
     let expected_reads: Vec<_> = snapshot.lines().collect();
     let wildcards = ["nexus_*", "nexus_browser_*", "Nexus-extra_*", "Notes_Cloud_*"];
-    let check_mcp_rules = |rules: &Map<String, Value>, effect| {
+    let check_mcp_rules = |rules: &Map<String, Value>, effect, allow_reads| {
         let mut rules = rules.iter();
         for key in wildcards {
             assert_eq!(
@@ -43,45 +43,53 @@ fn each_modes_serialized_rules_put_reads_after_the_server_wildcards() {
                 key.as_str()
             })
             .collect();
-        assert_eq!(reads, expected_reads);
+        assert_eq!(reads, if allow_reads { expected_reads.as_slice() } else { &[] });
     };
+    assert_eq!(
+        crate::harness::opencode_read_actions().collect::<Vec<_>>(),
+        expected_reads
+    );
     for (mode, agent, edit, rest, mcp_effect) in [
         (PermissionMode::Default, "build", "ask", "ask", "ask"),
         (PermissionMode::AcceptEdits, "build", "allow", "ask", "ask"),
         (PermissionMode::Plan, "plan", "ask", "ask", "deny"),
         (PermissionMode::BypassPermissions, "build", "allow", "allow", "allow"),
     ] {
-        let mut env = HashMap::new();
-        with_mode(&mut env, mode, &mcp);
-        let config = config(&env);
-        assert_eq!(config["default_agent"], agent);
-        let mut permission = config["permission"].as_object().expect("permission map").clone();
-        for (action, effect) in [
-            ("edit", edit),
-            ("bash", rest),
-            ("webfetch", rest),
-            ("external_directory", rest),
-        ] {
-            assert_eq!(permission.shift_remove(action), Some(json!(effect)));
+        for allow_reads in [false, true] {
+            let mut env = HashMap::new();
+            with_mode(&mut env, mode, &mcp, allow_reads);
+            let config = config(&env);
+            assert_eq!(config["default_agent"], agent);
+            let mut permission = config["permission"].as_object().expect("permission map").clone();
+            for (action, effect) in [
+                ("edit", edit),
+                ("bash", rest),
+                ("webfetch", rest),
+                ("external_directory", rest),
+            ] {
+                assert_eq!(permission.shift_remove(action), Some(json!(effect)));
+            }
+            check_mcp_rules(&permission, mcp_effect, allow_reads);
+            check_mcp_rules(
+                config["agent"]["plan"]["permission"]
+                    .as_object()
+                    .expect("plan permission map"),
+                "deny",
+                allow_reads,
+            );
+            let build_effect = if mode == PermissionMode::Plan {
+                "ask"
+            } else {
+                mcp_effect
+            };
+            check_mcp_rules(
+                config["agent"]["build"]["permission"]
+                    .as_object()
+                    .expect("build permission map"),
+                build_effect,
+                allow_reads,
+            );
         }
-        check_mcp_rules(&permission, mcp_effect);
-        check_mcp_rules(
-            config["agent"]["plan"]["permission"]
-                .as_object()
-                .expect("plan permission map"),
-            "deny",
-        );
-        let build_effect = if mode == PermissionMode::Plan {
-            "ask"
-        } else {
-            mcp_effect
-        };
-        check_mcp_rules(
-            config["agent"]["build"]["permission"]
-                .as_object()
-                .expect("build permission map"),
-            build_effect,
-        );
     }
 }
 
@@ -94,7 +102,7 @@ fn settings_replacements_and_overlapping_names_get_no_read_exceptions() {
             &[replacement, "nexus_browser"],
             crate::mcp_servers::AppServers::default(),
         );
-        with_mode(&mut env, PermissionMode::Default, &mcp);
+        with_mode(&mut env, PermissionMode::Default, &mcp, true);
         let config = config(&env);
         assert_eq!(
             config["agent"]["plan"]["permission"],
@@ -110,7 +118,7 @@ fn settings_replacements_and_overlapping_names_get_no_read_exceptions() {
             browser: true,
         },
     );
-    with_mode(&mut env, PermissionMode::Plan, &mcp);
+    with_mode(&mut env, PermissionMode::Plan, &mcp, true);
     let config = config(&env);
     assert_eq!(config["permission"]["nexus_recall"], "allow");
     assert!(config["permission"].get("nexus_browser_browser_read").is_none());
@@ -121,14 +129,14 @@ fn settings_replacements_and_overlapping_names_get_no_read_exceptions() {
 fn the_mode_keeps_the_gateway_provider_already_in_the_config() {
     let gateway = json!({"enabled_providers": ["nexus"], "model": "nexus/zai/glm-5.3", "provider": {"nexus": {}}});
     let mut env = HashMap::from([(CONFIG_VAR.to_string(), gateway.to_string())]);
-    with_mode(&mut env, PermissionMode::AcceptEdits, &SessionMcp::default());
+    with_mode(&mut env, PermissionMode::AcceptEdits, &SessionMcp::default(), false);
     let config = config(&env);
     assert_eq!(config["enabled_providers"], json!(["nexus"]));
     assert_eq!(config["model"], "nexus/zai/glm-5.3");
     assert_eq!(config["permission"]["edit"], "allow");
     // A config that is not a JSON object is replaced, not merged.
     let mut env = HashMap::from([(CONFIG_VAR.to_string(), "not json".to_string())]);
-    with_mode(&mut env, PermissionMode::Default, &SessionMcp::default());
+    with_mode(&mut env, PermissionMode::Default, &SessionMcp::default(), false);
     assert_eq!(config_keys(&env), ["agent", "default_agent", "permission"]);
 }
 

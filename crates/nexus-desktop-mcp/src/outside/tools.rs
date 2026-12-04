@@ -519,6 +519,7 @@ mod tests {
         let facts = RunFacts {
             sandbox: true,
             auto_offered: Some(false),
+            opencode_allow_mcp_reads: false,
         };
         let shown = summary(&agy, &[], Some(&facts));
         assert_eq!(shown["permissionMode"], "auto");

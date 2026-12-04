@@ -501,6 +501,9 @@ impl Host for HeadlessHost {
     fn antigravity_sandbox(&self) -> bool {
         crate::local::antigravity_sandbox()
     }
+    fn opencode_allow_mcp_reads(&self) -> bool {
+        self.app_tools().is_some_and(|tools| tools.opencode_allow_mcp_reads())
+    }
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
         let (client, known) = (self.client(), self.prices.clone());
         Box::pin(async move {

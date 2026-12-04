@@ -9,7 +9,13 @@ fn runs() -> Vec<RunFacts> {
     let mut runs = Vec::new();
     for sandbox in [false, true] {
         for auto_offered in [None, Some(false), Some(true)] {
-            runs.push(RunFacts { sandbox, auto_offered });
+            for opencode_allow_mcp_reads in [false, true] {
+                runs.push(RunFacts {
+                    sandbox,
+                    auto_offered,
+                    opencode_allow_mcp_reads,
+                });
+            }
         }
     }
     runs
@@ -121,7 +127,10 @@ fn every_agents_mode_settings() {
                 ("webfetch", rest),
                 ("external_directory", rest),
                 ("MCP tools", mcp),
-                ("Built-in read-only MCP tools", "allow"),
+                (
+                    "Built-in read-only MCP tools",
+                    if run.opencode_allow_mcp_reads { "allow" } else { mcp },
+                ),
                 ("default_agent", agent),
             ]);
             assert_eq!(

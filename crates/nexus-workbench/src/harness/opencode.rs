@@ -115,12 +115,12 @@ fn mcp_effect(mode: PermissionMode) -> &'static str {
 }
 
 #[cfg(feature = "opencode")]
-fn mode_config(mode: PermissionMode, mcp: &SessionMcp) -> Map<String, Value> {
+fn mode_config(mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) -> Map<String, Value> {
     let mut permission: Map<String, Value> = rules(mode)
         .into_iter()
         .map(|(tool, effect)| (tool.to_owned(), Value::String(effect.to_owned())))
         .collect();
-    permission.extend(opencode_mcp::permissions(mcp, mcp_effect(mode)));
+    permission.extend(opencode_mcp::permissions(mcp, mcp_effect(mode), allow_reads));
     // A session opened in Plan only can switch live to Ask first.
     let build_mode = if mode == PermissionMode::Plan {
         PermissionMode::Default
@@ -128,8 +128,8 @@ fn mode_config(mode: PermissionMode, mcp: &SessionMcp) -> Map<String, Value> {
         mode
     };
     let agents = json!({
-        "plan": {"permission": opencode_mcp::permissions(mcp, mcp_effect(PermissionMode::Plan))},
-        "build": {"permission": opencode_mcp::permissions(mcp, mcp_effect(build_mode))},
+        "plan": {"permission": opencode_mcp::permissions(mcp, mcp_effect(PermissionMode::Plan), allow_reads)},
+        "build": {"permission": opencode_mcp::permissions(mcp, mcp_effect(build_mode), allow_reads)},
     });
     let mut config = Map::new();
     config.insert("permission".into(), Value::Object(permission));
@@ -144,7 +144,7 @@ fn mode_config(mode: PermissionMode, mcp: &SessionMcp) -> Map<String, Value> {
 /// provider). A narrower rule in the person's or project's config can override a wildcard here if their config lists
 /// the same wildcard first, for example `db_*` followed by `db_query`.
 #[cfg(feature = "opencode")]
-pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &SessionMcp) {
+pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) {
     let mut config = env
         .get(CONFIG_VAR)
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -153,7 +153,7 @@ pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &
             _ => None,
         })
         .unwrap_or_default();
-    config.extend(mode_config(mode, mcp));
+    config.extend(mode_config(mode, mcp, allow_reads));
     env.insert(CONFIG_VAR.into(), Value::Object(config).to_string());
 }
 
@@ -243,14 +243,16 @@ impl Harness for Opencode {
         false
     }
 
-    fn mode_settings(&self, mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
+    fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
         let mut settings: Vec<(&'static str, String)> = rules(mode)
             .into_iter()
             .map(|(tool, effect)| (tool, effect.to_owned()))
             .collect();
+        let mcp = mcp_effect(mode);
+        let reads = if run.opencode_allow_mcp_reads { "allow" } else { mcp };
         settings.extend([
-            ("MCP tools", mcp_effect(mode).into()),
-            ("Built-in read-only MCP tools", "allow".into()),
+            ("MCP tools", mcp.into()),
+            ("Built-in read-only MCP tools", reads.into()),
         ]);
         if let Some(agent) = agent_of(mode) {
             settings.push(("default_agent", agent.to_owned()));

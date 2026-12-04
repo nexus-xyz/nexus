@@ -46,18 +46,17 @@ Chats restore saved images and files. **Retry attachments** retries missing ones
 
 ## The app's tools
 
-This table covers sessions on this computer or a remote server linked to Desktop.
-Your prompt lists the available MCP servers.
+Your prompt lists the MCP servers for local and linked-server sessions.
 
 | Server | Tools | Who gets it |
 | --- | --- | --- |
-| `nexus_app` | Subsessions: `start_session`, `message_session`, `wait_sessions`, `list_sessions`, `list_projects`, `stop_session`. Schedules: `schedule_session`, `list_schedules`, `cancel_schedule`. The Terminal tab: `terminal_run`, `terminal_read` and the other `terminal_` tools | Claude Code, Codex and you |
-| `nexus_browser` | The Browser tab: `browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_screenshot` and more | Claude Code, Codex, Antigravity, Grok and OpenCode |
-| `nexus` | Publish pages and call connectors. Shared memory on this computer | Claude Code, Codex, Antigravity, Grok and OpenCode |
+| `nexus_app` | Subsessions: `start_session`, `message_session`, `wait_sessions`, `list_sessions`, `list_projects`, `stop_session`. Schedules: `schedule_session`, `list_schedules`, `cancel_schedule`. Terminal: `terminal_run`, `terminal_read` and other `terminal_` tools | Claude Code, Codex and you |
+| `nexus`, `nexus_browser` | Pages, connectors, local shared memory and Browser tab tools | Claude Code, Codex, Antigravity, Grok and OpenCode |
 | Settings servers | Antigravity, Grok and OpenCode take only local commands. OpenCode skips non-ASCII names | Claude Code, Codex, Antigravity, Grok and OpenCode |
 
-- Full tool names are `mcp__<server>__<tool>`: `mcp__nexus_app__terminal_run`.
-- `terminal_run` runs a command in the session's Terminal tab, with its own exit status. Use it for a server that keeps running.
+- OpenCode asks for built-in reads in Ask first and Accept edits. Allow them in Settings > Agents > OpenCode.
+- Full tool names use `mcp__<server>__<tool>`.
+- Use `terminal_run` in the Terminal tab for a server that keeps running.
 - Asked to use the Browser tab, say you have no browser tools yet.
 
 ## Subsessions

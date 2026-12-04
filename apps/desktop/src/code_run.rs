@@ -1224,17 +1224,20 @@ impl CodeRunner {
             log::warn!("branch prefix: {error}");
         }
         // The service on this computer gets the approved plugins too; a server over SSH has none of their folders.
-        let _ = self.hand_mcp_servers(crate::mcp::session_servers(settings));
-        self.hand_server_mcp_servers(settings.mcp_servers.clone());
+        let allow_reads = settings.opencode_allows_mcp_reads();
+        let _ = self.hand_mcp_servers(crate::mcp::session_servers(settings), allow_reads);
+        self.hand_server_mcp_servers(settings.mcp_servers.clone(), allow_reads);
         self.hand_accounts(settings);
     }
 
     /// Settings' MCP servers, with their keychain values, to every server reached over SSH: its agents get them the
     /// next time they start, as this build's own do. Never to a cloud machine (`machines::server_tools`).
-    fn hand_server_mcp_servers(&self, servers: Vec<nexus_desktop_core::settings::McpServer>) {
+    fn hand_server_mcp_servers(&self, servers: Vec<nexus_desktop_core::settings::McpServer>, allow_reads: bool) {
         self.runtime.spawn(async move {
             // The keychain is read off the runtime's threads.
-            if let Ok(handed) = tokio::task::spawn_blocking(move || crate::mcp::for_service(&servers)).await {
+            if let Ok(handed) =
+                tokio::task::spawn_blocking(move || crate::mcp::for_service(&servers, allow_reads)).await
+            {
                 crate::machines::get().hand_mcp_servers(handed);
             }
         });
@@ -1264,11 +1267,12 @@ impl CodeRunner {
     fn hand_mcp_servers(
         &self,
         servers: Vec<nexus_desktop_core::settings::McpServer>,
+        allow_reads: bool,
     ) -> Option<tokio::task::JoinHandle<()>> {
         let remote = self.api.remote().cloned()?;
         Some(self.runtime.spawn(async move {
             // The keychain is read off the runtime's threads.
-            let handed = tokio::task::spawn_blocking(move || crate::mcp::for_service(&servers)).await;
+            let handed = tokio::task::spawn_blocking(move || crate::mcp::for_service(&servers, allow_reads)).await;
             let Ok(handed) = handed else {
                 return;
             };
@@ -2228,7 +2232,10 @@ impl GpuiHost {
         }
         // Settings' MCP servers with their keychain values: the service's agents start with them, as this build's own.
         let settings = crate::desktop_settings::load();
-        sign_in["mcp"] = crate::mcp::for_service(&crate::mcp::session_servers(&settings));
+        sign_in["mcp"] = crate::mcp::for_service(
+            &crate::mcp::session_servers(&settings),
+            settings.opencode_allows_mcp_reads(),
+        );
         // Settings' plan accounts: the service's new sessions start on them, as this build's own.
         sign_in["accounts"] = json!(account_choices(&settings));
         Some(sign_in)
@@ -2250,7 +2257,7 @@ impl GpuiHost {
             };
             let settings = crate::desktop_settings::load();
             Some(json!({
-                (mcp_field): crate::mcp::for_service(&crate::mcp::session_servers(&settings)),
+                (mcp_field): crate::mcp::for_service(&crate::mcp::session_servers(&settings), settings.opencode_allows_mcp_reads()),
                 "accounts": account_choices(&settings),
             }))
         })
@@ -2387,6 +2394,9 @@ impl Host for GpuiHost {
     /// Settings › Agents › Antigravity's Sandbox switch, read from the saved settings each time agy starts.
     fn antigravity_sandbox(&self) -> bool {
         crate::desktop_settings::load().antigravity_sandboxed()
+    }
+    fn opencode_allow_mcp_reads(&self) -> bool {
+        crate::desktop_settings::load().opencode_allows_mcp_reads()
     }
     fn update_recovery_identity(&self) -> Option<String> {
         self.token().as_deref().map(nexus_desktop_core::secrets::marker)

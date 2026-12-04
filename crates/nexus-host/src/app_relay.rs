@@ -46,7 +46,7 @@ pub(crate) async fn launch_saved_provider(
     check_owner: &(dyn Fn() -> Result<(), String> + Sync),
 ) -> Result<nexus_workbench::Launch, String> {
     let settings = nexus_desktop_core::provider_settings::read_for_launch().await?;
-    let Handed { servers, values } = tools.map(|tools| lock(&tools.servers).clone()).unwrap_or_default();
+    let Handed { servers, values, .. } = tools.map(|tools| lock(&tools.servers).clone()).unwrap_or_default();
     let mut native = nexus_workbench::local_provider::NativeMcp::default();
     let mut request = request.clone();
     files.apply_local_mcp(request.agent, &mut request.args, &mut native)?;
@@ -323,8 +323,12 @@ impl AppTools {
         *lock(&self.servers) = servers;
     }
 
+    pub(crate) fn opencode_allow_mcp_reads(&self) -> bool {
+        lock(&self.servers).opencode_allow_mcp_reads
+    }
+
     pub(crate) fn configure_local(&self, launch: &mut nexus_workbench::Launch, agent: SessionAgent) {
-        let Handed { servers, values } = lock(&self.servers).clone();
+        let Handed { servers, values, .. } = lock(&self.servers).clone();
         mcp_servers::configure_local(
             launch,
             agent,
@@ -364,6 +368,7 @@ impl AppTools {
         let Handed {
             mut servers,
             mut values,
+            ..
         } = lock(&self.servers).clone();
         let program = self.program.to_string_lossy();
         let address = relay.address().to_string();

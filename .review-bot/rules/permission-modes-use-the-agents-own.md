@@ -34,7 +34,7 @@ Report once when the agent cannot confirm the mode.
 - Grok uses [`mode_id` and `auto_setting`](../../crates/nexus-workbench/src/harness/grok.rs) to start Auto-review in `ask` mode.
 - OpenCode sets [permission rules](../../crates/nexus-workbench/src/harness/opencode.rs) for the MCP servers it receives.
   Its plan agent applies its own tool rules when selected.
-  Built-in read-only exceptions follow the server wildcards.
+  When the person enables read-only tools in Settings, the built-in read-only exceptions follow the server wildcards.
 
 Read the per-agent settings through `Harness::mode_settings`.
 Check the results against `every_agents_mode_settings` in [the mode tests](../../crates/nexus-workbench/src/harness/mode_tests.rs).

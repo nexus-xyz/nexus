@@ -51,6 +51,8 @@ pub struct TestHost {
     pub nexus: Mutex<Option<PathBuf>>,
     /// Antigravity's Sandbox switch, as Settings would answer it.
     pub antigravity_sandbox: AtomicBool,
+    pub opencode_allow_mcp_reads: AtomicBool,
+    pub session_mcp: Mutex<nexus_workbench::mcp_servers::SessionMcp>,
     #[cfg(feature = "grok")]
     pub grok_billing: AtomicBool,
     #[cfg(feature = "grok")]
@@ -72,6 +74,9 @@ impl Host for TestHost {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
             .or_else(|| Some("test-person".into()))
+    }
+    fn opencode_allow_mcp_reads(&self) -> bool {
+        self.opencode_allow_mcp_reads.load(Ordering::SeqCst)
     }
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         let n = {
@@ -112,9 +117,10 @@ impl Host for TestHost {
             (SessionAgent::Nexus, Some(nexus)) => nexus,
             _ => PathBuf::from(program),
         };
+        let session_mcp = self.session_mcp.lock().expect("MCP").clone();
         Box::pin(async move {
             Ok(Launch {
-                session_mcp: Default::default(),
+                session_mcp,
                 attribution: None,
                 spawn: Spawn {
                     program,

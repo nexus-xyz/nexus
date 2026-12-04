@@ -18,10 +18,25 @@ const BROWSER_READS: &[&str] = &["browser_console", "browser_read", "browser_scr
 #[cfg(feature = "opencode")]
 static NEXUS_READS: LazyLock<std::collections::BTreeSet<String>> = LazyLock::new(nexus_tools_safe_without_approval);
 
+/// The tool actions the OpenCode opt-in permits when Nexus adds the server.
+#[cfg(feature = "opencode")]
+pub fn opencode_read_actions() -> impl Iterator<Item = String> {
+    read_actions().map(|(_, action)| action)
+}
+
+#[cfg(feature = "opencode")]
+fn read_actions() -> impl Iterator<Item = (&'static str, String)> {
+    NEXUS_READS
+        .iter()
+        .map(|tool| (BUILTIN, tool.as_str()))
+        .chain(BROWSER_READS.iter().map(|tool| (BROWSER, *tool)))
+        .map(|(server, tool)| (server, format!("{}_{}", sanitize(server), sanitize(tool))))
+}
+
 /// OpenCode matches the last rule and keeps case and hyphens in MCP actions.
 /// See https://opencode.ai/docs/permissions/#actions.
 #[cfg(feature = "opencode")]
-pub(super) fn permissions(mcp: &SessionMcp, effect: &str) -> Map<String, Value> {
+pub(super) fn permissions(mcp: &SessionMcp, effect: &str, allow_reads: bool) -> Map<String, Value> {
     let names = mcp.names();
     let mut rules = Map::new();
     let prefix = |server: &str| format!("{}_", sanitize(server));
@@ -33,21 +48,15 @@ pub(super) fn permissions(mcp: &SessionMcp, effect: &str) -> Map<String, Value> 
             custom_prefixes.push(prefix);
         }
     }
-    let mut allow = |server: &str, tool: &str| {
-        let action = format!("{}{}", prefix(server), sanitize(tool));
-        // A configured server may share an action namespace with one of the built-ins.
-        if !custom_prefixes.iter().any(|prefix| action.starts_with(prefix)) {
-            rules.insert(action, Value::String("allow".into()));
-        }
-    };
-    if mcp.app_servers.nexus && names.iter().any(|name| name == BUILTIN) {
-        for tool in &*NEXUS_READS {
-            allow(BUILTIN, tool);
-        }
-    }
-    if mcp.app_servers.browser && names.iter().any(|name| name == BROWSER) {
-        for tool in BROWSER_READS {
-            allow(BROWSER, tool);
+    if allow_reads {
+        let builtin = mcp.app_servers.nexus && names.iter().any(|name| name == BUILTIN);
+        let browser = mcp.app_servers.browser && names.iter().any(|name| name == BROWSER);
+        for (server, action) in read_actions() {
+            let delivered = (server == BUILTIN && builtin) || (server == BROWSER && browser);
+            // A configured server may share an action namespace with one of the built-ins.
+            if delivered && !custom_prefixes.iter().any(|prefix| action.starts_with(prefix)) {
+                rules.insert(action, Value::String("allow".into()));
+            }
         }
     }
     rules

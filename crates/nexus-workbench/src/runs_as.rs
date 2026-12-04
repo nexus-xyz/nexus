@@ -1,7 +1,6 @@
 //! What a session's agent runs with for its permission mode: the agent's own settings, by the agent's own names, from
 //! its harness's mode table ([`crate::harness::Harness::mode_settings`]). A session's `permissionMode` is the mode asked
-//! for; this is how the agent runs it. Antigravity's settings depend on this computer's Sandbox switch and on whether
-//! agy's last run offered its `auto` mode, so they are read from the workbench that runs the session.
+//! for; this is how the agent runs it. Per-agent settings come from the workbench that runs the session.
 
 use serde_json::{Map, Value};
 
@@ -22,12 +21,12 @@ pub fn runs_as(agent: SessionAgent, mode: PermissionMode, facts: &RunFacts) -> V
 }
 
 impl Workbench {
-    /// What this workbench's next agent run reads besides the session: the Sandbox switch and agy's last answer
-    /// about `auto`, as the launch reads them.
+    /// What this workbench's next agent run reads besides the session's settings.
     pub fn run_facts(&self) -> RunFacts {
         RunFacts {
             sandbox: self.inner.host.antigravity_sandbox(),
             auto_offered: self.agy_auto(),
+            opencode_allow_mcp_reads: self.inner.host.opencode_allow_mcp_reads(),
         }
     }
 
@@ -89,6 +88,7 @@ mod tests {
             let facts = RunFacts {
                 sandbox: true,
                 auto_offered: offered,
+                opencode_allow_mcp_reads: false,
             };
             assert_eq!(wb.run_facts(), facts, "{offered:?}");
             let ModeSettings(expected) = harness(SessionAgent::Antigravity).mode_settings(PermissionMode::Auto, &facts);

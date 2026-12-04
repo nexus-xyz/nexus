@@ -322,18 +322,7 @@ impl ReadPermissions {
                 ))
         });
 
-        let list = v_flex()
-            .id("agents-antigravity-reads-list")
-            .w_full()
-            .min_w(px(0.))
-            .max_h(px(180.))
-            .overflow_y_scroll()
-            .gap(px(2.))
-            .font_family(ui::MONO)
-            .text_size(px(11.5))
-            .line_height(px(17.))
-            .text_color(palette.muted)
-            .children(shown_rules.iter().map(|rule| div().min_w(px(0.)).child(rule.clone())));
+        let list = tool_list("agents-antigravity-reads-list", shown_rules, palette);
 
         let actions: Option<AnyElement> = if adding {
             let count = status.missing.len();
@@ -419,6 +408,21 @@ impl ReadPermissions {
                 ),
         )
     }
+}
+
+pub(super) fn tool_list(id: &'static str, rules: &[String], palette: Palette) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .w_full()
+        .min_w(px(0.))
+        .max_h(px(180.))
+        .overflow_y_scroll()
+        .gap(px(2.))
+        .font_family(ui::MONO)
+        .text_size(px(11.5))
+        .line_height(px(17.))
+        .text_color(palette.muted)
+        .children(rules.iter().map(|rule| div().min_w(px(0.)).child(rule.clone())))
 }
 
 impl Render for ReadPermissions {
