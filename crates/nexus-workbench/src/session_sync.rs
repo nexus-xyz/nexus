@@ -32,6 +32,7 @@ const KEY_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 pub(crate) const MAX_IDLE_THREADS: usize = 2;
 
 pub mod approver;
+pub(crate) mod archive;
 mod contract;
 pub use contract::*;
 pub mod control;
@@ -410,6 +411,18 @@ impl Workbench {
                 self.control_leases_once().await;
             }
         };
+        // One archive on every device: the desktop app only, as it shows the person's sessions (`archive`).
+        let archives = async {
+            if !control {
+                return std::future::pending::<()>().await;
+            }
+            let mut ticks = tokio::time::interval(archive::ARCHIVE_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                self.sync_archives_once().await;
+            }
+        };
         // Each worker keeps progressing when another's Gateway request is slow. Dropping the futures on
         // shutdown cancels in-flight requests; durable outboxes and command receipts survive the next launch.
         tokio::select! {
@@ -417,6 +430,7 @@ impl Workbench {
             _ = stop.changed() => {},
             _ = uploads => {},
             _ = leases => {},
+            _ = archives => {},
             _ = controls => {},
             () = self.watch_control(wake.clone()) => {},
         }

@@ -785,6 +785,7 @@ impl Store {
             ("projects", "orchestration", "integer not null default 0"),
             ("projects", "pinned", "integer not null default 0"),
             ("projects", "archived", "integer not null default 0"),
+            ("session_sync_threads", "archived_synced", "integer"),
         ] {
             let has: bool = db
                 .query_row(

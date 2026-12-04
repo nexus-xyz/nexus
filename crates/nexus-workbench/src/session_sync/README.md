@@ -15,6 +15,8 @@ Gateway's session store is the HTTP schema for `head`, `append` and `delete`.
 `head` reads `GET /v1/threads/{threadId}`: `lastSeq` is the head, and 404 `thread_not_found` means an empty log.
 `append` posts the batch to `POST /v1/threads/{threadId}/events` and returns its `lastSeq`.
 `delete` calls `DELETE /v1/threads/{threadId}`, and treats 404 as already deleted.
+`archives` reads `GET /v1/threads?archived=include` page by page, at most ten pages of 200.
+`set_archived` calls `PUT /v1/threads/{threadId}/archived` with `{"archived": true}` or `false`.
 Gateway names a key epoch `keyVersion` and starts it at 1, so send `epoch + 1`.
 Gateway takes `sealed` as base64url without padding.
 After a rotation, Gateway refuses a new event sealed with an older key version (409 `key_version_behind`).
@@ -217,6 +219,17 @@ Under Gateway's trust any of the person's trusted devices may control the servic
 When the desktop app's own computer is awake with Remote control on, the service's host says `Host::serves_computer`
 false: it publishes one presence that says phone control is off, then none, and takes no request.
 `nexus devices serve --install` writes a per-user launchd agent on macOS or a systemd `--user` unit on Linux.
+
+## One archive on every device
+
+A synced session has one archive, in Gateway. The web app and the person's other devices read it.
+The desktop app compares archives with Gateway every minute (`archive.rs`). The CLI does not.
+`session_sync_threads.archived_synced` keeps the last archive that this computer and Gateway agreed on.
+When the two sides differ, the side that left the agreed value changed, and the other side takes its value.
+Before a first agreement, an archive on either side wins.
+A session archived elsewhere is archived here through `Workbench::update`, as the app archives one. A running session waits until it stops.
+A session that Gateway does not list is left alone.
+A Gateway that does not say whether a thread is archived changes nothing.
 
 ## Durable state
 

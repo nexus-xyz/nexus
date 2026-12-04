@@ -3,6 +3,7 @@
 use crate::Result;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A verified person in one Gateway and organization. `scope` is the workbench's Gateway/organization scope.
@@ -81,6 +82,16 @@ pub trait Backend: Send + Sync {
     fn append(&self, batch: Batch) -> BoxFuture<'_, Result<u64>>;
     /// Idempotently remove the remote thread and its locked keys (crypto-shredding).
     fn delete(&self, thread: &str) -> BoxFuture<'_, Result<()>>;
+    /// Whether each of the person's synced threads that Gateway lists is archived, by synced id. None when Gateway does
+    /// not say, as one from before archives: the engine then leaves every archive alone. A thread it does not list is
+    /// left alone too.
+    fn archives(&self) -> BoxFuture<'_, Result<Option<HashMap<String, bool>>>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// Archive a synced thread for every device, or bring it back. Called only after [`Backend::archives`] answered.
+    fn set_archived(&self, _thread: &str, _archived: bool) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async { Err(NO_ARCHIVES.to_string()) })
+    }
     /// The trust Gateway's device list named at its last read. [`DeviceTrust::Approvals`] until a read says otherwise.
     fn device_trust(&self) -> DeviceTrust {
         DeviceTrust::Approvals
@@ -182,6 +193,9 @@ pub trait Backend: Send + Sync {
 
 /// [`Backend::control_watch`]'s answer from a backend that has no live stream.
 pub const NO_CONTROL_WATCH: &str = "phone control: this backend has no live command stream";
+
+/// [`Backend::set_archived`]'s answer from a backend that keeps no archive.
+pub const NO_ARCHIVES: &str = "session sync: this backend keeps no archive";
 
 /// An opaque key owned by the shared crypto core. Never expose secret bytes, Debug, or serialization here.
 pub trait ContentKey: Send + Sync {
