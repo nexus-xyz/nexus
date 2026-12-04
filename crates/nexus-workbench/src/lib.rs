@@ -2428,6 +2428,18 @@ impl Workbench {
         self.project(project_id)
     }
 
+    /// Renames the project in the list (`wb_project_rename`). Its folder, sessions and settings stay as they are.
+    pub fn rename_project(&self, project_id: &str, name: &str) -> Result<Project> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A project needs a name.".to_string());
+        }
+        self.project(project_id)?;
+        self.store().set_project_name(project_id, name)?;
+        self.inner.host.emit(Emit::Projects(self.projects()?));
+        self.project(project_id)
+    }
+
     /// Replaces `gateway`'s automatic links to its projects (`wb_project_links_set`); the person's own links stay, and
     /// one given (`manual`) is saved. No session moves: the links only say which Gateway project a local project's
     /// sessions show in.

@@ -1820,6 +1820,14 @@ impl CodeRunner {
         });
     }
 
+    /// Rename a project in the list; its folder keeps its name.
+    pub fn rename_project(&self, project_id: String, name: String) {
+        self.run(move |api| async move {
+            api.project_rename(project_id, name).await?;
+            Ok(None)
+        });
+    }
+
     /// Replace `gateway`'s automatic links to its projects (`project_store.rs` makes them by git remote).
     pub fn set_project_links(&self, gateway: String, links: Vec<nexus_workbench::project_links::ProjectLink>) {
         self.run(move |api| async move {

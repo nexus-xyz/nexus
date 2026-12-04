@@ -898,6 +898,17 @@ impl Engine {
         }
     }
 
+    /// Rename a project in the list; its folder keeps its name.
+    pub async fn project_rename(&self, project_id: String, name: String) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({ "projectId": project_id, "name": name });
+                Self::relay::<Value>(remote, "wb_project_rename", args).await.map(drop)
+            }
+            None => self.api.project_rename(project_id, name).await.map(drop),
+        }
+    }
+
     /// Replace `gateway`'s automatic links to its projects (`nexus_workbench::project_links`).
     pub async fn project_links_set(
         &self,
