@@ -4,6 +4,8 @@
 //! - It starts from Gateway's list of the machine's threads and their last numbers, at boot and after a wake, and
 //!   after any answer that says the two disagree. It then sends each thread's events after that number, in order.
 //! - An append is idempotent, so a batch sent twice (a lost answer, a restart) stores nothing twice.
+//! - An event over Gateway's per-event cap goes with its images drawn smaller (`shrink`), so screenshots reach the
+//!   apps. Only when that is not enough does it go as its size alone.
 //! - It never blocks a session: it reads the store on its own connection, and a failed call only waits and retries,
 //!   from 2 seconds up to 5 minutes.
 //! - A thread that is deleted or archived on the machine has its history deleted on Gateway.
@@ -11,6 +13,9 @@
 //!
 //! The contract is the "Session history" routes of `/v1/cloud/machines/{id}`, with the machine's own token.
 
+mod shrink;
+
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -38,7 +43,8 @@ const FULL: Duration = Duration::from_secs(60 * 60);
 const BATCH_EVENTS: usize = 32;
 /// A batch's bodies as JSON text, under Gateway's 1 MB request limit with room for the rest.
 const BATCH_BYTES: usize = 640 * 1024;
-/// Gateway keeps a body up to this many bytes. A larger one is sent as its size only, as Gateway would store it.
+/// Gateway keeps a body up to this many bytes. A larger one is sent with smaller images ([`shrink`]), else as its size
+/// only, as Gateway would store it.
 const MAX_EVENT_BYTES: usize = 256 * 1024;
 
 // What the task logs. Fixed texts: none carries a session's content.
@@ -178,13 +184,18 @@ fn appended_of(answer: &Value) -> Option<i64> {
     Some(answer["lastSeq"].as_i64().unwrap_or(0))
 }
 
-/// One event as Gateway takes it: its stored text, or only its size when Gateway would not keep the text.
+/// One event as Gateway takes it: its stored text, else that text with smaller images ([`shrink`]), else only its
+/// size when Gateway would not keep the text.
 fn wire(event: &EventText) -> (Value, usize) {
     let bytes = event.body.len();
-    let value = if bytes > MAX_EVENT_BYTES {
-        json!({ "seq": event.seq, "at": event.at, "omittedBytes": bytes })
+    let body = if bytes > MAX_EVENT_BYTES {
+        shrink::fit(&event.body, MAX_EVENT_BYTES).map(Cow::Owned)
     } else {
-        json!({ "seq": event.seq, "at": event.at, "body": event.body })
+        Some(Cow::Borrowed(event.body.as_str()))
+    };
+    let value = match body {
+        Some(body) => json!({ "seq": event.seq, "at": event.at, "body": body }),
+        None => json!({ "seq": event.seq, "at": event.at, "omittedBytes": bytes }),
     };
     let size = value.to_string().len();
     if size > BATCH_BYTES {
@@ -301,7 +312,11 @@ impl<L: Log, R: Remote> Pusher<L, R> {
             if events.is_empty() {
                 return Outcome::Done;
             }
-            match self.remote.append(&thread.id, batch(&events)).await {
+            // Drawing screenshots smaller takes a moment of CPU: off the runtime's threads.
+            let Ok(sent) = tokio::task::spawn_blocking(move || batch(&events)).await else {
+                return Outcome::Local;
+            };
+            match self.remote.append(&thread.id, sent).await {
                 Ok(Some(last)) => self.set_mark(&thread.id, last),
                 Ok(None) => {
                     self.marks = None;

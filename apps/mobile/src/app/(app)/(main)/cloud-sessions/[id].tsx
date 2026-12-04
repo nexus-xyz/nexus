@@ -33,7 +33,7 @@ import { useCloudSession } from "@/use-cloud-session";
 import { useCloudSteer } from "@/use-cloud-steer";
 import { useNow } from "@/use-now";
 import { usePushAsk } from "@/use-push";
-import { useSessionOutput } from "@/use-session-output";
+import { useEarlierForSummary, useSessionOutput } from "@/use-session-output";
 
 const TABS: { id: SessionTab; label: string }[] = [{ id: "summary", label: "Summary" }, { id: "transcript", label: "Transcript" }];
 
@@ -79,7 +79,9 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const activity = activityText({ running: working, waiting: approvals.length > 0, since: startedAt, now });
   // What it made (the Summary): a finished or paused session opens on it; one that works or waits on you opens on the
   // transcript, and goes back to it when the agent starts again.
-  const made = useSessionOutput({ core, timeline, running: working || approvals.length > 0, machineId: row?.machineId });
+  const made = useSessionOutput({ core, timeline, running: working || approvals.length > 0, machineId: row?.machineId, history: converted });
+  // A long session's latest page may hold neither its pull request nor its last edit: the Summary reads further back.
+  useEarlierForSummary(made, { more: view.more, loadingEarlier: view.loadingEarlier, loadEarlier: view.loadEarlier, first: view.page?.events[0]?.seq });
   const [picked, setPicked] = useState<SessionTab | null>(null);
   useEffect(() => { if (working) setPicked(null); }, [working]);
   const tab = sessionTab(made.atRest && hasOutput(made.output), picked);

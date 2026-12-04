@@ -12,6 +12,7 @@ import {
   hasOutput,
   noPullWords,
   PULL_STATE_WORDS,
+  tooLargeWords,
   updatedWords,
   type Preview,
   type PullRequest,
@@ -25,8 +26,8 @@ import { openWeb, webLinkKind } from "@/web-links";
  * A finished or paused session's Summary (DESIGN.md "Sessions on the phone", Summary): it answers "did it do the right
  * thing?" without code. It shows only the parts that exist, in this order: what changed in plain words; See it, the
  * preview card with Open preview and the screenshots as a strip, newest first (tap for full screen, swipe between them);
- * the pull request row, which opens GitHub; and one quiet line that sends code review to the desktop or the web. There is
- * no diff. It draws nothing while the agent works, or when the session produced nothing.
+ * the pull request row, which opens GitHub; and one quiet line that sends code review to the desktop or the web. One more
+ * line says how many screenshots or events were too large to show, under See it when screenshots were. There is no diff. It draws nothing while the agent works, or when the session produced nothing.
  *
  * `useSessionOutput` gives `output`, `atRest` and `openPreview`. `onAsk` fills the composer with Ask to fix's or Ask for
  * a pull request's words; it never sends.
@@ -44,8 +45,11 @@ export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onRev
   const theme = useTheme();
   const [viewing, setViewing] = useState<number | null>(null);
   if (!atRest || !hasOutput(output)) return null;
-  const { summary, preview, screenshots, pr, changedFiles } = output;
+  const { summary, preview, screenshots, pr, changedFiles, tooLarge } = output;
   const viewed = screenshots.map((shot) => ({ key: shot.id, uri: shot.uri, name: shot.caption, detail: "Screenshot" }));
+  // One line: under See it when screenshots were left out, else above the foot.
+  const leftOut = tooLargeWords(tooLarge);
+  const leftOutLine = leftOut ? <Text style={[styles.small, { color: theme.muted }]}>{leftOut}</Text> : null;
   return (
     <View style={styles.summary} accessibilityLabel="What this session produced">
       {summary ? (
@@ -56,7 +60,7 @@ export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onRev
           {summary.at !== null ? <Text style={[styles.small, { color: theme.tertiary }]}>{updatedWords(summary.at, now)}</Text> : null}
         </Part>
       ) : null}
-      {preview || screenshots.length ? (
+      {preview || screenshots.length || tooLarge.screenshots ? (
         <Part title="See it" theme={theme}>
           {preview ? <PreviewCard preview={preview} open={openPreview} thumbnail={screenshots[0]?.uri} theme={theme} /> : null}
           {screenshots.length ? (
@@ -80,6 +84,7 @@ export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onRev
               ))}
             </ScrollView>
           ) : null}
+          {tooLarge.screenshots ? leftOutLine : null}
           <ImageViewer images={viewed} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />
         </Part>
       ) : null}
@@ -94,6 +99,7 @@ export function SessionOutputSummary({ output, atRest, openPreview, onAsk, onRev
           {onAsk ? <Button label="Ask for a pull request" theme={theme} onPress={() => onAsk(ASK_FOR_PULL)} /> : null}
         </Part>
       ) : null}
+      {tooLarge.screenshots ? null : leftOutLine}
       {onReview ? (
         <Pressable onPress={onReview} accessibilityRole="link" hitSlop={8} style={styles.foot}>
           <Text style={[styles.small, { color: theme.tertiary }]}>Review the code on the desktop or the web</Text>
