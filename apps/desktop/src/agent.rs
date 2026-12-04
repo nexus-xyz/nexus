@@ -24,7 +24,6 @@ use nexus_desktop_core::agent::{self as rules, Event, EventReader, Reply};
 pub use nexus_desktop_core::agent::{Message, Problem};
 use nexus_desktop_core::agent_cards::{self as cards, Intro};
 use nexus_desktop_core::agent_composer as composer;
-use nexus_desktop_core::agent_proactivity::PROACTIVITY_PATH;
 use serde_json::Value;
 
 /// A call the pane makes.
@@ -128,8 +127,6 @@ pub enum Call {
     Vault(nexus_desktop_core::agent_vault::Request),
     /// `GET /agent/brief/today`: today's morning brief.
     Brief,
-    /// `GET /agent/proactivity`: the dial and quiet hours.
-    Proactivity,
     /// `GET /agent/projects/view?…`: one project's page, its path from [`Call::project_view`].
     ProjectView {
         path: String,
@@ -140,10 +137,6 @@ pub enum Call {
     },
     /// `POST /agent/memory/notes` with `{"text","project"}`: a note in "What Nexus knows here".
     AddProjectNote {
-        body: String,
-    },
-    /// `PUT /agent/proactivity` with a change, from [`Call::save_proactivity`].
-    SaveProactivity {
         body: String,
     },
     /// `GET /agent/watches` (the list), or `GET /agent/watches/{id}` (one, with its history).
@@ -326,12 +319,6 @@ impl Call {
     pub fn delete_watch(id: &str) -> Option<Call> {
         nexus_desktop_core::agent_watches::watch_path(id).map(|path| Call::DeleteWatch { path })
     }
-
-    /// Change the dial, the kinds turned off or the quiet hours.
-    pub fn save_proactivity(change: &nexus_desktop_core::agent_proactivity::Change) -> Option<Call> {
-        let body = change.body();
-        nexus_desktop_core::agent_proactivity::change_body(Some(&body)).then_some(Call::SaveProactivity { body })
-    }
 }
 
 impl Call {
@@ -388,8 +375,6 @@ impl Call {
             }
             Call::Vault(request) => request.request(),
             Call::Brief => (Method::GET, rules::BRIEF_PATH.into(), None),
-            Call::Proactivity => (Method::GET, PROACTIVITY_PATH.into(), None),
-            Call::SaveProactivity { body } => (Method::PUT, PROACTIVITY_PATH.into(), Some(body.clone())),
             Call::Watches { path } => (Method::GET, path.clone(), None),
             Call::KeepWatch { body } => (
                 Method::POST,

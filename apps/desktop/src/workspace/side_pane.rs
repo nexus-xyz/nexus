@@ -1715,6 +1715,11 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
+                // The Workbench's navigation follows the list (`navigation.rs`): its render reads it again.
+                SharedTerminalsEvent::Registry => {
+                    cx.notify();
+                    return;
+                }
                 // A setup fix's command ended (`setup_fix.rs`).
                 SharedTerminalsEvent::FixEnded {
                     token,
