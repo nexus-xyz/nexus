@@ -1,11 +1,11 @@
 import { CoreError, type CodeAction, type CodeCommand, type CodeCommandEnvelope, type CodeControl, type CoreClient } from "@nexus/kit";
-import { deviceTrustMode } from "@nexus/kit/device-trust";
 import { b64u, type DeviceKey } from "@nexus/kit/e2e";
 import { controlAvailability, controlNow, controlWaitable, sealCodeCommand, signCodeCommandCancel } from "@nexus/kit/remote-control";
 import { gatewayKeyCopies, ThreadKeys } from "@nexus/kit/synced-sessions";
 import type { CodeWait, CodeWaitStore } from "./code-draft";
 import { CommandFeed, commandFeed, type FeedChange } from "./command-feed";
 import { transientError } from "./connection-errors";
+import { phoneTrustMode } from "./trust-pin";
 
 /**
  * `offline` with `waits`: the computer sleeps while Phone control is on, so a message can wait for it.
@@ -370,7 +370,7 @@ export class CodeControlSession {
         return;
       }
       // The mode of the list just read: with `gateway`, a computer Gateway lists as trusted is trusted.
-      const reader = { deviceId: this.reader.deviceId, holder: this.reader.holder, trust: deviceTrustMode(directory) };
+      const reader = { deviceId: this.reader.deviceId, holder: this.reader.holder, trust: phoneTrustMode(directory) };
       const keys = new ThreadKeys(this.threadId, reader, directory.devices, gatewayKeyCopies(this.core, this.threadId, this.reader.deviceId));
       await keys.at(thread.keyVersion);
       if (signal.aborted) return;

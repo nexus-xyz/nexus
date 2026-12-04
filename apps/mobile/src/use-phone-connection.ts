@@ -1,6 +1,6 @@
 import { CoreError, type CoreClient } from "@nexus/kit";
 import type { PhoneInvitation } from "@nexus/kit/computer-types";
-import { confirmDeviceApprover, deviceTrustMode, trustedDevices } from "@nexus/kit/device-trust";
+import { confirmDeviceApprover, trustedDevices } from "@nexus/kit/device-trust";
 import { verifyPhonePairingDecision } from "@nexus/kit/phone-link";
 import { deviceFingerprint, pairingQrText, thisDevice } from "@nexus/kit/pairing";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -9,6 +9,7 @@ import { transientError } from "./connection-errors";
 import { haptic } from "./haptics";
 import { connectPhone, PhoneConnectionScopeError, type PhonePairingDelivery } from "./phone-connect";
 import { connectionSignal } from "./reconnect";
+import { phoneTrustMode } from "./trust-pin";
 
 type Attempt =
   | { kind: "connecting" }
@@ -82,7 +83,7 @@ export function usePhoneConnection({ invitation, core, gateway, active }: {
           if (finished && self?.id === paired.deviceId && self.state === "trusted") {
             const reader = { deviceId: self.id, holder: paired.holder };
             // With `gateway`, Gateway vouches for the person's devices: there is no approver to confirm.
-            const trust = await trustedDevices(devices, { ...reader, ...paired.holder, trust: deviceTrustMode(directory) });
+            const trust = await trustedDevices(devices, { ...reader, ...paired.holder, trust: phoneTrustMode(directory) });
             if (signal.aborted) return;
             if (self.approvedBy && !trust.trusted.has(self.approvedBy)) {
               if (invitation.version === 1 || self.approvedBy !== invitation.inviterDeviceId) {

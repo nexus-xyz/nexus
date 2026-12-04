@@ -101,6 +101,19 @@ mod tests {
         keys.remember(owner, &memory).expect("remembered");
     }
 
+    /// A memory that relied on approvals: the person confirmed this computer's approver here.
+    fn confirmed_approver(keys: &KeyStore, owner: &str) {
+        let approver = nexus_client::e2e::DeviceKey::generate();
+        let holder = crate::session_sync::trust::Holder {
+            id: "dev_phone".into(),
+            keys: crate::session_sync::trust::Keys {
+                encryption: approver.encryption_key(),
+                signing: Some(approver.signing_key()),
+            },
+        };
+        keys.confirm_approver(owner, "dev_mac", &holder).expect("confirmed");
+    }
+
     #[test]
     fn a_computer_that_only_read_approvals_needs_the_opt_in_for_gateway_trust() {
         // Gateway said approvals, and this computer pinned it, but nothing was ever approved or verified here. Gateway's
@@ -155,6 +168,45 @@ mod tests {
             keys.settle_trust(OWNER, DeviceTrust::Gateway),
             Ok(DeviceTrust::Approvals)
         );
+    }
+
+    /// The vector the kit's pin checks too (`packages/kit/src/device-trust-pin.ts`). Cases with no memory run once
+    /// `settle_trust` drops its new-computer arm: the vector already holds the rule after that.
+    #[test]
+    fn the_shared_vector_holds_with_approval_memory() {
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/device-trust-pin.json")).expect("fixture");
+        let mode = |value: &serde_json::Value| match value.as_str() {
+            Some("gateway") => DeviceTrust::Gateway,
+            Some("approvals") => DeviceTrust::Approvals,
+            other => panic!("unknown mode {other:?}"),
+        };
+        let mut ran = 0;
+        for case in vector["cases"].as_array().expect("cases") {
+            let name = case["name"].as_str().expect("name");
+            let keys = KeyStore::in_memory().expect("store");
+            match case["memory"].as_str() {
+                Some("verified") => relied(&keys, OWNER),
+                Some("anchor") => confirmed_approver(&keys, OWNER),
+                _ => continue,
+            }
+            for step in case["steps"].as_array().expect("steps") {
+                let owner = step["owner"]
+                    .as_str()
+                    .map_or(OWNER.to_string(), |person| format!("https://gw.test|{person}"));
+                if step["opt_in"].as_bool() == Some(true) {
+                    keys.trust_gateway(&owner).expect("opted in");
+                } else {
+                    assert_eq!(
+                        keys.settle_trust(&owner, mode(&step["offered"])),
+                        Ok(mode(&step["followed"])),
+                        "{name}"
+                    );
+                }
+            }
+            ran += 1;
+        }
+        assert!(ran >= 4, "the vector's cases with approval memory ran");
     }
 
     #[test]
