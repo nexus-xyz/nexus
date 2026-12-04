@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use futures::future::BoxFuture;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::Driver;
 use crate::driver::Out;
@@ -19,23 +19,19 @@ pub struct AppHttp {
     pub(crate) prepare: Prepare,
     /// Decide from the advertised capability and build version on both ACP initialize requests.
     pub(crate) supports: fn(bool, Option<&str>) -> bool,
+    /// Whether the launch can use the Terminal tab's host shell.
+    pub(crate) terminal_allowed: fn(&Spawn) -> bool,
+    pub(crate) shell_aliases: &'static [&'static str],
     pub(crate) shell: &'static str,
     /// An agent whose shell is disabled in its spawn config must restart if the live probe disagrees.
     pub(crate) shell_disabled_at_launch: bool,
     /// Some agents discover MCP tools after replying to the opening request.
-    pub(crate) discovery_notification: Option<&'static str>,
-    pub(crate) shell_hook: Option<ShellHook>,
+    pub(crate) discovery_notification: Option<fn(&str, &Value) -> Option<AppDiscovery>>,
 }
 
-type DenyShell = fn(&str, &Value) -> Option<Value>;
-
-/// A harness's native callback for denying shell commands when the shared terminal is available.
-#[derive(Debug)]
-pub(crate) struct ShellHook {
-    pub advertised: fn(&Value) -> bool,
-    pub names: &'static [&'static str],
-    pub register: fn(&mut Value),
-    pub deny: DenyShell,
+pub(crate) enum AppDiscovery {
+    Ready,
+    Unavailable,
 }
 
 pub(crate) fn requires_http_advertisement(advertised: bool, _: Option<&str>) -> bool {
@@ -64,7 +60,7 @@ impl Driver {
         {
             probe.stale.store(true, Ordering::Relaxed);
         }
-        let Some((tools, app)) = self.mcp.app_servers.session_tools.zip(self.profile.app_http) else {
+        let Some((_, app)) = self.mcp.app_servers.session_tools.zip(self.profile.app_http) else {
             return vec![self.open_session()];
         };
         if !(app.supports)(http, self.version.as_deref()) {
@@ -80,20 +76,46 @@ impl Driver {
                 self.open_session(),
             ];
         }
-        self.app_shell_hook = tools.terminal && app.shell_hook.as_ref().is_some_and(|hook| (hook.advertised)(result));
-        let mut out = Vec::new();
-        if tools.terminal && app.shell_hook.is_some() && !self.app_shell_hook {
-            let agent = &self.profile.name;
-            let shell = app.shell;
-            out.push(Out::Event(WbEvent::Notice {
-                text: format!("This {agent} version can still run commands through {shell}. Update {agent} to route commands through Nexus's Terminal."),
-            }));
-        }
-        out.push(self.open_session());
-        out
+        vec![self.open_session()]
     }
 
-    pub(super) fn app_discovery_notice(&mut self) -> Option<Out> {
+    pub(super) fn app_discovery_opened(&mut self) -> Option<Out> {
+        let app = self.profile.app_http?;
+        if app.discovery_notification.is_none() {
+            return self.app_discovery_notice();
+        }
+        let (session, status) = self.early_app_discovery.take()?;
+        if self.session.as_deref() == Some(session.as_str()) {
+            return self.apply_app_discovery(status);
+        }
+        None
+    }
+
+    pub(super) fn app_discovery_update(&mut self, method: &str, params: &Value) -> Option<Out> {
+        self.app_http_discovery.as_ref()?;
+        let status = (self.profile.app_http?.discovery_notification?)(method, params)?;
+        let session = params["sessionId"].as_str()?;
+        match self.session.as_deref() {
+            Some(current) if current == session => self.apply_app_discovery(status),
+            Some(_) => None,
+            None => {
+                self.early_app_discovery = Some((session.to_owned(), status));
+                None
+            }
+        }
+    }
+
+    fn apply_app_discovery(&mut self, status: AppDiscovery) -> Option<Out> {
+        match status {
+            AppDiscovery::Ready => {
+                self.app_http_discovery.take();
+                None
+            }
+            AppDiscovery::Unavailable => self.app_discovery_notice(),
+        }
+    }
+
+    fn app_discovery_notice(&mut self) -> Option<Out> {
         let app = self.profile.app_http?;
         let tools = self.mcp.app_servers.session_tools?;
         if self.app_http_discovery.take()?.load(Ordering::Acquire) {
@@ -101,7 +123,7 @@ impl Driver {
         }
         let agent = &self.profile.name;
         let shell = app.shell;
-        let status = if tools.terminal && (app.shell_disabled_at_launch || self.app_shell_hook) {
+        let status = if tools.terminal && app.shell_disabled_at_launch {
             format!(
                 "The shared Terminal tab still works for your commands. {agent}'s {shell} tool is disabled for this run."
             )
@@ -111,20 +133,5 @@ impl Driver {
         Some(Out::Event(WbEvent::Notice {
             text: format!("{agent} has not connected to Nexus's app tools. {status}"),
         }))
-    }
-
-    pub(super) fn shell_hook_reply(&self, method: &str, message: &Value, rpc: &Value) -> Option<Out> {
-        if !self.app_shell_hook {
-            return None;
-        }
-        let params = &message["params"];
-        if params["sessionId"].as_str() != self.session.as_deref() || self.session.is_none() {
-            return None;
-        }
-        let hook = self.profile.app_http?.shell_hook.as_ref()?;
-        let result = (hook.deny)(method, params)?;
-        Some(Out::Reply(
-            json!({"jsonrpc": "2.0", "id": rpc, "result": result}).to_string(),
-        ))
     }
 }

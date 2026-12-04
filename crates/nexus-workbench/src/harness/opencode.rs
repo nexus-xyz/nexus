@@ -41,11 +41,12 @@ const MODES: [PermissionMode; 4] = [
 
 static APP_HTTP: crate::acp::AppHttp = crate::acp::AppHttp {
     prepare: super::opencode_launch::check,
+    terminal_allowed: |_| true,
     shell: "Bash",
+    shell_aliases: &[],
     supports: crate::acp::requires_http_advertisement,
     shell_disabled_at_launch: true,
     discovery_notification: None,
-    shell_hook: None,
 };
 
 pub(crate) const ACP_PROFILE: Profile = Profile {

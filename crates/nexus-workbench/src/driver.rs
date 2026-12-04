@@ -83,9 +83,12 @@ pub(crate) fn session_tool_instructions_for(names: ToolNames, tools: Option<crat
     let mut text = render_session_tool_instructions(crate::browser_routing::GUIDANCE, PAGE_INSTRUCTIONS);
     if matches!(names, ToolNames::ServerQualified) {
         text = qualify_session_tool_names(text);
+        if tools.is_some_and(|tools| tools.crew) {
+            text = qualify_app_tool_names(&text);
+        }
     }
     if let Some(tools) = tools {
-        use crate::orchestra::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, SERVER, TERMINAL_INSTRUCTIONS};
+        use crate::orchestra::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
 
         for section in [
             tools.crew.then_some(CREW_INSTRUCTIONS),
@@ -97,20 +100,24 @@ pub(crate) fn session_tool_instructions_for(names: ToolNames, tools: Option<crat
         {
             text.push_str("\n\n");
             if matches!(names, ToolNames::ServerQualified) {
-                let spans = section.split_inclusive(|ch| !tool_name_char(ch)).map(|span| {
-                    let word = span.trim_end_matches(|ch| !tool_name_char(ch));
-                    let app_tool = crate::orchestra::tools::NAMES.contains(&word)
-                        || word == crate::orchestra::tools::REPORT
-                        || crate::terminal::NAMES.contains(&word);
-                    (span, app_tool)
-                });
-                text.push_str(&qualify_tool_names(spans, SERVER));
+                text.push_str(&qualify_app_tool_names(&qualify_session_tool_names(section.to_owned())));
             } else {
                 text.push_str(section);
             }
         }
     }
     text
+}
+
+fn qualify_app_tool_names(text: &str) -> String {
+    let spans = text.split_inclusive(|ch| !tool_name_char(ch)).map(|span| {
+        let word = span.trim_end_matches(|ch| !tool_name_char(ch));
+        let app_tool = crate::orchestra::tools::NAMES.contains(&word)
+            || word == crate::orchestra::tools::REPORT
+            || crate::terminal::NAMES.contains(&word);
+        (span, app_tool)
+    });
+    qualify_tool_names(spans, crate::orchestra::SERVER)
 }
 
 fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
@@ -167,9 +174,8 @@ fn qualify_tool_names<'a>(spans: impl Iterator<Item = (&'a str, bool)>, server: 
 
 fn render_session_tool_instructions(browser: &str, pages: &str) -> String {
     let commits = nexus_client::commit_trailer::INSTRUCTIONS;
-    let sessions = "List sessions with `nexus sessions list`. Message a session with `nexus sessions send <name> \"<message>\"`. To start an independent session, run `nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`. From a worktree, always pass --project. Before a hand-over, first commit your work on its branch and name the branch in its prompt. For its result, ask for a report to `$NEXUS_SESSION_ID` or run `nexus sessions wait <id>`.";
     format!(
-        "{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{sessions}\n\n{browser}\n\n{commits}\n\n{pages}"
+        "{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{pages}"
     )
 }
 
@@ -827,10 +833,9 @@ mod tests {
         for word in ["archive", "remember"] {
             assert!(!SESSIONS_GUIDANCE.contains(word), "SESSIONS_GUIDANCE names {word}");
         }
-        assert!(instructions().contains(SESSIONS_GUIDANCE));
-        let session = session_tool_instructions();
-        assert!(session.contains("nexus sessions send"));
-        assert!(!session.contains("start_session"));
+        for text in [instructions(), session_tool_instructions()] {
+            assert!(text.contains(SESSIONS_GUIDANCE));
+        }
         // It is in many agents' prompts: keep it short.
         let words = SESSIONS_GUIDANCE.split_whitespace().count();
         assert!(words <= 100, "SESSIONS_GUIDANCE holds {words} words");

@@ -2,6 +2,9 @@
 #![cfg(feature = "grok")]
 mod support;
 
+#[path = "grok_session/app_tools.rs"]
+mod app_tools;
+
 use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
 use nexus_workbench::{NewThread, StartChild, ThreadPatch};
 use support::*;
@@ -39,60 +42,6 @@ fn prompts(s: &Setup) -> Vec<String> {
 fn assert_grok_open_rules(meta: &serde_json::Value) {
     let rules = meta["rules"].as_str().expect("the rules sent to a new Grok session");
     assert!(rules.contains("nexus__createPage") && rules.contains("nexus_browser__browser_open"));
-}
-
-#[tokio::test]
-async fn grok_discovers_the_app_tools_and_waits_for_the_person_before_calling_one() {
-    let s = setup_with("grok-app-tools", Default::default(), true, |mut config| {
-        config.terminal = true;
-        config
-    });
-    s.host
-        .extra
-        .lock()
-        .expect("fixture environment")
-        .insert("FAKE_GROK_APP_TOOLS".into(), "1".into());
-    let session = s
-        .workbench
-        .create_thread(NewThread {
-            orchestration: true,
-            ..grok(&s, PermissionMode::Default, "list terminal")
-        })
-        .await
-        .expect("Grok session");
-
-    let ask = approval(&s.workbench, &session.id).await;
-    assert!(!s.host.memory.join("app-call").exists());
-    let tools = std::fs::read_to_string(s.host.memory.join("app-tools")).expect("authenticated tool discovery");
-    let listed: serde_json::Value = serde_json::from_str(tools.trim()).expect("MCP tool list");
-    for name in [
-        "start_session",
-        "message_session",
-        "wait_sessions",
-        "subscribe_session",
-        "terminal_run",
-        "terminal_read",
-        "terminal_input",
-    ] {
-        assert!(
-            listed["tools"]
-                .as_array()
-                .expect("listed tools")
-                .iter()
-                .any(|tool| tool["name"] == name),
-            "{name}"
-        );
-    }
-    s.workbench
-        .approve(&session.id, &ask, Decision::Allow, None, None, None)
-        .expect("person approves once");
-    let events = wait_for(&s.workbench, &session.id, |events| turn_ends(events).len() == 1).await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
-    assert!(s.host.memory.join("app-call").exists());
-    assert!(!events.iter().any(|entry| matches!(&entry.event,
-        WbEvent::Notice { text } if text.contains("has not connected to Nexus's app tools"))));
-    s.workbench.shutdown().await;
-    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 #[tokio::test]

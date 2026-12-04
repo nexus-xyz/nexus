@@ -225,11 +225,13 @@ fn main() {
                         "modes": null,
                     })));
                     if std::env::var_os("FAKE_GROK_APP_TOOLS").is_some() {
-                        let app = grok_app::App::new(&params["mcpServers"]);
+                        let app = grok_app::App::new(&params["mcpServers"], params["_meta"]["autoMode"] == true);
                         app.request("initialize", json!({"protocolVersion":"2025-03-26"}));
                         let listed = app.request("tools/list", json!({}));
                         append("app-tools", &listed.to_string());
-                        say(json!({"jsonrpc":"2.0","method":"_x.ai/mcp_initialized","params":{"sessionId":session}}));
+                        say(json!({"jsonrpc":"2.0","method":"_x.ai/mcp/server_status","params":{
+                            "sessionId":session,"name":"nexus_app","status":"ready"
+                        }}));
                         grok_app = Some(app);
                     }
                     continue;
@@ -309,18 +311,29 @@ fn main() {
                     .and_then(|text| text.lines().next())
                     .unwrap_or_default()
                     .to_string();
-                if grok_app.is_some() && text == "list terminal" {
+                if let Some(app) = &grok_app
+                    && let Some((tool, args)) = grok_app::call(&text)
+                {
+                    let name = format!("nexus_app__{tool}");
                     let call = json!({
-                        "toolCallId": "app-terminal", "kind": "other", "title": "nexus_app__terminal_list",
-                        "rawInput": {"variant": "UseTool", "tool_name": "nexus_app__terminal_list", "tool_input": {}}
+                        "toolCallId": "app-tool", "kind": "other", "title": name,
+                        "rawInput": {"variant": "UseTool", "tool_name": name, "tool_input": args}
                     });
-                    say(
-                        json!({"jsonrpc":"2.0","id":ask_id,"method":"session/request_permission",
-                        "params":{"sessionId":params["sessionId"],"toolCall":call,"options":[
-                            {"optionId":"always-allow","kind":"allow_always"},{"optionId":"allow-once","kind":"allow_once"}
-                        ]}}),
-                    );
-                    waiting = Some((id, text));
+                    if app.auto {
+                        let mut started = call;
+                        started["sessionUpdate"] = json!("tool_call");
+                        say(update(started));
+                        say(update(grok_app::run(app, tool, args, &append)));
+                        say(end(&id, &text, "end_turn"));
+                    } else {
+                        say(
+                            json!({"jsonrpc":"2.0","id":ask_id,"method":"session/request_permission",
+                            "params":{"sessionId":params["sessionId"],"toolCall":call,"options":[
+                                {"optionId":"always-allow","kind":"allow_always"},{"optionId":"allow-once","kind":"allow_once"}
+                            ]}}),
+                        );
+                        waiting = Some((id, text));
+                    }
                 } else if text.split_whitespace().any(|word| word == "run") {
                     let call = json!({ "toolCallId": "call-ls", "kind": "execute", "title": "ls", "status": "pending", "rawInput": { "command": "ls" } });
                     let options = if grok {
@@ -373,17 +386,10 @@ fn main() {
                     }
                     assert_eq!(selected, Some("allow-once"));
                 }
-                if text == "list terminal"
-                    && let Some(app) = &grok_app
+                if let Some(app) = &grok_app
+                    && let Some((tool, args)) = grok_app::call(&text)
                 {
-                    let result = app.request("tools/call", json!({"name":"terminal_list","arguments":{}}));
-                    assert_eq!(result["isError"], false);
-                    append("app-call", &result.to_string());
-                    say(update(
-                        json!({"sessionUpdate":"tool_call_update","toolCallId":"app-terminal",
-                        "status":"completed","rawOutput":{"type":"MCP","tool_name":"terminal_list","server_name":"nexus_app",
-                        "output":{"OkayOutput":"Terminal history read"}}}),
-                    ));
+                    say(update(grok_app::run(app, tool, args, &append)));
                     say(end(&prompt, &text, "end_turn"));
                     continue;
                 }

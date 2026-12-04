@@ -306,10 +306,10 @@ impl Workbench {
     /// Archives session `caller_id` itself (`target` None), or a session it started, which stops first, with no halt.
     /// The person can restore either. True when the archived session was running.
     ///
-    /// Refused: not in this organization (`org_mismatch`); orchestration off (`off`); not a session it started
-    /// (`not_your_session`).
+    /// Refused outside the current organization, in Plan only, with orchestration off, or for another session's child.
     pub fn archive_session(&self, caller_id: &str, target: Option<&str>) -> Result<bool, OrchError> {
         let caller = self.orchestrating_parent(caller_id)?;
+        self.check_plan_mutation(&caller, "archive sessions")?;
         let id = match target.filter(|target| *target != caller_id) {
             None => caller.summary.id.clone(),
             Some(target) => {

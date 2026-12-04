@@ -1212,6 +1212,18 @@ impl Workbench {
         Ok(self.mode_ceiling(&self.ancestors(&record)?))
     }
 
+    /// Checks the effective mode before an agent changes a session or a schedule.
+    pub(crate) fn check_plan_mutation(&self, caller: &ThreadRecord, action: &str) -> Result<PermissionMode, OrchError> {
+        let mode = self.mode_in_force(caller);
+        let mode = self
+            .mode_ceiling(&self.ancestors(caller)?)
+            .map_or(mode, |ceiling| mode.lower(ceiling));
+        if mode == PermissionMode::Plan {
+            return refuse(OrchCode::PlanMode, format!("A session in Plan only can't {action}."));
+        }
+        Ok(mode)
+    }
+
     /// Refuses `mode` for a linked session above any of its ancestors'.
     pub(crate) fn check_mode(&self, thread_id: &str, mode: PermissionMode) -> crate::Result<()> {
         let record = self.record(thread_id)?;

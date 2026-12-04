@@ -20,22 +20,36 @@ fn driver(tools: Toolsets, resume: bool) -> (Driver, Value, Arc<AtomicBool>) {
     (driver, init, discovered)
 }
 
-fn initialize(driver: &mut Driver, id: &Value, http: bool, hooks: bool) -> Vec<Out> {
-    let mut agent = json!({"loadSession": true, "mcpCapabilities": {"http": http}});
-    if hooks {
-        agent["_meta"]["x.ai/hooks"] = json!({"blockingEvents": ["pre_tool_use"], "decisions": ["deny"]});
-    }
+fn initialize(driver: &mut Driver, id: &Value, http: bool) -> Vec<Out> {
     driver.read(
         &json!({"jsonrpc": "2.0", "id": id, "result": {
             "authMethods": [{"id": "grok.com"}],
-            "agentCapabilities": agent
+            "agentCapabilities": {
+                "loadSession": true,
+                "mcpCapabilities": {"http": http},
+                "_meta": {"x.ai/hooks": {"blockingEvents": ["pre_tool_use"], "decisions": ["deny"]}}
+            }
         }})
         .to_string(),
     )
 }
 
+fn status(session: &str, name: &str, status: &str) -> String {
+    json!({"jsonrpc":"2.0","method":"_x.ai/mcp/server_status","params":{
+        "sessionId":session,"name":name,"status":status
+    }})
+    .to_string()
+}
+
+fn terminal() -> Toolsets {
+    Toolsets {
+        terminal: true,
+        ..Toolsets::default()
+    }
+}
+
 #[test]
-fn grok_with_an_older_runtime_opens_without_the_app_server_or_shell_hook() {
+fn grok_with_an_older_runtime_opens_without_the_app_server() {
     let (mut driver, id, _) = driver(
         Toolsets {
             terminal: true,
@@ -49,7 +63,7 @@ fn grok_with_an_older_runtime_opens_without_the_app_server_or_shell_hook() {
         version: None,
         stale: stale.clone(),
     });
-    let out = initialize(&mut driver, &id, false, false);
+    let out = initialize(&mut driver, &id, false);
     assert!(stale.load(std::sync::atomic::Ordering::Relaxed));
     assert!(out.contains(&Out::AppToolsUnavailable));
     assert_eq!(
@@ -69,90 +83,71 @@ fn grok_with_an_older_runtime_opens_without_the_app_server_or_shell_hook() {
 }
 
 #[test]
-fn grok_reports_discovery_after_mcp_initialization() {
-    for (discovered, terminal, hooks, status) in [
-        (
-            false,
-            true,
-            true,
-            "Grok's run_terminal_command tool is disabled for this run.",
-        ),
-        (false, true, false, "Grok can still run commands in its own shell."),
-        (false, false, true, "Grok can still run commands in its own shell."),
-        (true, true, true, ""),
-    ] {
-        let (mut driver, id, flag) = driver(
-            Toolsets {
-                crew: true,
-                terminal,
-                ..std::default::Default::default()
-            },
-            false,
-        );
-        let out = initialize(&mut driver, &id, true, hooks);
-        let opened = sent(&out)[0]["id"].clone();
-        let out = driver.read(&json!({"jsonrpc":"2.0","id":opened,"result":{"sessionId":SESSION}}).to_string());
-        assert!(notices(&out).is_empty());
-
-        flag.store(discovered, std::sync::atomic::Ordering::Release);
-        let notification =
-            json!({"jsonrpc":"2.0","method":"_x.ai/mcp_initialized","params":{"sessionId":SESSION}}).to_string();
-        let out = driver.read(&notification);
-        if discovered {
-            assert!(notices(&out).is_empty());
-        } else {
-            assert_eq!(notices(&out).len(), 1);
-            assert!(notices(&out)[0].starts_with("Grok has not connected to Nexus's app tools."));
-            assert!(notices(&out)[0].ends_with(status));
-        }
-        assert!(driver.read(&notification).is_empty());
-    }
+fn grok_buffers_a_named_failure_until_the_matching_session_opens() {
+    let (mut driver, init, _) = driver(terminal(), false);
+    let out = initialize(&mut driver, &init, true);
+    let id = &sent(&out)[0]["id"];
+    let failed = status(SESSION, SERVER, "unavailable");
+    assert!(driver.read(&failed).is_empty());
+    let out = driver.read(&json!({"jsonrpc":"2.0","id":id,"result":{"sessionId":SESSION}}).to_string());
+    assert_eq!(
+        notices(&out),
+        ["Grok has not connected to Nexus's app tools. Grok can still run commands in its own shell."]
+    );
+    assert!(driver.read(&failed).is_empty());
 }
 
 #[test]
-fn groks_hook_denies_only_native_shell_calls_on_new_and_loaded_sessions() {
-    for (resume, terminal) in [(false, true), (true, true), (false, false)] {
-        let (mut driver, id, _) = driver(
-            Toolsets {
-                crew: true,
-                terminal,
-                ..std::default::Default::default()
-            },
-            resume,
-        );
-        let out = initialize(&mut driver, &id, true, true);
-        let binding = &sent(&out)[0];
-        let meta = &binding["params"]["_meta"];
-        assert_eq!(meta.get("x.ai/hooks").is_some(), terminal);
+fn grok_can_finish_a_prompt_before_the_app_server_reports_ready() {
+    let (mut driver, init, flag) = driver(terminal(), false);
+    let opened = &sent(&initialize(&mut driver, &init, true))[0]["id"];
+    assert!(sent(&driver.prompt("hello".into(), vec![])).is_empty());
+    let set = answer_open(&mut driver, opened, Default);
+    let prompt = &sent(&driver.read(&reply(&set, None)))[0]["id"];
+    let out = driver.read(&json!({"jsonrpc":"2.0","id":prompt,"result":{"stopReason":"end_turn"}}).to_string());
+    assert!(notices(&out).is_empty());
+
+    let aggregate = json!({"jsonrpc":"2.0","method":"_x.ai/mcp_initialized","params":{
+        "sessionId":SESSION,"mcpToolCount":1
+    }})
+    .to_string();
+    assert!(driver.read(&aggregate).is_empty());
+    assert!(driver.read(&status(SESSION, "other-server", "unavailable")).is_empty());
+    assert!(driver.read(&status("other-session", SERVER, "unavailable")).is_empty());
+    flag.store(true, std::sync::atomic::Ordering::Release);
+    assert!(driver.read(&status(SESSION, SERVER, "ready")).is_empty());
+    assert!(driver.read(&status(SESSION, SERVER, "unavailable")).is_empty());
+}
+
+#[test]
+fn grok_keeps_its_shell_on_new_and_loaded_sessions() {
+    for resume in [false, true] {
+        let (mut driver, init, _) = driver(terminal(), resume);
+        let opened = &sent(&initialize(&mut driver, &init, true))[0];
+        let meta = &opened["params"]["_meta"];
+        assert!(meta.get("x.ai/hooks").is_none());
         assert_eq!(meta.get("rules").is_none(), resume);
-        answer_open(&mut driver, &binding["id"], Default);
-        for (tool, session, denied) in [
-            ("run_terminal_cmd", SESSION, terminal),
-            ("run_terminal_command", SESSION, terminal),
-            ("use_tool", SESSION, false),
-            ("run_terminal_command", "different-session", false),
-        ] {
-            let callback = meta["x.ai/hooks"]["PreToolUse"][0]["hookCallbackIds"][0].clone();
-            let out = driver.read(
-                &json!({"jsonrpc":"2.0","id":0,"method":"_x.ai/hooks/run","params":{
-                    "sessionId":session,"hookCallbackId":callback,"hookEventName":"pre_tool_use","toolName":tool
-                }})
-                .to_string(),
+        if !resume {
+            assert!(
+                meta["rules"]
+                    .as_str()
+                    .expect("rules")
+                    .contains("Prefer `nexus_app__terminal_run`")
             );
-            let replies = sent(&out);
-            assert_eq!(replies[0]["id"], 0);
-            if denied {
-                assert_eq!(replies[0]["result"]["decision"], "deny");
-                assert!(
-                    replies[0]["result"]["reason"]
-                        .as_str()
-                        .expect("reason for denying the shell")
-                        .contains("nexus_app__terminal_run")
-                );
-            } else {
-                assert!(replies[0].get("result").is_none());
-            }
         }
+        answer_open(&mut driver, &opened["id"], Default);
+        let out = driver.read(
+            &json!({"jsonrpc":"2.0","method":"session/update","params":{"update":{
+                "sessionUpdate":"tool_call","toolCallId":"shell","title":"run_terminal_command",
+                "rawInput":{"command":"ls"}
+            }}})
+            .to_string(),
+        );
+        assert!(
+            out.iter()
+                .any(|event| matches!(event, Out::Event(WbEvent::Tool { name, input, .. })
+            if name == "Bash" && input["command"] == "ls"))
+        );
     }
 }
 
@@ -167,7 +162,8 @@ fn session_rules_name_only_the_granted_app_toolsets() {
         };
         let rules = session_tool_instructions_for(ToolNames::ServerQualified, Some(tools));
         assert_eq!(rules.contains("nexus_app__start_session"), crew);
-        assert_eq!(rules.contains("nexus_app__wait_sessions"), crew);
+        assert_eq!(rules.contains("nexus__remember"), crew);
+        assert!(!rules.contains("`remember`"));
         assert_eq!(rules.contains("nexus_app__report_to_parent"), report);
         assert_eq!(rules.contains("nexus_app__terminal_run"), terminal);
         assert_eq!(rules.contains("nexus_app__terminal_read"), terminal);

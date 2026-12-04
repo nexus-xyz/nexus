@@ -22,7 +22,7 @@ use levels::{DefaultSource, HeldLevel, LevelPick, LevelState, ModelOutcome, fiel
 mod app_http;
 pub use app_http::AppHttp;
 pub(crate) use app_http::{
-    ShellHook, advertises_http, app_http_unavailable, app_http_unchecked, requires_http_advertisement,
+    AppDiscovery, advertises_http, app_http_unavailable, app_http_unchecked, requires_http_advertisement,
 };
 
 #[cfg(feature = "grok")]
@@ -335,7 +335,7 @@ pub struct Driver {
     mcp: SessionMcp,
     app_http_capability: Option<AppHttpProbe>,
     app_http_discovery: Option<Arc<AtomicBool>>,
-    app_shell_hook: bool,
+    early_app_discovery: Option<(String, AppDiscovery)>,
 }
 
 impl Driver {
@@ -394,7 +394,7 @@ impl Driver {
             mcp: SessionMcp::default(),
             app_http_capability: None,
             app_http_discovery: None,
-            app_shell_hook: false,
+            early_app_discovery: None,
         }
     }
 
@@ -425,12 +425,7 @@ impl Driver {
         } else {
             SessionOpen::New
         };
-        let mut meta = (self.profile.meta)(self.started_mode, open, self.mcp.app_servers.session_tools);
-        if self.app_shell_hook
-            && let Some(hook) = self.profile.app_http.and_then(|app| app.shell_hook.as_ref())
-        {
-            (hook.register)(&mut meta);
-        }
+        let meta = (self.profile.meta)(self.started_mode, open, self.mcp.app_servers.session_tools);
         let servers = &self.mcp.servers;
         if self.resume {
             self.loading = true;
@@ -626,13 +621,7 @@ impl Driver {
             version: self.version.clone(),
         }];
         out.extend(offered);
-        if self
-            .profile
-            .app_http
-            .is_some_and(|app| app.discovery_notification.is_none())
-        {
-            out.extend(self.app_discovery_notice());
-        }
+        out.extend(self.app_discovery_opened());
         out.extend(self.skipped_notices());
         let mut settings = Vec::new();
         if let Some(model) = self
@@ -1008,11 +997,7 @@ impl Driver {
                 ))
             }
             (Asked::Prompt, Some(error)) if signed_out => self.end_turn(Some(&result), Some(self.sign_in(&error))),
-            (Asked::Prompt, error) => {
-                let mut out: Vec<_> = self.app_discovery_notice().into_iter().collect();
-                out.extend(self.end_turn(Some(&result), error));
-                out
-            }
+            (Asked::Prompt, error) => self.end_turn(Some(&result), error),
             (
                 Asked::Level {
                     request,
@@ -1293,14 +1278,14 @@ impl Driver {
             .mcp_tool_name
             .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
-        let native_shell = self
-            .profile
-            .app_http
-            .and_then(|app| app.shell_hook.as_ref())
-            .is_some_and(|hook| update["title"].as_str().is_some_and(|name| hook.names.contains(&name)));
+        let native_shell = self.profile.app_http.is_some_and(|app| {
+            update["title"]
+                .as_str()
+                .is_some_and(|name| name == app.shell || app.shell_aliases.contains(&name))
+        });
         if let Some(kind) = text("kind") {
             call.kind = kind;
-        } else if native_shell && !self.app_shell_hook {
+        } else if native_shell {
             call.kind = "execute".into();
         }
         if let Some(title) = text("title") {
@@ -1365,8 +1350,7 @@ impl Driver {
         let waits_for_diff = call.mcp_name.is_none()
             && matches!(call.kind.as_str(), "edit" | "delete" | "move")
             && call.content.is_empty();
-        let waits_for_result =
-            call.result_wrapper.is_some() || (native_shell && self.app_shell_hook && call.kind.is_empty());
+        let waits_for_result = call.result_wrapper.is_some();
         if !call.shown && (ended || (!waits_for_result && (asked || !(waits_for_kind || waits_for_diff)))) {
             out.push(Self::show_tool(&self.profile, id.clone(), call));
         }
@@ -1861,21 +1845,6 @@ impl Protocol for Driver {
             return vec![self.billing_answer(id, &message)];
         }
         let rpc = message.get("id").cloned();
-        if let Some((method, rpc)) = method.zip(rpc.as_ref())
-            && let Some(reply) = self.shell_hook_reply(method, &message, rpc)
-        {
-            return vec![reply];
-        }
-        if rpc.is_none()
-            && method.is_some()
-            && method == self.profile.app_http.and_then(|app| app.discovery_notification)
-            && self
-                .session
-                .as_deref()
-                .is_some_and(|session| message["params"]["sessionId"] == session)
-        {
-            return self.app_discovery_notice().into_iter().collect();
-        }
         match (method, rpc) {
             // the agent's own request: an approval, or something this client does not offer.
             (Some("session/request_permission"), Some(rpc)) => {
@@ -1900,7 +1869,7 @@ impl Protocol for Driver {
                 }
                 self.update(update)
             }
-            (Some(_), None) => Vec::new(),
+            (Some(method), None) => self.app_discovery_update(method, &message["params"]).into_iter().collect(),
             (None, Some(rpc)) => rpc.as_u64().map(|id| self.answered(id, &message)).unwrap_or_default(),
             (None, None) => Vec::new(),
         }

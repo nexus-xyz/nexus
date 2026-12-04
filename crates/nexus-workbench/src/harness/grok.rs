@@ -11,16 +11,13 @@ use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
     PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
 };
-use crate::acp::{AppHttp, Driver, ModeMapping, Profile, SessionOpen, ThinkingLevels};
+use crate::acp::{AppDiscovery, AppHttp, Driver, ModeMapping, Profile, SessionOpen, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{McpServer, Values, session_servers};
 
 #[path = "grok_mcp.rs"]
 mod mcp;
-
-#[path = "grok_shell.rs"]
-mod shell;
 
 #[cfg(all(test, feature = "grok"))]
 #[path = "grok_tests.rs"]
@@ -45,12 +42,24 @@ static APP_HTTP: AppHttp = AppHttp {
                 .ok_or_else(|| crate::acp::app_http_unchecked("Grok"))
         })
     },
+    terminal_allowed: |_| true,
     shell: "run_terminal_command",
+    shell_aliases: &["run_terminal_cmd"],
     supports: crate::acp::requires_http_advertisement,
     shell_disabled_at_launch: false,
-    discovery_notification: Some("_x.ai/mcp_initialized"),
-    shell_hook: Some(shell::SHELL_HOOK),
+    discovery_notification: Some(app_discovery),
 };
+
+fn app_discovery(method: &str, params: &Value) -> Option<AppDiscovery> {
+    if method != "_x.ai/mcp/server_status" || params["name"] != crate::orchestra::SERVER {
+        return None;
+    }
+    match params["status"].as_str() {
+        Some("ready") => Some(AppDiscovery::Ready),
+        Some("unavailable") => Some(AppDiscovery::Unavailable),
+        _ => None,
+    }
+}
 
 pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("Grok"),
@@ -65,7 +74,12 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         let mut meta = json!({"yoloMode": false});
         // Grok 1.0.100 keeps the session/new rules in its system prompt and reuses them on session/load.
         if let SessionOpen::New = open {
-            let text = crate::driver::session_tool_instructions_for(super::ToolNames::ServerQualified, tools);
+            let mut text = crate::driver::session_tool_instructions_for(super::ToolNames::ServerQualified, tools);
+            if tools.is_some_and(|tools| tools.terminal) {
+                use std::fmt::Write;
+                let server = crate::orchestra::SERVER;
+                let _ = write!(text, "\n\nPrefer `{server}__terminal_run` for terminal commands.");
+            }
             meta["rules"] = json!(mcp::instructions(text));
         }
         if let Some((key, enabled)) = auto_setting(mode) {

@@ -3,13 +3,14 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 pub(super) struct App {
+    pub(super) auto: bool,
     server: Value,
     client: reqwest::Client,
     runtime: tokio::runtime::Runtime,
 }
 
 impl App {
-    pub(super) fn new(servers: &Value) -> Self {
+    pub(super) fn new(servers: &Value, auto: bool) -> Self {
         let server = servers
             .as_array()
             .expect("ACP MCP servers")
@@ -19,6 +20,7 @@ impl App {
         assert_eq!(server["type"], "http");
         nexus_client::install_tls();
         Self {
+            auto,
             server: server.clone(),
             client: reqwest::Client::builder()
                 .no_proxy()
@@ -58,4 +60,22 @@ impl App {
         assert!(reply.get("error").is_none(), "{reply}");
         reply["result"].clone()
     }
+}
+
+pub(super) fn call(prompt: &str) -> Option<(&str, Value)> {
+    let (tool, args) = prompt.strip_prefix("app:")?.split_once(' ')?;
+    Some((tool, serde_json::from_str(args).expect("app tool arguments")))
+}
+
+pub(super) fn run(app: &App, tool: &str, args: Value, append: &impl Fn(&str, &str)) -> Value {
+    let result = app.request("tools/call", json!({"name":tool,"arguments":args}));
+    append("app-call", &result.to_string());
+    let status = if result["isError"] == true {
+        "failed"
+    } else {
+        "completed"
+    };
+    json!({"sessionUpdate":"tool_call_update","toolCallId":"app-tool",
+        "status":status,"rawOutput":{"type":"MCP","tool_name":tool,"server_name":"nexus_app",
+        "output":{"OkayOutput":result["content"][0]["text"]}}})
 }

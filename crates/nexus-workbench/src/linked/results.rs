@@ -2039,10 +2039,10 @@ impl Workbench {
     /// below it that runs stops, and one still starting ends as stopped. Its parent may message it again later; the
     /// halts are the person's alone. True when its agent was running.
     ///
-    /// Refused: not in this organization (`org_mismatch`); not a direct child (`not_your_session`); the parent's
-    /// orchestration is off (`off`).
+    /// Refused outside the current organization, in Plan only, with orchestration off, or for another session's child.
     pub fn stop_child(&self, parent_id: &str, child_id: &str) -> Result<bool, OrchError> {
         let parent = self.orchestrating_parent(parent_id)?;
+        self.check_plan_mutation(&parent, "stop subsessions")?;
         let child = self.direct_child(&parent.summary.id, child_id)?;
         if !self.in_scope(&child.scope) {
             return refuse(

@@ -323,7 +323,11 @@ impl Workbench {
         }
         let crew = summary.orchestration && summary.depth < self.config().orchestration.depth();
         let report = summary.parent_thread_id.is_some();
-        let terminal = self.config().terminal;
+        let terminal = self.config().terminal
+            && match tools {
+                AppTools::AcpHttp(profile) => (profile.terminal_allowed)(spawn),
+                _ => true,
+            };
         if !crew && !report && !terminal {
             return;
         }
