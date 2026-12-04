@@ -674,9 +674,7 @@ enum StopReason {
     Idle,
     /// The app is quitting.
     Quit,
-    /// The session's Claude account reached its limits: its next message resumes it on another ([`rotate`]). Or agy's
-    /// launch arguments changed: its next message resumes it in an agy started with them as they are now
-    /// (`Workbench::antigravity_args_changed`).
+    /// The account reached its limits or the agent's launch settings changed. The next message resumes the session.
     Move,
     /// The person restarted the agent ([`Workbench::restart`]): as `Stop`, and the log says so once it has ended.
     Restart,
@@ -819,6 +817,8 @@ struct LiveState {
     nexus_session: Option<String>,
     local_run: Option<LocalRun>,
     initialized: bool,
+    /// The OpenCode opt-in at launch, when Nexus added the built-in server.
+    opencode_mcp_reads: Option<bool>,
     /// A name the store accepted while the agent was busy: `/rename` goes out once it is next idle, with the name
     /// stored then ([`Workbench::forward_due_name`]).
     name_due: bool,
@@ -2660,6 +2660,13 @@ impl Workbench {
                 )
     }
 
+    /// OpenCode reads permissions at launch. A message sent between turns resumes with the new choice.
+    fn opencode_rules_changed(&self, live: &Live) -> bool {
+        let allowed = live.state().opencode_mcp_reads;
+        allowed
+            .is_some_and(|allowed| Self::between_turns(live) && allowed != self.inner.host.opencode_allow_mcp_reads())
+    }
+
     /// The person's plan stopped the session's turn at its usage limit, which resets at `resets_at`: the session offers
     /// Continue now and, with a reset time, Continue at reset. Not at reset when another of the person's Claude
     /// accounts has room ([`rotate`] goes first): Continue now moves the session there.
@@ -3092,6 +3099,7 @@ impl Workbench {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 handoff_from: None,
                 limited: None,
                 aside: Default::default(),
@@ -3555,6 +3563,7 @@ impl Workbench {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 handoff_from: None,
                 limited: None,
                 aside: Default::default(),
@@ -4216,13 +4225,14 @@ impl Workbench {
         // delivers. But `begin_turn` pushes into `LiveState::turns` synchronously, and `revert_to_turn`'s `busy()`
         // check (before and after `settle`) reads that same queue, so a revert can't slip into the gap.
         let _sending = Sending::hold(self, thread_id, creating)?;
-        // Its Claude account reached its limits, or agy's launch arguments changed: the agent stops here, between turns.
-        // The message then resumes the conversation in a new process (`start`). That process runs on the account with
-        // the most left, or is an agy started with the arguments as they are now.
+        // A new account or launch settings take effect between turns. The message resumes the conversation.
         if let Some(live) = self.live(thread_id) {
             let summary = self.record(thread_id)?.summary;
             self.check_before_move(&summary).await;
-            if self.must_move(&summary, &live) || self.antigravity_args_changed(&summary, &live) {
+            if self.must_move(&summary, &live)
+                || self.antigravity_args_changed(&summary, &live)
+                || self.opencode_rules_changed(&live)
+            {
                 self.stop_live(&live, StopReason::Move, None);
             }
         }
@@ -5064,6 +5074,7 @@ impl Workbench {
                 nexus_session: None,
                 local_run: None,
                 initialized: false,
+                opencode_mcp_reads: None,
                 name_due: false,
                 stop: None,
                 last_activity: Instant::now(),
@@ -5308,11 +5319,13 @@ impl Workbench {
         // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode {
+            let allow_reads = self.inner.host.opencode_allow_mcp_reads();
+            live.state().opencode_mcp_reads = launch.session_mcp.has_builtin_nexus().then_some(allow_reads);
             harness::opencode::with_mode(
                 &mut launch.spawn.env,
                 record.summary.permission_mode,
                 &launch.session_mcp,
-                self.inner.host.opencode_allow_mcp_reads(),
+                allow_reads,
             );
         }
         let mut local_run = launch.local_run.take().map(|id| LocalRun {

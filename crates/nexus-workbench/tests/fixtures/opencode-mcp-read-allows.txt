@@ -45,7 +45,3 @@ nexus_readConnector
 nexus_recall
 nexus_spend
 nexus_usage
-nexus_browser_browser_console
-nexus_browser_browser_read
-nexus_browser_browser_screenshot
-nexus_browser_browser_tabs

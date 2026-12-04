@@ -26,7 +26,7 @@ impl Workbench {
         RunFacts {
             sandbox: self.inner.host.antigravity_sandbox(),
             auto_offered: self.agy_auto(),
-            opencode_allow_mcp_reads: self.inner.host.opencode_allow_mcp_reads(),
+            opencode_mcp_reads: None,
         }
     }
 
@@ -34,7 +34,19 @@ impl Workbench {
     /// turn: an agy started before the Sandbox switch or agy's answer about `auto` changed keeps its old arguments
     /// until the next message between turns starts it again (`antigravity_args_changed`).
     pub fn runs_as(&self, thread: &ThreadSummary) -> Value {
-        runs_as(thread.agent, thread.permission_mode, &self.run_facts())
+        let mut facts = self.run_facts();
+        facts.opencode_mcp_reads = self.live_opencode_mcp_reads(&thread.id);
+        runs_as(thread.agent, thread.permission_mode, &facts)
+    }
+
+    pub(crate) fn live_opencode_mcp_reads(&self, thread: &str) -> Option<bool> {
+        let live = self.live(thread)?;
+        let state = live.state();
+        if state.spawned && !state.reaped {
+            state.opencode_mcp_reads
+        } else {
+            None
+        }
     }
 }
 
@@ -88,7 +100,7 @@ mod tests {
             let facts = RunFacts {
                 sandbox: true,
                 auto_offered: offered,
-                opencode_allow_mcp_reads: false,
+                opencode_mcp_reads: None,
             };
             assert_eq!(wb.run_facts(), facts, "{offered:?}");
             let ModeSettings(expected) = harness(SessionAgent::Antigravity).mode_settings(PermissionMode::Auto, &facts);

@@ -78,7 +78,7 @@ pub struct Settings {
     /// sandbox, in every mode. Read as agy starts. Default false ([`Settings::antigravity_sandboxed`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antigravity_sandbox: Option<bool>,
-    /// Whether new OpenCode sessions may run the built-in read-only MCP tools without asking.
+    /// Whether OpenCode may run the built-in Nexus server's read-only tools without asking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_allow_mcp_reads: Option<bool>,
     /// Whether Code sessions show a system notification when they finish or need the person. Default true.

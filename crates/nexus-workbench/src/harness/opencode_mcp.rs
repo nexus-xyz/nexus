@@ -10,10 +10,7 @@ use serde_json::Value;
 
 use crate::acp::{McpTool, tool_content_text};
 #[cfg(feature = "opencode")]
-use crate::mcp_servers::{BROWSER, BUILTIN, SessionMcp, nexus_tools_safe_without_approval};
-
-#[cfg(feature = "opencode")]
-const BROWSER_READS: &[&str] = &["browser_console", "browser_read", "browser_screenshot", "browser_tabs"];
+use crate::mcp_servers::{BUILTIN, SessionMcp, nexus_tools_safe_without_approval};
 
 #[cfg(feature = "opencode")]
 static NEXUS_READS: LazyLock<std::collections::BTreeSet<String>> = LazyLock::new(nexus_tools_safe_without_approval);
@@ -21,16 +18,7 @@ static NEXUS_READS: LazyLock<std::collections::BTreeSet<String>> = LazyLock::new
 /// The tool actions the OpenCode opt-in permits when Nexus adds the server.
 #[cfg(feature = "opencode")]
 pub fn opencode_read_actions() -> impl Iterator<Item = String> {
-    read_actions().map(|(_, action)| action)
-}
-
-#[cfg(feature = "opencode")]
-fn read_actions() -> impl Iterator<Item = (&'static str, String)> {
-    NEXUS_READS
-        .iter()
-        .map(|tool| (BUILTIN, tool.as_str()))
-        .chain(BROWSER_READS.iter().map(|tool| (BROWSER, *tool)))
-        .map(|(server, tool)| (server, format!("{}_{}", sanitize(server), sanitize(tool))))
+    NEXUS_READS.iter().map(|tool| format!("{BUILTIN}_{}", sanitize(tool)))
 }
 
 /// OpenCode matches the last rule and keeps case and hyphens in MCP actions.
@@ -41,20 +29,18 @@ pub(super) fn permissions(mcp: &SessionMcp, effect: &str, allow_reads: bool) -> 
     let mut rules = Map::new();
     let prefix = |server: &str| format!("{}_", sanitize(server));
     let mut custom_prefixes = Vec::new();
+    let builtin = mcp.has_builtin_nexus();
     for name in &names {
         let prefix = prefix(name);
         rules.insert(format!("{prefix}*"), Value::String(effect.into()));
-        if !(name == BUILTIN && mcp.app_servers.nexus || name == BROWSER && mcp.app_servers.browser) {
+        if !builtin || name != BUILTIN {
             custom_prefixes.push(prefix);
         }
     }
-    if allow_reads {
-        let builtin = mcp.app_servers.nexus && names.iter().any(|name| name == BUILTIN);
-        let browser = mcp.app_servers.browser && names.iter().any(|name| name == BROWSER);
-        for (server, action) in read_actions() {
-            let delivered = (server == BUILTIN && builtin) || (server == BROWSER && browser);
-            // A configured server may share an action namespace with one of the built-ins.
-            if delivered && !custom_prefixes.iter().any(|prefix| action.starts_with(prefix)) {
+    if allow_reads && builtin {
+        for action in opencode_read_actions() {
+            // A configured server may share an action namespace with the built-in one.
+            if !custom_prefixes.iter().any(|prefix| action.starts_with(prefix)) {
                 rules.insert(action, Value::String("allow".into()));
             }
         }

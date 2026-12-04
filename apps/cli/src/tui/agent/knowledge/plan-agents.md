@@ -63,8 +63,9 @@ Nexus tools include shared memory locally.
 Ask first and Accept edits ask before Settings tools, unless your OpenCode config allows them.
 They also ask before built-in Nexus and browser tools, including reads.
 Plan only blocks these tools by default. Full access allows them.
-To allow built-in read-only tools without asking, turn on the option in Settings > Agents > OpenCode.
-The setting applies to new OpenCode sessions.
+On Linux, use Settings > Agents > OpenCode to allow read-only Nexus tools without asking.
+The option applies on this computer and its linked servers. Browser tools follow the mode.
+Send a message between turns to apply the change to a running OpenCode session.
 OpenCode can switch live between Ask first and Plan only.
 Restart the session to switch from Accept edits or Full access to Plan only.
 OpenCode sessions on cloud machines have no Nexus tools.

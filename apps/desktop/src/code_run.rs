@@ -1205,6 +1205,14 @@ impl CodeRunner {
     /// Settings changed the worktree folders or the branch prefix: new sessions use them. Sessions already made keep
     /// theirs.
     pub fn apply_settings(&self, settings: &nexus_desktop_core::settings::Settings) {
+        self.apply_settings_to(settings, crate::machines::get());
+    }
+
+    fn apply_settings_to(
+        &self,
+        settings: &nexus_desktop_core::settings::Settings,
+        machines: Arc<crate::machines::Machines>,
+    ) {
         let workbench = self.api.workbench();
         let (worktrees, reviews) = worktree_roots(&home(), settings);
         workbench.set_worktree_roots(Some(worktrees.clone()), Some(reviews.clone()));
@@ -1226,19 +1234,24 @@ impl CodeRunner {
         // The service on this computer gets the approved plugins too; a server over SSH has none of their folders.
         let allow_reads = settings.opencode_allows_mcp_reads();
         let _ = self.hand_mcp_servers(crate::mcp::session_servers(settings), allow_reads);
-        self.hand_server_mcp_servers(settings.mcp_servers.clone(), allow_reads);
+        self.hand_server_mcp_servers(machines, settings.mcp_servers.clone(), allow_reads);
         self.hand_accounts(settings);
     }
 
     /// Settings' MCP servers, with their keychain values, to every server reached over SSH: its agents get them the
     /// next time they start, as this build's own do. Never to a cloud machine (`machines::server_tools`).
-    fn hand_server_mcp_servers(&self, servers: Vec<nexus_desktop_core::settings::McpServer>, allow_reads: bool) {
+    fn hand_server_mcp_servers(
+        &self,
+        machines: Arc<crate::machines::Machines>,
+        servers: Vec<nexus_desktop_core::settings::McpServer>,
+        allow_reads: bool,
+    ) {
         self.runtime.spawn(async move {
             // The keychain is read off the runtime's threads.
             if let Ok(handed) =
                 tokio::task::spawn_blocking(move || crate::mcp::for_service(&servers, allow_reads)).await
             {
-                crate::machines::get().hand_mcp_servers(handed);
+                machines.hand_mcp_servers(handed);
             }
         });
     }

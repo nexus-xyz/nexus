@@ -250,7 +250,13 @@ pub fn definitions(scope: Scope) -> Vec<Value> {
 /// `runsAs` is the agent's own settings for it on the store owner's runs (`facts`), null when the owner did not say.
 pub fn summary(thread: &ThreadSummary, projects: &[Project], facts: Option<&RunFacts>) -> Value {
     let project = projects.iter().find(|project| project.id == thread.project_id);
-    let runs_as = facts.map(|facts| runs_as(thread.agent, thread.permission_mode, facts));
+    let runs_as = facts.map(|facts| {
+        let facts = RunFacts {
+            opencode_mcp_reads: thread.opencode_mcp_reads,
+            ..*facts
+        };
+        runs_as(thread.agent, thread.permission_mode, &facts)
+    });
     json!({
         "id": thread.id,
         "name": thread.name,
@@ -519,7 +525,7 @@ mod tests {
         let facts = RunFacts {
             sandbox: true,
             auto_offered: Some(false),
-            opencode_allow_mcp_reads: false,
+            opencode_mcp_reads: None,
         };
         let shown = summary(&agy, &[], Some(&facts));
         assert_eq!(shown["permissionMode"], "auto");

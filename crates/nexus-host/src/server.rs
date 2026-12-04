@@ -1087,10 +1087,6 @@ mod tests {
 
         let mut server = local_service(true);
         let host = server.local.as_ref().expect("the desktop service").clone();
-        assert!(
-            !host.opencode_allow_mcp_reads(),
-            "a host with no handoff defaults to off"
-        );
         let relay = crate::app_relay::AppRelay::bind(server.hub.clone(), Arc::new(|| (String::new(), String::new())))
             .expect("tools socket");
         host.set_app_tools(crate::app_relay::AppTools::new("fixture".into(), relay));
@@ -1103,18 +1099,18 @@ mod tests {
         }});
         let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
         hello(&mut input, &server, Peer::Local).await.expect("signed-out hello");
-        assert!(server.api.workbench().run_facts().opencode_allow_mcp_reads);
+        assert!(host.opencode_allow_mcp_reads());
         local_hello(&server, Peer::Local, false)
             .await
             .expect("older signed-out hello");
-        assert!(!server.api.workbench().run_facts().opencode_allow_mcp_reads);
+        assert!(!host.opencode_allow_mcp_reads());
 
         let sign_in = serde_json::from_value(json!({
             "gateway": "https://gateway.invalid", "token": "fixture", "scope": "gw|org", "mcp": mcp
         }))
         .expect("signed-in hello");
         server.sign_in(&sign_in).expect("service sign-in");
-        assert!(server.api.workbench().run_facts().opencode_allow_mcp_reads);
+        assert!(host.opencode_allow_mcp_reads());
 
         server.local = None;
         for allow in [false, true] {
@@ -1129,7 +1125,7 @@ mod tests {
                 )
                 .await;
             assert_eq!(reply.answer, Answer::Ok(Value::Null));
-            assert_eq!(server.api.workbench().run_facts().opencode_allow_mcp_reads, allow);
+            assert_eq!(host.opencode_allow_mcp_reads(), allow);
         }
     }
 

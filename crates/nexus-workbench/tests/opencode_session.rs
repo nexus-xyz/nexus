@@ -187,10 +187,30 @@ async fn opencode_reads_the_opt_in_when_it_starts_and_only_allows_reads_for_app_
         assert_eq!(config["permission"]["nexus_*"], "ask");
         assert_eq!(config["permission"]["nexus_recall"].as_str(), expected);
         assert_eq!(config["agent"]["plan"]["permission"]["nexus_recall"].as_str(), expected);
+        let live = s.workbench.runs_as(&session);
         assert_eq!(
-            s.workbench.runs_as(&session)["Built-in read-only MCP tools"],
-            if allow_reads { "allow" } else { "ask" }
+            live["Built-in read-only MCP tools"].as_str(),
+            app_added.then_some(if allow_reads { "allow" } else { "ask" })
         );
+        if allow_reads && app_added {
+            s.host.opencode_allow_mcp_reads.store(false, Ordering::SeqCst);
+            assert_eq!(s.workbench.runs_as(&session)["Built-in read-only MCP tools"], "allow");
+            assert_eq!(thread(&s.workbench, &session.id).opencode_mcp_reads, Some(true));
+
+            s.workbench
+                .send(&session.id, "again")
+                .await
+                .expect("resume the session");
+            wait_for(&s.workbench, &session.id, |events| turn_ends(events).len() == 2).await;
+            let relaunched = opencode_configs(&s);
+            assert_eq!(relaunched.len(), configs.len() + 1);
+            let config = relaunched.last().expect("the new process");
+            assert_eq!(config["permission"]["nexus_*"], "ask");
+            assert!(config["permission"].get("nexus_recall").is_none());
+            assert!(config["agent"]["plan"]["permission"].get("nexus_recall").is_none());
+            assert_eq!(s.workbench.runs_as(&session)["Built-in read-only MCP tools"], "ask");
+            assert_eq!(thread(&s.workbench, &session.id).opencode_mcp_reads, Some(false));
+        }
         s.workbench.stop(&session.id).unwrap_or_else(|e| panic!("{e}"));
         until_stopped(&s.workbench, &session.id).await;
     }

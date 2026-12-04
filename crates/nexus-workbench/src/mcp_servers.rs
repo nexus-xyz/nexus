@@ -246,6 +246,12 @@ impl SessionMcp {
         }
     }
 
+    /// Whether Nexus added its built-in server to the session's launch entries.
+    #[cfg(feature = "opencode")]
+    pub(crate) fn has_builtin_nexus(&self) -> bool {
+        self.app_servers.nexus && self.servers.iter().any(|server| server["name"] == BUILTIN)
+    }
+
     pub fn with_app_servers(mut self, app_servers: AppServers) -> Self {
         self.app_servers = app_servers;
         self
@@ -756,7 +762,7 @@ pub struct Handed {
     pub servers: Vec<McpServer>,
     #[serde(default)]
     pub values: Values,
-    /// Settings' OpenCode read-only MCP opt-in for new runs.
+    /// Settings' OpenCode read-only MCP opt-in for this host.
     #[serde(
         default,
         rename = "opencodeAllowMcpReads",

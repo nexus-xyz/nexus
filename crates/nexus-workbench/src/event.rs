@@ -564,6 +564,9 @@ pub struct ThreadSummary {
     /// on. Never stored: the limit is the app's setting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub at_depth_limit: bool,
+    /// The live OpenCode process's read-only opt-in for its built-in Nexus server. Never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_mcp_reads: Option<bool>,
     /// The person's plan refused its last turn at a usage limit (`Workbench::continue_at_resets`). Absent: it did not,
     /// or the person has since sent a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -597,6 +600,7 @@ pub struct LiveFields {
     pub background_total: u32,
     pub wake: Option<Wake>,
     pub at_depth_limit: bool,
+    pub opencode_mcp_reads: Option<bool>,
 }
 
 /// A wake-up a session's agent set for itself (Claude Code's `ScheduleWakeup`, [`crate::wake`]).
@@ -627,6 +631,7 @@ impl ThreadSummary {
             background_total: self.background_total,
             wake: self.wake.clone(),
             at_depth_limit: self.at_depth_limit,
+            opencode_mcp_reads: self.opencode_mcp_reads,
         }
     }
 
@@ -644,6 +649,7 @@ impl ThreadSummary {
         self.background_total = live.background_total;
         self.wake = live.wake.clone();
         self.at_depth_limit = live.at_depth_limit;
+        self.opencode_mcp_reads = live.opencode_mcp_reads;
         if !self.start_choices.is_empty() {
             self.status = ThreadStatus::Approval;
         }

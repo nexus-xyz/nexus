@@ -8,8 +8,7 @@ use super::super::desktop_app::{off_thread, save_settings};
 use super::super::{DeviceCtx, palette, ui};
 use super::read_permissions::tool_list;
 
-const DETAIL: &str =
-    "Allow OpenCode to run read-only Nexus MCP tools without asking. Applies to new OpenCode sessions.";
+const DETAIL: &str = "Allow OpenCode to run read-only Nexus MCP tools without asking. This computer and its linked servers only. Applies when you send a message between turns.";
 
 pub(super) struct OpencodeReads {
     ctx: DeviceCtx,

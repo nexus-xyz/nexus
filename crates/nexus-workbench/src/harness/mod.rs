@@ -62,9 +62,9 @@ pub struct RunFacts {
     /// Whether agy offers its `auto` mode, as its last run said ([`crate::driver::Out::AutoOffered`]); None when no
     /// run has said.
     pub auto_offered: Option<bool>,
-    /// Whether OpenCode may run the built-in read-only MCP tools without asking.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub opencode_allow_mcp_reads: bool,
+    /// The live OpenCode run's read-only opt-in, when it received the built-in Nexus server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_mcp_reads: Option<bool>,
 }
 
 /// A plan read's executable, subscription environment, and login.

@@ -95,18 +95,26 @@ fn a_client_for_another_gateway_never_authorizes_a_session() {
 fn opencode_read_permissions_reach_desktop_and_the_services_sign_in_paths() {
     use nexus_desktop_core::settings::{self, Settings};
 
-    struct Restore(PathBuf, Option<Vec<u8>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            if let Some(bytes) = &self.1 {
-                let _ = std::fs::write(&self.0, bytes);
-            } else {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
+    const CHILD: &str = "NEXUS_OPENCODE_READ_SETTINGS_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let output = nexus_workbench::process::command(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "code_run::tests::sign_in::opencode_read_permissions_reach_desktop_and_the_services_sign_in_paths",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .expect("run the settings test in a separate process");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
     }
     let file = crate::desktop_settings::file().expect("test settings");
-    let _restore = Restore(file.clone(), std::fs::read(&file).ok());
 
     nexus_client::install_tls();
     let client = Client::new(crate::gateway::client_options(GATEWAY, Some("fixture-token".into())));
@@ -136,14 +144,42 @@ fn opencode_read_permissions_reach_desktop_and_the_services_sign_in_paths() {
             handed(signed_out.service_session().expect("signed-out hello"), "localMcp"),
             expected
         );
-        assert_eq!(
-            handed(
-                json!({"mcp": crate::mcp::for_service(&settings.mcp_servers, settings.opencode_allows_mcp_reads())}),
-                "mcp"
-            ),
-            expected
-        );
     }
+}
+
+#[test]
+fn saving_opencode_read_permissions_updates_a_linked_server() {
+    use crate::machines::tests::{Fake, machines, settings, until};
+
+    let data = tempfile::tempdir().expect("test data");
+    let (runner, _) = CodeRunner::start_in(data.path().to_path_buf(), GATEWAY, "|", quick(Duration::from_secs(600)))
+        .expect("open the workbench")
+        .expect("own the test store");
+    runtime().block_on(async {
+        let fake = Fake::new(nexus_workbench::api::PROTOCOL);
+        let linked = machines(&fake);
+        let mut saved = settings(&[("m1", "me@box")]);
+        linked.sync(&saved);
+
+        for allowed in [true, false] {
+            saved.opencode_allow_mcp_reads = Some(allowed);
+            runner.apply_settings_to(&saved, linked.clone());
+            until("the OpenCode permission choice", || {
+                fake.host.lock().is_ok_and(|host| {
+                    host.handed
+                        .iter()
+                        .rev()
+                        .find(|(call, _)| call == nexus_workbench::mcp_servers::SERVICE_CALL)
+                        .is_some_and(|(_, body)| {
+                            serde_json::from_value::<nexus_workbench::mcp_servers::Handed>(body.clone())
+                                .is_ok_and(|mcp| mcp.opencode_allow_mcp_reads == allowed)
+                        })
+                })
+            })
+            .await;
+        }
+        linked.shutdown();
+    });
 }
 
 #[test]

@@ -95,7 +95,7 @@ fn each_modes_serialized_rules_put_reads_after_the_server_wildcards() {
 
 #[cfg(feature = "opencode")]
 #[test]
-fn settings_replacements_and_overlapping_names_get_no_read_exceptions() {
+fn settings_replacements_get_no_read_exceptions() {
     let mut env = HashMap::new();
     for replacement in ["nexus", "Nexus", "NEXUS"] {
         let mcp = delivered(
@@ -111,17 +111,6 @@ fn settings_replacements_and_overlapping_names_get_no_read_exceptions() {
         assert!(config["permission"].get("nexus_recall").is_none());
         assert!(config["permission"].get("nexus_browser_browser_read").is_none());
     }
-    let mcp = delivered(
-        &["nexus", "nexus_browser_browser", "nexus_browser"],
-        crate::mcp_servers::AppServers {
-            nexus: true,
-            browser: true,
-        },
-    );
-    with_mode(&mut env, PermissionMode::Plan, &mcp, true);
-    let config = config(&env);
-    assert_eq!(config["permission"]["nexus_recall"], "allow");
-    assert!(config["permission"].get("nexus_browser_browser_read").is_none());
 }
 
 #[cfg(feature = "opencode")]

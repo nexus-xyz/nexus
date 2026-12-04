@@ -9,11 +9,11 @@ fn runs() -> Vec<RunFacts> {
     let mut runs = Vec::new();
     for sandbox in [false, true] {
         for auto_offered in [None, Some(false), Some(true)] {
-            for opencode_allow_mcp_reads in [false, true] {
+            for opencode_mcp_reads in [None, Some(false), Some(true)] {
                 runs.push(RunFacts {
                     sandbox,
                     auto_offered,
-                    opencode_allow_mcp_reads,
+                    opencode_mcp_reads,
                 });
             }
         }
@@ -121,21 +121,20 @@ fn every_agents_mode_settings() {
             (M::Plan, ["ask", "ask", "deny"], "plan"),
             (M::BypassPermissions, ["allow", "allow", "allow"], "build"),
         ] {
-            let expected = settings(&[
+            let mut expected = vec![
                 ("edit", edit),
                 ("bash", rest),
                 ("webfetch", rest),
                 ("external_directory", rest),
                 ("MCP tools", mcp),
-                (
-                    "Built-in read-only MCP tools",
-                    if run.opencode_allow_mcp_reads { "allow" } else { mcp },
-                ),
-                ("default_agent", agent),
-            ]);
+            ];
+            if let Some(allowed) = run.opencode_mcp_reads {
+                expected.push(("Built-in read-only MCP tools", if allowed { "allow" } else { mcp }));
+            }
+            expected.push(("default_agent", agent));
             assert_eq!(
                 harness(SessionAgent::Opencode).mode_settings(mode, &run),
-                expected,
+                settings(&expected),
                 "{mode:?} {case}"
             );
         }

@@ -249,11 +249,11 @@ impl Harness for Opencode {
             .map(|(tool, effect)| (tool, effect.to_owned()))
             .collect();
         let mcp = mcp_effect(mode);
-        let reads = if run.opencode_allow_mcp_reads { "allow" } else { mcp };
-        settings.extend([
-            ("MCP tools", mcp.into()),
-            ("Built-in read-only MCP tools", reads.into()),
-        ]);
+        settings.push(("MCP tools", mcp.into()));
+        if let Some(allow_reads) = run.opencode_mcp_reads {
+            let reads = if allow_reads { "allow" } else { mcp };
+            settings.push(("Built-in read-only MCP tools", reads.into()));
+        }
         if let Some(agent) = agent_of(mode) {
             settings.push(("default_agent", agent.to_owned()));
         }
