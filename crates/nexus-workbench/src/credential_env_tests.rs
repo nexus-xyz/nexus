@@ -161,3 +161,29 @@ fn the_persons_own_variables_are_not_listed() {
         assert!(stripped(name), "{name}");
     }
 }
+
+#[test]
+fn strip_set_matches_the_existing_policy() {
+    use std::collections::BTreeSet;
+
+    let expected = BTreeSet::from([
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_FOUNDRY",
+        "CLAUDE_CODE_USE_VERTEX",
+        "NEXUS_API_KEY",
+        "NEXUS_APP_MCP_TOKEN",
+        "NEXUS_OPENCODE_API_KEY",
+        "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+    ]);
+    assert_eq!(super::exact_names().collect::<BTreeSet<_>>(), expected);
+    assert_eq!(super::NEXUS_PREFIXES, ["NEXUS_MCP_", "NEXUS_BROWSER_"]);
+    for name in ["NEXUS_CONFIG", "GH_TOKEN", "GITHUB_TOKEN"] {
+        assert!(!stripped(name), "{name}");
+    }
+}

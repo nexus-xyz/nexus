@@ -61,6 +61,9 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
+use nexus_credentials::machine_ssh_key::KEY_FILE;
+use nexus_credentials::person_github::KEYCHAIN_ACCOUNT as GITHUB_ACCOUNT;
+use nexus_credentials::plan_sign_in::{ANTHROPIC_ACCOUNT as CLAUDE_ACCOUNT, looks_like_setup_token};
 use nexus_desktop_core::secrets::Vault;
 use nexus_desktop_core::settings::{MachineSetting, Settings};
 use nexus_remote::activity;
@@ -69,7 +72,7 @@ use nexus_remote::forward::{self, Forwards};
 use nexus_remote::install::{Fetch, Installer, Source, parse};
 use nexus_remote::machine::{Backoff, Link, OpenError, Opened, Reached, Remote, Sink, SocketOpened, SshLink, Status};
 use nexus_remote::ssh::{Target, ssh_error};
-use nexus_workbench::cloud_agent::cloud_agent;
+use nexus_workbench::cloud_agent::plan_sign_in_env;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::process::{async_command, usual_dirs};
 use serde::Serialize;
@@ -81,8 +84,7 @@ use crate::link::{CloudLink, PLAYWRIGHT_MCP, Progress, Provision, WAKE_DEADLINE,
 use crate::{Error as CloudError, Machine, Provider, State as ProviderState, wait_ready};
 use gateway::{GatewayCloud, GatewayMachine, Unavailable};
 
-/// The two sign-ins' keychain accounts, their hints and the token check, shared with every desktop shell.
-pub use nexus_desktop_core::cloud::{CLAUDE_ACCOUNT, GITHUB_ACCOUNT, hint, looks_like_setup_token};
+pub use nexus_desktop_core::cloud::hint;
 
 /// The keychain account an older app kept machine `id`'s stop-only key in; removed when the machine is forgotten.
 fn old_stop_account(id: &str) -> String {
@@ -587,13 +589,13 @@ pub fn playwright_config() -> String {
 }
 
 /// The machine's `agent.env` from the plan sign-ins kept on this device, or None with none. One line per agent plan,
-/// named by the agent's `CloudAgent::token_var` (nexus-host's `agent_files::plan_credential` reads the same names).
+/// named by the agent's plan credential (nexus-host's `agent_files::plan_credential` reads the same names).
 /// Only Claude's today: a ChatGPT plan never goes to a cloud machine until Nexus can use Sign in with ChatGPT, and then
 /// its token is one more line here.
 pub fn agent_env(claude: Option<String>) -> Option<String> {
     let lines: String = [(SessionAgent::Claude, claude)]
         .into_iter()
-        .filter_map(|(agent, value)| Some((cloud_agent(agent).token_var()?, value?)))
+        .filter_map(|(agent, value)| Some((plan_sign_in_env(agent)?, value?)))
         .map(|(key, value)| format!("{key}={}\n", value.trim()))
         .collect();
     (!lines.is_empty()).then_some(lines)
@@ -2031,7 +2033,7 @@ impl Inner {
             cloud: Some(CloudSetting {
                 provider: machine.provider.clone(),
                 size: machine.size.clone(),
-                key: dir.join("id_ed25519"),
+                key: dir.join(KEY_FILE),
                 known_hosts: dir.join("known_hosts"),
                 state,
                 error: machine.error.clone().or(error),

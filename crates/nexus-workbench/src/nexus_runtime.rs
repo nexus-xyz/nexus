@@ -294,7 +294,10 @@ impl Drop for Scratch {
 fn check_env(env: &HashMap<String, String>, config: &Path) -> HashMap<String, String> {
     let mut env = env.clone();
     env.retain(|name, _| !name.starts_with("NEXUS_"));
-    env.insert("NEXUS_CONFIG".into(), config.to_string_lossy().into_owned());
+    env.insert(
+        nexus_credentials::machine_key::CLI_CONFIG_ENV.into(),
+        config.to_string_lossy().into_owned(),
+    );
     env.insert("NEXUS_URL".into(), NOWHERE.into());
     env.insert("NEXUS_NO_UPDATE_CHECK".into(), "1".into());
     env.insert("NO_COLOR".into(), "1".into());

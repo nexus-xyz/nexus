@@ -178,7 +178,6 @@ impl Workspace {
         if self.commands_key(&ticket.key.session, cx).as_ref() != Some(&ticket.key) {
             return;
         }
-        self.sync_draft(window, cx);
         self.commands_return = None;
         self.navigation_restoring = true;
         self.open_code(&ticket.key.session, window, cx);

@@ -1259,6 +1259,7 @@ export interface Commands {
    * project as saved. Offered when the core's features have "project-pin-archive".
    */
   wb_project_update: { args: { projectId: string; pinned?: boolean; archived?: boolean }; result: Project };
+  wb_project_rename: { args: { projectId: string; name: string }; result: Project };
   /** Replaces `gateway`'s automatic links; the person's own links stay, and a `manual` one given is saved. */
   wb_project_links_set: { args: { gateway: string; links: ProjectLink[] }; result: null };
   /** The command run in each new worktree of the project before its first turn. Null: none. */

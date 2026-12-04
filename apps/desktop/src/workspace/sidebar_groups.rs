@@ -211,32 +211,75 @@ impl Workspace {
     /// Edit Gateway project `lead`'s name in its row (`gateway_rows::name`): Enter saves it, a click away or Escape keeps
     /// the old one.
     pub(super) fn begin_project_rename(&mut self, lead: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_project_rename(lead, name, None, window, cx);
+    }
+
+    /// Edit Code project `lead`'s name in its row, as a Gateway project's: Enter renames it and its copies (`members`)
+    /// in this computer's list, a click away or Escape keeps the old one. Its folder keeps its own name.
+    pub(super) fn begin_code_project_rename(
+        &mut self,
+        lead: &str,
+        members: Vec<String>,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_project_rename(lead, name, Some(members), window, cx);
+    }
+
+    /// The name field in project `lead`'s row. `members` are a Code project's copies, renamed through their runners;
+    /// None is a Gateway project, renamed on the Gateway.
+    fn open_project_rename(
+        &mut self,
+        lead: &str,
+        name: &str,
+        members: Option<Vec<String>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.overlay.close_project_menu();
         self.org_scope.projects_mode.update(cx, |mode, _| mode.clear_errors());
-        if self.projects_offline(cx) {
+        if members.is_none() && self.projects_offline(cx) {
             return;
         }
+        let old = name.to_string();
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx);
             state.set_value(name.to_string(), window, cx);
             state
         });
-        let subscription = cx.subscribe_in(&input, window, |this, state, event: &InputEvent, _, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                let name = state.read(cx).value().to_string();
-                if let Some(renaming) = this.org_scope.project_ui.renaming.take()
-                    && let Some(id) = super::gateway_groups::gateway_id(&renaming.id)
-                {
-                    this.rename_gateway_project(id, name, cx);
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            move |this, state, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    let name = state.read(cx).value().to_string();
+                    let Some(renaming) = this.org_scope.project_ui.renaming.take() else {
+                        return;
+                    };
+                    match &members {
+                        None => {
+                            if let Some(id) = super::gateway_groups::gateway_id(&renaming.id) {
+                                this.rename_gateway_project(id, name, cx);
+                            }
+                        }
+                        Some(members) => {
+                            let name = name.trim();
+                            // Blank or unchanged keeps the name, as a click away does.
+                            if !name.is_empty() && name != old {
+                                this.rename_code_project(members, name, cx);
+                            }
+                        }
+                    }
+                    cx.notify();
                 }
-                cx.notify();
-            }
-            InputEvent::Blur => {
-                this.org_scope.project_ui.renaming = None;
-                cx.notify();
-            }
-            _ => {}
-        });
+                InputEvent::Blur => {
+                    this.org_scope.project_ui.renaming = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
         input.update(cx, |state, cx| state.focus(window, cx));
         self.org_scope.project_ui.renaming = Some(super::gateway_rows::ProjectRenaming {
             id: lead.to_string(),

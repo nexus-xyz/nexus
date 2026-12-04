@@ -23,6 +23,7 @@ mcp = []
 runner = ["dep:tokio-tungstenite", "dep:tokio-rustls", "dep:rustls-platform-verifier", "dep:nix"]
 
 [dependencies]
+nexus-credentials.workspace = true
 nexus-agents.workspace = true
 nexus-local-agents.workspace = true
 # The provider layer's values: `auto_route::Room` is its `Room`.

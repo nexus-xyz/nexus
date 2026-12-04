@@ -1272,16 +1272,11 @@ impl Workspace {
                 } else {
                     self.project_place_icon(&places, folded, palette)
                 })
-                .child(if gateway {
-                    super::gateway_rows::name(project, self.org_scope.project_ui.renaming.as_ref())
-                } else {
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .child(project.name.clone())
-                        .into_any_element()
-                })
+                // The name, or the field that renames it (Gateway and Code projects alike).
+                .child(super::gateway_rows::name(
+                    project,
+                    self.org_scope.project_ui.renaming.as_ref(),
+                ))
                 // The project's cloud status chip (`projects_mode.rs`); nothing while projects are off.
                 .children(projects_mode::status_slot(self.project_link(&project.id, cx), palette))
                 // Status and count keep their place in the row while the actions make room on their right.
@@ -1530,6 +1525,16 @@ impl Workspace {
                 }
             }))
         };
+        // Rename edits the name in the row, as a Gateway project's Rename does (`sidebar_groups.rs`).
+        let rename = {
+            let (lead, members, name) = (project.id.clone(), ids.to_vec(), project.name.clone());
+            menu_row("project-rename", Lucide::Pencil, tr("Rename"), palette)
+                .debug_selector(|| "project-rename".into())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.begin_code_project_rename(&lead, members.clone(), &name, window, cx);
+                }))
+        };
         let archive = {
             let ids = ids.to_vec();
             menu_row("project-archive", Lucide::Archive, tr("Archive project"), palette)
@@ -1568,6 +1573,7 @@ impl Workspace {
             menu.child(new_section)
                 .child(super::code_dock::menu_divider(palette))
                 .child(pin)
+                .child(rename)
                 .child(archive)
                 .when(settings, |menu| {
                     menu.child(div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring()))
@@ -1606,6 +1612,18 @@ impl Workspace {
         match self.runs(&id) {
             Some(runs) => runs.update_project(id, pinned, archived),
             None => self.refuse_read_only(cx),
+        }
+        cx.notify();
+    }
+
+    /// Rename a Code project and its copies (`ids`) through their runners; read-only while the Nexus app holds the
+    /// sessions. The list shows the new name when the runners push it.
+    pub(super) fn rename_code_project(&mut self, ids: &[String], name: &str, cx: &mut Context<Self>) {
+        for id in ids {
+            match self.runs(id) {
+                Some(runs) => runs.rename_project(id.clone(), name.to_string()),
+                None => self.refuse_read_only(cx),
+            }
         }
         cx.notify();
     }

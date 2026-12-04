@@ -56,6 +56,7 @@ zbus = "=5.19.0"
 winreg = "=0.56.0"
 
 [dev-dependencies]
+nexus-credentials.workspace = true
 # src/path_notices.rs's and src/signals.rs's tests run against a fake Gateway on a local port.
 tokio = { version = "=1.53.3", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 
