@@ -476,7 +476,7 @@ impl Workspace {
                 })
                 .copied()
                 .collect(),
-            inbox: self.inbox,
+            inbox: self.inbox_state.unread,
             assistant: self.assistant_available(),
             online_preference: self.is_local() || self.online_preference_available(cx),
             visibility: self.settings_visibility(cx),

@@ -304,6 +304,7 @@ mod team_following;
 mod team_presence;
 mod team_sessions;
 mod text_paste;
+mod title_bar;
 mod title_fade;
 mod tool_body;
 mod transcript;
@@ -536,8 +537,8 @@ pub struct Workspace {
     /// The organization this window shows and what belongs to it alone (`org_scope.rs`).
     org_scope: org_scope::OrgWindow,
     terminal_identity: Option<crate::windows::retention::Identity>,
-    /// Unread notifications, for the Inbox row.
-    inbox: usize,
+    /// The session's title in the window head, drawn cached (`title_bar.rs`).
+    title_bar: Entity<title_bar::TitleBar>,
     /// Whether this app has an agent API to ask (`nexus_desktop_core::agent::configured`): the sidebar shows the
     /// Assistant, and its page opens, only then. Read at start and when the settings are saved here, as the Nexus app
     /// reads it at boot.
@@ -1102,6 +1103,7 @@ impl Workspace {
             |this, _, event: &sidebar::SidebarEvent, window, cx| this.on_sidebar_event(event, window, cx),
         ));
         let transcripts = pane::Transcripts::new(&this, &center_pane, cx);
+        let title_bar = cx.new(|cx| title_bar::TitleBar::new(&this, cx));
         let code_transcript = cx.new(|cx| code_view::CodeTranscript::new(&this, cx));
         subscriptions.push(
             cx.subscribe(&code_transcript, |this, _, event: &code_view::CodeViewEvent, cx| {
@@ -1136,7 +1138,7 @@ impl Workspace {
             view: View::Chat,
             org_scope: org_scope::OrgWindow::new(org, projects_mode),
             terminal_identity: None,
-            inbox: 0,
+            title_bar,
             agent: agent_configured(),
             theme: settings_view::saved_theme(),
             overlay: None,
@@ -1700,7 +1702,7 @@ impl Workspace {
                 }
                 self.measure_ready(cx);
             }
-            Event::Inbox(count) => self.inbox = count,
+            Event::Inbox(count) => self.inbox_state.unread = count,
             Event::Notifications { request, page } => self.inbox_loaded(request, page),
             Event::NotificationMarked(item) => self.notification_marked(item),
             Event::NotificationsRead(items) => self.notifications_read(items),
@@ -2686,6 +2688,8 @@ impl Workspace {
             cx.notify();
         } else {
             self.notify_code_view(cx);
+            // The read also brings the title bar's turn cost, cache clock and commands (`title_bar.rs`).
+            self.notify_title(cx);
         }
     }
 
@@ -4198,18 +4202,11 @@ impl Workspace {
                     .when(show_navigation, |bar| {
                         // The session's head holds the Workbench's open button while it is closed. The Workbench's
                         // head holds the close button when it is open.
-                        let title = (!side_maximized).then(|| match &self.view {
-                            View::Code(view) => self.render_code_title(&view.id, palette, cx).into_any_element(),
-                            View::TeamSessions => div().flex_1().child("Team sessions").into_any_element(),
-                            // The thread's empty title with ⋯, and an errand's crumb (`assistant_title.rs`).
-                            View::Page(id) if self.assistant_titled(*id, cx) => {
-                                self.render_assistant_title(palette, cx).into_any_element()
-                            }
-                            _ => self.render_chat_title(palette, cx).into_any_element(),
-                        });
-                        // Maximized, there is no title: its empty column would split the bar with the Workbench's head.
-                        bar.when_some(title, |bar, title| {
-                            bar.child(h_flex().flex_1().min_w(px(0.)).h_full().overflow_hidden().child(title))
+                        // The title is a cached view of its own (`title_bar.rs`): typing in the composer leaves it as
+                        // it was drawn. Maximized, there is no title: its empty column would split the bar with the
+                        // Workbench's head.
+                        bar.when(!side_maximized, |bar| {
+                            bar.child(self.title_bar.clone().cached(title_bar::TitleBar::style()))
                         })
                         .children(
                             (!self.workbench_hidden())
@@ -4219,6 +4216,25 @@ impl Workspace {
                         .children(side_head)
                     }),
             )
+    }
+
+    /// The session's title, as the title bar's view draws it (`title_bar.rs`): the Code session's top bar, the
+    /// Assistant's title, "Team sessions", or the chat's title.
+    fn render_session_title(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        match &self.view {
+            View::Code(view) => self.render_code_title(&view.id, palette, cx).into_any_element(),
+            View::TeamSessions => div().flex_1().child("Team sessions").into_any_element(),
+            // The thread's empty title with ⋯, and an errand's crumb (`assistant_title.rs`).
+            View::Page(id) if self.assistant_titled(*id, cx) => {
+                self.render_assistant_title(palette, cx).into_any_element()
+            }
+            _ => self.render_chat_title(palette, cx).into_any_element(),
+        }
+    }
+
+    /// Draw the session's title again, for a change it shows that did not notify the Workspace (`title_bar.rs`).
+    pub(super) fn notify_title(&self, cx: &mut Context<Self>) {
+        self.title_bar.update(cx, |_, cx| cx.notify());
     }
 }
 
@@ -4628,7 +4644,7 @@ fn nav_button(id: &'static str, icon: Lucide, enabled: bool, palette: Palette) -
 impl Workspace {
     /// Inbox in the collapsed bar: with unread items, a 6px dot at the slot's corner in the Needs-you look.
     fn render_inbox_button(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let unread = self.inbox;
+        let unread = self.inbox_state.unread;
         bar_button("title-inbox", Lucide::Inbox, palette)
             .relative()
             .tooltip(move |window, cx| {

@@ -22,6 +22,8 @@ const MAX_WIDTH: f32 = 1080.;
 /// What the Inbox shows.
 pub(super) struct InboxState {
     volatile_scope: String,
+    /// Unread notifications, for the Inbox row and the title bar's Inbox button.
+    pub unread: usize,
     pub filter: Filter,
     /// Gateway's notifications, as read so far.
     pub items: Vec<Item>,
@@ -52,6 +54,7 @@ impl InboxState {
     pub fn new() -> InboxState {
         InboxState {
             volatile_scope: uuid::Uuid::new_v4().to_string(),
+            unread: 0,
             filter: Filter::All,
             items: Vec::new(),
             next_cursor: None,
@@ -297,7 +300,7 @@ impl Workspace {
         {
             account.read_all_notifications(known);
         }
-        self.inbox = 0;
+        self.inbox_state.unread = 0;
         cx.notify();
     }
 
@@ -513,7 +516,7 @@ impl Workspace {
             }));
         let entries = self.inbox_entries(cx);
         // Read all covers every tab, so it shows while anything in the Inbox is unread.
-        let any_unread = self.inbox > 0
+        let any_unread = self.inbox_state.unread > 0
             || if filter == Filter::All {
                 entries.iter().any(|entry| !entry.read)
             } else {
