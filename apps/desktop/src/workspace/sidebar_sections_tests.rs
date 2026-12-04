@@ -2,6 +2,7 @@
 //! five rows before "Show N more", as a project does.
 
 use crate::code::CodeSession;
+use crate::workspace::overlay::OverlaySlot as _;
 use crate::workspace::{CodeProject, Workspace};
 use gpui_kit::{Entity, Task, TestAppContext, VisualTestContext};
 
@@ -146,6 +147,118 @@ fn a_section_shows_five_rows_then_show_more(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(drawn(cx), 7, "Show more shows them all");
     assert!(cx.debug_bounds(more).is_none());
+}
+
+#[gpui_kit::test]
+fn move_to_section_files_a_session_and_its_project_takes_it_back(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(
+        cx,
+        vec![project(
+            "gateway",
+            vec![session("one", "gateway"), session("two", "gateway")],
+        )],
+    );
+    let week = workspace.update_in(cx, |workspace, window, cx| {
+        let week = workspace.groups.groups.add_section("Release week", 1);
+        workspace.toggle_session_menu("one", false, window, cx);
+        workspace.set_menu_page(super::super::session_menu::MenuPage::MoveToSection, cx);
+        week
+    });
+    cx.run_until_parked();
+    // The page: the sections, the session's own project (checked: it is in no section), then New section.
+    for item in [
+        format!("session-section-{week}-one"),
+        "session-section-project-one".into(),
+        "session-section-new-one".into(),
+    ] {
+        assert!(cx.debug_bounds(item.clone().leak()).is_some(), "{item} is on the page");
+    }
+    workspace.update_in(cx, |workspace, _, cx| {
+        workspace.move_to_section("one", Some(week.clone()), cx)
+    });
+    cx.run_until_parked();
+    let filed = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace
+                .groups
+                .groups
+                .section_of("one")
+                .map(|section| section.id.clone())
+        })
+    };
+    assert_eq!(filed(&workspace, cx), Some(week.clone()));
+    assert!(
+        workspace.read_with(cx, |workspace, _| workspace.overlay.session_menu().is_none()),
+        "the menu closes"
+    );
+    let head = format!("section-{week}").leak();
+    assert!(top(cx, "code-one-title") > top(cx, head));
+    assert!(top(cx, "code-one-title") < top(cx, "project-gateway"));
+    // Its project, from the same page, takes it back.
+    workspace.update_in(cx, |workspace, _, cx| workspace.move_to_section("one", None, cx));
+    cx.run_until_parked();
+    assert_eq!(filed(&workspace, cx), None);
+    assert!(top(cx, "code-one-title") > top(cx, "project-gateway"));
+}
+
+#[gpui_kit::test]
+fn a_new_section_is_named_in_place_and_esc_takes_an_empty_one_away(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, vec![project("gateway", vec![session("one", "gateway")])]);
+    let sections = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace
+                .groups
+                .groups
+                .sections()
+                .iter()
+                .map(|section| section.name.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    // From a project's menu: its head shows the field, and Esc takes the empty section away.
+    workspace.update_in(cx, |workspace, window, cx| workspace.new_section(None, window, cx));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("section-rename").is_some(),
+        "the name is typed in the head"
+    );
+    assert_eq!(sections(&workspace, cx), ["New section"]);
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert!(workspace.finish_section_rename(true, cx))
+    });
+    cx.run_until_parked();
+    assert!(sections(&workspace, cx).is_empty());
+    assert!(cx.debug_bounds("section-rename").is_none());
+    // Named, Enter keeps it under its name.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_section(None, window, cx);
+        let renaming = workspace.org_scope.project_ui.section_renaming.as_ref().unwrap();
+        renaming
+            .input
+            .clone()
+            .update(cx, |input, cx| input.set_value("  Bugs  ", window, cx));
+        workspace.finish_section_rename(false, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(sections(&workspace, cx), ["Bugs"]);
+    // From a session's menu, the session goes in it, so Esc keeps it, with the name it had.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_section(Some("one".into()), window, cx);
+        workspace.finish_section_rename(true, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(sections(&workspace, cx), ["New section", "Bugs"]);
+    let first = workspace.read_with(cx, |workspace, _| workspace.groups.groups.sections()[0].id.clone());
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace
+            .groups
+            .groups
+            .section_of("one")
+            .map(|section| section.id.clone())),
+        Some(first)
+    );
 }
 
 #[gpui_kit::test]

@@ -40,10 +40,13 @@ pub(super) struct SessionDrag {
     palette: Palette,
 }
 
-/// Where a project's row sits, for a session dropped on it.
+/// Where a project's or a section's row sits, for a session dropped on it.
 pub(super) struct RowSlot {
-    /// The project, by its lead's id, and its Code projects (one per copy of the repository).
+    /// The list's order key (a project's lead's id, or a section's key), and the project's Code projects (one per copy
+    /// of the repository; none for a section).
     pub project: String,
+    /// The section the row is in, if it is in one (`session_drop::Spot::section`).
+    pub section: Option<String>,
     pub members: Rc<[String]>,
     /// The project's sessions in their order on screen.
     pub listed: Rc<[String]>,
@@ -60,6 +63,7 @@ impl RowSlot {
     fn spot(&self, id: &str, lower: bool) -> Spot {
         Spot {
             project: self.project.clone(),
+            section: self.section.clone(),
             members: self.members.clone(),
             listed: self.listed.clone(),
             id: self.top.clone(),
@@ -430,7 +434,7 @@ impl Workspace {
                 } else {
                     match session.aside(now) {
                         Some(aside) => Place::Aside(aside),
-                        None => Place::Project(session.project_id.clone()),
+                        None => self.listed_place(session),
                     }
                 },
                 pinned: session.pinned,
@@ -438,6 +442,14 @@ impl Workspace {
                 with: Vec::new(),
             })
             .collect()
+    }
+
+    /// The list a session not put aside is drawn in: its section, or its project.
+    pub(super) fn listed_place(&self, session: &CodeSession) -> Place {
+        match self.groups.groups.section_of(&session.id) {
+            Some(section) => Place::Section(section.id.clone()),
+            None => Place::Project(session.project_id.clone()),
+        }
     }
 
     /// `drag` landed: its project's new order, then what the menus do to each session it carries, with one Undo for
@@ -460,6 +472,8 @@ impl Workspace {
             let dragged: Vec<&str> = drag.all().map(|one| one.id.as_str()).collect();
             if let Some(order) = super::session_order::moved_all(&listed, &dragged, &spot.id, spot.after) {
                 let kept = self.groups.groups.session_order(&spot.project).to_vec();
+                // The sessions the list lent to a section keep their place in it.
+                let order = super::session_order::keep_missing(&kept, order);
                 order_before = Some((spot.project.clone(), kept));
                 self.groups.groups.set_session_order(&spot.project, order);
                 self.save_groups();
@@ -470,6 +484,22 @@ impl Workspace {
             .all()
             .filter_map(|one| Some((one, super::session_drop::plan_one(one, target)?)))
             .collect();
+        // Into a section, or out of one into its project: the store keeps which (`project_groups.rs`).
+        let mut sections_before: HashMap<String, Option<String>> = HashMap::new();
+        for (one, own) in &plans {
+            let Some(file) = &own.file else { continue };
+            let before = self.groups.groups.section_of(&one.id).map(|section| section.id.clone());
+            sections_before.insert(one.id.clone(), before);
+            let section = match file {
+                super::session_drop::File::Section(id) => Some(id.as_str()),
+                super::session_drop::File::Project => None,
+            };
+            self.groups.groups.file_in_section(&one.id, section);
+        }
+        if !sections_before.is_empty() {
+            self.save_groups();
+            cx.notify();
+        }
         if plan.put == Put::Archive {
             // `archive.rs` offers its own Undo.
             self.archive_with_undo(plans.iter().map(|(one, _)| one.id.clone()).collect(), cx);
@@ -493,11 +523,9 @@ impl Workspace {
                     snoozed_until: session.snoozed_until,
                     archived: session.archived,
                 };
-                undo.push(super::session_drop_undo::DropUndo::of(
-                    &args,
-                    before,
-                    order_before.take(),
-                ));
+                let mut back = super::session_drop_undo::DropUndo::of(&args, before, order_before.take());
+                back.section = sections_before.remove(&one.id);
+                undo.push(back);
             }
             self.change_session(args, cx);
         }
@@ -551,6 +579,7 @@ mod tests {
     fn slot(top: &str, last: &str) -> RowSlot {
         RowSlot {
             project: "repo".into(),
+            section: None,
             members: ["repo".to_string()].into_iter().collect(),
             listed: ["lead", "child", "other"].map(String::from).into_iter().collect(),
             top: top.into(),

@@ -1417,6 +1417,7 @@ impl Workspace {
                         let row = self.filter_cursor_mark(sb, row, &open, palette);
                         let slot = listed.clone().map(|listed| super::session_drag::RowSlot {
                             project: project.id.clone(),
+                            section: None,
                             members: members.clone(),
                             listed,
                             top: top.to_string(),
@@ -1606,6 +1607,13 @@ impl Workspace {
                     }
                 }))
         };
+        // New section comes first, over a line (board M4): a section is the person's, across projects.
+        let new_section = menu_row("project-new-section", Lucide::ListPlus, tr("New section"), palette)
+            .debug_selector(|| "project-new-section".into())
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.new_section(None, window, cx);
+            }));
         let menu = menu_box(
             SharedString::from(format!("project-menu-{}", project.id)),
             240.,
@@ -1619,11 +1627,13 @@ impl Workspace {
         let menu = if self.claude_trust.memory.page {
             menu.child(self.render_project_memory_page(ids, palette, cx))
         } else {
-            // Actions on the project, then the agents' settings for it (Trust, Memory), cut by a line.
+            // New section, then actions on the project, then the agents' settings for it (Trust, Memory), cut by a line.
             let trust = self.render_project_trust(&project.id, ids, palette, window, cx);
             let memory = self.render_project_memory(ids, palette, cx);
             let settings = trust.is_some() || memory.is_some();
-            menu.child(pin)
+            menu.child(new_section)
+                .child(super::code_dock::menu_divider(palette))
+                .child(pin)
                 .child(archive)
                 .when(settings, |menu| {
                     menu.child(div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring()))
@@ -1640,8 +1650,9 @@ impl Workspace {
                     .snap_to_window_with_margin(px(8.))
                     .child(
                         // Reserve the tallest page's height for window snapping (the Memory choices, each with its
-                        // line). Late reads must leave Archive in place. A minimum, so the cloud parts under the
-                        // actions still count toward the height.
+                        // line; taller than New section's row and line over the actions). Late reads must leave
+                        // Archive in place. A minimum, so the cloud parts under the actions still count toward the
+                        // height.
                         div().min_h(px(8. * MENU_ROW_HEIGHT + 12.)).child(menu),
                     ),
             )

@@ -5,19 +5,133 @@
 //! Which rows go where is `session_sections.rs`; the sections themselves are kept with the sidebar's order
 //! (`project_groups.rs`).
 
+use std::rc::Rc;
+
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::overlay::OverlaySlot as _;
+use super::session_drag::RowSlot;
+use super::session_drop::{Facts, Place, Target};
 use super::session_sections::Filed;
 use super::sidebar::{ROW, SESSION_INDENT, Sidebar, group_head};
 use super::{View, Workspace};
 use crate::code::{CodeSession, Status};
 use crate::i18n::tr;
+use crate::motion;
 use crate::palette::Palette;
-use crate::project_groups::section_key;
+use crate::project_groups::{Section, section_key};
+
+/// A section's name being edited in its head. `new`: the section was just made, so Esc takes it away again while it
+/// is empty.
+pub(super) struct SectionRenaming {
+    pub id: String,
+    pub new: bool,
+    pub input: Entity<InputState>,
+    pub _subscription: Subscription,
+}
 
 impl Workspace {
+    /// New section, from a project's menu or a session's Move to section page: a head over the projects with its name
+    /// to type (board M2). From a session's menu, the session goes in it.
+    pub(super) fn new_section(&mut self, moving: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.close_project_menu();
+        self.overlay.close_session_menu();
+        self.finish_section_rename(false, cx);
+        let id = self
+            .groups
+            .groups
+            .add_section(&tr("New section"), crate::code::now_ms());
+        self.save_groups();
+        if let Some(session) = moving {
+            self.move_to_section(&session, Some(id.clone()), cx);
+        }
+        self.begin_section_rename(&id, true, window, cx);
+    }
+
+    /// Edit section `id`'s name in its head: Enter or a click away saves it, Esc keeps the old one.
+    pub(super) fn begin_section_rename(&mut self, id: &str, new: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self
+            .groups
+            .groups
+            .sections()
+            .iter()
+            .find(|section| section.id == id)
+            .map(|section| section.name.clone())
+        else {
+            return;
+        };
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            state.set_value(name, window, cx);
+            state
+        });
+        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.finish_section_rename(false, cx);
+            }
+        });
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.select_all(window, cx);
+        });
+        self.org_scope.project_ui.section_renaming = Some(SectionRenaming {
+            id: id.to_string(),
+            new,
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// Ends the section rename going on, saving its name, or, `cancel`led, keeping the old one. A new section left
+    /// empty and unnamed goes away again. False when no rename went on.
+    pub(super) fn finish_section_rename(&mut self, cancel: bool, cx: &mut Context<Self>) -> bool {
+        let Some(renaming) = self.org_scope.project_ui.section_renaming.take() else {
+            return false;
+        };
+        let name = renaming.input.read(cx).value().trim().to_string();
+        let empty = self.groups.groups.section_sessions(&renaming.id).is_empty();
+        if renaming.new && empty && (cancel || name.is_empty()) {
+            self.groups.groups.remove_section(&renaming.id);
+        } else if !cancel && !name.is_empty() {
+            self.groups.groups.rename_section(&renaming.id, &name);
+        }
+        self.save_groups();
+        cx.notify();
+        true
+    }
+
+    /// Move to section: session `id` into section `to`, or, with None, back to its own project. It asks the drop's
+    /// rule (`session_drop.rs`), so the menu does what dragging the row there does.
+    pub(super) fn move_to_section(&mut self, id: &str, to: Option<String>, cx: &mut Context<Self>) {
+        self.overlay.close_session_menu();
+        let Some(session) = self.session_by_id(id) else {
+            cx.notify();
+            return;
+        };
+        let drag = Facts {
+            id: session.id.clone(),
+            project: session.project_id.clone(),
+            from: self.listed_place(session),
+            pinned: session.pinned,
+            linked: session.parent.is_some(),
+            with: Vec::new(),
+        };
+        let target = match to {
+            Some(section) => Target::Section(section),
+            None => Target::Project {
+                lead: session.project_id.clone(),
+                members: Rc::from(vec![session.project_id.clone()]),
+            },
+        };
+        if let Some(plan) = super::session_drop::plan(&drag, &target) {
+            self.land_session(&drag, &target, &plan, cx);
+        }
+        cx.notify();
+    }
     /// The sections, top first, each with its rows. A search shows only the sections it found sessions in.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_sections(
@@ -64,15 +178,40 @@ impl Workspace {
         let (shown, hidden) = self.shown_in_list(&full_tree, filtering || expanded, cx);
         let tree = keep_shown(&full_tree, &shown);
         let gliding = sb.hold.moving(&key, moment);
+        // The order on screen, for a drop that moves one of them; a search's partial list moves none.
+        let listed: Option<Rc<[String]>> =
+            (!filtering).then(|| active.iter().map(|session| session.id.clone()).collect());
+        let place = Place::Section(section.id.clone());
         let rows = super::sidebar_marks::in_place_while(gliding, || {
             let crews = super::session_tree::in_crew(&tree);
+            let at: Vec<(&str, usize)> = tree
+                .iter()
+                .map(|(session, depth)| (session.id.as_str(), *depth))
+                .collect();
+            let families = super::session_tree::families(&at);
+            let pinned: std::collections::HashMap<&str, bool> = active
+                .iter()
+                .map(|session| (session.id.as_str(), session.pinned))
+                .collect();
             let rows: Vec<(AnyElement, usize)> = tree
                 .iter()
                 .zip(crews)
-                .map(|((session, depth), crew)| {
+                .zip(&families)
+                .map(|(((session, depth), crew), (top, last))| {
                     let row = self.render_session_row_at(sb, session, *depth, crew, None, now_ms, palette, window, cx);
                     let open = super::sidebar_filter::Open::Code(session.id.clone());
                     let row = self.filter_cursor_mark(sb, row, &open, palette);
+                    // A section's row is a drop target as a project's is (`session_drop.rs`): it takes any session.
+                    let slot = listed.clone().map(|listed| RowSlot {
+                        project: key.clone(),
+                        section: Some(section.id.clone()),
+                        members: Rc::from(Vec::new()),
+                        listed,
+                        top: top.to_string(),
+                        last: last.to_string(),
+                        pinned: pinned.get(top).copied().unwrap_or(session.pinned),
+                    });
+                    let row = self.drag_row(sb, row, session, place.clone(), *depth, slot, palette, cx);
                     let row = sb.hold.draw(&key, &session.id, row, moment, window);
                     (row, *depth)
                 })
@@ -98,18 +237,54 @@ impl Workspace {
                 .text_color(palette.faint)
                 .child(tr("Move sessions here from their ⋯ menu, or drag them."))
         });
-        let head = group_head(section.name.clone(), palette)
-            .id(SharedString::from(format!("section-{}", section.id)))
-            .debug_selector({
-                let id = section.id.clone();
-                move || format!("section-{id}")
-            });
-        v_flex()
-            .child(head)
-            .children(rows)
-            .children(show_more)
-            .children(empty)
-            .into_any_element()
+        let target = || Target::Section(section.id.clone());
+        let head = self.render_section_head(section, palette);
+        // The head takes a dropped session, and so does the foot under the rows, as a project's do.
+        let head = self.drop_zone(sb, head, format!("section-head-{}", section.id), target(), palette, cx);
+        let foot = v_flex().flex_none().children(show_more).children(empty);
+        let foot = self.drop_zone(
+            sb,
+            foot.into_any_element(),
+            format!("section-foot-{}", section.id),
+            target(),
+            palette,
+            cx,
+        );
+        v_flex().child(head).children(rows).child(foot).into_any_element()
+    }
+
+    /// A section's head: its name, as Pinned's head (canon `head()`), or the field that names it while it is renamed
+    /// (board M2). A section just made arrives over `motion::arrive`.
+    fn render_section_head(&self, section: &Section, palette: Palette) -> AnyElement {
+        let selector = format!("section-{}", section.id);
+        let renaming = self
+            .org_scope
+            .project_ui
+            .section_renaming
+            .as_ref()
+            .filter(|renaming| renaming.id == section.id);
+        let head = match renaming {
+            Some(renaming) => group_head(SharedString::default(), palette).child(
+                div()
+                    .id("section-rename")
+                    .debug_selector(|| "section-rename".into())
+                    .flex_1()
+                    .min_w(px(0.))
+                    // A click in the field edits it, and goes no further.
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(Input::new(&renaming.input).appearance(false)),
+            ),
+            None => group_head(section.name.clone(), palette),
+        }
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector);
+        match renaming {
+            Some(renaming) if renaming.new => {
+                motion::arrive(head, SharedString::from(format!("section-arrive-{}", section.id)), 4.)
+                    .into_any_element()
+            }
+            _ => head.into_any_element(),
+        }
     }
 
     /// Which top rows of a list (a project's or a section's) show, and how many hide under "Show N more": five, each

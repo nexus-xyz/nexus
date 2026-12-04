@@ -6166,6 +6166,8 @@ impl Workbench {
                 } else {
                     TurnStatus::Completed
                 };
+                // No message waits to run next: the agent is about to go idle, so what it left running is its to clean up.
+                let settles = next.is_none();
                 // The plan refused the turn at its usage limit, and no message waits to run next: it stops there. Taken:
                 // a refused call says so again in the next turn, so a later failure is not read as this limit.
                 let refused = live.state().refused.take();
@@ -6244,6 +6246,10 @@ impl Workbench {
                 if recorded.is_ok() {
                     self.turn_ended(thread_id, live, row, status);
                     self.forward_due_name(thread_id, live);
+                    // Only a turn that completed: after the person's Stop or an error, the person decides what runs.
+                    if settles && status == TurnStatus::Completed {
+                        self.remind_leftover_commands(thread_id);
+                    }
                 }
                 recorded?;
                 sent?;

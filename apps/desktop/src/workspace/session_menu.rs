@@ -20,6 +20,7 @@ use super::sidebar::{ROW, ROW_TEXT, hint, small_button, thread_row_marked};
 use super::{View, Workspace, glyph};
 use crate::cloud::words::End;
 use crate::code::{self, Aside, CodeSession};
+use crate::i18n::tr;
 use crate::motion;
 use crate::palette::Palette;
 use crate::snooze;
@@ -54,6 +55,8 @@ pub(super) enum MenuPage {
     KeepAwake,
     /// "Delete “<title>”?" with what goes and what stays, and Cancel and Delete.
     Delete,
+    /// The sections, then the session's own project, then New section (board M1).
+    MoveToSection,
 }
 
 /// The delete confirmation's heading and its line under it (canon `session_menu` delete dialog).
@@ -802,6 +805,17 @@ impl Workspace {
                             }
                         }
                     })))
+                    // A linked session goes with the one that started it, so only a top one moves (`session_drop.rs`).
+                    .when(!session.archived && session.parent.is_none(), |body| {
+                        body.child(
+                            item("move-section", None, tr("Move to section"))
+                                .child(glyph(Lucide::ChevronRight, palette.faint).size(px(14.)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.set_menu_page(MenuPage::MoveToSection, cx);
+                                })),
+                        )
+                    })
                     .child(sep())
                     .child(
                         item(
@@ -1203,6 +1217,55 @@ impl Workspace {
                         },
                     )));
                 }
+            }
+            MenuPage::MoveToSection => {
+                body = body.child(item("back", Some(Lucide::ChevronLeft), tr("Move to section")).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_menu_page(MenuPage::Main, cx);
+                    }),
+                ));
+                let current = self.groups.groups.section_of(&id).map(|section| section.id.clone());
+                let check = |on: bool| on.then(|| glyph(Lucide::Check, palette.foreground).size(px(14.)));
+                for section in self.groups.groups.sections() {
+                    let (id, to) = (id.clone(), section.id.clone());
+                    body = body.child(
+                        item(&format!("section-{to}"), None, section.name.clone().into())
+                            .children(check(current.as_deref() == Some(to.as_str())))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.move_to_section(&id, Some(to.clone()), cx);
+                            })),
+                    );
+                }
+                // Its own project, where it goes back to when it is in no section.
+                let project = self
+                    .projects
+                    .iter()
+                    .find(|project| project.id == session.project_id)
+                    .map(|project| project.name.clone())
+                    .unwrap_or_default();
+                let sep = || div().h(px(1.)).mx(px(4.)).my(px(3.)).bg(palette.menu_ring());
+                body = body
+                    .child(
+                        item("section-project", None, project.into())
+                            .children(check(current.is_none()))
+                            .on_click(cx.listener({
+                                let id = id.clone();
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.move_to_section(&id, None, cx);
+                                }
+                            })),
+                    )
+                    .child(sep())
+                    .child(item("section-new", None, tr("New section")).on_click(cx.listener({
+                        let id = id.clone();
+                        move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.new_section(Some(id.clone()), window, cx);
+                        }
+                    })));
             }
             MenuPage::KeepAwake => {
                 body = body.child(

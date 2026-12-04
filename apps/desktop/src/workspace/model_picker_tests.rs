@@ -974,7 +974,7 @@ fn local_code_keeps_subscription_routing_and_only_offers_code_projects(cx: &mut 
         workspace.view = View::NewCode;
         workspace.code_form.local_subscription = true;
 
-        assert!(workspace.project_picks().is_empty());
+        assert!(workspace.project_picks(cx).is_empty());
         assert_eq!(workspace.code_form.effective_via(), Via::Subscription);
         workspace.open_settings(crate::workspace::settings_view::SettingsSection::Appearance, window, cx);
         assert!(matches!(workspace.view, View::Settings(_)));

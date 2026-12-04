@@ -18,6 +18,9 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   the window to clone with `CloneEvent::Submit`.
   The server folder form is one too (`ServerFolder`, `clones.server()`): it owns its fields, its clone poll and
   the server calls, and tells the window with `ServerFolderEvent` (submit a folder, submit a clone, opened a folder).
+  The missing-folder dialog's view (`MissingDialog`, `workspace/missing_view.rs`) owns the repository picked where it
+  has no copy. Read it with `cloud_ui.missing_repo(cx)` and `missing_on(cx)`, open it with `set_missing`; it sends
+  `MissingEvent` (clone, cloud, cancel).
   `NoticeHost` (`workspace/notice_host.rs`), `Sidebar` (`workspace/sidebar.rs`, `sidebar.view`) and `SearchPalette`
   (`workspace/palette_view.rs`) are their own entities, as are the dialogs `FeedbackDialog` (`feedback_dialog.rs`),
   `CrashPrompt`, `UsagePrompt` and `OutsidePrompt`. A dialog in `Overlay` holds its view and subscription together.

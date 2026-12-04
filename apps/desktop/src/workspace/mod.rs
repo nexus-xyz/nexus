@@ -56,6 +56,7 @@ mod live_chat;
 #[cfg(test)]
 mod local_mode_tests;
 mod missing_dialog;
+mod missing_view;
 mod new_project;
 mod new_project_clone;
 #[cfg(test)]
@@ -3962,6 +3963,11 @@ impl Workspace {
                 self.chat_rename = None;
                 cx.stop_propagation();
                 cx.notify();
+                return;
+            }
+            // A section's name being edited keeps its old one; a new section still empty goes away.
+            if self.finish_section_rename(true, cx) {
+                cx.stop_propagation();
                 return;
             }
             if matches!(self.view, View::Settings(_)) {

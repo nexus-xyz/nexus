@@ -4,7 +4,7 @@
 
 use nexus_workbench::api::UpdateArgs;
 
-use super::session_drop::{Plan, Put};
+use super::session_drop::{File, Plan, Put};
 
 /// What the session was before the drop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,8 @@ pub struct DropUndo {
     pub archived: Option<bool>,
     /// The project, by its lead's id, and its order before the drop (empty when it had none).
     pub order: Option<(String, Vec<String>)>,
+    /// The section it was in before the drop (None: its project), when the drop filed it elsewhere.
+    pub section: Option<Option<String>>,
 }
 
 impl DropUndo {
@@ -38,6 +40,7 @@ impl DropUndo {
             snoozed_until: args.snoozed_until.map(|_| before.snoozed_until.unwrap_or(0)),
             archived: args.archived.map(|_| before.archived),
             order,
+            section: None,
         }
     }
 
@@ -61,6 +64,10 @@ impl super::Workspace {
         for undo in undo {
             if let Some((project, order)) = &undo.order {
                 self.groups.groups.set_session_order(project, order.clone());
+                self.save_groups();
+            }
+            if let Some(section) = &undo.section {
+                self.groups.groups.file_in_section(&undo.id, section.as_deref());
                 self.save_groups();
             }
             let args = undo.args();
@@ -91,6 +98,12 @@ pub(super) fn notice_text(plan: &Plan, title: &str, count: usize, snoozed: Optio
             (Some(wake), true) => format!("Snoozed {what} until {wake}"),
             (None, _) => format!("Snoozed {what}"),
         }),
+        // Back from where it was put aside, into a section rather than its project.
+        (Put::Return, _) if matches!(plan.file, Some(File::Section(_))) => Some(if count > 1 {
+            format!("{what} are back")
+        } else {
+            format!("{what} is back")
+        }),
         (Put::Return, _) if count > 1 => Some(format!("{what} are back in their projects")),
         (Put::Return, _) => Some(format!("{what} is back in its project")),
         (Put::Stay, Some(true)) => Some(format!("Pinned {what}")),
@@ -106,7 +119,12 @@ mod tests {
     use super::*;
 
     fn plan(put: Put, pin: Option<bool>) -> Plan {
-        Plan { put, pin, spot: None }
+        Plan {
+            put,
+            pin,
+            spot: None,
+            file: None,
+        }
     }
 
     #[test]
@@ -164,6 +182,29 @@ mod tests {
             text(Put::Return, Some(true), 1, None).as_deref(),
             Some("“Fix” is back in its project")
         );
+    }
+
+    #[test]
+    fn a_session_back_in_a_section_is_not_said_to_be_in_its_project() {
+        let into = |file| Plan {
+            file: Some(file),
+            ..plan(Put::Return, None)
+        };
+        let text = |plan: &Plan, count| notice_text(plan, "Fix", count, None);
+        assert_eq!(
+            text(&into(File::Section("week".into())), 1).as_deref(),
+            Some("“Fix” is back")
+        );
+        assert_eq!(
+            text(&into(File::Section("week".into())), 2).as_deref(),
+            Some("2 sessions are back")
+        );
+        // Filing alone, in sight, says nothing, as a reorder.
+        let filed = Plan {
+            file: Some(File::Project),
+            ..plan(Put::Stay, None)
+        };
+        assert_eq!(text(&filed, 1), None);
     }
 
     #[test]
