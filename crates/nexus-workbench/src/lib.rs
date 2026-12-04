@@ -4235,9 +4235,17 @@ impl Workbench {
         check_images(&images)?;
         self.check_saved_provider_launch(thread_id)?;
         self.clear_limit_stop(thread_id)?;
-        // A discovered command stays bound to this process. Never launch or rotate a process to run a stale name.
+        // A discovered command stays bound to its live process: never rotate that process to run a stale name. With no
+        // process, the message launches or resumes the agent as any prompt does, and Claude Code runs the command
+        // itself, as `claude "/name"` does. An agent that reports no commands gets the text as typed.
         if from.is_none()
             && let Some(name) = commands::native_name(text)
+            && self.live(thread_id).is_some_and(|live| {
+                harness::harness(live.agent)
+                    .session_features()
+                    .native_commands
+                    .is_some()
+            })
         {
             Gated::gate(self).check_saved_provider_start(thread_id, creating)?;
             return self.send_native_command(thread_id, name, text, images);

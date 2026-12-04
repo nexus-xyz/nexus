@@ -687,6 +687,41 @@ async fn the_person_settles_a_session_by_hand_and_brings_it_back() {
     s.workbench.shutdown().await;
 }
 
+/// The prompts Claude Code was sent in session `id`, one per line.
+fn prompts_of(s: &Setup, id: &str) -> String {
+    let saved = Store::open(&s.db)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .thread(id)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .unwrap_or_else(|| panic!("missing thread"));
+    std::fs::read_to_string(s.host.memory.join(format!("{}.prompts", saved.native_id)))
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[tokio::test]
+async fn a_slash_command_starts_a_new_session_and_resumes_a_stopped_one() {
+    let s = setup("slash-without-process");
+    // The first message of a new session: no process has reported its commands yet.
+    let created = s
+        .workbench
+        .create_thread(new_thread(&s.project, "/review the parser"))
+        .await;
+    let id = created.map(|t| t.id).unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(prompts_of(&s, &id).lines().last(), Some("/review the parser"));
+    // The app restarted: the process is gone, and the next command resumes the conversation.
+    s.workbench.shutdown().await;
+    let reopened = open(&s.host, &s.db);
+    reopened
+        .send(&id, "/review again")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&reopened, &id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(prompts_of(&s, &id).lines().last(), Some("/review again"));
+    assert_eq!(s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).len(), 2);
+    reopened.shutdown().await;
+}
+
 #[tokio::test]
 async fn runs_a_turn_and_numbers_its_events() {
     let s = setup("turn");

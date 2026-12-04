@@ -5,7 +5,9 @@
 //! or Tab or a click puts "/name " in place of the word, Esc closes the menu for that text.
 //!
 //! The agent's names are what Claude Code reported when it started (its `commands` event, kept in the session's log):
-//! a new session, or one whose agent has not started yet, lists Nexus's commands only. Codex reports none.
+//! a session whose agent has not started yet borrows the list from the latest session of the same agent in its project
+//! on this computer, else in any project here (`recent_sources`), so its skills show before the first message. Codex
+//! reports none.
 //!
 //! Nexus commands run local controls or typed session commands. Side chats remain separate work. `/name <name>` sets the
 //! open session's unique name through the same update as the store's other session changes, `/name --clear` clears it
@@ -30,6 +32,7 @@ use super::new_code::LaunchMenu;
 use super::settings_view::SettingsSection;
 use super::side_pane::Tool;
 use super::{View, Workspace};
+use crate::code::CodeProject;
 use crate::file_icons::FileIcon;
 use crate::palette::Palette;
 
@@ -109,6 +112,38 @@ pub(super) struct SlashState {
     scroll: ScrollHandle,
     /// The "@" and "#" menu (`mention.rs`), which shares this one's popup.
     pub(super) mention: MentionState,
+    /// The agent's commands a session that has not started borrows (`recent_sources`).
+    recent: Recent,
+}
+
+/// The commands borrowed for one project and agent, read once on the first "/" typed.
+#[derive(Default)]
+struct Recent {
+    key: Option<(Option<String>, SessionAgent)>,
+    commands: Option<Vec<String>>,
+    /// Keeps the read alive: dropping it cancels the read.
+    _read: Option<Task<()>>,
+}
+
+/// The sessions whose reported commands a new session in `project` with `agent` borrows, the best first: the
+/// project's, then any other project's on this computer (Claude Code's user skills and plugins are the same in each),
+/// the latest first. A server's project borrows none: its skills are the server's.
+fn recent_sources(projects: &[CodeProject], project: Option<&str>, agent: SessionAgent) -> Vec<String> {
+    if projects
+        .iter()
+        .any(|p| Some(p.id.as_str()) == project && p.machine.is_some())
+    {
+        return Vec::new();
+    }
+    let mut sessions: Vec<(bool, i64, &str)> = projects
+        .iter()
+        .filter(|p| p.machine.is_none())
+        .flat_map(|p| p.sessions.iter().map(move |s| (Some(p.id.as_str()) == project, s)))
+        .filter(|(_, s)| s.agent == agent && s.machine.is_none())
+        .map(|(own, s)| (own, s.updated_at, s.id.as_str()))
+        .collect();
+    sessions.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+    sessions.into_iter().map(|(_, _, id)| id.to_string()).collect()
 }
 
 impl SlashState {
@@ -375,7 +410,12 @@ impl Workspace {
                 commands
             }
             View::Code(_) | View::NewCode => {
-                let mut commands = slash_commands(self.code_form.agent, None, false);
+                let key = (self.code_form.project.clone(), self.code_form.agent);
+                let recent = &self.slash.recent;
+                let borrowed = (recent.key.as_ref() == Some(&key))
+                    .then_some(recent.commands.as_deref())
+                    .flatten();
+                let mut commands = slash_commands(self.code_form.agent, borrowed, false);
                 for command in &mut commands {
                     if matches!(command.action, Some(Action::Compact | Action::Restart | Action::Name)) {
                         command.reason = Some("Start a session first.");
@@ -408,6 +448,47 @@ impl Workspace {
         )?;
         let rows = rows_for(&slash, self.slash_list());
         (!rows.is_empty()).then_some((slash, rows))
+    }
+
+    /// A "/" typed in a session that has not started: read the commands it borrows (`recent_sources`), once per
+    /// project and agent, away from the UI thread. The composer draws again when they land.
+    pub(super) fn slash_recent_typed(&mut self, cx: &mut Context<Self>) {
+        let fresh = match &self.view {
+            View::NewCode => true,
+            View::Code(view) => view.is_draft(),
+            _ => false,
+        };
+        if !fresh || !self.composer.text.read(cx).value().contains('/') {
+            return;
+        }
+        let key = (self.code_form.project.clone(), self.code_form.agent);
+        if self.slash.recent.key.as_ref() == Some(&key) {
+            return;
+        }
+        let Some(reader) = self.code.as_ref().map(crate::code::CodeStore::reader) else {
+            return;
+        };
+        let (project, agent) = key.clone();
+        let read = cx.background_executor().spawn(async move {
+            let projects = reader.overview().0.unwrap_or_default();
+            // ponytail: at most 8 log reads; a person whose last 8 sessions never started sees Nexus's commands only.
+            recent_sources(&projects, project.as_deref(), agent)
+                .iter()
+                .take(8)
+                .find_map(|id| reader.commands(id))
+        });
+        let read = cx.spawn(async move |this, cx| {
+            let commands = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.slash.recent.commands = commands;
+                this.composer.edit(cx, |_, cx| cx.notify());
+            });
+        });
+        self.slash.recent = Recent {
+            key: Some(key),
+            commands: None,
+            _read: Some(read),
+        };
     }
 
     fn slash_active(&self, query: &str, rows: usize) -> usize {
@@ -853,9 +934,66 @@ pub(super) fn render_menu<T: 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, Submission, match_commands, name_note, slash_at, slash_commands, slash_query, submission};
+    use super::{
+        Action, Submission, match_commands, name_note, recent_sources, slash_at, slash_commands, slash_query,
+        submission,
+    };
+    use crate::code::{CodeProject, CodeSession};
     use crate::workspace::overlay::{Overlay, OverlaySlot};
     use nexus_workbench::event::SessionAgent;
+
+    fn session(id: &str, agent: &str, updated: i64) -> CodeSession {
+        let summary = serde_json::from_value(serde_json::json!({
+            "id": id, "projectId": "p", "title": id, "agent": agent, "model": null,
+            "permissionMode": "default", "via": "nexus", "status": "idle", "costUsd": 0.0,
+            "nexusSessions": [], "contextTokens": null, "contextWindow": null,
+            "createdAt": 0, "updatedAt": updated, "archived": false
+        }))
+        .unwrap();
+        CodeSession::of(summary)
+    }
+
+    fn project(id: &str, machine: Option<&str>, sessions: Vec<CodeSession>) -> CodeProject {
+        CodeProject {
+            id: id.into(),
+            name: id.into(),
+            branch: None,
+            pinned: false,
+            remotes: vec![],
+            machine: machine.map(String::from),
+            added_at: 0,
+            empty_workspace: false,
+            sessions,
+        }
+    }
+
+    #[test]
+    fn a_new_session_borrows_the_project_s_latest_commands_then_any_project_s() {
+        let projects = vec![
+            project(
+                "a",
+                None,
+                vec![session("a-old", "claude", 1), session("a-new", "claude", 5)],
+            ),
+            project(
+                "b",
+                None,
+                vec![session("b-newest", "claude", 9), session("b-codex", "codex", 10)],
+            ),
+            project("srv", Some("m1"), vec![session("srv-1", "claude", 20)]),
+        ];
+        let sources = |project| recent_sources(&projects, project, SessionAgent::Claude);
+        // Its own project's sessions first, the latest first; then the rest of this computer's; never a server's,
+        // never another agent's.
+        assert_eq!(sources(Some("a")), ["a-new", "a-old", "b-newest"]);
+        // A project with no session of its own, or none picked, borrows from the others.
+        assert_eq!(sources(Some("empty")), ["b-newest", "a-new", "a-old"]);
+        assert_eq!(sources(None), ["b-newest", "a-new", "a-old"]);
+        // A server's project borrows nothing: its skills are the server's.
+        assert!(sources(Some("srv")).is_empty());
+        assert_eq!(recent_sources(&projects, Some("b"), SessionAgent::Codex), ["b-codex"]);
+        assert!(recent_sources(&[], Some("a"), SessionAgent::Claude).is_empty());
+    }
 
     #[test]
     fn the_menu_opens_on_a_bare_slash_word() {
