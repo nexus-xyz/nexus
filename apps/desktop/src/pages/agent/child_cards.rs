@@ -3,6 +3,10 @@
 //! and Stop. A child that rests or ended collapses to its outcome with Open. The rules and the strict read are
 //! `nexus_desktop_core::agent_children`'s; Nexus UI draws the same cards (`agent-child-cards.tsx`).
 //!
+//! Steering (ASSISTANT.md, "Steering and take-over"): a child's open prompt shows on its card with Approve and Deny,
+//! or Answer… and Deny for a question. Take over opens the child and stops the relay; the card then offers Hand back
+//! to Nexus. Nexus never answers a prompt: only the person's click does.
+//!
 //! The list is `GET /v1/agents/conversations/{id}/children`, read when the conversation opens and after each answer,
 //! and again every [`POLL`] (`wakeups::pace`) while a child works or waits. A failed read keeps the cards. A card
 //! update is not a reply: nothing here writes into the thread. Leaving the conversation drops its cards.
@@ -22,13 +26,20 @@ use crate::palette::Palette;
 
 const POLL: Duration = Duration::from_secs(5);
 
-/// The conversation's children, the Tell it… box that is open, and the poll's timer.
+/// What the open box sends: a message to the child (Tell it…), or the words that answer its question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reply {
+    Tell,
+    Answer,
+}
+
+/// The conversation's children, the box that is open, and the poll's timer.
 #[derive(Default)]
 pub struct ChildCards {
     list: Vec<Child>,
-    /// The child whose Tell it… box is open, and the box.
-    telling: Option<(String, Entity<InputState>)>,
-    /// The last Stop or Tell it… did not go through.
+    /// The child whose Tell it… or Answer… box is open, which one, and the box.
+    telling: Option<(String, Reply, Entity<InputState>)>,
+    /// The last Stop, Tell it…, answer, Take over or Hand back did not go through.
     problem: bool,
     poll: Option<Task<()>>,
 }
@@ -77,7 +88,8 @@ impl AgentPage {
         );
     }
 
-    /// Stop or Tell it… reaches Gateway as the person; the list reads again when it lands.
+    /// Stop, Tell it…, an answer, Take over or Hand back reaches Gateway as the person; the list reads again when it
+    /// lands.
     fn child_call(&mut self, path: String, body: Option<Value>, cx: &mut Context<Self>) {
         self.children.problem = false;
         let conversation = self.pane.conversation.clone();
@@ -104,26 +116,60 @@ impl AgentPage {
         }
     }
 
-    /// Opens the Tell it… box of `id`, or closes it when it is open.
-    fn toggle_tell(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.children.telling.as_ref().is_some_and(|(open, _)| open == id) {
+    /// The person's answer to the open prompt of `id`: Approve (`allow`) or Deny, with words. Nothing for a child
+    /// with no prompt, or an answer the prompt does not take (a question allowed with no words).
+    pub fn answer_child(&mut self, id: &str, allow: bool, words: &str, cx: &mut Context<Self>) -> bool {
+        let call = self
+            .children
+            .list
+            .iter()
+            .find(|child| child.id == id)
+            .and_then(|child| child.prompt.as_ref())
+            .and_then(|prompt| kids::answer(id, prompt, allow, words));
+        let Some((path, body)) = call else {
+            return false;
+        };
+        self.child_call(path, Some(body), cx);
+        true
+    }
+
+    /// Take over `id`, or with `back` hand it back to Nexus.
+    pub fn relay_child(&mut self, id: &str, back: bool, cx: &mut Context<Self>) {
+        if let Some(path) = kids::relay_path(id, back) {
+            self.child_call(path, None, cx);
+        }
+    }
+
+    /// Opens the `reply` box of `id`, or closes it when it is open.
+    fn toggle_box(&mut self, id: &str, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .children
+            .telling
+            .as_ref()
+            .is_some_and(|(open, kind, _)| open == id && *kind == reply)
+        {
             self.children.telling = None;
         } else {
             let input = cx.new(|cx| InputState::new(window, cx));
-            self.children.telling = Some((id.to_string(), input));
+            self.children.telling = Some((id.to_string(), reply, input));
         }
         cx.notify();
     }
 
-    fn send_tell(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, input)) = self.children.telling.as_ref() else {
+    fn send_box(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, reply, input)) = self.children.telling.clone() else {
             return;
         };
         let text = input.read(cx).value().to_string();
-        if let Some((path, body)) = kids::tell(id, &text) {
+        let sent = match reply {
+            Reply::Tell => kids::tell(id, &text)
+                .map(|(path, body)| self.child_call(path, Some(body), cx))
+                .is_some(),
+            Reply::Answer => self.answer_child(id, true, &text, cx),
+        };
+        if sent {
             input.update(cx, |state, cx| state.set_value("", window, cx));
             self.children.telling = None;
-            self.child_call(path, Some(body), cx);
         }
     }
 
@@ -153,6 +199,7 @@ impl AgentPage {
             &self.ctx.org,
             &format!("/sessions/cloud/{}", child.id),
         );
+        let take_url = url.clone();
         let open = ui::button(("child-open", ix), "Open", palette).on_click(move |_, _, cx| open_link(&url, cx));
         let line = child.line();
         if !child.open() {
@@ -183,10 +230,25 @@ impl AgentPage {
         let mut actions = h_flex().gap(px(8.)).child(open);
         if child.can_tell() {
             let tell_id = id.clone();
-            actions = actions.child(
-                ui::button(("child-tell", ix), "Tell it…", palette)
-                    .on_click(cx.listener(move |this, _, window, cx| this.toggle_tell(&tell_id, window, cx))),
-            );
+            actions =
+                actions.child(ui::button(("child-tell", ix), "Tell it…", palette).on_click(
+                    cx.listener(move |this, _, window, cx| this.toggle_box(&tell_id, Reply::Tell, window, cx)),
+                ));
+        }
+        if child.can_steer() {
+            let relay_id = id.clone();
+            actions = actions.child(if child.taken_over {
+                ui::button(("child-hand-back", ix), "Hand back to Nexus", palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.relay_child(&relay_id, true, cx)))
+            } else {
+                // Take over opens the child, where the person types in it directly.
+                ui::button(("child-take-over", ix), "Take over", palette).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        open_link(&take_url, cx);
+                        this.relay_child(&relay_id, false, cx);
+                    },
+                ))
+            });
         }
         if child.can_stop() {
             let stop_id = id.clone();
@@ -199,8 +261,39 @@ impl AgentPage {
             .children
             .telling
             .as_ref()
-            .filter(|(open, _)| *open == id)
-            .map(|(_, input)| input.clone());
+            .filter(|(open, _, _)| *open == id)
+            .map(|(_, reply, input)| (*reply, input.clone()));
+        let prompt =
+            child.prompt.as_ref().map(|prompt| {
+                let question = prompt.kind == kids::PromptKind::Question;
+                let (allow_id, deny_id) = (id.clone(), id.clone());
+                let allow = if question {
+                    ui::button(("child-answer", ix), "Answer…", palette).on_click(
+                        cx.listener(move |this, _, window, cx| this.toggle_box(&allow_id, Reply::Answer, window, cx)),
+                    )
+                } else {
+                    ui::button(("child-approve", ix), "Approve", palette)
+                        .on_click(cx.listener(move |this, _, _, cx| _ = this.answer_child(&allow_id, true, "", cx)))
+                };
+                v_flex()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(palette.foreground)
+                            .child(prompt.line()),
+                    )
+                    .child(h_flex().gap(px(8.)).child(allow).child(
+                        ui::button(("child-deny", ix), "Deny", palette).on_click(
+                            cx.listener(move |this, _, _, cx| _ = this.answer_child(&deny_id, false, "", cx)),
+                        ),
+                    ))
+            });
+        let state = if line == child.word() {
+            line
+        } else {
+            format!("{} · {line}", child.word())
+        };
         card(palette)
             .child(
                 div()
@@ -218,22 +311,27 @@ impl AgentPage {
             ))
             .child(meta(kids::payer_line(&child.payer).to_string(), palette))
             .child(meta(
-                if line == child.word() {
-                    line
+                if child.taken_over {
+                    format!("{state} · Taken over")
                 } else {
-                    format!("{} · {line}", child.word())
+                    state
                 },
                 palette,
             ))
+            .children(prompt)
             .child(actions)
-            .children(telling.map(|input| {
+            .children(telling.map(|(reply, input)| {
                 let send_id = id.clone();
+                let send = match reply {
+                    Reply::Tell => "Send",
+                    Reply::Answer => "Answer",
+                };
                 h_flex()
                     .gap(px(8.))
                     .child(div().flex_1().child(gpui_kit::component::input::Input::new(&input)))
                     .child(
-                        ui::button(("child-send", ix), "Send", palette)
-                            .on_click(cx.listener(move |this, _, window, cx| this.send_tell(&send_id, window, cx))),
+                        ui::button(("child-send", ix), send, palette)
+                            .on_click(cx.listener(move |this, _, window, cx| this.send_box(&send_id, window, cx))),
                     )
             }))
     }

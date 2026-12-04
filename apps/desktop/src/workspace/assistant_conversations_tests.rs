@@ -365,7 +365,15 @@ fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut 
     let states: Vec<_> = page.read_with(cx, |page, _| {
         page.child_list().iter().map(|child| child.lifecycle).collect()
     });
-    assert_eq!(states, [Some(Lifecycle::NeedsYou), Some(Lifecycle::Failed), None]);
+    assert_eq!(
+        states,
+        [
+            Some(Lifecycle::NeedsYou),
+            Some(Lifecycle::Failed),
+            None,
+            Some(Lifecycle::NeedsYou)
+        ]
+    );
 
     let id = "cs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     // Only what Stop sends: the shell may have written before (presence).
@@ -379,6 +387,42 @@ fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut 
         .collect();
     assert_eq!(writes, [(agent_routes::session_stop(id), None)]);
 
+    // Steering: the relayed prompt's answers, Take over and Hand back each reach the session's own route, once. A
+    // child with no prompt takes no answer.
+    let taken = "cs_dddddddddddddddddddddddddddddddddddddddd";
+    let from = backend.sent.lock().expect("sent").len();
+    page.update(cx, |page, cx| {
+        assert!(page.answer_child(id, true, "", cx));
+        assert!(page.answer_child(id, false, "Not on main.", cx));
+        assert!(
+            !page.answer_child(taken, true, "", cx),
+            "a taken-over child relays no prompt"
+        );
+        page.relay_child(id, false, cx);
+        page.relay_child(taken, true, cx);
+    });
+    cx.run_until_parked();
+    let writes: Vec<_> = backend.sent.lock().expect("sent")[from..]
+        .iter()
+        .filter(|(verb, _, _)| *verb != Verb::Get)
+        .map(|(_, path, body)| (path.clone(), body.clone()))
+        .collect();
+    assert_eq!(
+        writes,
+        [
+            (
+                agent_routes::session_approvals(id),
+                Some(json!({ "requestId": "r2", "decision": "allow" }))
+            ),
+            (
+                agent_routes::session_approvals(id),
+                Some(json!({ "requestId": "r2", "decision": "deny", "message": "Not on main." }))
+            ),
+            (agent_routes::session_take_over(id), None),
+            (agent_routes::session_hand_back(taken), None),
+        ]
+    );
+
     // A body that is not a list keeps the cards as they were.
     *backend.answers.lock().expect("answers") = vec![(
         Verb::Get,
@@ -387,7 +431,7 @@ fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut 
     )];
     page.update(cx, |page, cx| page.read_children(cx));
     cx.run_until_parked();
-    assert_eq!(page.read_with(cx, |page, _| page.child_list().len()), 3);
+    assert_eq!(page.read_with(cx, |page, _| page.child_list().len()), 4);
 
     // A new conversation drops the cards of the one left, so Stop and Tell it… cannot reach its sessions.
     page.update_in(cx, |page, window, cx| page.start_over(window, cx));
