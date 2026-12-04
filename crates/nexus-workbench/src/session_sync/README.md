@@ -45,7 +45,8 @@ No approval chain, approver code or handover is needed, and nothing is remembere
 Remote control stays off until the person turns it on, on this computer (`code_control_choices`).
 A switch stored before that table stays as it was, off included.
 An absent or other `trust` keeps the approvals rules above.
-This computer pins its trust per person (`sync_trust_pins`, `KeyStore::settle_trust`).
+This computer pins its trust per person (`sync_trust_choices`, `KeyStore::settle_trust`).
+Pins from earlier builds (`sync_trust_pins`) are dropped, so each computer asks once more.
 Every computer keeps approvals when Gateway says `gateway`, a new one too.
 It follows Gateway's trust only after the person opts in (`KeyStore::trust_gateway`).
 The opt-in is Trust Gateway's list on the Devices page, or `nexus devices trust gateway`.

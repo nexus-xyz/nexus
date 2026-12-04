@@ -2,13 +2,17 @@
 //! device it lists a key holder, so a computer moves to it only when the person opts in here
 //! ([`KeyStore::trust_gateway`]), new or not. Gateway's answer alone cannot move it. Going back to approvals needs no
 //! opt-in, and a later Gateway trust needs a new one.
+//!
+//! Pins live in `sync_trust_choices`. Earlier builds kept them in `sync_trust_pins` and could write `gateway` there
+//! with no opt-in, so that table is dropped: every computer starts on approvals and asks the person once.
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use super::{KeyStore, check};
 use crate::session_sync::DeviceTrust;
 
 pub(super) const SCHEMA: &str = "
-create table if not exists sync_trust_pins (
+drop table if exists sync_trust_pins;
+create table if not exists sync_trust_choices (
   owner text primary key,
   mode text not null check (mode in ('approvals', 'gateway'))
 );
@@ -30,7 +34,7 @@ impl KeyStore {
         // Read then write: immediate, so the app and the background service never interleave (see `add_holders`).
         let tx = check(db.transaction_with_behavior(TransactionBehavior::Immediate))?;
         let pin: Option<String> = check(
-            tx.query_row("select mode from sync_trust_pins where owner = ?1", [owner], |row| {
+            tx.query_row("select mode from sync_trust_choices where owner = ?1", [owner], |row| {
                 row.get(0)
             })
             .optional(),
@@ -41,7 +45,7 @@ impl KeyStore {
             (DeviceTrust::Gateway, _) => DeviceTrust::Approvals,
         };
         check(tx.execute(
-            "insert into sync_trust_pins (owner, mode) values (?1, ?2) on conflict (owner) do update set mode = ?2",
+            "insert into sync_trust_choices (owner, mode) values (?1, ?2) on conflict (owner) do update set mode = ?2",
             params![owner, text(followed)],
         ))?;
         check(tx.commit())?;
@@ -51,7 +55,7 @@ impl KeyStore {
     /// The person chose, on this computer, to trust Gateway's device list for `owner`.
     pub fn trust_gateway(&self, owner: &str) -> Result<(), &'static str> {
         check(self.lock().execute(
-            "insert into sync_trust_pins (owner, mode) values (?1, 'gateway') on conflict (owner) do update set mode = 'gateway'",
+            "insert into sync_trust_choices (owner, mode) values (?1, 'gateway') on conflict (owner) do update set mode = 'gateway'",
             params![owner],
         ))?;
         Ok(())
@@ -64,6 +68,24 @@ mod tests {
     use crate::session_sync::trust::Memory;
 
     const OWNER: &str = "https://gw.test|user_ada";
+
+    #[test]
+    fn a_gateway_pin_from_an_earlier_build_does_not_count_as_an_opt_in() {
+        // Earlier builds could pin `gateway` with no opt-in. Opening the store drops those pins.
+        let db = rusqlite::Connection::open_in_memory().expect("db");
+        db.execute_batch(
+            "create table sync_trust_pins (owner text primary key, mode text not null);
+             insert into sync_trust_pins (owner, mode) values ('https://gw.test|user_ada', 'gateway');",
+        )
+        .expect("earlier pin");
+        let keys = KeyStore::with(db).expect("store");
+        assert_eq!(
+            keys.settle_trust(OWNER, DeviceTrust::Gateway),
+            Ok(DeviceTrust::Approvals)
+        );
+        keys.trust_gateway(OWNER).expect("opted in");
+        assert_eq!(keys.settle_trust(OWNER, DeviceTrust::Gateway), Ok(DeviceTrust::Gateway));
+    }
 
     /// A memory that relied on approvals: this computer verified a device under them.
     fn relied(keys: &KeyStore, owner: &str) {
