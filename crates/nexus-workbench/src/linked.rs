@@ -1216,9 +1216,12 @@ impl Workbench {
         Ok(mode)
     }
 
-    /// Refuses `mode` for a linked session above any of its ancestors'.
+    /// Refuses `mode` for a linked session above any of its ancestors', and any mode but Plan only for a side chat.
     pub(crate) fn check_mode(&self, thread_id: &str, mode: PermissionMode) -> crate::Result<()> {
         let record = self.record(thread_id)?;
+        if record.summary.side_chat && mode != crate::side_chat::MODE {
+            return Err(crate::side_chat::MODE_REFUSED.into());
+        }
         let ceiling = self.mode_ceiling(&self.ancestors(&record)?);
         driver::check_mode(record.summary.agent, mode, ceiling)?;
         let Some(ceiling) = ceiling else {
