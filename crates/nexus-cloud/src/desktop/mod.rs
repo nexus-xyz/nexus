@@ -69,7 +69,7 @@ use nexus_remote::forward::{self, Forwards};
 use nexus_remote::install::{Fetch, Installer, Source, parse};
 use nexus_remote::machine::{Backoff, Link, OpenError, Opened, Reached, Remote, Sink, SocketOpened, SshLink, Status};
 use nexus_remote::ssh::{Target, ssh_error};
-use nexus_workbench::cloud_agent::cloud_agent;
+use nexus_workbench::cloud_agent::plan_sign_in_env;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::process::{async_command, usual_dirs};
 use serde::Serialize;
@@ -587,13 +587,13 @@ pub fn playwright_config() -> String {
 }
 
 /// The machine's `agent.env` from the plan sign-ins kept on this device, or None with none. One line per agent plan,
-/// named by the agent's `CloudAgent::token_var` (nexus-host's `agent_files::plan_credential` reads the same names).
+/// named by the agent's plan credential (nexus-host's `agent_files::plan_credential` reads the same names).
 /// Only Claude's today: a ChatGPT plan never goes to a cloud machine until Nexus can use Sign in with ChatGPT, and then
 /// its token is one more line here.
 pub fn agent_env(claude: Option<String>) -> Option<String> {
     let lines: String = [(SessionAgent::Claude, claude)]
         .into_iter()
-        .filter_map(|(agent, value)| Some((cloud_agent(agent).token_var()?, value?)))
+        .filter_map(|(agent, value)| Some((plan_sign_in_env(agent)?, value?)))
         .map(|(key, value)| format!("{key}={}\n", value.trim()))
         .collect();
     (!lines.is_empty()).then_some(lines)

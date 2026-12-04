@@ -10,6 +10,7 @@ const ALLOWED: &[&str] = &[
     "nexus-agents",
     "nexus-cli",
     "nexus-client",
+    "nexus-credentials",
     "nexus-local-agents",
     "nexus-providers",
     "nexus-agent-memory",

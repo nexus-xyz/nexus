@@ -17,7 +17,7 @@ use crate::launch::{CredentialEnv, LaunchOptions, SESSION_HEADER, TEAM_HEADER, a
 
 /// The environment variable OpenCode reads its Nexus key from (`{env:NEXUS_OPENCODE_API_KEY}` inside
 /// `OPENCODE_CONFIG_CONTENT`), keeping the secret out of the JSON config string and out of argv.
-pub const OPENCODE_KEY_ENV: &str = "NEXUS_OPENCODE_API_KEY";
+pub const OPENCODE_KEY_ENV: &str = nexus_credentials::machine_key::OPENCODE_KEY_ENV;
 
 /// A session keeps its native provider ID across resume. A distinct ID avoids collisions with ambient providers.
 pub fn opencode_server_provider(thread_id: &str) -> String {

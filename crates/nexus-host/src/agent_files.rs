@@ -73,12 +73,14 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use nexus_workbench::cloud_agent::{cloud_agent, token_vars};
+use nexus_credentials::machine_key::{CLI_CONFIG_ENV as NEXUS_CONFIG, CLI_CONFIG_PATH};
+use nexus_credentials::{AGENT_ENV_FILE, person_github};
+use nexus_workbench::cloud_agent::{plan_sign_in_env, token_vars};
 use nexus_workbench::event::{SessionAgent, Via};
 use serde_json::{Map, Value, json};
 
 /// GitHub's tokens in `agent.env`, for any agent on any route.
-pub const GITHUB_KEYS: [&str; 2] = ["GH_TOKEN", "GITHUB_TOKEN"];
+pub const GITHUB_KEYS: [&str; 2] = person_github::ENV_NAMES;
 
 /// Whether a session may be handed `key` from `agent.env`: an agent's plan sign-in ([`plan_credentials`]) or one of
 /// [`GITHUB_KEYS`]. No other key is ever read.
@@ -86,23 +88,18 @@ pub fn is_agent_env_key(key: &str) -> bool {
     GITHUB_KEYS.contains(&key) || plan_credentials().contains(&key)
 }
 
-/// Every agent's plan sign-in variable in `agent.env`: its `CloudAgent::token_var`, from its `nexus-agents` entry.
-/// Codex has none yet (see the module's notes on Sign in with ChatGPT).
+/// Every agent's plan sign-in variable in `agent.env`.
 pub fn plan_credentials() -> Vec<&'static str> {
     token_vars()
 }
 
 /// The variable that holds `agent`'s plan sign-in in `agent.env`, if it has one.
 pub fn plan_credential(agent: SessionAgent) -> Option<&'static str> {
-    cloud_agent(agent).token_var()
+    plan_sign_in_env(agent)
 }
 
 /// Gateway's file on a cloud machine (crate::cloud): with it, this folder is a cloud machine's.
 const CLOUD_FILE: &str = "cloud.json";
-
-/// The variable that moves the Nexus CLI's config, and the file the host writes for it on a cloud machine.
-const NEXUS_CONFIG: &str = "NEXUS_CONFIG";
-const NEXUS_CLI_FILE: &str = "nexus-cli.json";
 
 /// More than any real file; a bigger one is something else, and is not read.
 const MAX_BYTES: u64 = 256 * 1024;
@@ -294,7 +291,7 @@ impl AgentFiles {
         if config::load_config(&own, &|_| None).api_key.is_some() {
             return;
         }
-        let path = self.root.join("run").join(NEXUS_CLI_FILE);
+        let path = self.root.join(CLI_CONFIG_PATH);
         let mut cli = config::load_config(&path, &|_| None);
         cli.url = gateway.trim_end_matches('/').to_string();
         cli.api_key = Some(token.to_string());
@@ -320,7 +317,7 @@ impl AgentFiles {
 
     /// The allowed pairs of `agent.env`, empty when the file is missing, unreadable or not private.
     pub fn agent_env(&self) -> Vec<(String, String)> {
-        let Some(text) = self.read("agent.env") else {
+        let Some(text) = self.read(AGENT_ENV_FILE) else {
             return Vec::new();
         };
         parse_env(&text)

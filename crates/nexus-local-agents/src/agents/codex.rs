@@ -25,7 +25,7 @@ use crate::launch::{
 };
 
 /// The variable Codex reads its Nexus key from (the `nexus` provider's `env_key`).
-pub const CODEX_KEY_ENV: &str = "NEXUS_API_KEY";
+pub const CODEX_KEY_ENV: &str = nexus_credentials::NEXUS_API_KEY_ENV;
 
 /// Codex's shell snapshot writes its environment to a plain file in ~/.codex. Every launch that puts a key or token in
 /// that environment turns it off.
@@ -174,7 +174,7 @@ impl LocalAgentT for Codex {
                     // Codex does not expand variables in -c, so the key goes in the OTLP headers variable, never in
                     // argv.
                     set.push((
-                        "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+                        nexus_credentials::OTEL_LOGS_HEADERS_ENV,
                         Cow::Owned(format!("authorization=Bearer {}", usage.token.expose())),
                     ));
                     overrides.extend([
