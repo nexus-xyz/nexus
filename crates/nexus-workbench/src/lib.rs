@@ -55,6 +55,7 @@ pub mod credential_env;
 pub mod crew_chips;
 pub mod crew_fold;
 pub mod cycle;
+pub mod device_link;
 pub mod diff_comment;
 pub mod diff_source;
 pub mod dirs;
@@ -538,6 +539,10 @@ pub struct Config {
     /// ([`session_sync::control_records`]): the desktop's are the `nexus` CLI's. "Last used" is the latest across them.
     /// None by default.
     pub control_records: Vec<PathBuf>,
+    /// The phone's mailbox through Gateway, beside the device link ([`device_link`]): the command and request polls, the
+    /// presence heartbeat, the per-thread leases and the live command stream. On by default for one release, so phones
+    /// that speak only the mailbox keep working; `NEXUS_LEGACY_MAILBOX=0` turns it off ([`device_link::legacy_mailbox`]).
+    pub legacy_mailbox: bool,
 }
 
 impl Default for Config {
@@ -569,6 +574,7 @@ impl Default for Config {
             shell: process::Shell::Login,
             transcripts: None,
             control_records: Vec::new(),
+            legacy_mailbox: device_link::legacy_mailbox(&|name| std::env::var(name).ok()),
         }
     }
 }

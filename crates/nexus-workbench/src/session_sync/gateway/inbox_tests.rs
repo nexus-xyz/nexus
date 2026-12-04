@@ -232,6 +232,29 @@ async fn a_command_reads_the_directory_once() {
     assert_eq!(fixture.inbox.directory_reads(), before + 2);
 }
 
+/// The device link's cached directory never stands in for the mailbox: with the cache warm, a phone revoked on another
+/// device is refused at the next read of the inbox.
+#[tokio::test]
+async fn the_links_cache_does_not_delay_a_revocation_in_the_mailbox() {
+    let fixture = Fixture::new().await;
+    let thread = uuid::Uuid::new_v4().to_string();
+    fixture.thread_inbox(&thread, vec![fixture.sent(&thread, "mine")]);
+    assert!(
+        fixture.backend.link_phone("dev_phone").await.is_some(),
+        "the link's read warms the cache"
+    );
+    let before = fixture.inbox.directory_reads();
+    let laptop = fixture.inbox.devices.lock().expect("devices")["devices"][0].clone();
+    *fixture.inbox.devices.lock().expect("devices") = json!({ "trust": "gateway", "devices": [laptop] });
+    let inbox = fixture.backend.control_thread_inbox(&thread).await.expect("read");
+    assert!(inbox.commands.is_empty(), "the revoked phone's command does not open");
+    assert_eq!(
+        fixture.inbox.directory_reads(),
+        before + 1,
+        "the mailbox read the directory itself"
+    );
+}
+
 /// A known id for this device does not delay a revocation: the next read leaves out the revoked phone's command. A
 /// directory that refuses this device forgets its id, so a claim checks again and fails.
 #[tokio::test]

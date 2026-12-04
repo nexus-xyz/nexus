@@ -8,6 +8,7 @@ mod changes;
 mod client;
 mod join;
 mod link;
+mod link_request;
 pub mod settings;
 mod worker;
 pub(crate) use join::PAIRING_KIND;
