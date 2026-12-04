@@ -2453,6 +2453,18 @@ pub(super) fn answer_button(
     enabled: bool,
     palette: Palette,
 ) -> Stateful<Div> {
+    answer_button_with(id, None, label, primary, enabled, palette)
+}
+
+/// `answer_button` with a glyph before its words, such as the editor's Stop and send (`message_editor.rs`).
+pub(super) fn answer_button_with(
+    id: impl Into<ElementId>,
+    lead: Option<AnyElement>,
+    label: impl Into<SharedString>,
+    primary: bool,
+    enabled: bool,
+    palette: Palette,
+) -> Stateful<Div> {
     let label: SharedString = label.into();
     h_flex()
         .id(id)
@@ -2488,6 +2500,7 @@ pub(super) fn answer_button(
                     .active(|style| style.opacity(0.72))
             }
         })
+        .children(lead)
         .child(label)
 }
 

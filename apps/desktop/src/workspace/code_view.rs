@@ -83,9 +83,11 @@ pub(super) struct Editing {
     pub seq: i64,
     pub input: Entity<TextareaState>,
     pub images: Vec<nexus_workbench::event::Image>,
-    pub busy: bool,
+    pub phase: message_editor::Phase,
     pub error: Option<SharedString>,
     _subscription: Subscription,
+    /// Stop and send's wait for the stopped turn to end. It goes with the editor.
+    _stop: Option<Task<()>>,
 }
 
 /// Where "Restore to here"'s confirmation is (`revert.ts`'s `Step`): counting the files, ready, restoring, or failed.
@@ -1762,37 +1764,24 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, _, cx| this.copy_message(seq, text.clone(), cx)))
         };
         let rewind = (actionable && editing.is_none()).then(|| {
-            let button = action(
-                ("user-rewind", seq as u64),
-                Lucide::Undo2,
-                if running {
-                    "Stop the agent before rewinding"
-                } else {
-                    "Rewind to this message"
-                },
-            );
-            if running {
-                button.opacity(0.4)
-            } else {
+            let (now, tip) = action_now(MessageAction::Rewind, running);
+            let button = action(("user-rewind", seq as u64), Lucide::Undo2, tip);
+            if now {
                 live(button).on_click(cx.listener(move |this, _, _, cx| this.ask_rewind(seq, cx)))
+            } else {
+                button.opacity(0.4)
             }
         });
+        // Edit does not wait for the agent: its editor's primary stops the turn first (Stop and send).
         let edit = (actionable && editing.is_none()).then(|| {
-            let button = action(
-                ("user-edit", seq as u64),
-                Lucide::Pencil,
-                if running {
-                    "Stop the agent before editing"
-                } else {
-                    "Edit this message"
-                },
-            );
-            if running {
-                button.opacity(0.4)
-            } else {
+            let (now, tip) = action_now(MessageAction::Edit, running);
+            let button = action(("user-edit", seq as u64), Lucide::Pencil, tip);
+            if now {
                 let text = text.to_string();
                 live(button)
                     .on_click(cx.listener(move |this, _, window, cx| this.start_edit(seq, text.clone(), window, cx)))
+            } else {
+                button.opacity(0.4)
             }
         });
         // The time, the receipt's words and the actions show on hover as one fade, and stay while "Copied" or the
@@ -2025,11 +2014,9 @@ impl Workspace {
         self.focus_composer(window, cx);
     }
 
-    /// Edit message `seq` in place: its text goes in an editor where the message was.
+    /// Edit message `seq` in place: its text goes in an editor where the message was. It opens while the agent runs
+    /// too; its primary then stops the turn before it sends (`stop_and_send`).
     fn start_edit(&mut self, seq: i64, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.code_running() {
-            return;
-        }
         let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true).auto_grow(2, 12));
         input.update(cx, |state, cx| {
             state.set_value(text, window, cx);
@@ -2059,16 +2046,17 @@ impl Workspace {
             seq,
             input,
             images,
-            busy: false,
+            phase: message_editor::Phase::Open,
             error: None,
             _subscription: subscription,
+            _stop: None,
         });
         cx.notify();
     }
 
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let View::Code(view) = &mut self.view
-            && !view.editing.as_ref().is_some_and(|editing| editing.busy)
+            && view.editing.as_ref().is_none_or(|editing| editing.phase.cancellable())
         {
             view.editing = None;
             self.focus_composer(window, cx);
@@ -2078,14 +2066,20 @@ impl Workspace {
 
     /// Send the edited message (`user-message.tsx`'s `rewind(true)`): rewind to before it, then send the new text.
     /// The later messages stay, dimmed; files stay as they are. A failed rewind keeps the editor open with the error.
+    /// While the agent runs, it stops the turn first (`stop_and_send`).
     fn send_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.code_running() {
+            self.stop_and_send(window, cx);
             return;
         }
         let View::Code(view) = &mut self.view else {
             return;
         };
-        let Some(editing) = view.editing.as_mut().filter(|editing| !editing.busy) else {
+        let Some(editing) = view
+            .editing
+            .as_mut()
+            .filter(|editing| editing.phase != message_editor::Phase::Sending)
+        else {
             return;
         };
         let text = editing.input.read(cx).value().to_string();
@@ -2093,9 +2087,12 @@ impl Workspace {
         let Some([EditCall::Rewind { thread, seq }, EditCall::Send { text, .. }]) =
             edit_calls(&view.id, editing.seq, &text, images.len())
         else {
+            // Emptied while the turn stopped: nothing goes, and the editor takes keys again.
+            editing.phase = message_editor::Phase::Open;
+            cx.notify();
             return;
         };
-        editing.busy = true;
+        editing.phase = message_editor::Phase::Sending;
         editing.error = None;
         let Some(runs) = self.runs(&thread) else {
             return;
@@ -2139,7 +2136,7 @@ impl Workspace {
                     }
                     Err(error) => {
                         if let Some(editing) = &mut view.editing {
-                            editing.busy = false;
+                            editing.phase = message_editor::Phase::Open;
                             editing.error = Some(error.into());
                         }
                     }
@@ -2149,6 +2146,77 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Stop and send: stop the running turn as the composer's Stop does (`stop`), wait until the session no longer
+    /// runs, then send the edit as usual (`send_edit`). A turn that has not ended after `STOP_CHECKS` looks leaves the
+    /// editor open with why, nothing replaced. Cancel drops the wait with the editor.
+    fn stop_and_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let View::Code(view) = &self.view else {
+            return;
+        };
+        let thread = view.id.clone();
+        let Some(seq) = view
+            .editing
+            .as_ref()
+            .filter(|editing| editing.phase == message_editor::Phase::Open)
+            .filter(|editing| !editing.input.read(cx).value().trim().is_empty() || !editing.images.is_empty())
+            .map(|editing| editing.seq)
+        else {
+            return;
+        };
+        let Some(runs) = self.runs(&thread) else {
+            return;
+        };
+        runs.interrupt(thread.clone());
+        let wait = cx.spawn_in(window, async move |this, cx| {
+            for _ in 0..message_editor::STOP_CHECKS {
+                cx.background_executor().timer(message_editor::STOP_CHECK).await;
+                let done = this.update_in(cx, |this, window, cx| {
+                    if this.stopping_edit(&thread, seq).is_none() {
+                        return true;
+                    }
+                    if this.code_running() {
+                        return false;
+                    }
+                    this.send_edit(window, cx);
+                    true
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+            }
+            if let Err(error) = this.update(cx, |this, cx| {
+                if let Some(editing) = this.stopping_edit(&thread, seq) {
+                    editing.phase = message_editor::Phase::Open;
+                    editing.error = Some(message_editor::STOP_FAILED.into());
+                    cx.notify();
+                }
+            }) {
+                log::debug!("Stop and send outlived its window: {error}");
+            }
+        });
+        if let View::Code(view) = &mut self.view
+            && let Some(editing) = &mut view.editing
+        {
+            editing.phase = message_editor::Phase::Stopping;
+            editing.error = None;
+            editing._stop = Some(wait);
+        }
+        cx.notify();
+    }
+
+    /// The editor on message `seq` of session `thread`, while Stop and send waits for its turn to end.
+    fn stopping_edit(&mut self, thread: &str, seq: i64) -> Option<&mut Editing> {
+        let View::Code(view) = &mut self.view else {
+            return None;
+        };
+        if view.id != thread {
+            return None;
+        }
+        view.editing
+            .as_mut()
+            .filter(|editing| editing.seq == seq && editing.phase == message_editor::Phase::Stopping)
     }
 
     /// Whether "Restore to here" shows on the open session's turns (`session.tsx`'s `revertable`): this build runs
@@ -4422,9 +4490,27 @@ struct UserMessage<'a> {
 }
 
 /// Whether a message takes Rewind and Edit (`edit-prompt.ts`'s `canEditMessage`): the person's own, still in the
-/// conversation, in a session this build runs and has made. While the agent runs they show, but disabled.
+/// conversation, in a session this build runs and has made. Whether each takes a click now is `action_now`.
 pub(super) fn can_act_on(runs_here: bool, linked: bool, rewound: bool, pending: bool) -> bool {
     runs_here && !linked && !rewound && !pending
+}
+
+/// An action beside a sent message's Copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MessageAction {
+    Rewind,
+    Edit,
+}
+
+/// Whether `action` takes a click now on a message that takes it (`can_act_on`), and its tooltip. Rewind waits for the
+/// agent: while it runs, Rewind shows disabled with why. Edit does not wait: the editor opens, and its primary stops
+/// the turn before it sends (Stop and send, `message_editor.rs`). A session's and a side chat's messages share it.
+pub(super) fn action_now(action: MessageAction, running: bool) -> (bool, &'static str) {
+    match action {
+        MessageAction::Rewind if running => (false, "Stop the agent before rewinding"),
+        MessageAction::Rewind => (true, "Rewind to this message"),
+        MessageAction::Edit => (true, "Edit this message"),
+    }
 }
 
 /// What an edit asks the runner for, in order (`user-message.tsx`'s `rewind(true)`).
@@ -4499,30 +4585,31 @@ pub(super) fn restore_question(files: u32) -> String {
     }
 }
 
-/// The editor in a message's place (`message_editor.rs`): the composer's field, then Esc, Cancel and Send.
+/// The editor in a message's place (`message_editor.rs`): the composer's field, then Esc, Cancel and Send, or, while
+/// the agent runs, why it waits and Stop and send.
 fn render_editor(editing: &Editing, running: bool, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
-    let busy = editing.busy;
+    let phase = editing.phase;
     let empty = editing.input.read(cx).value().trim().is_empty() && editing.images.is_empty();
-    let enabled = !busy && !empty && !running;
-    let cancel = super::code_dock::answer_button("edit-cancel", "Cancel", false, !busy, palette)
+    let cancel = super::code_dock::answer_button("edit-cancel", "Cancel", false, phase.cancellable(), palette)
         .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)));
-    let send = super::code_dock::answer_button(
-        "edit-send",
-        message_editor::send_label(busy, editing.error.is_some()),
-        true,
-        enabled,
+    let send = message_editor::send_button("edit-send", phase, running, editing.error.is_some(), empty, palette)
+        .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx)));
+    message_editor::render(
+        &editing.input,
+        None,
+        editing.error.clone(),
+        running,
+        cancel,
+        send,
         palette,
     )
-    .when(enabled, |button| button.child(message_editor::enter_hint(palette)))
-    .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx)));
-    message_editor::render(&editing.input, None, editing.error.clone(), cancel, send, palette)
-        // Esc leaves the editor, as the Nexus app's.
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" {
-                cx.stop_propagation();
-                this.cancel_edit(window, cx);
-            }
-        }))
+    // Esc leaves the editor, as the Nexus app's.
+    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+        if event.keystroke.key == "escape" {
+            cx.stop_propagation();
+            this.cancel_edit(window, cx);
+        }
+    }))
 }
 
 /// "Restore to here"'s confirmation (`revert-turn.tsx`'s popover): how many files would change, then Cancel and
