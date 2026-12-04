@@ -1,5 +1,5 @@
-import { CoreError, type CloudMachine, type Session } from "@nexus/kit";
-import { cloudSessionTitle } from "@nexus/kit/cloud-session-helpers";
+import { CoreError, type CloudHistoryEventPage, type CloudMachine, type Session } from "@nexus/kit";
+import { cloudSessionTitle, mergeCloudHistoryEvents } from "@nexus/kit/cloud-session-helpers";
 import { LIMIT_REACHED, shownError } from "./shown-error";
 
 export type CloudSessions = { state: "ready"; sessions: Session[] } | { state: "disabled" } | { state: "error"; error: string };
@@ -147,6 +147,44 @@ export function turnOpen(events: readonly { kind: string }[]): boolean {
  */
 export function steerRoute(action: "send" | "approve" | "stop", row: Pick<CloudRow, "sessionId">): "gateway" | "host" {
   return action === "send" && row.sessionId ? "gateway" : "host";
+}
+
+/**
+ * Whether a cloud session rests: stopped or failed, or its machine asleep or gone. Nothing new comes until a message
+ * wakes it, so its screen reads it less often.
+ */
+export function cloudResting(session: Pick<Session, "state"> | undefined, machine: Pick<CloudMachine, "state"> | null | undefined): boolean {
+  if (machine && MACHINE_DOWN.has(machine.state)) return true;
+  return !!session && session.state !== "running" && session.state !== "starting";
+}
+
+/**
+ * Where the next read of a thread's history starts: after the last event held, when the held page is that thread's.
+ * Undefined: read its latest page.
+ */
+export function historyAfter(held: CloudHistoryEventPage | undefined, machineId: string, threadId: string): number | undefined {
+  if (!held?.enabled || held.machineId !== machineId || held.threadId !== threadId) return undefined;
+  return held.events.at(-1)?.seq;
+}
+
+/**
+ * The history a session's screen shows once `next` came: the held events and the new ones, one of each `seq`.
+ * `earlier` is a page before the held events ("Show earlier events"). A page of another thread, or one that leaves a
+ * gap after the held events, takes their place. A page with nothing new keeps the held one, so nothing renders again.
+ */
+export function nextHistory(held: CloudHistoryEventPage | undefined, next: CloudHistoryEventPage, earlier = false): CloudHistoryEventPage | undefined {
+  const sameThread = held?.machineId === next.machineId && held.threadId === next.threadId;
+  if (earlier && (!sameThread || !held.enabled)) return held;
+  if (!next.enabled || !sameThread || !held.events.length) return next;
+  if (next.firstSeq === null && !earlier) return next;
+  if (!next.events.length && next.firstSeq === held.firstSeq && next.lastSeq === held.lastSeq) return held;
+  const first = next.events[0]?.seq;
+  const last = held.events.at(-1)?.seq;
+  if (!earlier && first !== undefined && last !== undefined && first > last + 1) return next;
+  return {
+    ...(earlier ? held : next),
+    events: mergeCloudHistoryEvents(held.events, next.events).filter((event) => next.firstSeq === null || event.seq >= next.firstSeq),
+  };
 }
 
 /** A cloud row with its mark, read from its latest event. */
