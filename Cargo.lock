@@ -5846,6 +5846,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-link"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "curve25519-dalek",
+ "futures",
+ "getrandom 0.4.3",
+ "nix 0.31.3",
+ "ring",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.29.0",
+ "zeroize",
+]
+
+[[package]]
 name = "nexus-local-agents"
 version = "0.1.0"
 dependencies = [
@@ -5957,6 +5978,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases 0.2.2",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
