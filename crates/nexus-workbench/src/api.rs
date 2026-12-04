@@ -1565,8 +1565,8 @@ impl Api {
         self.setup.folder().map(|folder| (folder, self.setup.kept_clone()))
     }
 
-    /// Gives the repository's `.agents/resume` the agent's environment (`env` answers None while the person's
-    /// credentials are not on the machine). nexus-host sets it before [`Api::begin_cloud_setup`].
+    /// Sets the environment for the repository's `.agents/resume` hook.
+    /// The hook waits while `env` returns `None`.
     pub fn set_cloud_resume_env(&self, env: cloud_setup::ResumeEnv) {
         self.setup.set_resume_env(env);
     }

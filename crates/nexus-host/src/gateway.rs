@@ -257,16 +257,19 @@ impl SignIn {
 }
 
 impl HeadlessHost {
-    /// What a repository's `.agents/resume` runs with: what an agent starts with (the host's environment, and the
-    /// person's credentials from `agent.env`). None while `agent.env` has none, so the hook waits for the person's
-    /// credentials and `.agents/setup` (which runs without them) never races them.
+    /// Gives `.agents/resume` the host environment and GitHub credentials from `agent.env`.
+    /// Agent plan sign-ins stay out of the hook environment.
+    /// Returns `None` until `agent.env` has a GitHub credential for the hook.
     pub fn resume_env(&self) -> Option<Vec<(String, String)>> {
-        let personal = self.files.agent_env();
-        if personal.is_empty() {
+        let credentials = self.files.hook_credentials();
+        if credentials.is_empty() {
             return None;
         }
         let mut env = agent_env(&self.shell);
-        env.extend(personal);
+        env.extend(credentials);
+        for key in crate::agent_files::plan_credentials() {
+            env.remove(key);
+        }
         Some(env.into_iter().collect())
     }
 
@@ -1002,6 +1005,49 @@ fn host_binary() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resume_env_with_credentials(name: &str, github: &str) -> Option<Vec<(String, String)>> {
+        let dir = std::env::temp_dir().join(format!("nh-resume-{name}-{}", std::process::id()));
+        nexus_client::config::create_private_dir(&dir).expect("create resume test dir");
+        let keys = crate::agent_files::plan_credentials();
+        assert!(!keys.is_empty());
+        let mut credentials = String::new();
+        for key in keys {
+            credentials.push_str(key);
+            credentials.push_str("=fake-plan\n");
+        }
+        credentials.push_str(github);
+        nexus_client::config::write_private(&dir.join("agent.env"), credentials.as_bytes())
+            .expect("write resume test credentials");
+        let host = HeadlessHost::new(
+            None,
+            dir.clone(),
+            Hub::new(),
+            Shell::sh(),
+            true,
+            LocalProvidersOptIn::Disabled,
+        );
+        let env = host.resume_env();
+        std::fs::remove_dir_all(dir).expect("clean up resume test dir");
+        env
+    }
+
+    #[test]
+    fn resume_env_passes_github_credentials_without_plan_sign_ins() {
+        let env: HashMap<_, _> = resume_env_with_credentials("github", "GH_TOKEN=fake-github\n")
+            .expect("GitHub credential makes resume ready")
+            .into_iter()
+            .collect();
+        assert!(env.get("GH_TOKEN").is_some_and(|value| value == "fake-github"));
+        for key in crate::agent_files::plan_credentials() {
+            assert!(!env.contains_key(key), "resume received {key}");
+        }
+    }
+
+    #[test]
+    fn resume_env_waits_when_only_plan_sign_ins_are_available() {
+        assert!(resume_env_with_credentials("plan-only", "").is_none());
+    }
 
     #[test]
     fn local_launch_keeps_subscriptions_with_a_sign_in_and_keeps_providers_signed_out() {

@@ -20,6 +20,7 @@
 //!   with it and bill the wrong place), not to Codex, and not for an extra Claude account (its own `CLAUDE_CONFIG_DIR`
 //!   login would lose to the token, and the session would run on the wrong account).
 //! - `GH_TOKEN`, `GITHUB_TOKEN`: what `gh` and many tools read to talk to GitHub. Passed on any route to any agent.
+//!   These are the only credentials from `agent.env` that repository resume hooks receive.
 //!
 //! Each agent's plan sign-in is its `CloudAgent::token_var` ([`plan_credential`]), from the agent's `nexus-agents`
 //! entry (`SignIn.token_var`). Codex has none: OpenAI permits a ChatGPT plan on a hosted machine only through its Sign
@@ -321,6 +322,14 @@ impl AgentFiles {
             return Vec::new();
         };
         parse_env(&text)
+    }
+
+    /// GitHub credentials from `agent.env` for the repository's resume hook.
+    pub(crate) fn hook_credentials(&self) -> Vec<(String, String)> {
+        self.agent_env()
+            .into_iter()
+            .filter(|(key, _)| GITHUB_KEYS.contains(&key.as_str()))
+            .collect()
     }
 
     /// The `mcpServers` of `mcp.json`, None when there are none or the file is unusable.
