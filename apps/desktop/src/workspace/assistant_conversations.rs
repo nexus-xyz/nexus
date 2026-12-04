@@ -3,7 +3,7 @@
 //!
 //! The list is the agent API's (`GET /agent/conversations`), newest first, read once the account is known and again
 //! each time it opens. Conversations not used in 72 hours sit under "Inactive" at the bottom, and a dot marks one with a
-//! reply not seen here. Its search box narrows it by title. While the agent API has the list off (404), the title is
+//! reply not read yet. Its search box narrows it by title. While the agent API has the list off (404), the title is
 //! plain text and only `+` stays. The rules without a toolkit are `nexus_desktop_core::agent_conversations`'s.
 
 use chrono::Utc;
@@ -49,6 +49,42 @@ pub(super) struct Conversations {
     search: Option<Entity<InputState>>,
     _search_changed: Option<Subscription>,
     _read: Option<Task<()>>,
+}
+
+const ROW_GROUP: &str = "assistant-conversation-row";
+
+/// A row's archive: shown while the pointer is over the row.
+fn archive_button(id: &str, palette: Palette, cx: &Context<Workspace>) -> impl IntoElement + use<> {
+    let archive = id.to_string();
+    div()
+        .id(SharedString::from(format!("assistant-conversation-archive-{id}")))
+        .flex_none()
+        .size(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .invisible()
+        .group_hover(ROW_GROUP, |style| style.visible())
+        .hover(|style| style.bg(palette.hover))
+        .tooltip(|window, cx| Tooltip::new("Archive").build(window, cx))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.archive_listed_conversation(&archive, window, cx);
+        }))
+        .child(glyph(Lucide::Archive, palette.faint).size(px(13.)))
+}
+
+/// A call's reply, once its answer ended. None when it broke off.
+async fn reply_of(stream: crate::agent::Stream) -> Option<crate::pages::assistant_views::Reply> {
+    let crate::agent::Stream { mut chunks, _stop } = stream;
+    let mut gather = Gather::default();
+    while let Some(chunk) = chunks.next().await {
+        if let Some(reply) = gather.push(chunk) {
+            return Some(reply);
+        }
+    }
+    None
 }
 
 impl Workspace {
@@ -182,6 +218,8 @@ impl Workspace {
             }
             seen.mark(id, opened);
         });
+        let shown = self.listed(id).map(|row| row.updated);
+        self.mark_read(id, shown, cx);
         cx.notify();
     }
 
@@ -195,6 +233,87 @@ impl Workspace {
             .iter()
             .find(|row| row.id == id)
             .map_or(now, |row| row.updated.max(now))
+    }
+
+    fn listed(&self, id: &str) -> Option<&Summary> {
+        self.assistant.conversations.rows.iter().find(|row| row.id == id)
+    }
+
+    /// `call` to the agent API for the account, when the Assistant is there.
+    fn call_agent(&self, call: Call) -> Option<crate::agent::Stream> {
+        let account_gateway = self.account_gateway()?;
+        if !self.assistant_available() {
+            return None;
+        }
+        let base = nexus_desktop_core::agent::base_url(
+            crate::desktop_settings::load().agents_api_url.as_deref(),
+            &crate::gateway::app_gateway_url(),
+        );
+        Some(account_gateway.agent(base, call))
+    }
+
+    /// The person read `id`, up to `up_to` (the row's last activity shown) or up to now: its dot goes at once, and the
+    /// agent API keeps the mark for every surface. Nothing waits on the answer: an agent API without read marks (404)
+    /// or a failure leaves the mark kept here, and the next read of the list says what the agent API holds.
+    fn mark_read(&mut self, id: &str, up_to: Option<chrono::DateTime<Utc>>, cx: &mut Context<Self>) {
+        if let Some(row) = self.assistant.conversations.rows.iter_mut().find(|row| row.id == id) {
+            row.unread = false;
+        }
+        // The list off (404) has no read marks either.
+        if self.assistant.conversations.state == ListState::Hidden {
+            return;
+        }
+        let Some(stream) = Call::mark_read(id, up_to).and_then(|call| self.call_agent(call)) else {
+            return;
+        };
+        cx.spawn(async move |_, _| {
+            reply_of(stream).await;
+        })
+        .detach();
+    }
+
+    /// An answer ended in the open conversation while the person looks at the thread: it is read up to now.
+    pub(super) fn assistant_answer_ended(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.view, super::View::Page(crate::pages::PageId::Agent)) {
+            return;
+        }
+        if let Some(open) = self.assistant_conversation(cx) {
+            self.mark_read(&open, None, cx);
+        }
+    }
+
+    /// A row's archive. Done, or gone already (404), the row leaves the list, and an open thread on it moves to a new
+    /// conversation as `+` does. A failure keeps the row and shows the list's failure line.
+    fn archive_listed_conversation(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(stream) = Call::archive(id).and_then(|call| self.call_agent(call)) else {
+            return;
+        };
+        let scope = self.assistant_scope();
+        let id = id.to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            let status = reply_of(stream).await.map(|reply| reply.status);
+            this.update_in(cx, |workspace, window, cx| {
+                // Another account since: its list never held this row.
+                if workspace.assistant_scope() == scope {
+                    workspace.conversation_archived(&id, status, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn conversation_archived(&mut self, id: &str, status: Option<u16>, window: &mut Window, cx: &mut Context<Self>) {
+        if !status.is_some_and(list::archive_dropped) {
+            self.assistant.conversations.state = ListState::Unavailable;
+            cx.notify();
+            return;
+        }
+        self.assistant.conversations.rows.retain(|row| row.id != id);
+        if self.assistant_conversation(cx).as_deref() == Some(id) {
+            self.new_assistant_conversation(window, cx);
+        }
+        cx.notify();
     }
 
     /// Open the list, or close it. Opening reads it again and empties its search box.
@@ -301,7 +420,9 @@ impl Workspace {
         let (recent, inactive) = list::groups(&shown, Utc::now());
         let row = |row: &Summary| {
             let current = open.as_deref() == Some(row.id.as_str());
-            let unread = marks.unread(row, open.as_deref());
+            let unread = marks.dot(row, open.as_deref());
+            // Not on the open conversation while the thread cannot move off it.
+            let archive = (can_switch || !current).then(|| archive_button(&row.id, palette, cx));
             let id = row.id.clone();
             h_flex()
                 .id(SharedString::from(format!("assistant-conversation-{}", row.id)))
@@ -310,6 +431,7 @@ impl Workspace {
                 .gap(px(8.))
                 .rounded(px(6.))
                 .text_color(palette.foreground)
+                .group(ROW_GROUP)
                 .when(current, |item| item.bg(palette.selected))
                 .when(can_switch, |item| {
                     item.cursor_pointer().hover(|style| menu_item_hover(style, palette))
@@ -322,6 +444,7 @@ impl Workspace {
                         .when(unread, |dot| dot.bg(palette.status_info)),
                 )
                 .child(div().flex_1().min_w(px(0.)).truncate().child(row.title.clone()))
+                .children(archive)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_listed_conversation(&id, window, cx)))
         };
         let line = |text: &'static str| div().px(px(8.)).py(px(6.)).text_color(palette.faint).child(text);

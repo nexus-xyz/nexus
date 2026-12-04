@@ -406,3 +406,135 @@ fn an_answer_that_ends_reads_the_children_and_stop_reaches_the_session(cx: &mut 
         "{reads:?}"
     );
 }
+
+fn row_ids(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    workspace.read_with(cx, |workspace, _| {
+        let rows = &workspace.assistant.conversations.rows;
+        rows.iter().map(|row| row.id.clone()).collect()
+    })
+}
+
+fn archive(workspace: &Entity<Workspace>, backend: &BackendProbe, id: &str, status: u16, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.archive_listed_conversation(id, window, cx)
+    });
+    let call = Call::archive(id).expect("an id");
+    answer(backend, |sent| *sent == call, json_reply(status, json!({})), cx);
+}
+
+fn reads(backend: &BackendProbe) -> Vec<Call> {
+    let calls = backend.agent_calls.lock().expect("agent calls");
+    calls
+        .iter()
+        .filter(|(call, _)| matches!(call, Call::MarkRead { .. }))
+        .map(|(call, _)| call.clone())
+        .collect()
+}
+
+/// The dot is the agent API's `unread`, or a reply not seen here. Opening a conversation reads it up to the row shown,
+/// and an answer that ends in the open one reads it up to now.
+#[gpui_kit::test]
+fn opening_a_conversation_or_an_answer_ending_in_it_reads_it_at_the_agent_api(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, cx);
+    let updated = Utc::now() - Duration::minutes(5);
+    let mut unread = row("c1", "Plan my day", updated);
+    unread["unread"] = json!(true);
+    let rows = json!({ "conversations": [unread, row("c2", "Book the dentist", updated)], "next": null });
+    answer(&backend, is_list, json_reply(200, rows), cx);
+    let dots = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let open = workspace.assistant_conversation(cx);
+            let list = &workspace.assistant.conversations;
+            let seen = &workspace.assistant.marks.seen;
+            list.rows
+                .iter()
+                .filter(|row| seen.dot(row, open.as_deref()))
+                .map(|row| row.id.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(dots(&workspace, cx), ["c1"], "the agent API's mark on a first list");
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_listed_conversation("c1", window, cx)
+    });
+    assert_eq!(reads(&backend), [Call::mark_read("c1", Some(updated)).expect("an id")]);
+    let read = Call::Read {
+        path: "/agent/conversations/c1".into(),
+    };
+    answer(
+        &backend,
+        |call| *call == read,
+        json_reply(200, json!({ "turns": [] })),
+        cx,
+    );
+    answer(
+        &backend,
+        |call| matches!(call, Call::MarkRead { .. }),
+        json_reply(200, json!({})),
+        cx,
+    );
+    // The dot went at once, and stays gone when the person leaves c1.
+    page.update_in(cx, |page, window, cx| page.start_over(window, cx));
+    assert_eq!(
+        page.read_with(cx, |page, _| page.conversation().map(String::from)),
+        None
+    );
+    assert!(dots(&workspace, cx).is_empty());
+
+    ask(&workspace, &backend, "And the gym?", "c3", true, cx);
+    assert_eq!(
+        reads(&backend).last(),
+        Call::mark_read("c3", None).as_ref(),
+        "up to now"
+    );
+}
+
+/// Archive: done or gone (404) drops the row, and an open thread on it moves to a new conversation. A failure keeps
+/// the row and shows the list's failure line.
+#[gpui_kit::test]
+fn an_archived_conversation_leaves_the_list_and_the_thread_moves_off_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, cx);
+    let now = Utc::now();
+    let rows = json!({ "conversations": [
+        row("c1", "Plan my day", now),
+        row("c2", "Book the dentist", now - Duration::minutes(1)),
+        row("c3", "Trip to Lisbon", now - Duration::days(5)),
+    ], "next": null });
+    answer(&backend, is_list, json_reply(200, rows.clone()), cx);
+    ask(&workspace, &backend, "Plan my day", "c1", true, cx);
+    // The list is open, so each row draws with its archive button.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_conversation_list(window, cx)
+    });
+    answer(&backend, is_list, json_reply(200, rows), cx);
+
+    archive(&workspace, &backend, "c2", 200, cx);
+    assert_eq!(row_ids(&workspace, cx), ["c1", "c3"], "done");
+    archive(&workspace, &backend, "c3", 404, cx);
+    assert_eq!(row_ids(&workspace, cx), ["c1"], "gone already");
+
+    archive(&workspace, &backend, "c1", 503, cx);
+    assert_eq!(row_ids(&workspace, cx), ["c1"], "a failure keeps the row");
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.assistant.conversations.state, ListState::Unavailable)
+    });
+    assert_eq!(
+        page.read_with(cx, |page, _| page.conversation().map(String::from)),
+        Some("c1".into())
+    );
+
+    archive(&workspace, &backend, "c1", 200, cx);
+    assert!(row_ids(&workspace, cx).is_empty());
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.conversation(), None, "the open one moved to a new conversation");
+        assert!(page.entries().is_empty());
+    });
+    assert_eq!(title(&workspace, cx), NEW_TITLE);
+}

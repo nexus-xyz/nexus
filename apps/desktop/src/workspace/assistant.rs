@@ -312,6 +312,7 @@ impl Workspace {
             // An answer ended: it may have opened or changed an errand ("On it. New errand: …").
             if self.assistant.row.thinking && !row.thinking {
                 self.refresh_errands(cx);
+                self.assistant_answer_ended(cx);
             }
             self.assistant.row = row;
             self.note_account_state(cx);
