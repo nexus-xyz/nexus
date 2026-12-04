@@ -2623,7 +2623,7 @@ impl Workspace {
             match machine {
                 Some(machine) => machines
                     .transcript(&machine, &id, older)
-                    .map(|answer| answer.map(|read| (Some(read), None))),
+                    .map(|answer| answer.map(|read| (Some(read), machines.commands(&machine, &id)))),
                 None => local.map(|reader| {
                     if !older && loaded && last_seq > 0 && !reader.has_events_after(&id, last_seq) {
                         Ok((None, None))

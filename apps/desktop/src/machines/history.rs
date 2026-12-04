@@ -103,7 +103,7 @@ impl Followed {
 pub(super) async fn bridge(machines: &Arc<Machines>, remote: &Caller, machine: &str, thread: &str, first: i64) {
     let mut cursor = first;
     for _ in 0..BRIDGE_PAGES {
-        let Ok((events, more)) = remote_page(remote, thread, Some(cursor)).await else {
+        let Ok((events, more, _)) = remote_page(remote, thread, Some(cursor)).await else {
             break;
         };
         let lowest = events.first().map(|event| event.0);
