@@ -43,7 +43,7 @@ pub use host::{ServeHost, ServeMachine, agent_env};
 pub use phone::phone_command;
 
 /// The service's store, in [`dir`].
-const STORE_FILE: &str = "sessions.sqlite3";
+const STORE_FILE: &str = nexus_workbench::session_sync::control_records::SERVE_STORE_FILE;
 /// The desktop app's store, in its data folder.
 const DESKTOP_STORE: &str = "workbench.sqlite3";
 /// How often the service asks Gateway whether the desktop app answers the phone here.
@@ -51,7 +51,7 @@ const DESKTOP_CHECK: Duration = Duration::from_secs(15);
 
 /// The service's folder in the CLI's config folder: its store, its lock (`run/`) and its log.
 pub fn dir(ctx: &crate::Context) -> PathBuf {
-    crate::session_log::dir(ctx).join("computer")
+    nexus_workbench::session_sync::control_records::serve_dir(&crate::session_log::dir(ctx))
 }
 
 fn home(ctx: &crate::Context) -> PathBuf {

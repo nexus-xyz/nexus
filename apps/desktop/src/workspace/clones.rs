@@ -16,8 +16,9 @@ pub(super) struct Clones {
     /// This computer's clone form, in the Add a project popover or the missing-repository dialog, with the window's
     /// subscriptions to it.
     form: Option<(Entity<CloneForm>, [Subscription; 2])>,
-    /// The "A folder on <server>" field under a server's head, in the sidebar or in the new session's menu.
-    pub(super) server: Option<ServerFolder>,
+    /// The "A folder on <server>" field under a server's head, in the sidebar or in the new session's menu, with the
+    /// window's subscriptions to it.
+    server: Option<(Entity<ServerFolder>, [Subscription; 2])>,
 }
 
 impl Clones {
@@ -40,16 +41,28 @@ impl Clones {
         self.form().is_some_and(|form| form.read(cx).running.is_some())
     }
 
+    /// The server field, while it is open.
+    pub(super) fn server(&self) -> Option<&Entity<ServerFolder>> {
+        self.server.as_ref().map(|(folder, _)| folder)
+    }
+
+    /// Open `folder`, replacing the one open, with the window's subscriptions to it.
+    pub(super) fn open_server(&mut self, folder: Entity<ServerFolder>, subscriptions: [Subscription; 2]) {
+        self.server = Some((folder, subscriptions));
+    }
+
+    pub(super) fn close_server(&mut self) {
+        self.server = None;
+    }
+
     /// Whether a clone from the server field is running.
-    pub(super) fn server_cloning(&self) -> bool {
-        self.server.as_ref().is_some_and(|folder| folder.cloning())
+    pub(super) fn server_cloning(&self, cx: &App) -> bool {
+        self.server().is_some_and(|folder| folder.read(cx).cloning())
     }
 
     /// Whether the server field is adding a folder or cloning.
-    pub(super) fn server_busy(&self) -> bool {
-        self.server
-            .as_ref()
-            .is_some_and(|folder| folder.adding || folder.cloning())
+    pub(super) fn server_busy(&self, cx: &App) -> bool {
+        self.server().is_some_and(|folder| folder.read(cx).busy())
     }
 
     /// Close both forms, as when the project dialog opens, closes or changes machine.
@@ -60,6 +73,6 @@ impl Clones {
 
     /// Whether anything is being added or cloned, here or on a server.
     pub(super) fn busy(&self, cx: &App) -> bool {
-        self.window_cloning(cx) || self.server_busy()
+        self.window_cloning(cx) || self.server_busy(cx)
     }
 }

@@ -35,6 +35,9 @@ impl Workspace {
         // Read from the Library, the page fills the main view: ‹ Artifacts leads, Open in session joins Share, and Full
         // view has nothing to add.
         let reading = self.library_reading();
+        let media = self.artifact_media().is_some();
+        // On media, Full view needs the file read; in a narrow Workbench it moves into ⋯ (`ArtifactMedia::menu`).
+        let full_button = !reading && (!media || (self.artifact_media_ready() && !narrow));
         h_flex()
             .h(px(height))
             .flex_none()
@@ -52,13 +55,16 @@ impl Workspace {
                     .items_center()
                     .gap(px(4.))
                     .child(self.render_page_title(title, palette, cx))
-                    .children(self.render_version_stepper(narrow, palette, cx)),
+                    .children(match self.artifact_media() {
+                        Some(shown) => shown.render_stepper(narrow, palette, cx.entity().downgrade()),
+                        None => self.render_version_stepper(narrow, palette, cx),
+                    }),
             )
             .children(self.render_open_in_session(reading && !narrow, cx))
             .children(self.render_page_share(narrow, cx))
             .children(self.render_page_comments_button(palette, cx))
-            .child(self.render_page_actions(reading && narrow, cx))
-            .when(!reading, |header| {
+            .child(self.render_page_actions(reading && narrow, narrow && !reading, cx))
+            .when(full_button, |header| {
                 header.child(
                     bar_button(
                         "page-full-view",
@@ -69,7 +75,13 @@ impl Workspace {
                     .tooltip(move |window, cx| {
                         Tooltip::new(if full { "Leave full view (Esc)" } else { "Full view" }).build(window, cx)
                     })
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_page_full_view(window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if media && !full {
+                            this.artifact_media_full_view(window, cx);
+                        } else {
+                            this.toggle_page_full_view(window, cx);
+                        }
+                    })),
                 )
             })
     }
@@ -175,8 +187,9 @@ impl Workspace {
     }
 
     /// ⋯: the open page's actions. Reload first, then the Library's actions for its item (`page_menu`). `session_first`:
-    /// the header had no room for Open in session, so it leads the menu.
-    fn render_page_actions(&self, session_first: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// the header had no room for Open in session, so it leads the menu. On an image or a video: Open with default app
+    /// and Download… (`ArtifactMedia::menu`), with Full view first when `narrow`.
+    fn render_page_actions(&self, session_first: bool, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let workspace = cx.entity().downgrade();
         Button::new("page-actions")
             .icon(Lucide::Ellipsis)
@@ -200,6 +213,9 @@ impl Workspace {
                             }
                         }))
                         .separator();
+                }
+                if let Some(shown) = workspace.read(cx).artifact_media() {
+                    return shown.menu(menu, narrow, workspace.downgrade());
                 }
                 let (reloads, more) = {
                     let this = workspace.read(cx);

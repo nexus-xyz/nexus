@@ -166,6 +166,8 @@ pub(super) struct Sidebar {
     pub(super) folded_projects: std::collections::HashSet<String>,
     /// Projects whose session list is expanded past the default five rows.
     pub(super) project_show_all: std::collections::HashSet<String>,
+    /// Sections (`sidebar_sections.rs`) whose list is expanded past the default five rows, by the section's id.
+    pub(super) section_show_all: std::collections::HashSet<String>,
     pub(super) project_hover_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     pub(super) project_fold_motion: std::collections::HashMap<String, super::folder_motion::Transition>,
     /// Deleted sessions' rows leaving the sidebar, or coming back when the delete failed (`row_exit.rs`).
@@ -211,6 +213,7 @@ impl Sidebar {
             server_retries: Default::default(),
             folded_projects: Default::default(),
             project_show_all: Default::default(),
+            section_show_all: Default::default(),
             project_hover_motion: Default::default(),
             project_fold_motion: Default::default(),
             row_exits: Default::default(),
@@ -1018,6 +1021,18 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx))),
                 );
         }
+        // The sessions the person moved into a section show there, over the projects, and leave their projects' lists
+        // and counts (`session_sections.rs`). A search drops a project whose found sessions all went to a section.
+        let found_empty: std::collections::HashSet<&str> = listed
+            .iter()
+            .filter(|(_, sessions)| sessions.is_empty())
+            .map(|(project, _)| project.id.as_str())
+            .collect();
+        let (filed, mut listed) = super::session_sections::split(&self.groups.groups, listed);
+        if filtering {
+            listed.retain(|(project, sessions)| !sessions.is_empty() || found_empty.contains(project.id.as_str()));
+        }
+        let sections = self.render_sections(sb, filed, filtering, now_ms, palette, window, cx);
         // Gateway mode: each Gateway project is a group first, its folders and cloud sessions in it; the rest stays under
         // "On this computer" (`gateway_groups.rs`). Local mode has no Gateway groups.
         let gateway_view = self.gateway_view(cx);
@@ -1376,31 +1391,8 @@ impl Workspace {
             // with its linked ones, then "Show N more"; one that needs the person, runs, is open or is pinned always shows.
             let full_tree = super::session_tree::tree(&active);
             let expanded = sb.project_show_all.contains(&project.id);
-            let (shown, hidden) = {
-                let mut keep: Vec<bool> = Vec::new();
-                for (session, depth) in &full_tree {
-                    if *depth == 0 || keep.is_empty() {
-                        keep.push(false);
-                    }
-                    let open = matches!(&self.view, View::Code(view) if view.id == session.id);
-                    let loud = matches!(self.session_mark(session, cx), Status::NeedsYou | Status::Running);
-                    *keep.last_mut().expect("a top row") |= open || loud || session.pinned;
-                }
-                super::sessions_list::limited(&keep, filtering || expanded)
-            };
-            let mut top = 0;
-            let tree: Vec<_> = full_tree
-                .iter()
-                .copied()
-                .enumerate()
-                .filter(|(at, (_, depth))| {
-                    if *depth == 0 && *at > 0 {
-                        top += 1;
-                    }
-                    shown[top]
-                })
-                .map(|(_, row)| row)
-                .collect();
+            let (shown, hidden) = self.shown_in_list(&full_tree, filtering || expanded, cx);
+            let tree = super::sidebar_sections::keep_shown(&full_tree, &shown);
             let gliding = sb.hold.moving(&project.id, moment);
             let (rows, waiting, chats) = super::sidebar_marks::in_place_while(expansion.moving() || gliding, || {
                 let crews = super::session_tree::in_crew(&tree);
@@ -1461,14 +1453,7 @@ impl Workspace {
             });
             let show_more = (hidden > 0 && expansion.visible()).then(|| {
                 let project_id = project.id.clone();
-                h_flex()
-                    .id(SharedString::from(format!("project-show-more-{}", project_id)))
-                    .h(px(ROW))
-                    .pl(px(SESSION_INDENT))
-                    .text_size(px(12.5))
-                    .text_color(palette.muted)
-                    .cursor_pointer()
-                    .hover(|style| style.text_color(palette.foreground))
+                super::sidebar_sections::show_more_link(format!("project-show-more-{}", project_id), palette)
                     .on_click(sb.on(move |sb, _, _, cx| {
                         sb.project_show_all.insert(project_id.clone());
                         cx.notify();
@@ -1568,7 +1553,10 @@ impl Workspace {
         } else {
             self.render_local_offer_foot(palette, cx)
         };
-        group.children(projects).children(cloud).children(offer)
+        // The sections sit over the projects (board S1).
+        v_flex()
+            .children(sections)
+            .child(group.children(projects).children(cloud).children(offer))
     }
 
     pub(super) fn toggle_project_menu(&mut self, id: &str, ids: &[String], cx: &mut Context<Self>) {

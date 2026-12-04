@@ -909,7 +909,7 @@ fn menu(
         })
 }
 
-/// A row's tightest limit: "62% left" over a short bar. Nearly out, it turns to the warning color.
+/// A row's tightest limit: "38% used" over a short bar of what is used. Nearly out, it turns to the warning color.
 fn summary(limit: &Limit, palette: Palette) -> Div {
     let used = used_pct(limit);
     let left = 100 - used;
@@ -937,7 +937,7 @@ fn summary(limit: &Limit, palette: Palette) -> Div {
                     div()
                         .flex_none()
                         .text_color(if low { palette.warning } else { palette.foreground })
-                        .child(format!("{left}% left")),
+                        .child(format!("{used}% used")),
                 ),
         )
         .child(
@@ -946,11 +946,11 @@ fn summary(limit: &Limit, palette: Palette) -> Div {
                 .w_full()
                 .rounded(px(2.))
                 .bg(palette.selected)
-                .child(div().h_full().rounded(px(2.)).w(relative(left as f32 / 100.)).bg(color)),
+                .child(div().h_full().rounded(px(2.)).w(relative(used as f32 / 100.)).bg(color)),
         )
 }
 
-/// One limit, in full: its name, what is left, a bar, and when it resets.
+/// One limit, in full: its name, what is used, a bar of it, and when it resets.
 fn meter(limit: &Limit, now: i64, palette: Palette) -> Div {
     let used = used_pct(limit);
     let left = 100 - used;
@@ -965,7 +965,7 @@ fn meter(limit: &Limit, now: i64, palette: Palette) -> Div {
                 .child(
                     div()
                         .text_color(if low { palette.warning } else { palette.muted })
-                        .child(format!("{left}% left")),
+                        .child(format!("{used}% used")),
                 ),
         )
         .child(
@@ -973,7 +973,7 @@ fn meter(limit: &Limit, now: i64, palette: Palette) -> Div {
                 div()
                     .h_full()
                     .rounded(px(3.))
-                    .w(relative(left as f32 / 100.))
+                    .w(relative(used as f32 / 100.))
                     .bg(if low { palette.warning } else { palette.muted }),
             ),
         )

@@ -215,6 +215,12 @@ pub async fn serve_as(
         // it runs them: the app's window shows the commands and sends the person's actions (`host_terminal`). A cloud
         // machine does not yet: the app reaches it through Gateway, which does not carry those actions.
         terminal: cloud_file.is_none(),
+        // The app's service counts the phone's commands to `nexus claude` runs and `nexus devices serve` on this
+        // computer in Settings › Devices' "Last used", as the app does, from the CLI's own files. A server has none.
+        control_records: local
+            .as_ref()
+            .map(|_| nexus_workbench::session_sync::control_records::cli_records(&|name| std::env::var(name).ok()))
+            .unwrap_or_default(),
         ..Config::default()
     };
     if let Some(cloud) = cloud_file {

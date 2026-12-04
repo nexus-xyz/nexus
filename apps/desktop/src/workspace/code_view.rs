@@ -2785,7 +2785,7 @@ impl Workspace {
                 .map(|working| self.launch_part(super::launch_motion::Part::Working, working));
             let approval = code::pending_approval(&view.blocks).is_some();
             tail.extend(
-                self.render_crew_waiting(working.is_some(), approval, palette)
+                self.render_crew_waiting(working.is_some(), approval, palette, cx)
                     .or(working),
             );
             let failed = view.pending.as_ref().and_then(|pending| pending.failed.clone());

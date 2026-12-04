@@ -1176,6 +1176,8 @@ export type SentFile = { name: string; data: string } | { name: string; upload: 
 
 export interface Commands {
   wb_computer_list: { args: Record<string, never>; result: import("@nexus/kit").ComputerList };
+  /** Remove from list: an offline computer leaves the list and keeps its device. `online`: Gateway refused, it is online. `unsupported`: an older Gateway with no such route. */
+  wb_computer_remove_from_list: { args: { computerId: string }; result: "removed" | "online" | "unsupported" };
   wb_computer_info: { args: Record<string, never>; result: import("./remote-computers").ComputerInfo };
   wb_computer_name_set: { args: { name: string }; result: import("./remote-computers").ComputerInfo };
   wb_computer_join_begin: { args: { link: string }; result: { inviteId: string; computerId: string; computerName: string; state: "pending" | "approved" | "cancelled" | "expired" } };
