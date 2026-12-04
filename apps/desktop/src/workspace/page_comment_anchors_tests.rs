@@ -17,6 +17,7 @@ fn comment(id: &str) -> Comment {
         version: 3,
         resolved_at: None,
         created_at: "2026-12-02T10:00:00Z".into(),
+        chat_session_id: None,
     }
 }
 

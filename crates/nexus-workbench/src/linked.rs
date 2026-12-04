@@ -193,6 +193,7 @@ pub enum OrchCode {
     OrgMismatch,
     /// The host has no list prices at all, so the tree's spend can't be counted.
     UnpricedModel,
+    UnknownModel,
     /// The person turned off "Enable cross-agent subsessions", so a subsession runs only its parent's agent, or turned
     /// the agent off for subsessions ([`SubsessionAgents`]).
     AgentNotAllowed,
@@ -224,6 +225,8 @@ pub struct OrchError {
     /// Gateway's own code when Gateway refused (`depth_limit`, `fan_out_limit`, `invalid_started_by`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) candidates: Option<Vec<String>>,
 }
 
 impl OrchError {
@@ -232,6 +235,7 @@ impl OrchError {
             code,
             message: message.into(),
             gateway_code: None,
+            candidates: None,
         }
     }
 }
@@ -507,6 +511,7 @@ impl Workbench {
     /// not the root's; a mode the agent does not offer (`bad_input`); no list prices at all (`unpriced_model`); no worktrees here
     /// (`worktrees_unavailable`). A halt on the parent or on any session above it is refused too (`halted`), after its
     /// organization, and checked again just before the row is saved.
+    /// The `start_session` tool also refuses an unknown or ambiguous explicit model (`unknown_model`).
     ///
     /// A child in another project ([`cross_project`]) runs in its worktree, with its setup script, and in a mode no
     /// higher than that project's default mode. It may start subsessions of its own, up to the depth limit, which
@@ -826,6 +831,7 @@ impl Workbench {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 handoff_from: None,
                 limited: None,
                 aside: Default::default(),
@@ -1431,6 +1437,7 @@ mod tests {
             (OrchCode::CrossProject, "cross_project"),
             (OrchCode::WorktreesUnavailable, "worktrees_unavailable"),
             (OrchCode::BadInput, "bad_input"),
+            (OrchCode::UnknownModel, "unknown_model"),
             (OrchCode::NotYourSession, "not_your_session"),
             (OrchCode::NoParent, "no_parent"),
             (OrchCode::Halted, "halted"),

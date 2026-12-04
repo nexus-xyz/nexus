@@ -398,9 +398,14 @@ async fn answer(checked: Checked) -> Response<Body> {
                 .iter()
                 .find(|version| Some(**version) == asked)
                 .unwrap_or(&PROTOCOL_VERSIONS[0]);
+            let read_hint = grant.toolsets.report
+                && workbench
+                    .live(&caller)
+                    .is_some_and(|live| live.state().opencode_mcp_reads == Some(false));
             let instructions = [
                 grant.toolsets.crew.then_some(CREW_INSTRUCTIONS),
                 grant.toolsets.report.then_some(REPORT_INSTRUCTIONS),
+                read_hint.then_some(crate::harness::opencode::CHILD_READS_NOTICE),
                 grant.toolsets.terminal.then_some(TERMINAL_INSTRUCTIONS),
             ]
             .into_iter()
@@ -419,22 +424,14 @@ async fn answer(checked: Checked) -> Response<Body> {
         }
         "ping" => json_response(&rpc_result(&id, json!({}))),
         "tools/list" => {
-            let mut listed = if grant.toolsets.crew {
-                tools::list(workbench.config().subsession_agents)
-            } else {
-                Vec::new()
-            };
-            if grant.toolsets.report {
-                listed.push(tools::report_definition());
-            }
-            if grant.toolsets.terminal {
-                let steers_mid_turn = workbench.record(&caller).ok().is_some_and(|record| {
+            grant.tools_discovered.store(true, Ordering::Release);
+            let steers_mid_turn = grant.toolsets.terminal
+                && workbench.record(&caller).ok().is_some_and(|record| {
                     crate::harness::harness(record.summary.agent)
                         .session_features()
                         .steers_mid_turn
                 });
-                listed.extend(crate::terminal::definitions(steers_mid_turn));
-            }
+            let listed = super::definitions(grant.toolsets, steers_mid_turn, workbench.config().subsession_agents);
             json_response(&rpc_result(&id, json!({ "tools": listed })))
         }
         "tools/call" => {

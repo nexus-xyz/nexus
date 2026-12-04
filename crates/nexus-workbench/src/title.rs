@@ -139,6 +139,14 @@ impl Protocol for Titled {
         self.inner.session_mcp(mcp);
     }
 
+    fn app_http_capability(&mut self, probe: crate::acp::AppHttpProbe) {
+        self.inner.app_http_capability(probe);
+    }
+
+    fn app_http_discovery(&mut self, discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.inner.app_http_discovery(discovered);
+    }
+
     fn launch_model(&mut self, model: &str) {
         self.inner.launch_model(model);
     }

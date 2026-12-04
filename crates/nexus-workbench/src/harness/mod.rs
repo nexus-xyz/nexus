@@ -22,6 +22,11 @@ pub(crate) mod cursor;
 pub(crate) mod grok;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
+pub(crate) mod opencode_launch;
+mod opencode_mcp;
+
+#[cfg(feature = "opencode")]
+pub use opencode_mcp::opencode_read_actions;
 
 #[cfg(test)]
 mod mcp_delivery_tests;
@@ -49,8 +54,7 @@ pub const EVERY_MODE: [PermissionMode; 5] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeSettings(pub Vec<(&'static str, String)>);
 
-/// What one run's arguments read besides [`Start`]. Only Antigravity reads them. `wb_overview` gives the store
-/// owner's, so an app over the background service reports what the service runs ([`crate::runs_as`]).
+/// The launch settings that `wb_overview` reports from the workbench that starts the agent ([`crate::runs_as`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunFacts {
@@ -59,6 +63,12 @@ pub struct RunFacts {
     /// Whether agy offers its `auto` mode, as its last run said ([`crate::driver::Out::AutoOffered`]); None when no
     /// run has said.
     pub auto_offered: Option<bool>,
+    /// The live OpenCode run's read-only opt-in, when it received the built-in Nexus server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_mcp_reads: Option<bool>,
+    /// The app tools delivered to this run, when reporting a particular live session.
+    #[serde(skip)]
+    pub app_tools: Option<crate::orchestra::Toolsets>,
 }
 
 /// A plan read's executable, subscription environment, and login.
@@ -120,6 +130,7 @@ pub enum AppTools {
         disallow_native_shell: bool,
     },
     CodexOverride,
+    AcpHttp,
     NotOffered,
 }
 
