@@ -790,7 +790,8 @@ impl Workspace {
             .zip(shown)
             .filter(|(_, shown)| *shown)
             .map(|(chat, _)| {
-                let row = self.render_chat_row(sb, chat, false, now_ms, palette, cx);
+                // Set in under the section's head as its sessions are.
+                let row = self.render_chat_row(sb, chat, false, true, now_ms, palette, cx);
                 let open = super::sidebar_filter::Open::Chat(chat.id.clone());
                 self.filter_cursor_mark(sb, row, &open, palette)
             })

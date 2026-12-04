@@ -36,12 +36,15 @@ pub(super) struct RowMenu {
 
 impl Workspace {
     /// A chat's row: its title, and at the right the arc while it answers; "…" takes that place on hover (canon
-    /// `session_row`: no age, no state word).
+    /// `session_row`: no age, no state word). `indented`: the row sits under a group's head (the archive, a section),
+    /// set in inside the row as a session's is, so its pill runs the full width.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_chat_row(
         &self,
         sb: &Sidebar,
         session: &SessionSummary,
         archived: bool,
+        indented: bool,
         // Rows carry no age now (the canon's); callers still pass the time they read.
         _now: i64,
         palette: Palette,
@@ -137,8 +140,8 @@ impl Workspace {
             })
         })
         .relative()
-        // In the archive group the indent sits inside the row, so its pill runs the full width.
-        .when(archived, |row| row.pl(px(super::sidebar::SESSION_INDENT)))
+        // Under a group's head the indent sits inside the row, so its pill runs the full width.
+        .when(indented, |row| row.pl(px(super::sidebar::SESSION_INDENT)))
         .child(tail)
         .on_click(sb.ask(SidebarEvent::OpenChat(clicked)))
         .on_mouse_down(
@@ -352,7 +355,7 @@ impl Workspace {
                     Some(Ok(chats)) => rows.extend(
                         chats
                             .iter()
-                            .map(|session| self.render_chat_row(sb, session, true, now, palette, cx)),
+                            .map(|session| self.render_chat_row(sb, session, true, true, now, palette, cx)),
                     ),
                 }
                 rows.extend(self.archived_code.iter().map(|session| {

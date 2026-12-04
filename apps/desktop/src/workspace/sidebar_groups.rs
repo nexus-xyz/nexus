@@ -965,7 +965,7 @@ impl Workspace {
     ) -> AnyElement {
         div()
             .pl(px(super::sidebar::SESSION_INDENT - 8.))
-            .child(self.render_chat_row(sb, chat, false, now, palette, cx))
+            .child(self.render_chat_row(sb, chat, false, false, now, palette, cx))
             .into_any_element()
     }
 
