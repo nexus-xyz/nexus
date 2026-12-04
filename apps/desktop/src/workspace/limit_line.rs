@@ -23,7 +23,8 @@ const CHAT: &str = "limit:chat";
 
 impl Workspace {
     fn limit_org(&self) -> String {
-        self.account
+        self.org_scope
+            .account
             .as_ref()
             .map(|account| account.org_name.clone())
             .unwrap_or_default()
@@ -197,6 +198,8 @@ impl Workspace {
     /// The budget was read again, or another payer picked: once nothing blocks, the held send goes. Deferred, because
     /// the send updates this workspace.
     pub(super) fn limit_check(&mut self, cx: &mut Context<Self>) {
+        // The side chats hold their own sends (`side_chat/budget.rs`).
+        self.push_side_budget(cx);
         let held: FixKey = HELD.into();
         if !state::waiting(&held, cx)
             || !limit_lifted(

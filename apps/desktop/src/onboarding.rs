@@ -174,8 +174,7 @@ pub fn save(state: &State) {
 
 /// The flow was asked for at launch: `--onboarding`, or `NEXUS_ONBOARDING=1`.
 pub fn forced() -> bool {
-    std::env::args().any(|arg| arg == "--onboarding")
-        || std::env::var("NEXUS_ONBOARDING").is_ok_and(|value| value == "1" || value == "true")
+    std::env::args().any(|arg| arg == "--onboarding") || crate::services::config::onboarding_forced()
 }
 
 #[cfg(test)]

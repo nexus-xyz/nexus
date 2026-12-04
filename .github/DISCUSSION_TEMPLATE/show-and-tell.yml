@@ -1,0 +1,22 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Show what you built with Nexus, or how you use it.
+  - type: textarea
+    id: what
+    attributes:
+      label: What you made
+      description: Say what it is and what it does.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How you made it
+      description: Optional. Name the agents, tools and settings you used.
+  - type: input
+    id: link
+    attributes:
+      label: Link
+      description: Optional. Link to the code, a demo or a video.

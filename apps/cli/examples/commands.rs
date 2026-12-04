@@ -1,5 +1,6 @@
 //! Emit the default command catalog for docs and release consumers, without configuration or a Gateway.
-//! Run through `npm run commands -w @nexus/cli`, which disables optional features but keeps `staff` (the shipped CLI's).
+//! Run `cargo run --locked -p nexus-cli --example commands` from the workspace root.
+//! Keep the staff entry when updating the committed catalog from a build without `staff`.
 
 use nexus_cli::{SEMVER, catalog::command_catalog, json::pretty};
 

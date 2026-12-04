@@ -100,7 +100,7 @@ print('ok')
 
 
 from PIL import ImageDraw, ImageFilter
-def canvas(): 
+def canvas():
     im=Image.new('L',(W,H),0); return im, ImageDraw.Draw(im)
 # 7 Pulsar ridgelines with occlusion
 im,dr=canvas()
@@ -125,7 +125,7 @@ for k in range(-40,41):
     xb=vx+k*300; dr.line([(vx+k*4,hz),(xb,H*1.6)],fill=220,width=5)
 for j in range(1,40):
     y=hz+ (H*0.42)*(1/(1+ (40-j)*0.35))*1.0
-    y=hz+ (H)*(0.9/(j*0.55+0.6))**-1*0.02*j*j/ (1) 
+    y=hz+ (H)*(0.9/(j*0.55+0.6))**-1*0.02*j*j/ (1)
 for j in range(0,30):
     z=1+j*0.6; y=hz+ (H*0.55)/z*0+ (H-hz)*(1/z)
     dr.line([(0,H-(y-hz)+0),(0,0)],fill=0)

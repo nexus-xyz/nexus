@@ -43,7 +43,7 @@ fn following_keeps_a_closed_pane_hidden_and_updates_an_open_pane_without_taking_
     let _agents = crate::code_run::fixture_agents(Vec::new());
     let (workspace, cx) = fixture(cx, "navigation-pane-focus");
     workspace.update_in(cx, |this, window, cx| {
-        this.composer.update(cx, |input, cx| {
+        this.composer.text.update(cx, |input, cx| {
             input.set_value("Unsent draft", window, cx);
             input.focus(window, cx);
         });
@@ -53,7 +53,7 @@ fn following_keeps_a_closed_pane_hidden_and_updates_an_open_pane_without_taking_
         this.show_workbench_target(Target::Changes("src/a.rs".into()), false, window, cx);
         assert!(this.side.open);
         assert_eq!(this.side.tool, Tool::Changes);
-        assert!(this.composer.read(cx).focus_handle(cx).is_focused(window));
+        assert!(this.composer.text.read(cx).focus_handle(cx).is_focused(window));
     });
     let folder = tempfile::tempdir().expect("a session folder");
     std::fs::create_dir_all(folder.path().join("src")).expect("make src");
@@ -65,8 +65,8 @@ fn following_keeps_a_closed_pane_hidden_and_updates_an_open_pane_without_taking_
     cx.run_until_parked();
     workspace.update_in(cx, |this, window, cx| {
         assert_eq!(this.side.tool, Tool::Files);
-        assert!(this.composer.read(cx).focus_handle(cx).is_focused(window));
-        assert_eq!(this.composer.read(cx).value().as_str(), "Unsent draft");
+        assert!(this.composer.text.read(cx).focus_handle(cx).is_focused(window));
+        assert_eq!(this.composer.text.read(cx).value().as_str(), "Unsent draft");
     });
 }
 
@@ -151,7 +151,7 @@ fn a_picked_or_shown_tool_puts_the_keys_in_its_field(cx: &mut TestAppContext) {
 
         this.toggle_side_pane(window, cx);
         assert!(!this.side.open);
-        assert!(this.composer.read(cx).focus_handle(cx).is_focused(window));
+        assert!(this.composer.text.read(cx).focus_handle(cx).is_focused(window));
 
         this.toggle_side_pane(window, cx);
         assert!(this.side.open);
@@ -303,7 +303,7 @@ fn primary_events_follow_changes_then_the_presented_file_in_an_open_pane(cx: &mu
         this.toggle_side_pane(window, cx);
         this.side.dir = folder.path().to_path_buf();
         this.follow_workbench(cx);
-        this.composer.update(cx, |input, cx| { input.set_value("Unsent question",window,cx); input.focus(window,cx); });
+        this.composer.text.update(cx, |input, cx| { input.set_value("Unsent question",window,cx); input.focus(window,cx); });
         let call = serde_json::from_value(serde_json::json!({"kind":"tool","id":"edit-one","name":"Edit","input":{"file_path":"src/edited.rs"}})).unwrap();
         let result = serde_json::from_value(serde_json::json!({"kind":"toolResult","id":"edit-one","output":"Updated src/edited.rs","isError":false,"truncated":false})).unwrap();
         let mut events = vec![(1,0,call),(2,0,result)];
@@ -327,8 +327,8 @@ fn primary_events_follow_changes_then_the_presented_file_in_an_open_pane(cx: &mu
             this.navigation("navigation-event-workflow").latest,
             Some(Target::File("src/presented.rs".into(), Some(21)))
         );
-        assert_eq!(this.composer.read(cx).value().as_str(), "Unsent question");
-        assert!(this.composer.read(cx).focus_handle(cx).is_focused(window));
+        assert_eq!(this.composer.text.read(cx).value().as_str(), "Unsent question");
+        assert!(this.composer.text.read(cx).focus_handle(cx).is_focused(window));
     });
 }
 
@@ -390,6 +390,30 @@ fn switching_sessions_in_a_drawer_preserves_their_wide_pane_choices(cx: &mut Tes
     });
 }
 
+/// A drawer floats over the session: opening one (the Terminal's spans the whole content area) leaves the conversation
+/// its room instead of squeezing it to a sliver.
+#[gpui_kit::test]
+fn a_drawer_leaves_the_conversation_its_room_and_a_docked_pane_takes_its_width(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx, "drawer-room");
+    cx.simulate_resize(size(px(860.), px(900.)));
+    cx.run_until_parked();
+    workspace.update_in(cx, |this, window, cx| {
+        this.pick_tool(Tool::Files, window, cx);
+        assert!(this.side.open && this.side.layout.drawer);
+        assert_eq!(this.side_room(window), 0.);
+    });
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    workspace.update_in(cx, |this, window, cx| {
+        this.pick_tool(Tool::Files, window, cx);
+        assert!(this.side.open && !this.side.layout.drawer);
+        assert_eq!(this.side_room(window), this.side_width(window));
+        this.side.maximized = true;
+        assert_eq!(this.side_room(window), 0.);
+    });
+}
+
 #[gpui_kit::test]
 fn fresh_primary_activity_stays_in_the_background_until_explicitly_opened(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(Vec::new());
@@ -440,7 +464,7 @@ fn navigation_controls_stay_inside_the_workbench_and_hidden_activity_stays_in_co
     workspace.update_in(cx, |this, _, cx| {
         let palette = cx.global::<crate::pages::Theme>().0;
         for sidebar_open in [true, false] {
-            this.sidebar_open = sidebar_open;
+            this.sidebar.open = sidebar_open;
             this.side.open = false;
             assert!(this.render_navigation(palette, cx).is_none());
             assert!(this.render_background_workbench(palette, cx).is_none());

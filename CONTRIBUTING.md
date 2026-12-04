@@ -5,7 +5,7 @@ By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Before you start
 
-- Search the [issues](https://github.com/nexus-xyz/nexus-apps/issues) first. Someone may have reported it already.
+- Search the [issues](https://github.com/nexus-xyz/nexus/issues) first. Someone may have reported it already.
 - For a bug, open an issue with steps to reproduce, your platform and the app version.
 - For a large change or a new feature, open an issue and agree on the approach before you write code.
 - For a security problem, do not open an issue. Follow [SECURITY.md](SECURITY.md).
@@ -16,8 +16,11 @@ By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 Follow "Build from source" in the [README](README.md). Then run the app in the `fast` profile:
 
 ```sh
-cargo +1.97 run -p nexus-desktop-gpui --locked --profile fast
+cargo run -p nexus-desktop-gpui --locked --profile fast
 ```
+
+rustup installs the Rust version that `rust-toolchain.toml` pins on first use.
+The `.devcontainer/` folder builds a Linux box with the toolchain and the system packages, if you prefer a container.
 
 These settings help while you work:
 
@@ -25,8 +28,8 @@ These settings help while you work:
 - `CEF_PATH=$HOME/.cache/nexus-cef` shares one CEF download between checkouts.
 - `NEXUS_BUILD_SHA=local` avoids rebuilds when the commit changes.
 
-A guide for where code goes, how state moves, and the rules that keep frames cheap will come later.
-Until then, follow the patterns in the code next to your change.
+The [contributor guide](docs/guides/contributing.md) says where code goes, how state moves, and the rules that keep frames cheap.
+[ARCHITECTURE.md](ARCHITECTURE.md) maps the repository.
 
 ## Tests and checks
 
@@ -62,9 +65,19 @@ cargo nextest run --locked --workspace --exclude nexus-desktop-gpui --exclude ne
 cargo deny --locked check licenses sources
 ```
 
+The phone app and the kit (`mobile.yml`), from the repository root:
+
+```sh
+npm ci
+npm run typecheck:kit
+npm test
+(cd apps/mobile && npm ci && npm run typecheck)
+```
+
 The tests use [cargo-nextest](https://nexte.st). `cargo test --locked -p <package>` also works.
 [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) checks dependencies against `deny.toml`.
 Pull requests run the same checks, so keep them green.
+If you have [just](https://github.com/casey/just), `just --list` shows shortcuts for some of these commands. It is optional.
 The CLI and the shared crates fail on any clippy warning. The desktop app is not clippy-clean yet, so add no new
 warnings there.
 GPUI tests use `TestAppContext` and run without a display. `apps/desktop/src/pages/ui_tests.rs` and `apps/desktop/src/motion/mark.rs` show the pattern.
@@ -118,4 +131,4 @@ We aim to give a first response within a few working days.
 
 ## Help
 
-Ask questions in [GitHub Discussions](https://github.com/nexus-xyz/nexus-apps/discussions).
+Ask questions in [GitHub Discussions](https://github.com/nexus-xyz/nexus/discussions).

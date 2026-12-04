@@ -144,25 +144,33 @@ impl RepositoriesPage {
         self.app = Load::Loading;
         self.linked = Load::Loading;
         let gateway = self.ctx.gateway.clone();
-        super::read(cx, gateway.query("/v1/tenants/me".into()), |this, answer, _| {
-            this.me = match answer {
-                Ok(answer) => Load::Ready(parse_me(&answer)),
-                Err(error) => Load::Failed(error.into()),
-            };
-        });
-        super::read(cx, gateway.query("/v1/github/app".into()), |this, answer, _| {
-            this.app = match answer {
-                Ok(answer) => Load::Ready(parse_app(&answer)),
-                Err(error) => Load::Failed(error.into()),
-            };
-        });
+        super::read(
+            cx,
+            gateway.query(nexus_client::account::TENANT.into()),
+            |this, answer, _| {
+                this.me = match answer {
+                    Ok(answer) => Load::Ready(parse_me(&answer)),
+                    Err(error) => Load::Failed(error.into()),
+                };
+            },
+        );
+        super::read(
+            cx,
+            gateway.query(nexus_client::github::APP.into()),
+            |this, answer, _| {
+                this.app = match answer {
+                    Ok(answer) => Load::Ready(parse_app(&answer)),
+                    Err(error) => Load::Failed(error.into()),
+                };
+            },
+        );
         self.read_linked(cx);
     }
 
     fn read_linked(&mut self, cx: &mut Context<Self>) {
         super::read(
             cx,
-            self.ctx.gateway.query("/v1/github/repositories".into()),
+            self.ctx.gateway.query(nexus_client::github::REPOSITORIES.into()),
             |this, answer, _| {
                 this.linked = match answer {
                     Ok(answer) => parse_linked(&answer)

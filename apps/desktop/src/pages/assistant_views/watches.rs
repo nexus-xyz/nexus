@@ -3,7 +3,7 @@
 //!
 //! - The list: each watch with what it waits for and when it last fired. The selected one opens beside it: When,
 //!   Checks, Until, Tells you, and its history, every time it fired and what it did.
-//! - Edit: when it checks, until when, each change, where it tells you, quiet hours. Save keeps the change; Delete
+//! - Edit: when it checks, until when, each change and where it tells you. Save keeps the change; Delete
 //!   asks first. Pause and Resume are on the watch.
 //!
 //! The strict reads and the words are `nexus_desktop_core::agent_watches`'. An agent API without watches (404, or 503
@@ -43,7 +43,6 @@ pub struct Draft {
     pub days: u32,
     pub every: bool,
     pub thread: bool,
-    pub quiet_hours: bool,
 }
 
 impl Draft {
@@ -53,7 +52,6 @@ impl Draft {
             days: words::days_between(&watch.since, &watch.until),
             every: watch.every,
             thread: watch.tells.contains(&Channel::Thread),
-            quiet_hours: watch.quiet_hours,
         }
     }
 
@@ -70,7 +68,6 @@ impl Draft {
             days: (self.days != words::days_between(&watch.since, &watch.until)).then_some(self.days),
             every: (self.every != watch.every).then_some(self.every),
             tells: (tells != watch.tells).then_some(tells),
-            quiet_hours: (self.quiet_hours != watch.quiet_hours).then_some(self.quiet_hours),
             paused: None,
         };
         (change != Change::default()).then_some(change)
@@ -511,19 +508,7 @@ impl WatchesPage {
                     words::until_text(&watch.target, watch.every, &watch.until, now),
                     palette,
                 ))
-                .child(fact(
-                    "Tells you",
-                    format!(
-                        "{}{}",
-                        words::tells_text(&watch.tells),
-                        if watch.quiet_hours {
-                            ", except in quiet hours"
-                        } else {
-                            ""
-                        }
-                    ),
-                    palette,
-                ))
+                .child(fact("Tells you", words::tells_text(&watch.tells), palette))
                 .child(fact(
                     "Why",
                     format!("You said “{}” on {}.", watch.said, words::day_text(&watch.since)),
@@ -615,16 +600,10 @@ impl WatchesPage {
                 choice("watch-thread", "The thread", draft.thread, palette)
                     .on_click(cx.listener(|page, _, _, cx| page.edit_with(|draft| draft.thread = !draft.thread, cx))),
             );
-        let more = row("More")
-            .child(
-                choice("watch-every", "Every change", draft.every, palette)
-                    .on_click(cx.listener(|page, _, _, cx| page.edit_with(|draft| draft.every = !draft.every, cx))),
-            )
-            .child(
-                choice("watch-quiet", "Wait for quiet hours", draft.quiet_hours, palette).on_click(
-                    cx.listener(|page, _, _, cx| page.edit_with(|draft| draft.quiet_hours = !draft.quiet_hours, cx)),
-                ),
-            );
+        let more = row("More").child(
+            choice("watch-every", "Every change", draft.every, palette)
+                .on_click(cx.listener(|page, _, _, cx| page.edit_with(|draft| draft.every = !draft.every, cx))),
+        );
         let actions = h_flex()
             .gap(px(8.))
             .child(

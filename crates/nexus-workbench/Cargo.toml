@@ -39,7 +39,9 @@ test = false
 [features]
 # Optional parts that GPUI and the Rust CLI opt in to.
 cursor = []
-opencode = []
+opencode = ["nexus-client/mcp"]
+# Grok sessions. Desktop and the CLI enable this feature by default.
+grok = ["nexus-agents/grok"]
 memory-mcp = ["nexus-client/mcp"]
 
 [dependencies]
@@ -55,7 +57,7 @@ nexus-local-agents = { path = "../nexus-local-agents" }
 nexus-agents = { path = "../nexus-agents" }
 # The provider layer's shared values: kinds, offers, credentials and settings (src/provider/).
 nexus-providers = { path = "../nexus-providers" }
-# Pinned to the desktop app's (and eng/factory/rs's) versions.
+# Pinned to the desktop app's versions.
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.154", features = ["preserve_order"] }
 toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "serde"] }

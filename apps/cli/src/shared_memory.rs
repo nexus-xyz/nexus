@@ -1,6 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use nexus_agent_memory::{Repository, Scope, Source, Store, markdown};
+use nexus_agent_memory::{Destination, Repository, Scope, Sharing, Source, Store, markdown, scope_label};
 use nexus_client::agent_entries::Agent;
 use nexus_client::local_agents::native_memory;
 use nexus_workbench::{accounts, event::SessionAgent};
@@ -19,17 +19,29 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "disable [--export <path>] [--skip-export] [--repo <path>]",
         "Turn off shared memory with a Markdown export or an explicit choice to skip it",
     ),
-    ("list [--repo <path>] [--json]", "List personal and repository entries"),
-    ("add <text>", "Save a personal note"),
-    ("edit <id> <text> [--repo <path>]", "Replace the text of an entry"),
-    ("forget <id> [--repo <path>]", "Delete an entry"),
+    (
+        "list [--repo <path>] [--all] [--json]",
+        "List the notes agents see in this repository. Use --all to see every note",
+    ),
+    (
+        "add <text> [--repo <path>]",
+        "Save a note in Shared. Use --repo to save it in one repository",
+    ),
+    ("edit <id> <text>", "Replace the text of a note"),
+    ("forget <id>", "Delete a note"),
+    ("move <id> --to <all|path>", "Move a note to Shared or to a repository"),
+    ("copy <id> --to <all|path>", "Copy a note to Shared or to a repository"),
+    (
+        "sharing [shared|repository|off] [--repo <path>]",
+        "Show or set shared memory for sessions in this repository. Shared is the default",
+    ),
     (
         "import <claude|codex> [--repo <path>]",
         "Import memory from the selected agent's local profiles",
     ),
     (
         "export <claude|codex|markdown> [--output <path>] [--repo <path>]",
-        "Export to an agent profile or Markdown. Codex loads every repository block in every session on that profile",
+        "Export to an agent profile or Markdown. Codex reads Shared and repository notes in every session",
     ),
 ];
 
@@ -49,8 +61,7 @@ fn run(store: &Store, words: &[String], ctx: &Context, args: &Args, as_json: boo
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let path = |value: &str| ctx.cwd.join(value);
     let cwd = match args.flag_set("repo") {
-        Some(value) => Repository::checkout(&path(value))
-            .ok_or_else(|| CliError::usage("Choose a folder in a Git repository for --repo.", None))?,
+        Some(value) => checkout(&path(value), "--repo")?,
         None => ctx.cwd.clone(),
     };
     let repository = || Repository::discover(&cwd);
@@ -105,14 +116,38 @@ fn run(store: &Store, words: &[String], ctx: &Context, args: &Args, as_json: boo
             }
             status(false);
         }
-        ["list"] => {
-            let snapshot = memory(store.entries_with_issues(repository().as_ref()))?;
-            if snapshot.skipped > 0 {
-                ctx.io.err(&format!(
-                    "Skipped {} unreadable shared memory file(s).",
-                    snapshot.skipped
-                ));
+        ["list"] if args.has("all") => {
+            let snapshot = memory(store.all_entries())?;
+            skipped(ctx, snapshot.skipped);
+            let entries = snapshot.entries;
+            let rows: Vec<_> = entries
+                .iter()
+                .map(|entry| json!({"place": scope_label(&entry.scope).title, "entry": entry}))
+                .collect();
+            let mut text = String::new();
+            for entry in &entries {
+                let place = scope_label(&entry.scope).title;
+                text.push_str(&format!("## {place} ({})\n\n{}\n\n", entry.id, entry.text));
             }
+            out(
+                json!(rows),
+                if entries.is_empty() {
+                    "No shared memory entries."
+                } else {
+                    &text
+                },
+            );
+        }
+        ["list"] => {
+            let repository = repository();
+            let sharing = memory(store.sharing(repository.as_ref()))?;
+            if sharing == Sharing::Off {
+                return Err(
+                    CliError::new("Shared memory is off for this repository. Use --all to see saved notes.").into(),
+                );
+            }
+            let snapshot = memory(store.entries_for(repository.as_ref(), sharing))?;
+            skipped(ctx, snapshot.skipped);
             let entries = snapshot.entries;
             out(
                 json!(entries),
@@ -124,16 +159,78 @@ fn run(store: &Store, words: &[String], ctx: &Context, args: &Args, as_json: boo
             );
         }
         ["add", text] => {
-            let entry = memory(store.remember(Scope::Personal, Source::Person, text))?;
-            out(json!({"id": entry.id}), "Saved the personal note.");
+            let scope = match args.flag_set("repo") {
+                Some(_) => repository()
+                    .map(|repository| repository.scope())
+                    .ok_or_else(|| CliError::usage("Choose a folder in a Git repository for --repo.", None))?,
+                None => Scope::Personal,
+            };
+            let entry = memory(store.remember(scope, Source::Person, text))?;
+            out(json!({"id": entry.id}), &saved(&entry.scope));
         }
+        // The person's own commands reach a note wherever it is kept.
         ["edit", entry, text] => {
-            require_entry(memory(store.edit(repository().as_ref(), id(entry)?, text))?)?;
+            require_entry(memory(store.edit_by_id(id(entry)?, text))?)?;
             out(json!({"id": entry, "edited": true}), "Saved the entry.");
         }
         ["forget", entry] => {
-            require_entry(memory(store.forget(repository().as_ref(), id(entry)?))?)?;
+            require_entry(memory(store.forget_by_id(id(entry)?))?)?;
             out(json!({"id": entry, "deleted": true}), "Forgot the entry.");
+        }
+        [verb @ ("move" | "copy"), entry] => {
+            let to = args
+                .flag_set("to")
+                .ok_or_else(|| CliError::usage("Choose where with --to all or --to <path>.", None))?;
+            let destination = match to {
+                "all" => Destination::AllProjects,
+                folder => Destination::Repository(
+                    Repository::discover(&checkout(&path(folder), "--to")?)
+                        .ok_or_else(|| CliError::usage("Choose a folder in a Git repository for --to.", None))?
+                        .key()
+                        .to_string(),
+                ),
+            };
+            let id = id(entry)?;
+            let result = if *verb == "move" {
+                store.move_to(id, &destination)
+            } else {
+                store.copy_to(id, &destination)
+            };
+            let Some(note) = memory(result)? else {
+                return Err(CliError::new("That shared memory entry was not found.").into());
+            };
+            let place = scope_label(&note.scope).title;
+            let done = if *verb == "move" { "Moved" } else { "Copied" };
+            out(
+                json!({"id": note.id, "place": place, "scope": note.scope}),
+                &format!("{done} the note to {place}."),
+            );
+        }
+        ["sharing", rest @ ..] => {
+            let repository = repository()
+                .ok_or_else(|| CliError::usage("Open a Git repository, or choose one with --repo.", None))?;
+            let sharing = match rest {
+                [] => memory(store.sharing(Some(&repository)))?,
+                [value] => {
+                    let sharing = Sharing::parse(value)
+                        .ok_or_else(|| CliError::usage("Choose shared, repository or off.", None))?;
+                    memory(store.set_sharing(&repository, sharing))?;
+                    sharing
+                }
+                _ => return Err(CliError::usage("Choose shared, repository or off.", None).into()),
+            };
+            let place = scope_label(&repository.scope()).title;
+            let text = match sharing {
+                Sharing::Shared => format!("Agents in {place} share notes with your other projects."),
+                Sharing::Repository => format!("Agents in {place} keep notes to this repository."),
+                Sharing::Off => format!("Shared memory is off for agents in {place}."),
+            };
+            let text = if rest.is_empty() {
+                text
+            } else {
+                format!("{text} Existing notes stay where they are. Move them with `nexus memory move`.")
+            };
+            out(json!({"repository": place, "sharing": sharing}), &text);
         }
         ["import", from] => {
             let (agent, profiles) = profiles(from, ctx)?;
@@ -174,6 +271,30 @@ fn run(store: &Store, words: &[String], ctx: &Context, args: &Args, as_json: boo
         }
     }
     Ok(0)
+}
+
+fn checkout(folder: &Path, flag: &str) -> Result<PathBuf> {
+    Repository::checkout(folder)
+        .ok_or_else(|| CliError::usage(format!("Choose a folder in a Git repository for {flag}."), None).into())
+}
+
+fn skipped(ctx: &Context, count: usize) {
+    if count > 0 {
+        ctx.io
+            .err(&format!("Skipped {count} unreadable shared memory file(s)."));
+    }
+}
+
+/// "all your projects", or the repository's name.
+fn place_words(scope: &Scope, place: &str) -> String {
+    match scope {
+        Scope::Personal | Scope::Shared => "all your projects".into(),
+        Scope::Repository(_) => place.into(),
+    }
+}
+
+fn saved(scope: &Scope) -> String {
+    format!("Saved for {}.", place_words(scope, &scope_label(scope).title))
 }
 
 fn profiles(name: &str, ctx: &Context) -> Result<(Agent, Vec<PathBuf>)> {

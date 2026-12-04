@@ -1,11 +1,16 @@
 # Trademarks
 
-This page covers everything in this repository: the desktop app, the `nexus` command-line tool, and the
+This page covers everything in this repository: the desktop app, the `nexus` command-line tool, the mobile app and the
 shared code. The source code is licensed under the MIT license. You can use, change and share it under that license.
 
 The license covers the code only. It does not give you any rights to our names or logos.
 Nexus Laboratories, Inc. owns the Nexus logo, related marks, and the name "Nexus" as used for our
 products.
+
+Our logos and app icons are in this repository so that a build from source looks like Nexus. They are not covered
+by the MIT license: the rules on this page apply to them. Neutral stand-ins (a white ring on grey) are here too, which
+you may use and change under the MIT license: `apps/desktop/assets/held/` (the desktop app uses them for any logo you
+remove) and `apps/mobile/assets/make_stand_ins.py` (draws them over the phone app's icons).
 
 ## What you can do
 

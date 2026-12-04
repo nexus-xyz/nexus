@@ -157,6 +157,7 @@ impl Workspace {
         let plan_only = super::new_code::plan_only(agent);
         let local_only = nexus_workbench::harness::harness(agent).session_features().local_only;
         let organization = self
+            .org_scope
             .account
             .as_ref()
             .map_or("your organization", |account| account.org_name.as_str());
@@ -168,7 +169,7 @@ impl Workspace {
             .and_then(|local| local.as_ref().ok())
             .and_then(|local| local.iter().find(|local| local.agent == agent.as_str()));
         // A signed-in extra account (Claude or Codex) is a plan login even when the agent's own folder is signed out.
-        let another_account = matches!(&self.plan_usage, Some((_, Ok(plans))) if plans.iter().any(|plan| plan.agent == agent && plan.account.is_some() && plan.signed_in));
+        let another_account = matches!(self.plan_probe.plans(), Some(plans) if plans.iter().any(|plan| plan.agent == agent && plan.account.is_some() && plan.signed_in));
         let checks_login = agent
             .coding()
             .is_none_or(|agent| agent.entry().sign_in.status_args.is_some());
@@ -305,7 +306,7 @@ impl Workspace {
             && !remote
             && !self.cloud_ui.on
             && !crate::pages::subscriptions::chosen_by_person(agent)
-            && let Some((_, Ok(plans))) = &self.plan_usage
+            && let Some(plans) = self.plan_probe.plans()
         {
             let logins = distinct_logins(plans, agent);
             // One login another organization uses: this organization does not take it over without asking.
@@ -388,7 +389,7 @@ impl Workspace {
             && self.readiness.local.is_none()
             && self.readiness.local_checking.is_some()
             && !(crate::agents::ui(self.code_form.agent).extra_account_starts()
-                && matches!(&self.plan_usage, Some((_, Ok(plans))) if plans.iter().any(|plan| plan.agent == self.code_form.agent && plan.account.is_some() && plan.signed_in)))
+                && matches!(self.plan_probe.plans(), Some(plans) if plans.iter().any(|plan| plan.agent == self.code_form.agent && plan.account.is_some() && plan.signed_in)))
     }
 
     pub(super) fn start_blocked(&self) -> bool {
@@ -635,7 +636,7 @@ impl Workspace {
             }
             Fix::Retry(machine) => {
                 if let Err(error) = crate::machines::get().reconnect(&machine) {
-                    self.composer_note = Some(error.into());
+                    self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
                 }
             }
             Fix::Here => self.run_on(None, window, cx),
@@ -644,13 +645,14 @@ impl Workspace {
             Fix::Plan => self.code_form.set_via(Some(Via::Subscription)),
             Fix::LocalProviders => self.open_settings(super::SettingsSection::LocalProviders, window, cx),
             Fix::Recheck => {
-                self.plan_usage = None;
+                self.plan_probe.forget();
                 self.probe_plans(cx);
                 self.recheck_readiness(cx);
             }
             Fix::Copy(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                self.composer_note = Some("Copied".into());
+                self.composer
+                    .edit(cx, |composer, _| composer.note = Some("Copied".into()));
             }
             Fix::OtherAccount => {
                 self.open_settings(super::SettingsSection::Page(crate::pages::PageId::Agents), window, cx);
@@ -663,11 +665,11 @@ impl Workspace {
                         match saved {
                             Ok(settings) => {
                                 this.settings_saved(&settings);
-                                this.plan_usage = None;
+                                this.plan_probe.forget();
                                 this.probe_plans(cx);
                                 this.recheck_readiness(cx);
                             }
-                            Err(error) => this.composer_note = Some(error.into()),
+                            Err(error) => this.composer.set_note(Some(error.into()), cx),
                         }
                         cx.notify();
                     });
@@ -756,7 +758,7 @@ mod tests {
             assert!(items[0].title.contains("no room"), "{}", items[0].title);
             assert!(items[0].text.contains("Sonnet 5.5"), "{}", items[0].text);
             assert!(matches!(items[0].actions.as_slice(), [(_, Fix::ApiOnce)]));
-            assert!(!workspace.composer_send_enabled());
+            assert!(!workspace.composer_send_enabled(cx));
 
             workspace.fix_start(Fix::ApiOnce, window, cx);
             assert_eq!(workspace.code_form.effective_via(), Via::Nexus);
@@ -772,7 +774,7 @@ mod tests {
             assert!(!workspace.code_form.api_once);
             assert_eq!(workspace.code_form.effective_via(), Via::Subscription);
             // Leaving the organization drops the old sign-in's preview.
-            workspace.leave_org();
+            workspace.leave_org(cx);
             assert!(workspace.auto_route.answer.is_none());
 
             // "Auto · any agent" still asking which agent runs: the send waits for the answer.
@@ -820,7 +822,7 @@ mod tests {
                 subscriptions: true,
                 answer: None,
             });
-            workspace.plan_usage = None;
+            workspace.plan_probe.set_reading(None);
             workspace.code_agents = vec![AgentInfo {
                 agent: SessionAgent::Claude,
                 path: Some("/fixture/claude".into()),
@@ -839,8 +841,9 @@ mod tests {
             workspace.readiness.local = Some(Ok(vec![local.clone()]));
             workspace
                 .composer
+                .text
                 .update(cx, |input, cx| input.set_value("keep this draft", window, cx));
-            workspace.composer_empty = false;
+            workspace.composer.edit(cx, |composer, _| composer.empty = false);
 
             let items = workspace.start_blocker_items();
             assert_eq!(items.len(), 1);
@@ -849,13 +852,13 @@ mod tests {
             assert_eq!(items[0].step, Some(AgentStep::SignIn { team_api: true }));
             let palette = Palette::for_choice(ThemeChoice::Dark, gpui_kit::WindowAppearance::Dark);
             assert!(workspace.render_start_blockers(palette, cx).is_some());
-            assert!(!workspace.composer_send_enabled());
+            assert!(!workspace.composer_send_enabled(cx));
             workspace.submit_code("keep this draft".into(), false, window, cx);
             assert_eq!(
-                workspace.composer_note.as_deref(),
+                workspace.composer.state(cx).note.as_deref(),
                 Some("Resolve the session setup item above before sending.")
             );
-            assert_eq!(workspace.composer.read(cx).value().as_ref(), "keep this draft");
+            assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "keep this draft");
 
             // A lost login: it names its account and offers its sign-in again, not another account.
             workspace.readiness.lost_claude = Some("ana@acme.dev".into());
@@ -887,15 +890,12 @@ mod tests {
                     None,
                 )
             };
-            workspace.plan_usage = Some((
-                std::time::Instant::now(),
-                Ok(vec![
-                    login(None, "ana@acme.dev"),
-                    login(Some("a_1"), "ana@home.dev"),
-                    // The same person twice is one choice.
-                    login(Some("a_2"), "ANA@acme.dev"),
-                ]),
-            ));
+            workspace.plan_probe.set_reading(Some(Ok(vec![
+                login(None, "ana@acme.dev"),
+                login(Some("a_1"), "ana@home.dev"),
+                // The same person twice is one choice.
+                login(Some("a_2"), "ANA@acme.dev"),
+            ])));
             let items = workspace.start_blocker_items();
             assert_eq!(items.len(), 1);
             assert_eq!(items[0].title, "Choose your Claude account");
@@ -908,9 +908,11 @@ mod tests {
                 &items[0].actions[1].1,
                 Fix::UseAccount(SessionAgent::Claude, Some(id)) if id == "a_1"
             ));
-            assert!(!workspace.composer_send_enabled(), "it starts on nobody's guess");
+            assert!(!workspace.composer_send_enabled(cx), "it starts on nobody's guess");
             // One login: nothing to choose.
-            workspace.plan_usage = Some((std::time::Instant::now(), Ok(vec![login(None, "ana@acme.dev")])));
+            workspace
+                .plan_probe
+                .set_reading(Some(Ok(vec![login(None, "ana@acme.dev")])));
             assert!(workspace.start_blocker_items().is_empty());
             // One login that another organization uses is asked for, not taken over.
             let mut settings = nexus_desktop_core::settings::Settings::default();
@@ -929,9 +931,9 @@ mod tests {
                 items[0].text
             );
             crate::pages::subscriptions::note_chosen(&Default::default());
-            workspace.plan_usage = None;
+            workspace.plan_probe.set_reading(None);
             assert!(workspace.render_start_blockers(palette, cx).is_none());
-            assert!(workspace.composer_send_enabled());
+            assert!(workspace.composer_send_enabled(cx));
 
             // Antigravity: its own plan's words, no Team API fix, and nothing at all with plans off.
             workspace.code_form.agent = SessionAgent::Antigravity;
@@ -983,11 +985,11 @@ mod tests {
             assert!(workspace.start_blocker_items().is_empty());
             assert!(workspace.plans_off_stops_start());
             assert!(workspace.render_plans_off(palette, cx).is_some());
-            assert!(!workspace.composer_send_enabled());
+            assert!(!workspace.composer_send_enabled(cx));
             // A send pressed now is held, with no note, until plans are on and the plan is picked.
-            workspace.composer_note = None;
+            workspace.composer.edit(cx, |composer, _| composer.note = None);
             workspace.submit_code("keep this draft".into(), false, window, cx);
-            assert_eq!(workspace.composer_note, None);
+            assert_eq!(workspace.composer.state(cx).note, None);
             assert!(crate::setup::state::waiting(&"plans:off:send".into(), cx));
             assert!(crate::setup::state::waiting(&crate::setup::plans_off::key(), cx));
             // Without a held send, plans on only picks the plan: the composer keeps its text, unsent.
@@ -1002,7 +1004,7 @@ mod tests {
                     .is_some_and(|access| access.subscriptions)
             );
             assert!(!workspace.plans_off_stops_start());
-            assert_eq!(workspace.composer.read(cx).value().as_ref(), "keep this draft");
+            assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "keep this draft");
             assert!(workspace.code_form.starting.is_none(), "nothing was sent");
             workspace.code_form.access = Some(AgentAccess {
                 subscriptions: false,
@@ -1028,7 +1030,7 @@ mod tests {
             let items = workspace.start_blocker_items();
             assert_eq!(items.len(), 1);
             assert!(items[0].title.ends_with("doesn't run on Cloud"), "{}", items[0].title);
-            assert!(!workspace.composer_send_enabled());
+            assert!(!workspace.composer_send_enabled(cx));
         });
     }
 }

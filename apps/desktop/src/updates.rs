@@ -4,14 +4,16 @@
 //! keys, which the feed no longer lists.
 //!
 //! The channel: a verified employee session on Nexus's Gateway reads the internal channel, anyone else the stable one,
-//! and an internal build never moves to stable. A public build reads stable when the employee check fails for any
+//! and an internal build never moves to stable. Internal and beta also read the stable feed and take the newer release
+//! (`Channel::feeds`), so no one stays behind stable when their own feed stops moving. A public build reads stable when the employee check fails for any
 //! reason, and the check's answer is held for a while, so focus and wake do not call Gateway each time
 //! (`held_access::channel`). A verified
 //! update waits until the person chooses Restart to update in Settings › App or in the tray's menu (`tray.rs`, from
 //! [`offered`]); `install.rs` installs it, including the macOS app bundle from its signed `.dmg`.
 //!
-//! The release puts the update key (a release secret) in `NEXUS_UPDATER_PUBKEY` at build time
-//! (the release workflow).
+//! The release puts the update keys in `NEXUS_UPDATER_PUBKEY` at build time (the release workflow): the active key,
+//! then the next key, separated by whitespace (`nexus_desktop_updates::verify`). It puts the stable feed's keys in
+//! `NEXUS_UPDATER_STABLE_PUBKEY`: a beta build checks the stable feed's files with them ([`feed_key`]).
 //! A build without it, or one run from `target/`, has no updater, and says so.
 
 pub mod install;
@@ -23,8 +25,33 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use nexus_desktop_updates::http::{self, Mode, Prepared};
 use nexus_desktop_updates::{App, Coordinator, Disabled, Failure, Phase, Snapshot, Trigger};
 
-/// The update key: the base64 of a minisign public key file.
+/// The update keys: the base64 of one or more minisign public key files, separated by whitespace.
 const PUBKEY: Option<&str> = option_env!("NEXUS_UPDATER_PUBKEY");
+
+/// The stable feed's keys, for a build of another channel that also reads stable. Stable and internal builds carry them
+/// as [`PUBKEY`] too.
+const STABLE_PUBKEY: Option<&str> = crate::services::config::UPDATER_STABLE_PUBKEY;
+
+/// The keys that check `feed`'s files in a build of channel `build`, which carries `own` (its own channel's keys) and
+/// `stable` (the stable feed's keys). Stable and internal builds carry the stable key file as their own keys, and the
+/// internal channel signs with a key from it. A beta build carries the beta keys: it checks the stable feed with
+/// `stable` only, and skips that feed in a build without them. `None` means this build does not read `feed`.
+fn feed_key<'a>(
+    feed: nexus_desktop_updates::Channel,
+    build: Option<nexus_desktop_updates::Channel>,
+    own: Option<&'a str>,
+    stable: Option<&'a str>,
+) -> Option<&'a str> {
+    use nexus_desktop_updates::Channel::{Beta, Internal, Stable};
+    let present = |key: Option<&'a str>| key.map(str::trim).filter(|key| !key.is_empty());
+    let build = build?;
+    match (feed, build) {
+        (Stable, Beta) => present(stable),
+        (Stable, Stable | Internal) => present(stable).or(present(own)),
+        (Internal, Stable | Internal) | (Beta, Beta) => present(own),
+        (Internal, Beta) | (Beta, Stable | Internal) => None,
+    }
+}
 
 /// The update key this build carries, `None` in a keyless build. It also checks the Nexus host (`machines.rs`).
 pub fn verification_key() -> Option<&'static str> {
@@ -144,7 +171,7 @@ pub fn start() {
 /// `?update=ready`: `NEXUS_GPUI_UPDATE=ready` shows 0.9.0 as ready and checks nothing.
 /// Restart says no update is ready, since there is nothing to install. A release build ignores it.
 fn standing_in() -> bool {
-    cfg!(debug_assertions) && std::env::var("NEXUS_GPUI_UPDATE").is_ok_and(|value| value == "ready")
+    cfg!(debug_assertions) && crate::services::config::gpui_update_is_ready()
 }
 
 fn stand_in(coordinator: &mut Coordinator) {
@@ -361,27 +388,59 @@ async fn check_feed(
         publish(updates, &mut coordinator);
         coordinator.snapshot.ready_version.clone()
     };
-    let feed = http::Feed {
-        client: http::client()?,
-        app: App::Desktop,
-        endpoint: channel.feed(App::Desktop).to_string(),
-        target: nexus_desktop_updates::manifest::package_target().unwrap_or_default(),
-        installed: installed.to_string(),
-        pubkey: PUBKEY.unwrap_or_default().to_string(),
-        authorization,
-        mode: MODE,
-        cache: Some(nexus_desktop_updates::cache::Cache::new(
-            crate::paths::cache_dir().join("updates"),
-        )),
-        progress: Box::new(move |version, received, total, verifying| {
-            let mut coordinator = lock(&updates.coordinator);
-            if coordinator.generation == generation {
-                coordinator.progress(version, received, total, verifying);
-                publish(updates, &mut coordinator);
-            }
-        }),
-    };
-    nexus_desktop_updates::fetch_channel(&feed, installed, ready.as_deref(), Some(channel)).await
+    let client = http::client()?;
+    let target = nexus_desktop_updates::manifest::package_target().unwrap_or_default();
+    let build = nexus_desktop_updates::Channel::of(installed);
+    let feeds = channel
+        .feeds()
+        .iter()
+        .filter_map(|&served| {
+            let key = feed_key(served, build, PUBKEY, STABLE_PUBKEY)?;
+            Some((
+                served,
+                http::Feed {
+                    client: client.clone(),
+                    app: App::Desktop,
+                    endpoint: served.feed(App::Desktop).to_string(),
+                    target: target.clone(),
+                    installed: installed.to_string(),
+                    pubkey: key.to_string(),
+                    // The download credential is the internal folder's only.
+                    authorization: authorization
+                        .clone()
+                        .filter(|_| served == nexus_desktop_updates::Channel::Internal),
+                    mode: MODE,
+                    cache: Some(nexus_desktop_updates::cache::Cache::new(cache_dir(channel, served))),
+                    progress: progress(updates, generation),
+                },
+            ))
+        })
+        .collect::<Vec<_>>();
+    let feeds = feeds.iter().map(|(served, feed)| (*served, feed)).collect::<Vec<_>>();
+    nexus_desktop_updates::fetch_newest(&feeds, installed, ready.as_deref(), Some(channel)).await
+}
+
+/// Where a feed keeps its completed download. Each feed of a channel has its own folder: a feed with nothing newer
+/// clears its folder, and must not clear the other feed's download. The channel's own feed keeps the folder that
+/// builds before the second feed used.
+fn cache_dir(channel: nexus_desktop_updates::Channel, served: nexus_desktop_updates::Channel) -> std::path::PathBuf {
+    let updates = crate::paths::cache_dir().join("updates");
+    if served == channel {
+        updates
+    } else {
+        updates.join("stable")
+    }
+}
+
+/// The download's progress, into the session's snapshot.
+fn progress(updates: &'static Updates, generation: u64) -> http::Progress {
+    Box::new(move |version, received, total, verifying| {
+        let mut coordinator = lock(&updates.coordinator);
+        if coordinator.generation == generation {
+            coordinator.progress(version, received, total, verifying);
+            publish(updates, &mut coordinator);
+        }
+    })
 }
 
 /// The verified release to install, taken for Restart to update. The state moves to installing.
@@ -457,6 +516,7 @@ pub fn status(snapshot: &Snapshot, announced: bool) -> String {
         .map(|channel| match channel {
             nexus_desktop_updates::Channel::Stable => "stable",
             nexus_desktop_updates::Channel::Internal => "internal",
+            nexus_desktop_updates::Channel::Beta => "beta",
         })
         .unwrap_or("configured");
     match snapshot.phase {
@@ -480,9 +540,12 @@ pub fn status(snapshot: &Snapshot, announced: bool) -> String {
         ),
         Phase::Installing => "Installing the update and restarting…".into(),
         Phase::Error => "The update could not be prepared.".into(),
-        Phase::Idle if snapshot.last_check.is_some() => {
-            format!("No newer update is published to the {channel} channel.")
-        }
+        Phase::Idle if snapshot.last_check.is_some() => match snapshot.channel {
+            Some(nexus_desktop_updates::Channel::Internal | nexus_desktop_updates::Channel::Beta) => {
+                format!("No newer update is published to the {channel} or stable channel.")
+            }
+            _ => format!("No newer update is published to the {channel} channel."),
+        },
         Phase::Idle if automatic() => "Updates are checked automatically.".into(),
         Phase::Idle => "Choose Check for updates to check manually.".into(),
     }
@@ -512,10 +575,8 @@ mod tests {
         assert_eq!(disabled(false, Some("key"), "0.1.2"), Some(Disabled::NoUpdater));
         assert_eq!(disabled(true, None, "0.1.2"), Some(Disabled::MissingKey));
         assert_eq!(disabled(true, Some(" "), "0.1.2"), Some(Disabled::MissingKey));
-        assert_eq!(
-            disabled(true, Some("key"), "0.1.2-beta.1"),
-            Some(Disabled::InvalidConfig)
-        );
+        assert_eq!(disabled(true, Some("key"), "0.1.2-beta.1"), None);
+        assert_eq!(disabled(true, Some("key"), "0.1.2-rc.1"), Some(Disabled::InvalidConfig));
         assert_eq!(disabled(true, Some("key"), "0.1.2"), None);
         assert_eq!(disabled(true, Some("key"), "0.1.3-internal.4"), None);
     }
@@ -528,8 +589,14 @@ mod tests {
         snapshot.channel = Some(nexus_desktop_updates::Channel::Internal);
         assert_eq!(
             status(&snapshot, false),
-            "No newer update is published to the internal channel."
+            "No newer update is published to the internal or stable channel."
         );
+        snapshot.channel = Some(nexus_desktop_updates::Channel::Stable);
+        assert_eq!(
+            status(&snapshot, false),
+            "No newer update is published to the stable channel."
+        );
+        snapshot.channel = Some(nexus_desktop_updates::Channel::Internal);
         snapshot.phase = Phase::Ready;
         snapshot.ready_version = Some("0.1.3".into());
         assert!(status(&snapshot, false).ends_with("Restart when your work is finished."));
@@ -537,6 +604,37 @@ mod tests {
         // A broken build offers the desktop app's download page, which gives this app.
         let broken = Coordinator::of(App::Desktop, "0.1.2".into(), Some(Disabled::MissingKey), 0);
         assert!(broken.snapshot.manual.is_some());
+    }
+
+    #[test]
+    fn each_feed_is_checked_with_its_own_keys() {
+        use nexus_desktop_updates::Channel::{Beta, Internal, Stable};
+        let (own, stable) = (Some("own"), Some("stable"));
+        // Stable and internal builds carry the stable keys as their own, for both feeds they read.
+        for build in [Stable, Internal] {
+            assert_eq!(feed_key(Stable, Some(build), own, None), own);
+            assert_eq!(feed_key(Stable, Some(build), own, stable), stable);
+            assert_eq!(feed_key(Internal, Some(build), own, stable), own);
+            assert_eq!(feed_key(Beta, Some(build), own, stable), None);
+        }
+        // A beta build checks its feed with the beta keys and stable with the stable keys only.
+        assert_eq!(feed_key(Beta, Some(Beta), own, stable), own);
+        assert_eq!(feed_key(Stable, Some(Beta), own, stable), stable);
+        assert_eq!(feed_key(Stable, Some(Beta), own, None), None);
+        assert_eq!(feed_key(Stable, Some(Beta), own, Some(" ")), None);
+        assert_eq!(feed_key(Internal, Some(Beta), own, stable), None);
+        assert_eq!(feed_key(Stable, None, own, stable), None);
+    }
+
+    #[test]
+    fn each_feed_keeps_its_download_in_its_own_folder() {
+        use nexus_desktop_updates::Channel::{Beta, Internal, Stable};
+        let updates = crate::paths::cache_dir().join("updates");
+        assert_eq!(cache_dir(Stable, Stable), updates);
+        assert_eq!(cache_dir(Internal, Internal), updates);
+        assert_eq!(cache_dir(Beta, Beta), updates);
+        assert_eq!(cache_dir(Internal, Stable), updates.join("stable"));
+        assert_eq!(cache_dir(Beta, Stable), updates.join("stable"));
     }
 
     #[test]
@@ -617,12 +715,12 @@ mod tests {
     /// coordinator makes it ready, and only then is Restart to Update offered. An announcement alone cannot offer it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_verified_update_from_a_feed_is_offered_for_restart() {
-        let release = std::env::var_os("NEXUS_GPUI_UPDATE_RELEASE")
+        let release = crate::services::config::gpui_update_release()
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| {
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/nexus-desktop-updates/fixtures")
             });
-        let version = std::env::var("NEXUS_GPUI_UPDATE_VERSION").unwrap_or_else(|_| "1.0.0".into());
+        let version = crate::services::config::gpui_update_version().unwrap_or_else(|| "1.0.0".into());
         let (folder, pubkey) = folder_feed(&release, &version);
         assert_eq!(MODE, Mode::Install);
         for mode in [MODE, Mode::Announce] {

@@ -38,9 +38,9 @@ impl Workbench {
 
     /// Adds a schedule on the caller's project, as the caller's agent asked. A schedule for another agent takes that
     /// agent's default model, the nearest effort it has under the caller's ([`effort_across`]), and its own sign-in
-    /// when Gateway has no route for it ([`child_via`]). With "Disable cross-agent subsessions" on, another agent is
-    /// refused.
-    pub fn schedule_for(&self, caller: &str, request: AgentSchedule) -> Result<ScheduleView, OrchError> {
+    /// when Gateway has no route for it ([`child_via`]). With "Enable cross-agent subsessions" off, another agent is
+    /// refused. An unknown or ambiguous explicit model returns `unknown_model`.
+    pub async fn schedule_for(&self, caller: &str, mut request: AgentSchedule) -> Result<ScheduleView, OrchError> {
         let summary = self.caller_summary(caller)?;
         let agent = request.agent.unwrap_or(summary.agent);
         let same_agent = agent == summary.agent;
@@ -50,12 +50,19 @@ impl Workbench {
                 cross_agent_refusal(summary.agent, "schedules only {agent} sessions"),
             ));
         }
+        self.subsession_agent_allowed(agent)?;
         let mode = request
             .permission_mode
             .unwrap_or(summary.permission_mode)
             .lower(summary.permission_mode);
         if let Some(refusal) = mode_refusal(agent, mode, summary.permission_mode) {
             return Err(OrchError::new(OrchCode::BadInput, refusal));
+        }
+        if let Some(model) = self
+            .resolve_linked_model(agent, request.model.as_deref(), crate::orchestra::tools::SCHEDULE)
+            .await?
+        {
+            request.model = Some(model);
         }
         let input = ScheduleInput {
             project_id: summary.project_id.clone(),

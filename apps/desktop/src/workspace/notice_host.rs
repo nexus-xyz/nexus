@@ -2,13 +2,17 @@
 //! its action (Undo after an archive) when it has one, and Dismiss. One at a time, and a newer one replaces the older
 //! (`nexus_desktop_core::notice`). It stays over the foot of whichever page is open, so it outlives the menu or the
 //! session that raised it.
+//!
+//! Under those, the notice Nexus posts for desktop users (`services/server_notice.rs`): it shows while the window has
+//! no notice of its own, with Download and Dismiss. Dismiss hides it until it changes or the app restarts.
 
+use crate::workspace::glass::FloatingGround;
 use std::time::Duration;
 
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use nexus_desktop_core::notice::Notices;
+use nexus_desktop_core::notice::{Notice, Notices};
 
 use super::Workspace;
 use crate::pages::ui;
@@ -23,6 +27,8 @@ pub enum NoticeDo {
     RestoreCommands(Entity<crate::side::shared_terminals::SharedTerminals>, Vec<String>),
     /// Undo: put back what the dropped sessions changed (`session_drop_undo.rs`).
     UndoDrop(Vec<super::session_drop_undo::DropUndo>),
+    /// Undo: put a deleted section back, with its sessions (`sidebar_sections.rs`).
+    RestoreSection(crate::project_groups::RemovedSection),
     ForceDelete {
         session: String,
         title: String,
@@ -42,83 +48,225 @@ impl NoticeDo {
 /// The notice's state in one app window.
 pub type NoticeState = Notices<NoticeDo>;
 
-impl Workspace {
-    /// Show `text` at the foot of the window for `stay`, with `action`'s button when given, in place of any notice on
-    /// screen. Answers the notice's id, for its owner to take it away early.
-    pub(super) fn show_notice(
+/// What the notice asks of its window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoticeEvent {
+    /// The person pressed the action of the notice with this id. The window runs it (`run_notice_action`).
+    Act(u64),
+}
+
+/// The notice at the foot of one window, with its exit. It is its own view: a notice that comes, goes or fades
+/// notifies it, not the Workspace, so the panes that observe the Workspace (`pane.rs`) keep their cached frames.
+#[derive(Default)]
+pub(super) struct NoticeHost {
+    list: NoticeState,
+    motion: crate::command_tray::Motion,
+    /// The notice on screen, kept through its exit after it is dismissed.
+    closing: Option<Notice<NoticeDo>>,
+    /// Nexus's notice for this build, if it has one (`services/server_notice.rs`).
+    server: Option<nexus_desktop_updates::notice::Shown>,
+    /// The server notice that Dismiss hid. A changed notice shows again.
+    server_dismissed: Option<nexus_desktop_updates::notice::Shown>,
+    _server_watch: Option<Task<()>>,
+}
+
+impl EventEmitter<NoticeEvent> for NoticeHost {}
+
+impl NoticeHost {
+    /// A window's notice view, whose action presses reach `run_notice_action`.
+    pub(super) fn mount(
+        subscriptions: &mut Vec<Subscription>,
+        panel: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Entity<Self> {
+        let notices = cx.new(|cx| {
+            let mut host = Self::default();
+            // The panel's window is the chat alone: Settings there has the update.
+            if !panel {
+                host.follow_server_notice(cx);
+            }
+            host
+        });
+        subscriptions.push(cx.subscribe_in(
+            &notices,
+            window,
+            |this, _, event: &NoticeEvent, window, cx| match event {
+                NoticeEvent::Act(id) => this.run_notice_action(*id, window, cx),
+            },
+        ));
+        notices
+    }
+
+    /// Show Nexus's notice for this build as it changes.
+    fn follow_server_notice(&mut self, cx: &mut Context<Self>) {
+        let mut changes = crate::services::server_notice::subscribe();
+        let now = changes.borrow_and_update().clone();
+        self.set_server(now.as_ref().and_then(crate::services::server_notice::shown), cx);
+        self._server_watch = Some(cx.spawn(async move |this, cx| {
+            while changes.changed().await.is_ok() {
+                let notice = changes.borrow_and_update().clone();
+                let shown = notice.as_ref().and_then(crate::services::server_notice::shown);
+                if this.update(cx, |this, cx| this.set_server(shown, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Nexus's notice for this build, or none.
+    pub(super) fn set_server(&mut self, shown: Option<nexus_desktop_updates::notice::Shown>, cx: &mut Context<Self>) {
+        if self.server != shown {
+            self.server = shown;
+            cx.notify();
+        }
+    }
+
+    /// Hide the server notice on screen until it changes.
+    fn dismiss_server(&mut self, cx: &mut Context<Self>) {
+        self.server_dismissed = self.server.clone();
+        cx.notify();
+    }
+
+    /// The server notice to draw: while no notice of this window's is on screen or leaving, and until Dismiss.
+    fn server_on_screen(&self) -> Option<&nexus_desktop_updates::notice::Shown> {
+        let shown = self.server.as_ref()?;
+        let free = self.list.current().is_none() && !self.motion.visible();
+        (free && self.server_dismissed.as_ref() != Some(shown)).then_some(shown)
+    }
+
+    /// The server notice, at the foot of the window: its text, Download and Dismiss.
+    fn server_card(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let shown = self.server_on_screen()?.clone();
+        let url = shown.url.clone();
+        let download = if shown.required {
+            ui::primary_button("wb-server-notice-download", "Download", palette)
+        } else {
+            ui::button("wb-server-notice-download", "Download", palette)
+        };
+        let card = h_flex()
+            .id("wb-server-notice")
+            .occlude()
+            .max_w(px(560.))
+            .gap(px(12.))
+            .py(px(8.))
+            .px(px(12.))
+            .rounded(px(12.))
+            .floating_ground(12.0, palette.pop, true, &palette)
+            .border_1()
+            .border_color(palette.border)
+            .shadow(palette.pop_shadow(palette.border))
+            .text_size(px(13.))
+            .text_color(if shown.required {
+                palette.foreground
+            } else {
+                palette.muted
+            })
+            .child(
+                h_flex()
+                    .min_w(px(0.))
+                    .gap(px(8.))
+                    .child(div().flex_none().size(px(5.)).rounded_full().bg(if shown.required {
+                        palette.warning
+                    } else {
+                        palette.faint
+                    }))
+                    .child(div().min_w(px(0.)).child(SharedString::from(shown.text.clone()))),
+            )
+            .child(download.on_click(move |_, _, cx| crate::external_link::open(&url, cx)))
+            .child(
+                ui::button("wb-server-notice-dismiss", "Dismiss", palette)
+                    .on_click(cx.listener(move |this, _, _, cx| this.dismiss_server(cx))),
+            );
+        Some(
+            deferred(
+                h_flex()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(16.))
+                    .px(px(16.))
+                    .justify_center()
+                    .child(card),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
+    /// The notice on screen, if any.
+    pub(super) fn current(&self) -> Option<&Notice<NoticeDo>> {
+        self.list.current()
+    }
+
+    /// Show `text`, with `action`'s button when given, in place of any notice on screen, until it is dismissed.
+    pub(super) fn show(
         &mut self,
         text: impl Into<String>,
-        action: Option<(&str, NoticeDo)>,
-        stay: Duration,
+        action: Option<(String, NoticeDo)>,
         cx: &mut Context<Self>,
     ) -> u64 {
-        let id = self
-            .notices
-            .show(text, action.map(|(label, action)| (label.to_string(), action)));
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(stay).await;
-            let _ = this.update(cx, |this, cx| {
-                // A newer notice is not this one's to take away.
-                if this.notices.dismiss(Some(id)) {
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        let id = self.list.show(text, action);
         cx.notify();
         id
     }
 
-    pub(super) fn show_delete_warning(&mut self, session: String, title: String, cx: &mut Context<Self>) {
-        let text = format!("“{title}” has uncommitted changes or unpushed commits.");
-        self.notices.show(
-            text,
-            Some(("Force delete".into(), NoticeDo::ForceDelete { session, title })),
-        );
-        cx.notify();
+    /// Show `text` for `stay`, as [`Self::show`].
+    pub(super) fn show_for(
+        &mut self,
+        text: impl Into<String>,
+        action: Option<(String, NoticeDo)>,
+        stay: Duration,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let id = self.show(text, action, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(stay).await;
+            // A newer notice is not this one's to take away. A closed window has no notice left to take away.
+            this.update(cx, |this, cx| this.dismiss(Some(id), cx)).ok();
+        })
+        .detach();
+        id
     }
 
-    pub(super) fn dismiss_delete_notice(&mut self) {
-        if let Some(notice) = self.notices.current()
+    /// Take the notice with `id` away, or whichever is on screen for `None`. Answers whether one went.
+    pub(super) fn dismiss(&mut self, id: Option<u64>, cx: &mut Context<Self>) -> bool {
+        let gone = self.list.dismiss(id);
+        if gone {
+            cx.notify();
+        }
+        gone
+    }
+
+    /// Take away a delete warning or its confirmation, and no other notice.
+    pub(super) fn dismiss_delete(&mut self, cx: &mut Context<Self>) {
+        if let Some(notice) = self.list.current()
             && notice.action.as_ref().is_some_and(|(_, action)| action.is_delete())
         {
-            self.notices.dismiss(Some(notice.id));
+            let id = notice.id;
+            self.dismiss(Some(id), cx);
         }
     }
 
-    fn run_notice_action(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        match self.notices.run_action(id) {
-            Some(NoticeDo::Restore(ids)) => self.restore_sessions(ids, cx),
-            Some(NoticeDo::RestoreCommands(source, ids)) => {
-                source.update(cx, |source, cx| source.undo_delete(ids, cx));
-            }
-            Some(NoticeDo::UndoDrop(undo)) => self.undo_drop(undo, cx),
-            Some(NoticeDo::ForceDelete { session, title }) => {
-                let dismiss = cx.focus_handle();
-                window.focus(&dismiss, cx);
-                self.notices.show(
-                    format!("This deletes “{title}” and its worktree, including uncommitted changes and any nested repositories or submodules. Local-only commits in nested repositories or on a detached HEAD can be lost."),
-                    Some(("Confirm delete".into(), NoticeDo::ConfirmDelete { session, dismiss })),
-                );
-            }
-            Some(NoticeDo::ConfirmDelete { session, .. }) => self.delete_session_on_runner(session, true, window, cx),
-            None => {}
-        }
+    /// The action of the notice with `id`, once, while it is still the one on screen. The notice goes with it.
+    pub(super) fn take_action(&mut self, id: u64, cx: &mut Context<Self>) -> Option<NoticeDo> {
+        let action = self.list.run_action(id);
         cx.notify();
+        action
     }
 
     /// The notice over the foot of the window, centred, with its action and Dismiss.
-    pub(super) fn render_notice(&mut self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let active = self.notices.current().is_some();
-        let opacity = self.notice_motion.sample(active, cx);
-        if let Some(notice) = self.notices.current() {
-            self.closing_notice = Some(notice.clone());
+    fn card(&mut self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let active = self.list.current().is_some();
+        let opacity = self.motion.sample(active, cx);
+        if let Some(notice) = self.list.current() {
+            self.closing = Some(notice.clone());
         }
-        if !active && !self.notice_motion.visible() {
-            self.closing_notice = None;
+        if !active && !self.motion.visible() {
+            self.closing = None;
             return None;
         }
-        let notice = self.closing_notice.as_ref()?;
+        let notice = self.closing.as_ref()?;
         let id = notice.id;
         let card = h_flex()
             .id("wb-notice")
@@ -131,7 +279,7 @@ impl Workspace {
             .py(px(8.))
             .px(px(12.))
             .rounded(px(12.))
-            .bg(palette.pop)
+            .floating_ground(12.0, palette.pop, true, &palette)
             .border_1()
             .border_color(palette.border)
             .shadow(palette.pop_shadow(palette.border))
@@ -154,9 +302,9 @@ impl Workspace {
                     ui::button("wb-notice-action", label, palette)
                 };
                 button.when(active, |button| {
-                    button.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    button.on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
                         if !destructive || event.click_count() == 1 {
-                            this.run_notice_action(id, window, cx);
+                            cx.emit(NoticeEvent::Act(id));
                         }
                     }))
                 })
@@ -177,8 +325,7 @@ impl Workspace {
                         },
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.notices.dismiss(Some(id));
-                        cx.notify();
+                        this.dismiss(Some(id), cx);
                     })),
             );
         Some(
@@ -195,6 +342,118 @@ impl Workspace {
             .with_priority(2)
             .into_any_element(),
         )
+    }
+}
+
+impl Render for NoticeHost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The workspace sets the window's colours before its children draw (`pages::Theme`).
+        let palette = crate::pages::palette(cx);
+        self.card(palette, cx)
+            .or_else(|| self.server_card(palette, cx))
+            .unwrap_or_else(|| div().into_any_element())
+    }
+}
+
+/// Everything else a window keeps about the prompts that appear over its content: the update, withdrawn-build and
+/// offline notices, the crash and usage questions, and the feedback dialog. Each still draws as part of the window.
+pub(super) struct Prompts {
+    /// A verified update's toast, in an app window (`update_toast.rs`).
+    pub(super) update_toast: super::update_toast::UpdateToast,
+    /// The notice for a withdrawn build, in an app window (`revoked_notice.rs`).
+    pub(super) revoked_notice: super::revoked_notice::RevokedNotice,
+    /// The one offline strip under the title bar (`offline_strip.rs`).
+    pub(super) offline_strip: super::offline_strip::OfflineStrip,
+    /// The review of agents an update stopped (`update_restart.rs`).
+    pub(super) update_restart: super::update_restart::UpdateRestart,
+    /// "Restart with N agents running?" before an update, its own view (`restart_prompt.rs`).
+    pub(super) restart_prompt: Entity<super::restart_prompt::RestartPrompt>,
+    /// The prompt after a crash, its own view (`crash_prompt.rs`), and the send or the read of the crash in flight.
+    pub(super) crash_prompt: Entity<super::crash_prompt::CrashPrompt>,
+    pub(super) crash_task: Option<Task<()>>,
+    /// The first start's question about usage data, its own view (`usage_prompt.rs`).
+    pub(super) usage_prompt: Entity<super::usage_prompt::UsagePrompt>,
+    /// The prompt for a client that asks for outside access, its own view (`outside_prompt.rs`).
+    pub(super) outside_prompt: Entity<super::outside_prompt::OutsidePrompt>,
+    /// Send Feedback… (`feedback_dialog.rs`).
+    pub(super) feedback: super::feedback_dialog::FeedbackSlot,
+}
+
+impl Prompts {
+    pub(super) fn new(
+        update_toast: super::update_toast::UpdateToast,
+        revoked_notice: super::revoked_notice::RevokedNotice,
+        offline_strip: super::offline_strip::OfflineStrip,
+        crash_prompt: Entity<super::crash_prompt::CrashPrompt>,
+        usage_prompt: Entity<super::usage_prompt::UsagePrompt>,
+        outside_prompt: Entity<super::outside_prompt::OutsidePrompt>,
+        restart_prompt: Entity<super::restart_prompt::RestartPrompt>,
+    ) -> Self {
+        Self {
+            update_toast,
+            revoked_notice,
+            offline_strip,
+            update_restart: Default::default(),
+            restart_prompt,
+            crash_prompt,
+            crash_task: None,
+            usage_prompt,
+            outside_prompt,
+            feedback: Default::default(),
+        }
+    }
+}
+
+impl Workspace {
+    /// Show `text` at the foot of the window for `stay`, with `action`'s button when given, in place of any notice on
+    /// screen. Answers the notice's id, for its owner to take it away early.
+    pub(super) fn show_notice(
+        &mut self,
+        text: impl Into<String>,
+        action: Option<(&str, NoticeDo)>,
+        stay: Duration,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let action = action.map(|(label, action)| (label.to_string(), action));
+        self.notices
+            .update(cx, |notices, cx| notices.show_for(text, action, stay, cx))
+    }
+
+    pub(super) fn show_delete_warning(&mut self, session: String, title: String, cx: &mut Context<Self>) {
+        let text = format!("“{title}” has uncommitted changes or unpushed commits.");
+        let action = Some(("Force delete".to_string(), NoticeDo::ForceDelete { session, title }));
+        self.notices.update(cx, |notices, cx| {
+            notices.show(text, action, cx);
+        });
+    }
+
+    pub(super) fn dismiss_delete_notice(&mut self, cx: &mut Context<Self>) {
+        self.notices.update(cx, |notices, cx| notices.dismiss_delete(cx));
+    }
+
+    pub(super) fn run_notice_action(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        match self.notices.update(cx, |notices, cx| notices.take_action(id, cx)) {
+            Some(NoticeDo::Restore(ids)) => self.restore_sessions(ids, cx),
+            Some(NoticeDo::RestoreCommands(source, ids)) => {
+                source.update(cx, |source, cx| source.undo_delete(ids, cx));
+            }
+            Some(NoticeDo::UndoDrop(undo)) => self.undo_drop(undo, cx),
+            Some(NoticeDo::RestoreSection(removed)) => self.restore_section(removed, cx),
+            Some(NoticeDo::ForceDelete { session, title }) => {
+                let dismiss = cx.focus_handle();
+                window.focus(&dismiss, cx);
+                self.notices.update(cx, |notices, cx| {
+                    notices.show(
+                        format!("This deletes “{title}” and its worktree, including uncommitted changes and any nested repositories or submodules. Local-only commits in nested repositories or on a detached HEAD can be lost."),
+                        Some(("Confirm delete".into(), NoticeDo::ConfirmDelete { session, dismiss })),
+                        cx,
+                    );
+                });
+            }
+            Some(NoticeDo::ConfirmDelete { session, .. }) => self.delete_session_on_runner(session, true, window, cx),
+            None => {}
+        }
+        cx.notify();
     }
 }
 
@@ -239,13 +498,13 @@ mod tests {
                     receive
                 }),
             );
-            workspace.run_fixtures.insert("dirty".into(), runs);
+            workspace.code_state.run_fixtures.insert("dirty".into(), runs);
             workspace.show_delete_warning("dirty".into(), "Dirty worktree".into(), cx);
-            let warning = workspace.notices.current().unwrap();
+            let warning = workspace.notices.read(cx).current().unwrap().clone();
             let first = warning.id;
             assert_eq!(warning.action.as_ref().unwrap().0, "Force delete");
             workspace.run_notice_action(first, window, cx);
-            let confirmation = workspace.notices.current().unwrap();
+            let confirmation = workspace.notices.read(cx).current().unwrap().clone();
             let second = confirmation.id;
             assert_eq!(confirmation.action.as_ref().unwrap().0, "Confirm delete");
             assert!(confirmation.text.contains("submodules"));
@@ -270,35 +529,138 @@ mod tests {
     #[gpui_kit::test]
     fn dismissal_retains_the_notice_for_exit_and_replacement_keeps_the_new_action(cx: &mut TestAppContext) {
         let (workspace, cx) = workspace(cx);
-        workspace.update_in(cx, |workspace, _, cx| {
+        let notices = workspace.read_with(cx, |workspace, _| workspace.notices.clone());
+        notices.update(cx, |notices, cx| {
             let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
-            let first = workspace.notices.show(
+            let first = notices.show(
                 "Deleted commands",
                 Some(("Undo".into(), NoticeDo::Restore(vec!["first".into()]))),
+                cx,
             );
-            assert!(workspace.render_notice(palette, cx).is_some());
-            assert!(workspace.notices.dismiss(Some(first)));
-            let closing = workspace.render_notice(palette, cx);
+            assert!(notices.card(palette, cx).is_some());
+            assert!(notices.dismiss(Some(first), cx));
+            let closing = notices.card(palette, cx);
             if cx.reduce_motion() {
                 assert!(closing.is_none());
-                assert!(workspace.closing_notice.is_none());
+                assert!(notices.closing.is_none());
             } else {
                 assert!(closing.is_some(), "dismissal must keep the exit frame mounted");
-                assert_eq!(workspace.closing_notice.as_ref().unwrap().id, first);
+                assert_eq!(notices.closing.as_ref().unwrap().id, first);
             }
-            let second = workspace.notices.show(
+            let second = notices.show(
                 "New deletion",
                 Some(("Undo".into(), NoticeDo::Restore(vec!["second".into()]))),
+                cx,
             );
-            assert!(workspace.render_notice(palette, cx).is_some());
-            assert_eq!(workspace.closing_notice.as_ref().unwrap().id, second);
-            assert!(!workspace.notices.dismiss(Some(first)));
-            assert_eq!(workspace.notices.run_action(first), None);
+            assert!(notices.card(palette, cx).is_some());
+            assert_eq!(notices.closing.as_ref().unwrap().id, second);
+            assert!(!notices.dismiss(Some(first), cx));
+            assert_eq!(notices.take_action(first, cx), None);
             assert_eq!(
-                workspace.notices.run_action(second),
+                notices.take_action(second, cx),
                 Some(NoticeDo::Restore(vec!["second".into()])),
             );
-            assert_eq!(workspace.notices.run_action(second), None);
+            assert_eq!(notices.take_action(second, cx), None);
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_notice_notifies_its_own_view_and_not_the_workspace(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let (workspace, cx) = workspace(cx);
+        cx.run_until_parked();
+        let notices = workspace.read_with(cx, |workspace, _| workspace.notices.clone());
+        let workspace_notifies = Rc::new(Cell::new(0));
+        let notice_notifies = Rc::new(Cell::new(0));
+        let _watch = cx.update(|_, cx| {
+            let (workspace_seen, notice_seen) = (workspace_notifies.clone(), notice_notifies.clone());
+            (
+                cx.observe(&workspace, move |_, _| workspace_seen.set(workspace_seen.get() + 1)),
+                cx.observe(&notices, move |_, _| notice_seen.set(notice_seen.get() + 1)),
+            )
+        });
+
+        let id = workspace.update(cx, |workspace, cx| {
+            workspace.show_notice("Archived “Fix the build”", None, Duration::from_secs(8), cx)
+        });
+        assert_eq!(
+            notices.read_with(cx, |notices, _| notices.current().map(|notice| notice.text.clone())),
+            Some("Archived “Fix the build”".to_string()),
+        );
+        assert!(notice_notifies.get() > 0, "a new notice notifies the notice view");
+        assert_eq!(workspace_notifies.get(), 0, "a new notice leaves the Workspace be");
+
+        notice_notifies.set(0);
+        assert!(notices.update(cx, |notices, cx| notices.dismiss(Some(id), cx)));
+        assert!(notices.read_with(cx, |notices, _| notices.current().is_none()));
+        assert!(notice_notifies.get() > 0, "a dismissal notifies the notice view");
+        assert_eq!(workspace_notifies.get(), 0, "a dismissal leaves the Workspace be");
+    }
+
+    #[gpui_kit::test]
+    fn the_server_notice_shows_under_the_windows_own_and_dismiss_hides_it_until_it_changes(cx: &mut TestAppContext) {
+        use nexus_desktop_updates::notice::Shown;
+        let (workspace, cx) = workspace(cx);
+        let notices = workspace.read_with(cx, |workspace, _| workspace.notices.clone());
+        notices.update(cx, |notices, cx| {
+            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
+            assert!(notices.server_card(palette, cx).is_none(), "no notice is posted");
+            let posted = Shown {
+                text: "This version of Nexus (0.11.3) must be updated to 0.11.4 or later.".into(),
+                url: "https://nexus.inc/download".into(),
+                required: true,
+            };
+            notices.set_server(Some(posted.clone()), cx);
+            assert_eq!(notices.server_on_screen(), Some(&posted));
+            assert!(notices.server_card(palette, cx).is_some());
+            // Dismiss hides it until it changes.
+            notices.dismiss_server(cx);
+            assert_eq!(notices.server_on_screen(), None);
+            notices.set_server(Some(posted.clone()), cx);
+            assert_eq!(notices.server_on_screen(), None);
+            let changed = Shown {
+                text: "Nexus 0.11.5 is out.".into(),
+                required: false,
+                ..posted
+            };
+            notices.set_server(Some(changed.clone()), cx);
+            assert_eq!(notices.server_on_screen(), Some(&changed));
+            // The window's own notice goes first.
+            notices.show("Archived “Fix the build”", None, cx);
+            assert_eq!(notices.server_on_screen(), None);
+            assert!(notices.card(palette, cx).is_some());
+            // A withdrawn or broken file clears it.
+            notices.set_server(None, cx);
+            assert!(notices.server.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_action_press_reaches_the_window_as_an_event(cx: &mut TestAppContext) {
+        let (workspace, cx) = workspace(cx);
+        let notices = workspace.read_with(cx, |workspace, _| workspace.notices.clone());
+        workspace.update(cx, |workspace, cx| {
+            workspace.show_delete_warning("dirty".into(), "Dirty worktree".into(), cx);
+        });
+        let warning = notices.read_with(cx, |notices, _| notices.current().unwrap().id);
+        notices.update(cx, |_, cx| cx.emit(NoticeEvent::Act(warning)));
+        cx.run_until_parked();
+        let confirmation = notices.read_with(cx, |notices, _| notices.current().unwrap().clone());
+        assert_ne!(confirmation.id, warning);
+        assert_eq!(confirmation.action.as_ref().unwrap().0, "Confirm delete");
+
+        // Leaving the organization takes a delete question away, and no other notice.
+        workspace.update(cx, |workspace, cx| workspace.dismiss_delete_notice(cx));
+        assert!(notices.read_with(cx, |notices, _| notices.current().is_none()));
+        let kept = workspace.update(cx, |workspace, cx| {
+            workspace.show_notice("Opened it in its app.", None, Duration::from_secs(8), cx)
+        });
+        workspace.update(cx, |workspace, cx| workspace.dismiss_delete_notice(cx));
+        assert_eq!(
+            notices.read_with(cx, |notices, _| notices.current().map(|notice| notice.id)),
+            Some(kept)
+        );
     }
 }

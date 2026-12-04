@@ -1,0 +1,27 @@
+// A dev container for Linux builds of the desktop app and the CLI, and the kit's and the phone app's tests.
+// Rust follows rust-toolchain.toml. Node is the LTS line CI uses (22). target/ is a volume, so builds stay fast.
+{
+  "name": "Nexus",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": ".."
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    }
+  },
+  "remoteUser": "vscode",
+  "mounts": [
+    "source=nexus-target,target=${containerWorkspaceFolder}/target,type=volume"
+  ],
+  "postCreateCommand": "sudo chown vscode \"${containerWorkspaceFolder}/target\"",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "editorconfig.editorconfig"
+      ]
+    }
+  }
+}

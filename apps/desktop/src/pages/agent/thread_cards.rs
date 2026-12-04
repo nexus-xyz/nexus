@@ -1,8 +1,8 @@
 //! The Assistant thread's cards and first open (brand v5 A1, A6·e, A9, A19), drawn from what
 //! `nexus_desktop_core::agent_cards` reads off the agent API's answers. `pages/agent.rs` places them in the thread.
 //!
-//! - The first open (A19): under the header's mark, Nexus and scope, one warm line, what the agent can read, up to
-//!   four starters and two quiet links.
+//! - The first open (A19, ASSISTANT.md §2): under the header's mark, Nexus and scope, one warm line, what the agent
+//!   can read, and up to three starters. No links under it: accounts and settings live in Settings.
 //! - The Connect card (A6·e): under an answer that needed an account. Connect opens the connector's card in Nexus UI.
 //! - The approval card (A9): a write that waits. Approve and Decline reach the agent API with the person's own token
 //!   (`decisions.rs`); a write that always asks is approved on its page in Nexus alone, so it has "Review in Nexus".
@@ -25,15 +25,41 @@ use nexus_desktop_core::agent_cards::{
 };
 
 impl AgentPage {
-    /// The first open (A19), under the header's mark, Nexus and scope: one warm line, what the agent can read, up to
-    /// four starters that each send their line, and two quiet links. Never a wizard.
+    /// The first open (A19), under the header's mark, Nexus and scope: one warm line, what the agent can read, and up
+    /// to three starters that each send their line (ASSISTANT.md §2). No links under it. Never a wizard.
     pub(super) fn first_open_view(&self, intro: &Intro, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.pane.busy();
         let headline = cards::intro_headline(intro, self.person.first_name.as_deref(), &self.name);
         let reads = cards::intro_reads(intro, Some(&self.scope), self.person.personal, &self.name);
-        let starters: Vec<_> = intro
-            .starters
-            .iter()
+        let starters = self.starter_row(cards::starters_for(Some(intro)), palette, cx);
+        v_flex()
+            .w_full()
+            .items_center()
+            .gap(px(14.))
+            .pb(px(8.))
+            .child(
+                div()
+                    .max_w(px(460.))
+                    .text_center()
+                    .text_size(px(16.))
+                    .line_height(relative(1.4))
+                    .text_color(palette.strong)
+                    .child(headline),
+            )
+            .children(reads.map(|reads| ui::note(reads, palette)))
+            .child(starters)
+    }
+
+    /// The starters of an empty conversation, the first included (ASSISTANT.md, "Starters"): one click sends the
+    /// line as the person's ask.
+    pub(super) fn starter_row(
+        &self,
+        starters: Vec<String>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let busy = self.pane.busy();
+        let chips: Vec<_> = starters
+            .into_iter()
             .enumerate()
             .map(|(ix, line)| {
                 let text = line.clone();
@@ -52,64 +78,17 @@ impl AgentPage {
                             .hover(|style| style.bg(palette.hover))
                             .on_click(cx.listener(move |this, _, window, cx| this.start_with(&text, window, cx)))
                     })
-                    .child(line.clone())
+                    .child(line)
             })
             .collect();
-        let quiet = |id: &'static str| {
-            div()
-                .id(id)
-                .text_size(px(12.5))
-                .text_color(palette.muted)
-                .cursor_pointer()
-                .hover(|style| style.text_color(palette.strong).underline())
-        };
-        let mut links = h_flex().gap(px(16.)).justify_center();
-        if intro.accounts {
-            links = links.child(
-                quiet("agent-intro-accounts")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        (this.ctx.navigate_settings)("/settings/connectors".into(), window, cx)
-                    }))
-                    .child(INTRO_ACCOUNTS),
-            );
-        }
-        if intro.discover {
-            links = links.child(
-                quiet("agent-intro-discover")
-                    .on_click(cx.listener(|this, _, window, cx| this.start_with(cards::DISCOVER_LINE, window, cx)))
-                    .child(INTRO_DISCOVER),
-            );
-        }
-        v_flex()
-            .w_full()
-            .items_center()
-            .gap(px(14.))
-            .pb(px(8.))
-            .child(
-                div()
-                    .max_w(px(460.))
-                    .text_center()
-                    .text_size(px(16.))
-                    .line_height(relative(1.4))
-                    .text_color(palette.strong)
-                    .child(headline),
-            )
-            .children(reads.map(|reads| ui::note(reads, palette)))
-            .child(
-                h_flex()
-                    .max_w(px(520.))
-                    .flex_wrap()
-                    .justify_center()
-                    .gap(px(8.))
-                    .children(starters),
-            )
-            .when(intro.accounts || intro.discover, |view| view.child(links))
+        h_flex()
+            .max_w(px(520.))
+            .flex_wrap()
+            .justify_center()
+            .gap(px(8.))
+            .children(chips)
     }
 }
-
-/// The first open's quiet links (A19): Accounts (A6) and Discover (A15).
-pub const INTRO_ACCOUNTS: &str = "Connect your accounts";
-pub const INTRO_DISCOVER: &str = "See what I can do";
 
 /// The Connect card (A6·e): the maker's mark, the service's name, one line of what Nexus would do with it, and
 /// Connect, which opens the connector's card in Nexus UI in the browser. A card, since it carries an action (A1·D).
@@ -168,6 +147,8 @@ pub struct Approval {
     pub irreversible: bool,
     /// The A9 card's To, amount, Why and exact text; None for a write from before it.
     pub ask: Option<WriteAsk>,
+    /// The connector the write goes through, by name; None when it has none.
+    pub via: Option<String>,
     /// The exact text in its parts (A7·a): an email's subject, the body, and the signature or "Sent using Nexus".
     pub text: Option<TextParts>,
     pub minutes_left: Option<i64>,
@@ -184,7 +165,7 @@ pub struct Approval {
 }
 
 impl Approval {
-    /// The card's lines under the title, as label and value: To, Amount and Why. While Edit is open, To is a field.
+    /// The card's lines under the title, as label and value: To, Via, Amount and Why. While Edit is open, To is a field.
     #[cfg(test)]
     pub fn rows(&self) -> Vec<(&'static str, String)> {
         self.rows_for(false)
@@ -197,6 +178,9 @@ impl Approval {
         let mut rows = Vec::new();
         if !ask.to.is_empty() && !editing {
             rows.push(("To", cards::write_to_text(ask)));
+        }
+        if let Some(via) = &self.via {
+            rows.push(("Via", via.clone()));
         }
         if let Some(amount) = ask.amount_usd.as_deref().and_then(cards::write_amount_text) {
             rows.push(("Amount", amount));
@@ -264,6 +248,7 @@ impl Approval {
             summary: write.summary.clone(),
             irreversible: write.effect == "irreversible",
             ask: cards::write_ask(message),
+            via: Some(cards::connector_name(write.connector.trim())).filter(|name| !name.is_empty()),
             text: cards::write_ask(message)
                 .and_then(|ask| ask.text)
                 .map(|text| cards::write_text_parts(&text, &write.arguments)),
@@ -407,37 +392,42 @@ fn edit_form(card: &str, fields: &[EditField], boxes: &EditBoxes, saving: bool, 
         }))
 }
 
-/// The approval card (A9·b): the tier by shape (a hand for Asks first, a lock and a firmer edge for Always asks;
-/// never a colour fill), what, To, the amount, Why, the exact text, then Decline and Approve, "Always allow this
-/// kind" where the card offers it, and when it expires. Once decided, how it ended.
+/// The approval card (A9·b): a permission prompt like any agent's, with no tier of its own for a send: what, To, Via
+/// (the connector), the amount, Why, the exact text, then Edit, Decline and Approve, "Always allow this kind" where the
+/// card offers it, and when it expires. A write that always asks, a payment, keeps a lock and a firmer edge (never a
+/// colour fill) with "Always asks", and offers no Approve. Once decided, how it ended.
 pub fn approval_card<V: Decides>(view: &V, id: usize, approval: Approval, cx: &mut Context<V>) -> impl IntoElement {
     {
         let palette = crate::pages::palette(cx);
         let always_asks = approval.ask.as_ref().is_some_and(|ask| ask.always_asks);
-        let tier = cards::write_tier_label(approval.ask.as_ref());
         let editing = view.decisions().editing(&approval.card).cloned();
         let rows = approval.rows_for(editing.is_some());
         let text = approval.text.clone().filter(|_| editing.is_none());
         let expired = approval.minutes_left.is_some_and(|minutes| minutes <= 0);
-        let expiry = approval.minutes_left.map(cards::write_expiry_text);
         let phase = view.decisions().phase(&approval.card).cloned();
+        // Once decided, the card says how it ended and no longer counts down.
+        let expiry = approval
+            .minutes_left
+            .map(cards::write_expiry_text)
+            .filter(|_| !matches!(phase, Some(Phase::Ended(_))));
+        // A send has no tier line: with nothing to show, there is no header row, and so no blank strip above the summary.
+        let show_head = always_asks || approval.edited || expiry.is_some();
         let card_body = card(palette)
             .when(always_asks, |card| card.border_color(palette.strong.opacity(0.5)))
-            .child(
+            .children(show_head.then(|| {
                 h_flex()
                     .gap(px(6.))
-                    .child(ui::icon(if always_asks { Lucide::Lock } else { Lucide::Hand }, palette.muted).size(px(13.)))
-                    .child(card_title(tier, palette))
-                    .children(
-                        approval
-                            .edited
-                            .then(|| meta(format!("· {}", cards::WRITE_EDITED_LABEL), palette)),
-                    )
+                    .when(always_asks, |head| {
+                        head.child(ui::icon(Lucide::Lock, palette.muted).size(px(13.)))
+                            .child(card_title(cards::write_tier_label(approval.ask.as_ref()), palette))
+                    })
+                    .children(approval.edited.then(|| {
+                        let lead = if always_asks { "· " } else { "" };
+                        meta(format!("{lead}{}", cards::WRITE_EDITED_LABEL), palette)
+                    }))
                     .child(div().flex_1())
-                    .when(!matches!(phase, Some(Phase::Ended(_))), |head| {
-                        head.children(expiry.map(|expiry| meta(expiry, palette)))
-                    }),
-            )
+                    .children(expiry.map(|expiry| meta(expiry, palette)))
+            }))
             .child(body(approval.summary.clone(), palette).font_weight(FontWeight::MEDIUM))
             .children(rows.into_iter().map(|(label, value)| {
                 h_flex()
@@ -660,6 +650,7 @@ mod tests {
             summary: "Text Ada R.".into(),
             irreversible: true,
             ask,
+            via: Some("Slack".into()),
             text: None,
             minutes_left: Some(30),
             review: Some("https://nexus.test/app/approvals/a1".into()),
@@ -687,6 +678,7 @@ mod tests {
             rows,
             vec![
                 ("To", "Ada R. · Dev L. (new to this errand)".to_string()),
+                ("Via", "Slack".to_string()),
                 ("Amount", "$31.40".to_string()),
                 ("Why", "You said “tell them”.".to_string()),
             ]
@@ -699,6 +691,28 @@ mod tests {
             "It cannot be undone. Nothing changes until you approve it."
         );
         assert_eq!(cards::write_tier_label(old.ask.as_ref()), "Asks first");
+    }
+
+    /// A send names its connector after To; a card with no connector name shows no Via row, and no tier line is a
+    /// row at all.
+    #[test]
+    fn a_send_names_its_connector_and_none_shows_no_empty_row() {
+        let ask = WriteAsk {
+            always_asks: false,
+            to: vec!["Ada R.".into()],
+            text: Some("Hi.".into()),
+            amount_usd: None,
+            why_said: None,
+            why_at: None,
+            new_to: Vec::new(),
+        };
+        let mut card = approval(Some(ask));
+        assert_eq!(
+            card.rows(),
+            vec![("To", "Ada R.".to_string()), ("Via", "Slack".to_string())]
+        );
+        card.via = None;
+        assert_eq!(card.rows(), vec![("To", "Ada R.".to_string())]);
     }
 
     #[test]

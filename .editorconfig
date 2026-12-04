@@ -1,0 +1,33 @@
+# Editor settings that match the files already in this repository (https://editorconfig.org).
+# rustfmt.toml formats Rust and sets its line width (120). .gitattributes checks every text file out with LF.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.{rs,py,ps1}]
+indent_size = 4
+
+# Generated or copied as is: icons, signatures, keys, licenses, test fixtures, lockfiles and Apple property lists.
+# A section whose glob holds a slash matches from the repository root, so these stay free of slashes.
+[{*.svg,*.sig,*.pub,*.patch,*.jsonl,*.stdout,*.txt,*-LICENSE,*.entitlements,*.plist,.SRCINFO,Cargo.lock,package-lock.json}]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
+indent_style = unset
+indent_size = unset
+
+# Vendored crates and the bundled rich-text renderer keep their upstream format.
+[{vendor/**,apps/desktop/rich-text/assets/**}]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
+indent_style = unset
+indent_size = unset

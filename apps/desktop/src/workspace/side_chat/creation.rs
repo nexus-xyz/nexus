@@ -42,7 +42,11 @@ impl Workspace {
             return guard.clone();
         }
         let gateway = self.session_account_gateway();
-        let identity = self.account.as_ref().and_then(|account| self.current_identity(account));
+        let identity = self
+            .org_scope
+            .account
+            .as_ref()
+            .and_then(|account| self.current_identity(account));
         Rc::new(move || {
             identity.as_ref().is_some_and(|identity| {
                 gateway
@@ -72,7 +76,8 @@ impl Workspace {
 
     fn start_side_chat(&mut self, prompt: Option<String>, draft: String, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(reason) = self.session_account_control_reason() {
-            self.composer_note = Some(reason.into());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some(reason.into()));
             cx.notify();
             return;
         }
@@ -94,7 +99,7 @@ impl Workspace {
         self.side.connection = None;
         self.side.side_chat_error = None;
         self.watch_side_chat_creation(window, cx);
-        let parent_draft = self.composer.read(cx).value().to_string();
+        let parent_draft = self.composer.text.read(cx).value().to_string();
         let title = self
             .code_session()
             .map(|session| session.title.clone())
@@ -177,21 +182,23 @@ impl Workspace {
         match created.result {
             Err(error) => {
                 self.side.side_chat_error = Some(error.clone());
-                self.composer_note = Some(error.into());
+                self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
             }
             Ok((summary, error)) => {
                 let parent = created.parent;
                 let id = summary.id.clone();
-                let input = if error.is_some() {
-                    created.prompt.unwrap_or_default()
+                // A first message that went shows at once; one that did not waits in the composer.
+                let (input, sent) = if error.is_some() {
+                    (created.prompt.unwrap_or_default(), None)
                 } else {
-                    created.draft
+                    (created.draft, created.prompt)
                 };
                 let saved = super::retention::RetainedChat::created(
                     summary,
                     created.title,
                     created.source,
                     input,
+                    sent,
                     error,
                     self.side_chat_guard(),
                     !self.side.side_chat_creation.parked,
@@ -202,10 +209,12 @@ impl Workspace {
                     self.side.side_chat_visible = true;
                     self.side.open = true;
                     if side_question(&created.parent_draft).is_some()
-                        && self.composer.read(cx).value().as_ref() == created.parent_draft
+                        && self.composer.text.read(cx).value().as_ref() == created.parent_draft
                     {
-                        self.composer.update(cx, |input, cx| input.set_value("", window, cx));
-                        self.composer_empty = true;
+                        self.composer
+                            .text
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        self.composer.edit(cx, |composer, _| composer.empty = true);
                     }
                 }
                 self.adopt_side_chats(window, cx);

@@ -72,6 +72,7 @@ fn actual_text_screenshot_and_stop_follow_original_session_after_navigation(cx: 
         workspace.sync_draft(window, cx);
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("Keep other session input", window, cx));
         workspace.draft.files = vec![csv()];
         workspace.sync_draft(window, cx);
@@ -96,7 +97,10 @@ fn actual_text_screenshot_and_stop_follow_original_session_after_navigation(cx: 
         );
     });
     workspace.read_with(cx, |workspace, cx| {
-        assert_eq!(workspace.composer.read(cx).value().as_ref(), "Keep other session input");
+        assert_eq!(
+            workspace.composer.text.read(cx).value().as_ref(),
+            "Keep other session input"
+        );
         assert!(matches!(&workspace.view, View::Code(view) if view.id == OTHER));
     });
     let stops = rpc
@@ -157,6 +161,7 @@ fn same_id_other_store_keeps_output_pending_then_retries_once_after_secondary_cl
         workspace.sync_draft(window, cx);
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("Existing original draft", window, cx));
         workspace.sync_draft(window, cx);
     });
@@ -171,7 +176,10 @@ fn same_id_other_store_keeps_output_pending_then_retries_once_after_secondary_cl
         "collision does not mutate the shared persisted key"
     );
     second.read_with(cx, |workspace, cx| {
-        assert_eq!(workspace.composer.read(cx).value().as_ref(), "Existing original draft");
+        assert_eq!(
+            workspace.composer.text.read(cx).value().as_ref(),
+            "Existing original draft"
+        );
         assert!(workspace.draft.images.is_empty());
     });
     retry(id, cx);
@@ -352,6 +360,7 @@ fn old_browser_event_clones_cannot_deliver_or_stop_after_detach_and_return(cx: &
         workspace.sync_draft(window, cx);
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("Other visible draft", window, cx));
         workspace.sync_draft(window, cx);
     });
@@ -373,7 +382,7 @@ fn old_browser_event_clones_cannot_deliver_or_stop_after_detach_and_return(cx: &
         assert_eq!(other.revision(cx), other_revision);
     });
     workspace.read_with(cx, |workspace, cx| {
-        assert_eq!(workspace.composer.read(cx).value().as_ref(), "Other visible draft")
+        assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "Other visible draft")
     });
     assert!(rpc.calls().into_iter().all(|(name, _)| name != "wb_interrupt"));
 
@@ -390,7 +399,7 @@ fn old_browser_event_clones_cannot_deliver_or_stop_after_detach_and_return(cx: &
     });
     assert_ne!(fresh.entity_id(), old_detached.entity_id());
     old_detached.read_with(cx, |browser, _| assert!(browser.is_retired()));
-    let current_text = workspace.read_with(cx, |workspace, cx| workspace.composer.read(cx).value().to_string());
+    let current_text = workspace.read_with(cx, |workspace, cx| workspace.composer.text.read(cx).value().to_string());
     let before = revision(id, cx);
     emit(&old_detached, BrowserEvent::Text("Old detached text".into()), cx);
     emit(&old_detached, BrowserEvent::Screenshot(screenshot()), cx);
@@ -402,7 +411,7 @@ fn old_browser_event_clones_cannot_deliver_or_stop_after_detach_and_return(cx: &
     assert_eq!(pending(id, cx), 0);
     assert!(rpc.calls().into_iter().all(|(name, _)| name != "wb_interrupt"));
     workspace.read_with(cx, |workspace, cx| {
-        assert_eq!(workspace.composer.read(cx).value().as_ref(), current_text.as_str())
+        assert_eq!(workspace.composer.text.read(cx).value().as_ref(), current_text.as_str())
     });
     cx.cx.update(|cx| {
         assert_eq!(other.snapshot(cx).text, "Other visible draft");
@@ -439,6 +448,7 @@ fn screenshot_before_submit_cannot_repopulate_a_newer_identical_draft_but_fresh_
         );
         workspace
             .composer
+            .text
             .update(cx, |input, cx| input.set_value("Same text", window, cx));
         let mut newer = csv();
         newer.id = 92_002;

@@ -111,12 +111,28 @@ fn filled(text: &str, places: &[(&'static str, String)]) -> String {
         .fold(text.to_string(), |text, (place, value)| text.replace(place, value))
 }
 
+/// The text without its `## Grok` sections when this build does not list Grok (nexus-agents' `grok` feature).
+fn unlisted_out(text: String) -> String {
+    if Agent::ALL.contains(&Agent::Grok) {
+        return text;
+    }
+    let mut skipping = false;
+    text.split_inclusive('\n')
+        .filter(|line| {
+            if line.starts_with("## ") {
+                skipping = line.trim_end() == "## Grok";
+            }
+            !skipping
+        })
+        .collect()
+}
+
 macro_rules! topic {
     ($places:expr, $name:literal, $covers:expr) => {
         Topic {
             name: $name,
             covers: String::from($covers),
-            text: filled(include_str!(concat!("knowledge/", $name, ".md")), $places),
+            text: unlisted_out(filled(include_str!(concat!("knowledge/", $name, ".md")), $places)),
         }
     };
 }
@@ -220,6 +236,11 @@ fn topics() -> Vec<Topic> {
         ),
         topic!(
             &places,
+            "desktop-sessions",
+            "Code sessions from a script or another agent: start, stop, archive and hand off"
+        ),
+        topic!(
+            &places,
             "api",
             "the Nexus API, for code that calls Nexus or models through it"
         ),
@@ -261,6 +282,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("cursor", "plan-agents"),
     ("cursor-agent", "plan-agents"),
     ("opencode", "plan-agents"),
+    ("grok", "plan-agents"),
     ("agents", "coding-agents"),
     ("mcp", "coding-agents"),
     ("memory", "shared-memory"),
@@ -287,7 +309,9 @@ const ALIASES: &[(&str, &str)] = &[
     ("errand", "errands"),
     ("app", "desktop"),
     ("workbench", "desktop"),
-    ("sessions", "desktop"),
+    ("sessions", "desktop-sessions"),
+    ("handoff", "desktop-sessions"),
+    ("hand-off", "desktop-sessions"),
     ("browser", "desktop"),
     ("recordings", "desktop"),
     ("error", "errors"),
@@ -649,15 +673,114 @@ mod tests {
         assert_eq!(errors.contains("nexus triage"), cfg!(feature = "staff"), "{errors}");
     }
 
-    /// The Nexus agent, in a desktop session, is told how to reach another session by its name.
-    #[test]
-    fn the_desktop_topic_says_how_to_reach_another_session() {
-        let desktop = topics()
+    fn topic_text(name: &str) -> String {
+        topics()
             .into_iter()
-            .find(|topic| topic.name == "desktop")
-            .map_or_else(String::new, |topic| topic.text);
+            .find(|topic| topic.name == name)
+            .map_or_else(String::new, |topic| topic.text)
+    }
+
+    /// The Nexus agent, in a desktop session, is told how to reach another session by its name. The desktop topic
+    /// points to the topic that says it, and `sessions` leads there.
+    #[test]
+    fn the_desktop_sessions_topic_says_how_to_reach_another_session() {
+        let sessions = topic_text("desktop-sessions");
         for command in ["nexus sessions list", "nexus sessions send"] {
-            assert!(desktop.contains(command), "desktop.md lacks `{command}`");
+            assert!(sessions.contains(command), "desktop-sessions.md lacks `{command}`");
+        }
+        assert!(topic_text("desktop").contains("See `desktop-sessions` to use Code sessions from outside the app."));
+        assert_eq!(read("sessions", &offline).0, "desktop-sessions");
+        assert_eq!(read("hand off", &offline).0, "desktop-sessions");
+    }
+
+    /// The phrases that the workbench's `CREW_INSTRUCTIONS` and `SESSIONS_GUIDANCE` carry too (nexus-workbench's
+    /// `both_texts_say_to_pass_the_project_and_commit_before_a_hand_over`): a bare `nexus sessions start` fails from a
+    /// worktree, and handing over with it leaves uncommitted work behind.
+    #[test]
+    fn the_desktop_sessions_topic_says_to_pass_the_project_and_commit_before_a_hand_over() {
+        let sessions = topic_text("desktop-sessions");
+        for phrase in [
+            "--project <owner/repo or the project's folder>",
+            "From a worktree, always pass --project",
+            "first commit your work on its branch",
+            "name the branch in",
+        ] {
+            assert!(sessions.contains(phrase), "desktop-sessions.md lacks: {phrase}");
+        }
+        assert!(
+            !sessions.contains("push your"),
+            "the topic must not tell agents to push"
+        );
+    }
+
+    /// The person's words pick the tool, a stop is a pause, and the agent archives or hands off its own session only
+    /// when the person asks.
+    #[test]
+    fn the_desktop_sessions_topic_says_which_tool_and_when_to_archive() {
+        let sessions = topic_text("desktop-sessions");
+        for phrase in [
+            "Ask whether the person wants a result back through you, or owns the new session; the noun they use does \
+             not decide.",
+            "| Work you coordinate or need a result from, in any wording, even \"new session\" | Use `start_session`.",
+            "| The person says it is independent or theirs, or hands it over | Run `nexus sessions start`.",
+            "| Coordinated work in another open, trusted project | Use `start_session` with `project`. Its result \
+             comes back to you |",
+            "| Independent work in another project, as the person says | Run `nexus sessions start` with `--project`. \
+             Do nothing more unless the person asks |",
+            "Call `list_projects` to see which projects `start_session` can use.",
+            "If `start_session` answers `project_not_open`, `project_untrusted` or `cross_project_off`, tell the \
+             person why.",
+            "For `project_not_open`, ask the person to open or unarchive the project.",
+            "For `project_untrusted`, ask the person to right-click the project in the Nexus sidebar and choose Trust project.",
+            "For `cross_project_off`, ask the person to turn on cross-project subsessions in Settings.",
+            "Then wait. Do not start the work another way.",
+            "\"independent\", \"I own it\", \"I'll take it from here\", \"don't wait for it\", \"no need to report back\"",
+            "When the words are unclear, use `start_session`, and say which tool you chose and why.",
+            "`start_session` with `project` takes the project's folder, GitHub owner/repo, id or name.",
+            "A subsession in another project can start subsessions of its own, up to the depth limit, but can't hand \
+             off.",
+            "`nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`",
+            "`--project` takes a project's id, a folder inside it, its GitHub owner/repo or its name.",
+            "To hand work over without replacing this session, first commit your work on its branch.",
+            "say which tool you chose and why",
+            "Use `handoff_session` only when the person asks to replace or archive this session.",
+            "`$NEXUS_SESSION_ID`",
+            "`nexus sessions wait <id>`",
+            "Stop is a pause. Stop a subsession only when its work may resume.",
+            "Archive a subsession you started when you replaced it, or the person cancelled it.",
+            "the person won't need it in the sidebar.",
+            "Its branch stays. Its worktree stays until the person's worktree cleanup removes it, which never drops \
+             uncommitted or unpushed work.",
+            "Never archive your own session (`archive_session` with no `session_id`) unless the person says so.",
+            "A saved memory that says to always do so counts. Do not guess.",
+            "Save it with shared memory (`remember`)",
+            "If shared memory is unavailable, say so.",
+        ] {
+            assert!(sessions.contains(phrase), "desktop-sessions.md lacks: {phrase}");
+        }
+        // "New session" is coordinated work by default: no row sends it to `nexus sessions start`.
+        assert!(
+            !sessions.lines().any(|line| line.starts_with("| \"new session\"")),
+            "{sessions}"
+        );
+    }
+
+    /// A refused project is the person's to fix: the topic never offers `nexus sessions start` as a way round a
+    /// refusal, which would skip the trust check or the person's setting (nexus-workbench's
+    /// `no_text_offers_the_cli_start_after_a_refusal`).
+    #[test]
+    fn the_desktop_sessions_topic_offers_no_cli_start_after_a_refusal() {
+        let sessions = topic_text("desktop-sessions");
+        for sentence in sessions.split(['.', ';', '\n', '|']) {
+            if !sentence.contains("nexus sessions start") {
+                continue;
+            }
+            for refusal in ["refus", "not_open", "untrusted", "cross_project_off", "are off"] {
+                assert!(
+                    !sentence.contains(refusal),
+                    "offers the CLI after {refusal}: {sentence}"
+                );
+            }
         }
     }
 
@@ -689,19 +812,31 @@ mod tests {
             for word in [agent.as_str(), agent.command()] {
                 let (shown, text) = read(word, &offline);
                 assert_eq!(shown, topic, "{word}");
-                if agent.entry().session.cli_launcher {
+                if agent.entry().session.has_cli_launcher() {
                     assert!(text.contains(&format!("`nexus {}", agent.command())), "{word}");
                 } else {
                     assert!(text.contains(agent.entry().identity.name), "{word}");
                 }
             }
         }
+        // Grok is listed only with nexus-agents' `grok` feature.
+        let grok = Agent::ALL.contains(&Agent::Grok);
+        let plan_agents = if grok {
+            "Antigravity, Cursor, OpenCode and Grok"
+        } else {
+            "Antigravity, Cursor and OpenCode"
+        };
+        assert_eq!(
+            read("plan-agents", &offline).1.matches("## Grok").count(),
+            usize::from(grok)
+        );
         let index = index();
         for line in [
-            "- coding-agents: Claude Code and Codex through Nexus: their two routes, a run, `nexus agents` and `nexus mcp`",
-            "- plan-agents: Antigravity, Cursor and OpenCode without Gateway",
+            "- coding-agents: Claude Code and Codex through Nexus: their two routes, a run, `nexus agents` and `nexus mcp`"
+                .to_string(),
+            format!("- plan-agents: {plan_agents} without Gateway"),
         ] {
-            assert!(index.contains(line), "{index}");
+            assert!(index.contains(&line), "{index}");
         }
         assert!(
             read("coding-agents", &offline)
@@ -711,17 +846,21 @@ mod tests {
         assert!(
             read("plan-agents", &offline)
                 .1
-                .starts_with("# Antigravity, Cursor and OpenCode without Gateway\n")
+                .starts_with(&format!("# {plan_agents} without Gateway\n"))
         );
         assert!(
             read("models", &offline)
                 .1
                 .contains("for each coding agent (`claude`, `codex`).")
         );
-        assert!(read("overview", &offline).1.contains(
+        let overview = if grok {
+            "| Claude Code, Codex, Antigravity, Cursor, OpenCode and Grok | Coding agents. For CLI sessions, use `nexus claude`, \
+             `nexus codex`, `nexus agy`, `nexus cursor-agent` and `nexus grok`. |"
+        } else {
             "| Claude Code, Codex, Antigravity, Cursor and OpenCode | Coding agents. For CLI sessions, use `nexus claude`, \
              `nexus codex`, `nexus agy` and `nexus cursor-agent`. |"
-        ));
+        };
+        assert!(read("overview", &offline).1.contains(overview));
         assert!(
             read("skills", &offline)
                 .1
@@ -925,7 +1064,12 @@ mod tests {
                             .map(|variant| text_of(variant, "usage")),
                     )
                     .collect();
-                for flag in words.iter().filter(|word| word.starts_with("--")) {
+                // Words after the option terminator belong to the launched program.
+                for flag in words
+                    .iter()
+                    .take_while(|word| **word != "--")
+                    .filter(|word| word.starts_with("--"))
+                {
                     let flag = flag.trim_end_matches([',', '.', ')', ':', ';']);
                     let known = own.iter().any(|name| name == flag)
                         || global.contains(&flag)

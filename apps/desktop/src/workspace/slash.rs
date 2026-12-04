@@ -12,6 +12,7 @@
 //! and `/name` alone shows it. `/rename` is the same command: it replaces Claude Code's own `/rename`, which the menu
 //! no longer lists (`REPLACED`).
 
+use crate::workspace::glass::FloatingGround;
 use crate::workspace::menu_item_hover;
 use crate::workspace::overlay::OverlaySlot;
 use std::cell::RefCell;
@@ -108,6 +109,94 @@ pub(super) struct SlashState {
     scroll: ScrollHandle,
     /// The "@" and "#" menu (`mention.rs`), which shares this one's popup.
     pub(super) mention: MentionState,
+}
+
+impl SlashState {
+    /// The "/" word at `caret` in `text`, unless a selection covers it or Esc closed the menu for this text. Any other
+    /// text clears the Esc, so typing the same text again opens the menu.
+    pub(super) fn word(&self, text: &str, caret: usize, selected: bool) -> Option<SlashAt> {
+        if selected {
+            return None;
+        }
+        let mut dismissed = self.dismissed.borrow_mut();
+        match dismissed.as_deref() {
+            Some(closed) if closed == text => return None,
+            Some(_) => *dismissed = None,
+            None => {}
+        }
+        drop(dismissed);
+        slash_at(text, caret)
+    }
+
+    /// The highlighted row for `query`: another query starts again at the top.
+    pub(super) fn active_for(&self, query: &str, rows: usize) -> usize {
+        if self.query == query {
+            self.active.min(rows.saturating_sub(1))
+        } else {
+            0
+        }
+    }
+
+    /// Up or Down: the next row, wrapping, scrolled into view.
+    pub(super) fn step(&mut self, query: String, rows: &[SlashCommand], down: bool) {
+        let active = self.active_for(&query, rows.len());
+        self.active = if down {
+            (active + 1) % rows.len()
+        } else {
+            (active + rows.len() - 1) % rows.len()
+        };
+        self.query = query;
+        let child = menu_row_child(rows.iter().map(|row| row.action.is_some()), self.active);
+        self.scroll.scroll_to_item(child);
+    }
+
+    /// Esc: the menu stays closed while the text is `text`.
+    pub(super) fn dismiss(&self, text: String) {
+        *self.dismissed.borrow_mut() = Some(text);
+    }
+
+    /// A pick filled the word: the next menu starts at the top.
+    pub(super) fn picked(&mut self) {
+        self.active = 0;
+    }
+
+    pub(super) fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+}
+
+/// The rows for the "/" word `slash` out of `commands`. Inside a message the rows are the agent's commands only, and
+/// none is refused: the word goes to the agent as text, not as a command.
+pub(super) fn rows_for(slash: &SlashAt, mut commands: Vec<SlashCommand>) -> Vec<SlashCommand> {
+    if slash.inline {
+        commands.retain(|command| command.action.is_none());
+        for command in &mut commands {
+            command.reason = None;
+        }
+    }
+    match_commands(commands, &slash.at.query)
+}
+
+/// The slash menu's rows as the popup draws them: "Commands" then "Skills", each "/name" and its hint (or why it can't
+/// run, dimmed).
+pub(super) fn menu_rows(rows: &[SlashCommand]) -> Vec<MenuRow> {
+    rows.iter()
+        .map(|row| {
+            let command = row.action.is_some();
+            MenuRow {
+                group: if command { "Commands" } else { "Skills" },
+                icon: if command {
+                    Lucide::SquareTerminal
+                } else {
+                    Lucide::Sparkles
+                }
+                .into(),
+                name: format!("/{}", row.name).into(),
+                hint: row.reason.map_or(row.hint.clone(), str::to_string).into(),
+                dim: row.reason.is_some(),
+            }
+        })
+        .collect()
 }
 
 /// The agent's commands that a Nexus command of the same name replaces: the menu lists only Nexus's, with no
@@ -308,41 +397,21 @@ impl Workspace {
     /// The "/" word at the caret and the rows for it. Inside a message the rows are the agent's commands only, and none
     /// is refused: the word goes to the agent as text, not as a command.
     fn slash_rows(&self, cx: &App) -> Option<(SlashAt, Vec<SlashCommand>)> {
-        if !self.composer_focused || !matches!(self.view, View::Code(_) | View::NewCode) {
+        if !self.composer.state(cx).focused || !matches!(self.view, View::Code(_) | View::NewCode) {
             return None;
         }
-        let composer = self.composer.read(cx);
-        // A selection is not a command being typed.
-        if !composer.selected_range().is_empty() {
-            return None;
-        }
-        let caret = composer.cursor();
-        let text = composer.value();
-        let mut dismissed = self.slash.dismissed.borrow_mut();
-        match dismissed.as_deref() {
-            Some(closed) if closed == text.as_ref() => return None,
-            Some(_) => *dismissed = None,
-            None => {}
-        }
-        drop(dismissed);
-        let slash = slash_at(&text, caret)?;
-        let mut commands = self.slash_list();
-        if slash.inline {
-            commands.retain(|command| command.action.is_none());
-            for command in &mut commands {
-                command.reason = None;
-            }
-        }
-        let rows = match_commands(commands, &slash.at.query);
+        let composer = self.composer.text.read(cx);
+        let slash = self.slash.word(
+            &composer.value(),
+            composer.cursor(),
+            !composer.selected_range().is_empty(),
+        )?;
+        let rows = rows_for(&slash, self.slash_list());
         (!rows.is_empty()).then_some((slash, rows))
     }
 
     fn slash_active(&self, query: &str, rows: usize) -> usize {
-        if self.slash.query == query {
-            self.slash.active.min(rows.saturating_sub(1))
-        } else {
-            0
-        }
+        self.slash.active_for(query, rows)
     }
 
     /// Up or Down while the menu is open: the next row, wrapping. False when it is closed (the key keeps its meaning).
@@ -350,16 +419,7 @@ impl Workspace {
         let Some((query, rows)) = self.slash_matches(cx) else {
             return false;
         };
-        let active = self.slash_active(&query, rows.len());
-        self.slash.active = if down {
-            (active + 1) % rows.len()
-        } else {
-            (active + rows.len() - 1) % rows.len()
-        };
-        self.slash.query = query;
-        self.slash
-            .scroll
-            .scroll_to_item(self.slash_row_child(&rows, self.slash.active));
+        self.slash.step(query, &rows, down);
         cx.notify();
         true
     }
@@ -369,7 +429,7 @@ impl Workspace {
         if self.slash_matches(cx).is_none() {
             return false;
         }
-        *self.slash.dismissed.borrow_mut() = Some(self.composer.read(cx).value().to_string());
+        self.slash.dismiss(self.composer.text.read(cx).value().to_string());
         cx.notify();
         true
     }
@@ -391,26 +451,23 @@ impl Workspace {
     /// Put "/name " in place of the "/" word at the caret, or say why the command can't run.
     fn slash_complete(&mut self, command: &SlashCommand, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(reason) = command.reason {
-            self.composer_note = Some(reason.into());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some(reason.into()));
             cx.notify();
             return;
         }
         let Some((slash, _)) = self.slash_rows(cx) else {
             return;
         };
-        let at = slash.at;
-        let text = self.composer.read(cx).value();
-        let (next, caret) = mention::insert_token(&text, &at, &format!("/{}", command.name));
-        let inserted = next[at.start..next.len() - (text.len() - at.end)].to_string();
-        self.composer.update(cx, |state, cx| {
-            // Only the typed word is replaced, so undo takes the pick back.
-            state.set_selected_range(at.start..at.end, cx);
-            state.replace(inserted, window, cx);
-            state.set_selected_range(caret..caret, cx);
-            state.focus(window, cx);
-        });
-        self.composer_empty = false;
-        self.slash.active = 0;
+        mention::put_token(
+            &self.composer.text,
+            &slash.at,
+            &format!("/{}", command.name),
+            window,
+            cx,
+        );
+        self.composer.edit(cx, |composer, _| composer.empty = false);
+        self.slash.picked();
         cx.notify();
     }
 
@@ -419,7 +476,8 @@ impl Workspace {
     pub(super) fn slash_submit(&mut self, prompt: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(question) = super::side_chat::side_question(prompt) {
             if !matches!(self.view, View::Code(_)) {
-                self.composer_note = Some("Start a session first.".into());
+                self.composer
+                    .edit(cx, |composer, _| composer.note = Some("Start a session first.".into()));
                 cx.notify();
             } else {
                 self.create_side_chat((!question.is_empty()).then(|| question.to_string()), window, cx);
@@ -429,7 +487,8 @@ impl Workspace {
         match submission(prompt, &self.slash_list()) {
             Submission::Text => false,
             Submission::Refused(reason) => {
-                self.composer_note = Some(reason.into());
+                self.composer
+                    .edit(cx, |composer, _| composer.note = Some(reason.into()));
                 cx.notify();
                 true
             }
@@ -442,26 +501,33 @@ impl Workspace {
                         .compact_instructions_refusal
                 });
                 if let Some(refusal) = refusal {
-                    self.composer_note = Some(refusal.into());
+                    self.composer
+                        .edit(cx, |composer, _| composer.note = Some(refusal.into()));
                 } else {
-                    self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-                    self.composer_empty = true;
+                    self.composer
+                        .text
+                        .update(cx, |state, cx| state.set_value("", window, cx));
+                    self.composer.edit(cx, |composer, _| composer.empty = true);
                     self.session_command(Action::Compact, Some(instructions), cx);
                 }
                 cx.notify();
                 true
             }
             Submission::Name(name) => {
-                self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-                self.composer_empty = true;
-                self.composer_note = None;
+                self.composer
+                    .text
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.composer.edit(cx, |composer, _| composer.empty = true);
+                self.composer.edit(cx, |composer, _| composer.note = None);
                 self.name_session(name, cx);
                 true
             }
             Submission::Action(action) => {
-                self.composer.update(cx, |state, cx| state.set_value("", window, cx));
-                self.composer_empty = true;
-                self.composer_note = None;
+                self.composer
+                    .text
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.composer.edit(cx, |composer, _| composer.empty = true);
+                self.composer.edit(cx, |composer, _| composer.note = None);
                 self.run_slash_action(action, window, cx);
                 true
             }
@@ -476,7 +542,8 @@ impl Workspace {
             Action::Terminal => self.pick_tool(Tool::Terminal, window, cx),
             Action::Status => self.show_connection(window, cx),
             Action::Model if session => self.open_dock_menu(Menu::Model, window, cx),
-            Action::Effort | Action::Permissions if session => self.open_dock_menu(Menu::Effort, window, cx),
+            Action::Effort if session => self.open_dock_menu(Menu::Effort, window, cx),
+            Action::Permissions if session => self.open_dock_menu(Menu::Mode, window, cx),
             Action::Model => self.open_launch_menu(LaunchMenu::Model, window, cx),
             Action::Effort | Action::Permissions => self.open_launch_menu(LaunchMenu::Model, window, cx),
             Action::Mcp => self.open_settings(SettingsSection::Page(crate::pages::PageId::Mcp), window, cx),
@@ -484,10 +551,13 @@ impl Workspace {
             Action::SideChat => self.create_side_chat(None, window, cx),
             Action::Compact | Action::Restart => self.session_command(action, None, cx),
             Action::Name => {
-                self.composer_note = Some(match self.code_session() {
-                    Some(session) => name_note(session.name.as_deref()).into(),
-                    None => "Start a session first.".into(),
-                });
+                self.composer.set_note(
+                    Some(match self.code_session() {
+                        Some(session) => name_note(session.name.as_deref()).into(),
+                        None => "Start a session first.".into(),
+                    }),
+                    cx,
+                );
                 cx.notify();
             }
         }
@@ -497,7 +567,8 @@ impl Workspace {
     /// as the runner's error under the composer, and the store keeps the old name.
     fn name_session(&mut self, name: String, cx: &mut Context<Self>) {
         let Some(session) = self.code_session() else {
-            self.composer_note = Some("Start a session first.".into());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some("Start a session first.".into()));
             cx.notify();
             return;
         };
@@ -514,17 +585,19 @@ impl Workspace {
 
     /// A stale model popup must not take Enter or arrows from a slash command in the composer.
     pub(super) fn prepare_slash_key(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if matches!(self.view, View::Code(_) | View::NewCode) && self.composer.focus_handle(cx).is_focused(window) && {
-            let composer = self.composer.read(cx);
-            slash_at(&composer.value(), composer.cursor()).is_some()
-        } {
+        if matches!(self.view, View::Code(_) | View::NewCode)
+            && self.composer.text.focus_handle(cx).is_focused(window)
+            && {
+                let composer = self.composer.text.read(cx);
+                slash_at(&composer.value(), composer.cursor()).is_some()
+            }
+        {
             self.dismiss_slash_popups(cx);
         }
     }
 
     fn dismiss_slash_popups(&mut self, cx: &mut Context<Self>) {
-        let changed = self.overlay.model_menu() || self.overlay.launch_menu().is_some();
-        self.overlay.close_model_menu();
+        let changed = self.overlay.launch_menu().is_some();
         self.overlay.close_launch_menu();
         self.close_dock_menu(cx);
         if changed {
@@ -535,19 +608,22 @@ impl Workspace {
     /// Slash and palette commands use the same validated local/service/server API.
     fn session_command(&mut self, action: Action, instructions: Option<String>, cx: &mut Context<Self>) {
         let Some(session) = self.code_session() else {
-            self.composer_note = Some("Start a session first.".into());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some("Start a session first.".into()));
             cx.notify();
             return;
         };
         if action == Action::Compact && (self.code_running() || !session.compact) {
-            self.composer_note =
-                Some("Wait for the turn to finish and resume an agent with compaction support.".into());
+            self.composer.set_note(
+                Some("Wait for the turn to finish and resume an agent with compaction support.".into()),
+                cx,
+            );
             cx.notify();
             return;
         }
         let id = session.id.clone();
         let Some(runs) = self.runs(&id) else {
-            self.refuse_read_only();
+            self.refuse_read_only(cx);
             cx.notify();
             return;
         };
@@ -565,7 +641,8 @@ impl Workspace {
                 .unwrap_or_else(|_| Err("The command's answer was lost.".into()));
             let _ = this.update(cx, |this, cx| {
                 if this.code_session().is_some_and(|session| session.id == id) {
-                    this.composer_note = result.err().map(Into::into);
+                    this.composer
+                        .edit(cx, |composer, _| composer.note = result.err().map(Into::into));
                     cx.notify();
                 }
             });
@@ -579,10 +656,6 @@ impl Workspace {
         }
     }
 
-    fn slash_row_child(&self, rows: &[SlashCommand], active: usize) -> usize {
-        menu_row_child(rows.iter().map(|row| row.action.is_some()), active)
-    }
-
     /// The slash menu: "Commands" then "Skills", each row "/name" and its hint (or why it can't run, dimmed).
     pub(super) fn render_slash_menu(
         &self,
@@ -591,27 +664,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let open = self.slash_matches(cx);
-        let shown = open.as_ref().map(|(query, rows)| {
-            let menu_rows: Vec<MenuRow> = rows
-                .iter()
-                .map(|row| {
-                    let command = row.action.is_some();
-                    MenuRow {
-                        group: if command { "Commands" } else { "Skills" },
-                        icon: if command {
-                            Lucide::SquareTerminal
-                        } else {
-                            Lucide::Sparkles
-                        }
-                        .into(),
-                        name: format!("/{}", row.name).into(),
-                        hint: row.reason.map_or(row.hint.clone(), str::to_string).into(),
-                        dim: row.reason.is_some(),
-                    }
-                })
-                .collect();
-            (menu_rows, self.slash_active(query, rows.len()))
-        });
+        let shown = open
+            .as_ref()
+            .map(|(query, rows)| (menu_rows(rows), self.slash_active(query, rows.len())));
         // A closed menu leaves with the rows it showed last (`motion::presence_of`); it takes no picks then.
         let (phase, (menu_rows, active)) = crate::motion::presence_of("slash-menu", shown, cx)?;
         let rows = open.map(|(_, rows)| rows).unwrap_or_default();
@@ -688,7 +743,7 @@ pub(super) fn menu_row_child<G: PartialEq>(groups: impl Iterator<Item = G>, acti
 /// right. Above the composer, or below a new session's. A press on a row calls `pick` with its index. It rises from
 /// the composer (or drops toward a new session's box) and leaves the same way, as `phase` says.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_menu(
+pub(super) fn render_menu<T: 'static>(
     id: &'static str,
     scroll: &ScrollHandle,
     rows: Vec<MenuRow>,
@@ -696,8 +751,8 @@ pub(super) fn render_menu(
     below: bool,
     phase: crate::motion::Phase,
     palette: Palette,
-    pick: impl Fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>) + 'static,
-    cx: &mut Context<Workspace>,
+    pick: impl Fn(&mut T, usize, &mut Window, &mut Context<T>) + 'static,
+    cx: &mut Context<T>,
 ) -> AnyElement {
     let pick = Rc::new(pick);
     let mut list = v_flex()
@@ -709,7 +764,7 @@ pub(super) fn render_menu(
         .overflow_y_scroll()
         .p(px(5.))
         .rounded(px(12.))
-        .bg(palette.menu)
+        .floating_scroll_ground(12., palette.menu, &palette)
         .shadow(palette.pop_shadow(palette.border))
         .text_size(px(13.));
     let mut group = None;
@@ -1057,6 +1112,7 @@ mod tests {
                 sessions: vec![session],
                 machine: None,
                 added_at: 0,
+                empty_workspace: false,
             }];
             workspace.view = View::Code(CodeView::new("s1".into(), window, cx));
             // Drawing the open session reads no store in the data folder: no agents read, no project commands read.
@@ -1069,16 +1125,23 @@ mod tests {
         workspace.update_in(cx, |workspace, window, cx| {
             // Shown alone: the name the session has.
             assert!(workspace.slash_submit("/name", window, cx));
-            assert_eq!(workspace.composer_note.as_deref(), Some("This session is named alpha."));
-            workspace.composer_note = None;
+            assert_eq!(
+                workspace.composer.state(cx).note.as_deref(),
+                Some("This session is named alpha.")
+            );
+            workspace.composer.edit(cx, |composer, _| composer.note = None);
             assert!(workspace.slash_submit("/rename", window, cx));
-            assert_eq!(workspace.composer_note.as_deref(), Some("This session is named alpha."));
+            assert_eq!(
+                workspace.composer.state(cx).note.as_deref(),
+                Some("This session is named alpha.")
+            );
             // Taken: never a prompt, and the update goes to the store.
             workspace
                 .composer
+                .text
                 .update(cx, |input, cx| input.set_value("/name taken", window, cx));
             assert!(workspace.slash_submit("/name taken", window, cx));
-            assert!(workspace.composer.read(cx).value().is_empty());
+            assert!(workspace.composer.text.read(cx).value().is_empty());
         });
         let refusal = loop {
             if let CodeEvent::Failed(error) = next() {
@@ -1087,7 +1150,13 @@ mod tests {
         };
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.on_code_events(vec![CodeEvent::Failed(refusal)], window, cx);
-            let note = workspace.composer_note.as_deref().unwrap_or_default().to_string();
+            let note = workspace
+                .composer
+                .state(cx)
+                .note
+                .as_deref()
+                .unwrap_or_default()
+                .to_string();
             assert!(note.contains("taken by"), "the store's refusal shows: {note}");
         });
         assert_eq!(
@@ -1115,9 +1184,12 @@ mod tests {
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.view = View::NewCode;
             for prompt in ["/name", "/name beta"] {
-                workspace.composer_note = None;
+                workspace.composer.edit(cx, |composer, _| composer.note = None);
                 assert!(workspace.slash_submit(prompt, window, cx));
-                assert_eq!(workspace.composer_note.as_deref(), Some("Start a session first."));
+                assert_eq!(
+                    workspace.composer.state(cx).note.as_deref(),
+                    Some("Start a session first.")
+                );
             }
         });
         assert_eq!(name_of(&store), None);
@@ -1169,22 +1241,20 @@ mod tests {
                 for (command, menu) in [
                     ("model", Menu::Model),
                     ("effort", Menu::Effort),
-                    ("permissions", Menu::Effort),
+                    ("permissions", Menu::Mode),
                 ] {
-                    workspace.open_overlay(Overlay::ModelMenu);
                     workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
                     if let View::Code(view) = &mut workspace.view {
                         view.dock.menu = Some(Menu::Model);
                     }
                     let prompt = format!("/{command}");
-                    workspace.composer.update(cx, |input, cx| {
+                    workspace.composer.text.update(cx, |input, cx| {
                         input.set_value(prompt.clone(), window, cx);
                         input.focus(window, cx);
                     });
                     // The global key interceptor runs before the text area's Enter action.
                     workspace.on_keystroke(&Keystroke::parse("enter").unwrap(), window, cx);
-                    assert_eq!(workspace.composer.read(cx).value().as_ref(), prompt);
-                    assert!(!workspace.overlay.model_menu());
+                    assert_eq!(workspace.composer.text.read(cx).value().as_ref(), prompt);
                     assert!(workspace.slash_submit(&prompt, window, cx));
                     if let View::Code(view) = &workspace.view {
                         assert_eq!(view.dock.menu, Some(menu));
@@ -1193,7 +1263,7 @@ mod tests {
                         // The model panel holds the effort and the permissions too.
                         assert_eq!(workspace.overlay.launch_menu(), Some(LaunchMenu::Model));
                     }
-                    assert!(workspace.composer.read(cx).value().is_empty());
+                    assert!(workspace.composer.text.read(cx).value().is_empty());
                     assert_eq!(workspace.draft.files[0].bytes.as_slice(), b"keep this attachment");
                 }
             }

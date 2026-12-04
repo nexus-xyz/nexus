@@ -1,4 +1,4 @@
-//! The Claude and ChatGPT plan accounts on this computer: what is left of each plan,
+//! The Claude and ChatGPT plan accounts on this computer: how much of each plan is used,
 //! as Claude Code and Codex report it, and the actions on them. Settings › Agents and plans draws them
 //! (`agents/accounts.rs`). The data is local, not Gateway's: each login is probed with `nexus_workbench::plans`,
 //! with the agent started without a prompt, so no model call is made.
@@ -154,7 +154,7 @@ pub(crate) struct Group<'a> {
 
 /// Whether this page reads `agent`'s plan: it has a section here.
 pub(crate) fn reads_plan(agent: SessionAgent) -> bool {
-    crate::agents::ui(agent).reads_plan()
+    nexus_workbench::harness::harness(agent).reads_plan_usage()
 }
 
 /// The sections, as the web page builds them. An installed agent always has an entry for its own login; that login,
@@ -354,7 +354,10 @@ impl Progress {
 /// Each installed agent's own login, then each extra account, probed all at once. `progress` gets the readings each
 /// time a login answers, so a fast agent shows while a slow one still runs. The active Claude account is the
 /// choice in `settings.json`, while its folder is there.
-pub(crate) fn probe_each(progress: futures::channel::mpsc::UnboundedSender<Progress>) -> Result<(), String> {
+pub(crate) fn probe_each(
+    progress: futures::channel::mpsc::UnboundedSender<Progress>,
+    allow_live_probe: bool,
+) -> Result<(), String> {
     use futures::StreamExt;
     let root = accounts_root();
     let mut logins = vec![];
@@ -381,7 +384,12 @@ pub(crate) fn probe_each(progress: futures::channel::mpsc::UnboundedSender<Progr
                 dir,
                 cwd: None,
             };
-            if let Some(read) = harness(agent).read_plan(probe, PlanDepth::Limits) {
+            let depth = if harness(agent).reads_plan_on_demand() && !allow_live_probe {
+                PlanDepth::CachedOnly
+            } else {
+                PlanDepth::Limits
+            };
+            if let Some(read) = harness(agent).read_plan(probe, depth) {
                 logins.push((agent, account));
                 probes.push(read);
             }
@@ -438,6 +446,12 @@ pub(crate) fn note_chosen(settings: &nexus_desktop_core::settings::Settings) {
     if let Ok(mut chosen) = CHOSEN.lock() {
         chosen.clone_from(&settings.chosen_accounts);
     }
+    if let Ok(mut switching) = SWITCHING.lock() {
+        *switching = crate::agents::plan_agents()
+            .into_iter()
+            .filter(|agent| switches(settings, *agent))
+            .collect();
+    }
     let org = current_org();
     if let Ok(mut claimed) = CLAIMED.lock() {
         *claimed = settings
@@ -446,6 +460,25 @@ pub(crate) fn note_chosen(settings: &nexus_desktop_core::settings::Settings) {
             .filter(|(other, _)| org.as_deref() != Some(other.as_str()))
             .flat_map(|(_, picks)| picks.iter().map(|(agent, pick)| (agent.clone(), pick.clone())))
             .collect();
+    }
+}
+
+/// The agents whose sessions move to the account with the most left near a limit, as the settings last read said.
+static SWITCHING: std::sync::Mutex<Vec<SessionAgent>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether sessions of `agent` switch accounts near a limit, without reading the settings file: the composer's account
+/// menu draws its toggle from it.
+pub(crate) fn switching(agent: SessionAgent) -> bool {
+    SWITCHING.lock().is_ok_and(|switching| switching.contains(&agent))
+}
+
+/// Shows `agent`'s switching as `on` before the save lands, so the toggle moves when it is pressed.
+pub(crate) fn note_switching(agent: SessionAgent, on: bool) {
+    if let Ok(mut switching) = SWITCHING.lock() {
+        switching.retain(|each| *each != agent);
+        if on {
+            switching.push(agent);
+        }
     }
 }
 
@@ -510,14 +543,43 @@ pub(crate) fn choose(
     agent: SessionAgent,
     account: Option<String>,
 ) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
+    save_choice(move |settings| {
+        let root = accounts_root().ok_or("This computer has no app data folder.")?;
+        account_controls::select(settings, &root, agent, account)?;
+        crate::agents::ui(agent).set_switches_accounts(settings, false);
+        Ok(())
+    })
+}
+
+/// The composer's account menu: new sessions of `agent` start on `account` (None: its own login), as the Settings
+/// radio does. Automatic switching stays as it was: the menu shows its toggle beside the accounts.
+pub(crate) fn pick(
+    agent: SessionAgent,
+    account: Option<String>,
+) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
+    save_choice(move |settings| {
+        let root = accounts_root().ok_or("This computer has no app data folder.")?;
+        account_controls::select(settings, &root, agent, account)
+    })
+}
+
+/// The composer's account menu: whether sessions of `agent` move to the account with the most left near a limit.
+pub(crate) fn set_switching(
+    agent: SessionAgent,
+    on: bool,
+) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
+    save_choice(move |settings| {
+        crate::agents::ui(agent).set_switches_accounts(settings, on);
+        Ok(())
+    })
+}
+
+/// Saves a change to the account choices off the UI thread, and keeps what drawing reads of them.
+fn save_choice(
+    change: impl FnOnce(&mut nexus_desktop_core::settings::Settings) -> Result<(), String> + Send + 'static,
+) -> impl std::future::Future<Output = Result<nexus_desktop_core::settings::Settings, String>> {
     off_thread(move || {
-        crate::desktop_settings::update(move |settings| {
-            let root = accounts_root().ok_or("This computer has no app data folder.")?;
-            account_controls::select(settings, &root, agent, account)?;
-            crate::agents::ui(agent).set_switches_accounts(settings, false);
-            Ok(())
-        })
-        .map(|(settings, ())| {
+        crate::desktop_settings::update(change).map(|(settings, ())| {
             note_chosen(&settings);
             settings
         })
@@ -535,7 +597,7 @@ pub(crate) fn chosen_by_person(agent: SessionAgent) -> bool {
 /// it (`code_run.rs`).
 pub(crate) fn probe_all() -> Result<Vec<PlanUsage>, String> {
     let (send, progress) = futures::channel::mpsc::unbounded();
-    probe_each(send)?;
+    probe_each(send, false)?;
     // `probe_each` dropped its sender, so the stream ends after the last reading it sent.
     Ok(futures::executor::block_on_stream(progress)
         .last()
@@ -681,10 +743,10 @@ fn remove_account(agent: SessionAgent, id: Option<String>) -> Result<(), String>
                         .await
                         .is_err()
                     {
-                        eprintln!("nexus-desktop-gpui: signing {id} out did not end; removing it anyway");
+                        log::warn!("signing {id} out did not end; removing it anyway");
                     }
                 }
-                Err(error) => eprintln!("nexus-desktop-gpui: could not sign {id} out: {error}; removing it anyway"),
+                Err(error) => log::warn!("could not sign {id} out: {error}; removing it anyway"),
             }
         });
     }
@@ -714,7 +776,7 @@ impl Backend {
     /// This computer's agents and settings.
     fn local() -> Backend {
         Backend {
-            probe: Rc::new(|send| Box::pin(off_thread(move || probe_each(send)))),
+            probe: Rc::new(|send| Box::pin(off_thread(move || probe_each(send, true)))),
             remove: Rc::new(|agent, id, replacement| {
                 Box::pin(off_thread(move || remove_login(agent, id, replacement)))
             }),
@@ -1240,6 +1302,25 @@ pub(crate) fn folds(plan: &PlanUsage) -> bool {
     plan.signed_in || plan.error.is_some()
 }
 
+/// Whether a row on the page folds. A copy (see [`duplicates`]) never does: its meters repeat the row above, even when
+/// a limit is nearly out or Remove copy waits for its second press.
+pub(crate) fn row_folds(plan: &PlanUsage, copies: &std::collections::HashSet<String>) -> bool {
+    folds(plan) && !copies.contains(&fold_key(plan))
+}
+
+/// The extra accounts signed in to a login an earlier row already holds: the same agent and email, added again by
+/// mistake. Their rows offer to remove the copy. Keyed by [`fold_key`]; the first row with a login is never one.
+pub(crate) fn duplicates(plans: &[PlanUsage]) -> std::collections::HashSet<String> {
+    plans
+        .iter()
+        .enumerate()
+        .filter(|(index, plan)| {
+            plan.account.is_some() && plans[..*index].iter().any(|earlier| login::same_login(earlier, plan))
+        })
+        .map(|(_, plan)| fold_key(plan))
+        .collect()
+}
+
 /// A row's key in [`Plans::folds`]: the agent, and the account or the agent's own login.
 pub(crate) fn fold_key(plan: &PlanUsage) -> String {
     login_key(plan.agent, plan.account.as_deref())
@@ -1251,9 +1332,12 @@ pub(crate) fn login_key(agent: SessionAgent, account: Option<&str>) -> String {
     format!("{}:{}", agent.as_str(), account.unwrap_or("own"))
 }
 
-/// A row starts open when it needs the person: not signed in, a failed read, or a limit nearly out.
+/// Open a row that needs attention or an agent's dedicated usage row.
 pub(crate) fn starts_open(plan: &PlanUsage) -> bool {
-    !plan.signed_in || plan.error.is_some() || tightest(plan).is_some_and(|limit| 100 - used_pct(limit) <= LOW_LEFT)
+    crate::agents::ui(plan.agent).plan_usage_starts_open()
+        || !plan.signed_in
+        || plan.error.is_some()
+        || tightest(plan).is_some_and(|limit| 100 - used_pct(limit) <= LOW_LEFT)
 }
 
 /// The limit with the least left: what a folded row shows.
@@ -1264,9 +1348,79 @@ pub(crate) fn tightest(plan: &PlanUsage) -> Option<&Limit> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ACTIVE_NOTE, Limit, PlanUsage, Progress, SessionAgent, folds, groups, limit_label, login_command, plan_name,
-        plan_payer, plans, resets_in, starts_open, tightest, used_pct, window_label,
+        ACTIVE_NOTE, Limit, PlanUsage, Progress, SessionAgent, duplicates, fold_key, folds, groups, limit_label,
+        login_command, plan_name, plan_payer, plans, resets_in, row_folds, starts_open, tightest, used_pct,
+        window_label,
     };
+
+    #[cfg(feature = "grok")]
+    #[test]
+    fn grok_lists_only_its_own_login_and_opens_the_usage_row() {
+        let agent = crate::agents::grok_for_test();
+        let mut plan = PlanUsage::signed_out(agent, None);
+        let signed_out = [plan.clone()];
+        let group = groups(&signed_out).pop().expect("Grok section");
+        assert_eq!(group.accounts, 0);
+        assert_eq!(group.rows, [&plan]);
+
+        plan.signed_in = true;
+        plan.plan = Some("Free".into());
+        let signed_in = [plan.clone()];
+        let group = groups(&signed_in).pop().expect("Grok section");
+        assert_eq!(group.accounts, 1);
+        assert_eq!(group.rows, [&plan]);
+        assert_eq!(plan_name(&plan), "Free");
+        assert!(starts_open(&plan));
+    }
+
+    #[test]
+    fn an_account_added_twice_is_a_copy() {
+        let signed_in = |account: Option<&str>, email: &str| {
+            let init = serde_json::json!({"account": {"email": email, "subscriptionType": "Claude Team"}});
+            plans::read_claude(account.map(String::from), &init, None)
+        };
+        let own = signed_in(None, "sam@acme.dev");
+        let again = signed_in(Some("a_2"), "Sam@Acme.dev");
+        let second = signed_in(Some("a_3"), "sam.02@acme.dev");
+        let third = signed_in(Some("a_4"), "sam.02@acme.dev");
+        let signed_out = plans::read_claude(Some("a_5".into()), &serde_json::json!({}), None);
+        let list = vec![
+            own.clone(),
+            again.clone(),
+            second.clone(),
+            third.clone(),
+            signed_out.clone(),
+        ];
+        assert!(own.signed_in && again.signed_in, "the fixture signs in");
+        let copies = duplicates(&list);
+        assert_eq!(copies.len(), 2, "{copies:?}");
+        assert!(
+            copies.contains(&fold_key(&again)),
+            "the same email in another case is the same login"
+        );
+        assert!(copies.contains(&fold_key(&third)), "a copy of an extra account");
+        assert!(
+            !copies.contains(&fold_key(&own)) && !copies.contains(&fold_key(&second)),
+            "the first stays"
+        );
+        assert!(!copies.contains(&fold_key(&signed_out)));
+        assert!(row_folds(&own, &copies) && row_folds(&second, &copies));
+        assert!(!row_folds(&again, &copies), "a copy shows no meters");
+    }
+
+    /// A copy nearly out of its limit would start open; it still shows no meters.
+    #[test]
+    fn a_copy_near_its_limit_stays_folded() {
+        let mut list = sample();
+        list.truncate(1);
+        let mut again = list[0].clone();
+        again.account = Some("a_2".into());
+        list.push(again);
+        assert!(starts_open(&list[1]), "the fixture is nearly out");
+        let copies = duplicates(&list);
+        assert!(row_folds(&list[0], &copies));
+        assert!(!row_folds(&list[1], &copies));
+    }
 
     /// Each agent on its own plan names that plan: Antigravity's is Google AI, not Claude's.
     #[test]

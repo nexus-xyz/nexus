@@ -17,14 +17,16 @@ mod antigravity;
 mod claude;
 mod codex;
 mod cursor;
+mod grok;
 mod opencode;
 
-pub use antigravity::{antigravity_login, antigravity_settings};
+pub use antigravity::{antigravity_config, antigravity_login, antigravity_settings};
 pub use claude::{
     CLAUDE_NO_CONVERSATION, CLAUDE_NO_USAGE_ENV, claude_plan, claude_project_name, is_session_id, read_claude_account,
     read_claude_status,
 };
 pub use codex::{CODEX_KEY_ENV, codex_conversation, read_codex_status};
+pub use grok::grok_login;
 pub use opencode::{OPENCODE_KEY_ENV, OPENCODE_SERVER_MODEL, opencode_server_provider};
 
 /// How far a file's timestamp may lag the run's start and still count as written after it. A file's time comes from the
@@ -58,6 +60,9 @@ pub trait LocalAgentT: Sync {
         version: Option<&'a str>,
         env: Option<&'a HashMap<String, String>>,
     ) -> ModelFuture<'a>;
+
+    /// Whether a successful model list includes every ID the installed agent accepts.
+    fn models_are_complete(&self, version: Option<&str>) -> bool;
 
     /// The sign-in its own files under the home folder `home` settle. A settled sign-in skips its check. `None` when
     /// only its check can tell.

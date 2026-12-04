@@ -4,7 +4,7 @@
 //! socket token uses too.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::oneshot;
@@ -46,6 +46,7 @@ pub fn hash_token(token: &str) -> String {
 pub struct Toolsets {
     /// The linked-session tools (`start_session` and the rest).
     pub crew: bool,
+    pub report: bool,
     pub browser: bool,
     pub terminal: bool,
 }
@@ -59,6 +60,7 @@ pub struct Grant {
     pub toolsets: Toolsets,
     /// Bind session choices to the sign-in that started this run. Never copied into agent arguments.
     pub(crate) choice_identity: Option<String>,
+    pub(crate) tools_discovered: Arc<AtomicBool>,
     in_flight: Arc<AtomicUsize>,
     waits: Arc<Mutex<Waits>>,
 }
@@ -99,6 +101,7 @@ impl Grant {
             token: new_token(),
             toolsets: Toolsets::default(),
             choice_identity: None,
+            tools_discovered: Arc::default(),
             in_flight: Arc::default(),
             waits: Arc::default(),
         }

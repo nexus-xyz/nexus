@@ -1,6 +1,6 @@
 //! The usage popover over the composer's usage gauge (`render_usage_donut` in `new_code.rs`). A click on the gauge
 //! opens it in place, instead of opening Settings. It shows each limit of the session's plan (the 5-hour, the weekly
-//! and each model's week): how much is left, a bar and when it resets. A Nexus-paid session shows the person's own
+//! and each model's week): how much is used, a bar and when it resets. A Nexus-paid session shows the person's own
 //! budget, as the sidebar's card does (`sidebar_budget.rs`). Then the session's cost and context, when one is open.
 //!
 //! It opens and closes with the design system's menu motion (`motion::presence` and `Phase::menu`): it fades in as it
@@ -11,20 +11,72 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use nexus_workbench::allowance::{self, Allowance, LOW_ALLOWANCE, Source};
+use nexus_workbench::event::{SessionAgent, SessionConnection, Via};
+use nexus_workbench::harness::harness;
 use nexus_workbench::plans::{Limit, PlanUsage};
 
 use super::code_dock::menu_box;
-use super::code_title::code_meter::{compact, share, usd};
-use super::new_code::PlanRead;
+use super::code_title::code_meter::share;
 use super::sidebar_budget;
 use super::{View, Workspace};
 use crate::palette::Palette;
+use crate::ui::format::{compact_caps, usd_rounded_cents};
 
 /// The popover's width: a limit's reset line fits on one row.
 const WIDTH: f32 = 300.;
 
 /// How far the popover travels as it opens: up, rising from a gauge under it; down, dropping from one over it.
 const RISE: f32 = 4.;
+
+/// What the composer knows of the session's plan. A read with no plan means no signed-in plan for its account.
+#[derive(Clone, Copy)]
+pub(super) enum PlanRead<'a> {
+    Checking,
+    Failed(&'a str),
+    /// The plan pays for the session, but its harness has no reader for its limits.
+    NotReported(SessionAgent),
+    Read(Option<&'a PlanUsage>),
+}
+
+impl PlanRead<'_> {
+    pub(super) fn not_reported(source: Source) -> Option<Self> {
+        match source {
+            Source::Plan(agent) if !harness(agent).reads_plan_usage() => Some(Self::NotReported(agent)),
+            _ => None,
+        }
+    }
+}
+
+/// Resolve who pays before checking whether a provider plan has a reader.
+pub(super) fn composer_plan_source(
+    agent: SessionAgent,
+    via: Via,
+    connection: Option<&SessionConnection>,
+) -> Option<(Source, Option<PlanRead<'static>>)> {
+    let source = allowance::source(agent, via, connection)?;
+    Some((source, PlanRead::not_reported(source)))
+}
+
+/// Says Nexus cannot read the agent's plan usage, and where to check it.
+pub(super) fn unreported_plan_note(agent: SessionAgent) -> String {
+    let ui = crate::agents::ui(agent);
+    let mut text = format!("Nexus can't read {}'s plan usage.", ui.short_name());
+    if let Some(help) = ui.plan_usage_help() {
+        text.push(' ');
+        text.push_str(help);
+    }
+    text
+}
+
+/// What to show when the selected subscription has no signed-in account.
+pub(super) fn no_signed_in_note(source: Source) -> String {
+    if let Source::Plan(agent) = source
+        && let Some(note) = crate::agents::ui(agent).plan_sign_in_note()
+    {
+        return note.into();
+    }
+    format!("No signed-in {} plan for this session's account.", source.name())
+}
 
 impl Workspace {
     pub(super) fn toggle_usage_meter(&mut self, cx: &mut Context<Self>) {
@@ -107,9 +159,10 @@ impl Workspace {
     fn nexus_budget(&self, palette: Palette) -> AnyElement {
         let head = header("Nexus Gateway", None, None, palette);
         let card = self
+            .org_scope
             .spend
             .as_ref()
-            .and_then(|spend| sidebar_budget::card(spend, self.own_budget.as_ref()));
+            .and_then(|spend| sidebar_budget::card(spend, self.org_scope.own_budget.as_ref()));
         let Some(card) = card else {
             return v_flex()
                 .gap(px(8.))
@@ -144,14 +197,16 @@ impl Workspace {
     fn session_facts(&self, source: Source, palette: Palette) -> Option<AnyElement> {
         let session = self.code_session()?;
         let cost = if source == Source::Nexus {
-            usd(session.cost_usd)
+            usd_rounded_cents(session.cost_usd)
         } else {
-            format!("{} est.", usd(session.cost_usd))
+            format!("{} est.", usd_rounded_cents(session.cost_usd))
         };
         let context = match (session.context, share(session.context)) {
-            (Some((tokens, size)), Some((_, percent))) => {
-                Some(format!("{} of {} ({percent}%)", compact(tokens), compact(size)))
-            }
+            (Some((tokens, size)), Some((_, percent))) => Some(format!(
+                "{} of {} ({percent}%)",
+                compact_caps(tokens),
+                compact_caps(size)
+            )),
             _ => None,
         };
         Some(
@@ -181,13 +236,8 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
                 palette,
             );
         }
-        PlanRead::Read(None) => {
-            return note(
-                title,
-                format!("No signed-in {name} plan for this session's account."),
-                palette,
-            );
-        }
+        PlanRead::NotReported(agent) => return note(title, unreported_plan_note(agent), palette),
+        PlanRead::Read(None) => return note(title, no_signed_in_note(source), palette),
         PlanRead::Read(Some(plan)) => plan,
     };
     // A Google Cloud sign-in is no Google AI plan: its badge names the project.
@@ -199,6 +249,12 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
     let head = header(&title, plan.email.as_deref(), plan.plan.as_deref(), palette);
     if let Some(error) = &plan.error {
         return note_with(head, format!("Could not read your {name} plan usage: {error}"), palette);
+    }
+    let usage = crate::agents::ui(plan.agent).plan_usage_details(plan, now);
+    if let Some(ref detail) = usage
+        && !detail.has_limit
+    {
+        return note_with(head, detail.note.clone(), palette);
     }
     let rows: Vec<AnyElement> = plan
         .limits
@@ -217,11 +273,16 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
         .gap(px(12.))
         .child(head)
         .children(rows)
+        .children(
+            usage
+                .filter(|detail| !detail.note.is_empty())
+                .map(|detail| quiet(detail.note, palette)),
+        )
         .children(banked(plan, palette))
         .into_any_element()
 }
 
-/// One limit: its name and share left, a bar of what is left, and when it resets.
+/// One limit: its name and share used, a bar of what is used, and when it resets.
 fn limit_row(limit: &Limit, name: &str, now: i64, palette: Palette) -> Option<AnyElement> {
     let left = allowance::left(limit)?;
     let low = left <= LOW_ALLOWANCE;
@@ -243,10 +304,10 @@ fn limit_row(limit: &Limit, name: &str, now: i64, palette: Palette) -> Option<An
                             .flex_none()
                             .text_size(px(12.))
                             .text_color(if low { palette.warning } else { palette.muted })
-                            .child(format!("{left}% left")),
+                            .child(format!("{}% used", 100 - left)),
                     ),
             )
-            .child(bar(left as f32 / 100., low, palette))
+            .child(bar((100 - left) as f32 / 100., low, palette))
             .child(quiet(reset, palette))
             .into_any_element(),
     )
@@ -316,13 +377,52 @@ fn fact(term: &'static str, value: String, palette: Palette) -> Div {
         .child(div().text_color(palette.foreground).child(value))
 }
 
-/// A track with what is left filled; amber when low. At least a sliver, so an empty limit still reads as a bar.
-fn bar(left: f32, low: bool, palette: Palette) -> Div {
+/// A track with what is used filled; amber when little is left. At least a sliver, so an unused limit still reads as
+/// a bar.
+fn bar(used: f32, low: bool, palette: Palette) -> Div {
     div().w_full().h(px(4.)).rounded(px(2.)).bg(palette.selected).child(
         div()
             .h_full()
             .rounded(px(2.))
             .bg(if low { palette.warning } else { palette.muted })
-            .w(relative(left.clamp(0.02, 1.))),
+            .w(relative(used.clamp(0.02, 1.))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use nexus_workbench::allowance::Source;
+    use nexus_workbench::event::{RuntimeAccount, SessionAgent, SessionConnection, Via};
+
+    use super::{PlanRead, composer_plan_source};
+
+    #[test]
+    fn checks_the_plan_reader_only_when_a_provider_plan_pays() {
+        let api_key = SessionConnection {
+            account: Some(RuntimeAccount {
+                kind: "apiKey".into(),
+                ..RuntimeAccount::default()
+            }),
+            ..SessionConnection::default()
+        };
+        for agent in [
+            SessionAgent::Cursor,
+            #[cfg(feature = "grok")]
+            crate::agents::grok_for_test(),
+        ] {
+            assert!(matches!(
+                composer_plan_source(agent, Via::Subscription, None),
+                Some((Source::Plan(payer), read)) if payer == agent
+                    && match agent {
+                        SessionAgent::Cursor => matches!(read, Some(PlanRead::NotReported(SessionAgent::Cursor))),
+                        _ => read.is_none(),
+                    }
+            ));
+            assert!(matches!(
+                composer_plan_source(agent, Via::Nexus, None),
+                Some((Source::Nexus, None))
+            ));
+            assert!(composer_plan_source(agent, Via::Subscription, Some(&api_key)).is_none());
+        }
+    }
 }

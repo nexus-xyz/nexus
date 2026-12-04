@@ -10,6 +10,11 @@ repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
 
+[features]
+# Lists Grok in `Agent::ALL`, so clients offer and launch it.
+# Desktop and the CLI enable this feature by default. The variant and entry are always available.
+grok = []
+
 [dependencies]
 serde.workspace = true
 

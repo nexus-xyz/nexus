@@ -12,6 +12,12 @@ use crate::models::{Effort, Model};
 /// older one lists them in `agy models`, but its ACP session refuses them.
 const EVERY_MODEL_OVER_ACP: (u64, u64, u64) = (1, 5, 1);
 
+pub(crate) fn has_full_acp_catalog(version: Option<&str>) -> bool {
+    version
+        .and_then(crate::read_version)
+        .is_some_and(|version| !crate::older_than(&version, EVERY_MODEL_OVER_ACP))
+}
+
 /// None when agy did not list its models ([`crate::antigravity_models`]): it is older than 1.1.12,
 /// signed out, or did not answer in time. The session then runs agy's default model.
 pub async fn discover(program: &Path, path: &str, version: Option<&str>) -> Option<Vec<Model>> {
@@ -33,10 +39,7 @@ pub(crate) async fn discover_with_env(
     let listed = tokio::task::spawn_blocking(move || crate::antigravity_models(&program, asked.as_deref(), &env, &cwd))
         .await
         .ok()??;
-    let gemini_only = version
-        .and_then(crate::read_version)
-        .is_none_or(|version| crate::older_than(&version, EVERY_MODEL_OVER_ACP));
-    Some(fold(&listed, gemini_only))
+    Some(fold(&listed, !has_full_acp_catalog(version)))
 }
 
 /// agy's listed `(id, label)` pairs as the picker's models, in agy's order. Ids that differ only by a `-low`, `-medium`,
@@ -70,14 +73,18 @@ fn fold(listed: &[(String, String)], gemini_only: bool) -> Vec<Model> {
                     id: base,
                     name: plain_name(label),
                     efforts: vec![effort],
+                    synthetic_default: false,
                     resolved_id: None,
+                    fast: false,
                 }),
             },
             None => models.push(Model {
                 id: id.clone(),
                 name: plain_name(label),
                 efforts: Vec::new(),
+                synthetic_default: false,
                 resolved_id: None,
+                fast: false,
             }),
         }
     }
@@ -96,7 +103,9 @@ fn fold(listed: &[(String, String)], gemini_only: bool) -> Vec<Model> {
             id: "default".into(),
             name: "Default".into(),
             efforts: first.efforts.clone(),
+            synthetic_default: true,
             resolved_id: Some(first.id.clone()),
+            fast: false,
         };
         models.insert(0, default);
     }
@@ -174,6 +183,29 @@ mod tests {
         assert_eq!(efforts("model-a"), Some(("Model A", three)));
         // agy's session names Model B once, so none of its levels is a model of its own.
         assert!(models.iter().all(|model| !model.id.starts_with("model-b-")));
+    }
+
+    #[test]
+    fn folds_the_recorded_gemini_four_thinking_levels() {
+        let listed = crate::read_antigravity_models(crate::tests::GEMINI_FOUR_MODELS).expect("model list");
+        let models = fold(&listed, false);
+        let gemini_four: Vec<_> = models
+            .iter()
+            .filter(|model| model.id.starts_with("gemini-4-"))
+            .map(|model| (model.id.as_str(), model.name.as_str(), model.efforts.as_slice()))
+            .collect();
+        let levels = [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh];
+        assert_eq!(
+            gemini_four,
+            [
+                ("gemini-4-neon", "Gemini 4 Neon", &levels[..]),
+                ("gemini-4-carbon", "Gemini 4 Carbon", &levels[..3]),
+                ("gemini-4-hydrogen", "Gemini 4 Hydrogen", &levels[..]),
+            ]
+        );
+        assert_eq!(models[0].id, "default");
+        assert_eq!(models[0].resolved_id.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(models[0].efforts, levels);
     }
 
     #[test]

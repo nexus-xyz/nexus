@@ -5,10 +5,12 @@
       - Agents
     operationId: getAgentAccess
     summary: >-
-      Routes for coding agents with a released Nexus launcher: for each agent, the route it takes when you name none
-      (`from`: your preference, the default, or the organization when it turned subscriptions off), each route with who
-      pays (the organization's own key, Nexus, or your plan), whether it can run, and the commands that install and sign
-      in the agent.
+      Routes for the coding agents this client supports: for each agent, the route it takes when you name none (`from`:
+      your preference, the default, or the organization when it turned subscriptions off), each route with who pays (the
+      organization's own key, Nexus, or your plan), whether it can run, and the commands that install and sign in the
+      agent.
+    parameters:
+      - $ref: ../components/common.yaml#/parameters/AgentLaunchers
     responses:
       "200":
         description: OK
@@ -40,6 +42,7 @@
       route of an agent that runs only on the person's own plan; 400 for a key-only organization key (a route belongs to
       a person).
     parameters:
+      - $ref: ../components/common.yaml#/parameters/AgentLaunchers
       - $ref: ../components/common.yaml#/parameters/IdempotencyKey
       - $ref: ../components/common.yaml#/parameters/IfMatch
     requestBody:
@@ -91,6 +94,14 @@
                 enum:
                   - subscription
                   - null
+              grok:
+                type:
+                  - string
+                  - "null"
+                description: Grok runs only on the person's Grok plan. Gateway refuses `gateway` with `route_unsupported`.
+                enum:
+                  - subscription
+                  - null
             examples:
               - claude: subscription
                 codex: null
@@ -126,8 +137,8 @@
     operationId: checkAgent
     summary: >-
       May the agent launch on this model (no model: what `nexus/default` resolves to)? The model policy's decision, the
-      same the gateway makes on every call. An agent without a Gateway route (`antigravity`, `cursor`) is a 400
-      `route_unsupported`.
+      same the gateway makes on every call. An agent without a Gateway route (such as `antigravity`, `cursor` or `grok`)
+      is a 400 `route_unsupported`.
     requestBody:
       required: true
       content:
@@ -169,8 +180,8 @@
     operationId: agentPolicy
     summary: >-
       Deprecated: an alias of `GET /v1/policies/agents/{agent}`. Allowed and default models for each coding agent
-      (`provider/model` ids), as the model policy resolves them. An agent without a Gateway route (`antigravity`,
-      `cursor`) allows none, and its `defaultModel` is empty.
+      (`provider/model` ids), as the model policy resolves them. An agent without a Gateway route (such as
+      `antigravity`, `cursor` or `grok`) allows none, and its `defaultModel` is empty.
     responses:
       "200":
         description: OK
@@ -593,16 +604,16 @@
               status: running
       "400":
         description: >-
-          The body is not valid: `agent` not claude, codex, antigravity or cursor, `via` not nexus, subscription or ori,
-          `model`, `person` or `cwd` not a string, `team` not a slug, or a bad `Idempotency-Key`; or `via` nexus or ori
-          for an agent that runs only on the person's own plan (`route_unsupported`).
+          The body is not valid: unknown `agent`, `via` not nexus, subscription or ori, `model`, `person` or `cwd` not a
+          string, `team` not a slug, or a bad `Idempotency-Key`; or `via` nexus or ori for an agent that runs only on
+          the person's own plan (`route_unsupported`).
         content:
           application/json:
             schema:
               $ref: ../components/schemas.yaml#/Error
             example:
               error:
-                message: "agent must be one of: claude, codex, antigravity, cursor"
+                message: "agent must be one of: claude, codex, antigravity, cursor, opencode, grok"
                 type: invalid_request_error
                 code: invalid_request
       "401":
@@ -891,11 +902,11 @@
       - Agents
     operationId: reportAgentSessionUsage
     summary: >-
-      Usage from a subscription session as an OpenTelemetry logs export (OTLP/HTTP JSON). Cursor sessions return 409
-      `usage_unsupported`. A record whose event.name (else its body) is api_request or claude_code.api_request counts as
-      one model call. A request_id seen among the session's last 512 does not count again. Codex's codex.sse_event for
-      response.completed counts too, once per conversation.id and event.timestamp. Other records are dropped unread. A
-      body without resourceLogs is a 400.
+      Usage from a subscription session as an OpenTelemetry logs export (OTLP/HTTP JSON). Grok and Cursor sessions
+      return 409 `usage_unsupported`. A record whose event.name (else its body) is api_request or
+      claude_code.api_request counts as one model call. A request_id seen among the session's last 512 does not count
+      again. Codex's codex.sse_event for response.completed counts too, once per conversation.id and event.timestamp.
+      Other records are dropped unread. A body without resourceLogs is a 400.
     parameters:
       - name: id
         in: path
@@ -903,7 +914,7 @@
         schema:
           type: string
           pattern: ^[A-Za-z0-9_-]+$
-      - $ref: ../components/common.yaml#/parameters/IdempotencyKeyRequired
+      - $ref: ../components/common.yaml#/parameters/IdempotencyKey
     requestBody:
       required: true
       content:
@@ -933,8 +944,6 @@
                       type: integer
                     errorMessage:
                       type: string
-      "428":
-        $ref: ../components/common.yaml#/responses/PreconditionRequired
       "429":
         $ref: ../components/common.yaml#/responses/RateLimited
       default:
@@ -944,4 +953,5 @@
             schema:
               $ref: ../components/schemas.yaml#/Error
     x-nexus-permission: products.use
-    x-idempotency: required
+    x-idempotency: optional
+    description: "Exempt: an OpenTelemetry export. The exporter sends only `Authorization`, and a repeated record counts once."

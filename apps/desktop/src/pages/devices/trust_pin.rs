@@ -15,7 +15,10 @@ impl DevicesPage {
         }
         self.settling = true;
         let gateway = self.ctx.gateway.url().to_string();
-        let whoami = self.ctx.gateway.request(Verb::Get, "/v1/auth/whoami".into(), None);
+        let whoami = self
+            .ctx
+            .gateway
+            .request(Verb::Get, nexus_client::devices::WHOAMI.into(), None);
         cx.spawn(async move |this, cx| {
             let settled = match whoami.await.and_then(|whoami| approver::owner(&gateway, &whoami)) {
                 Ok(owner) => {

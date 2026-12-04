@@ -22,7 +22,7 @@ use serde_json::Value;
 #[cfg(test)]
 mod overview_tests;
 mod subagents;
-pub use subagents::{AgentEnd, AgentRow, policy_of};
+pub use subagents::{AgentEnd, AgentRow, Mark, NARROW_BELOW, group_split, group_summary, more_line, policy_of};
 
 use crate::side::browser::auto_preview::{self, Signal};
 
@@ -56,6 +56,8 @@ pub struct Transcript {
     pub more: bool,
     /// What the turn still running has cost so far; None when no turn runs.
     pub turn_cost: Option<f64>,
+    /// How long the session's prompt cache stays warm, from its usage events (`nexus_workbench::prompt_cache`).
+    pub cache: nexus_workbench::prompt_cache::CacheClock,
     /// Server-start signals from the same event snapshot, for the local session's Browser.
     pub signals: Vec<Signal>,
     /// A turn ended interrupted since the person's last message (`nexus_workbench::interrupt`).
@@ -71,6 +73,7 @@ impl Transcript {
         let reads = reads(&events);
         let context_estimate =
             nexus_workbench::context_breakdown::Estimate::of(events.iter().map(|(_, _, event)| event));
+        let cache = nexus_workbench::prompt_cache::CacheClock::of(events.iter().map(|(_, at, event)| (*at, event)));
         let start = events.first().map(|event| event.0);
         let last = events.last().map(|event| event.0).unwrap_or(0);
         let signals = auto_preview::signals(events.iter().map(|(seq, _, event)| (*seq, event)));
@@ -96,6 +99,7 @@ impl Transcript {
             blocks,
             starts,
             turn_cost,
+            cache,
             last,
             start,
             // Event numbers start at 1 in each session.
@@ -137,6 +141,9 @@ pub struct CodeProject {
     pub machine: Option<String>,
     /// When it was added (ms since 1970): its place in the sidebar, the newest first.
     pub added_at: i64,
+    /// The empty workspace (`~/nexus`) a session with no project runs in ([`is_empty_workspace`]). It is not a project
+    /// to the person: its sessions are listed with the others in no project (Recent), and no picker offers it.
+    pub empty_workspace: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -160,7 +167,7 @@ pub struct CodeSession {
     pub mode: PermissionMode,
     /// None: the model's default effort.
     pub effort: Option<Effort>,
-    /// Claude Code's fast mode, as saved.
+    /// Fast mode, as saved.
     pub fast: bool,
     /// Pinned from its menu: first in its project.
     pub pinned: bool,
@@ -211,9 +218,14 @@ pub struct CodeSession {
     pub background_total: usize,
     /// The linked sessions its agent waits on.
     pub waits_on: Vec<String>,
+    /// A wake-up its running agent set for itself (`ThreadSummary::wake`): it goes on by itself then.
+    pub wake: Option<nexus_workbench::event::Wake>,
     pub source: Option<String>,
     pub has_worktree: bool,
     pub side_chat: bool,
+    /// Its side chats, which the sidebar never lists: what the Workbench's Side chat entry tells
+    /// (`workspace/side_chat_status.rs`).
+    pub side_chats: Vec<SideChatActivity>,
     pub compact: bool,
     pub orchestration: bool,
     pub at_depth_limit: bool,
@@ -223,7 +235,31 @@ pub struct CodeSession {
     pub start_choices: Vec<nexus_workbench::session_choice::StartChoice>,
 }
 
+/// What a side chat's state reads, kept on its parent session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SideChatActivity {
+    pub id: String,
+    pub activity: nexus_workbench::attention::Activity,
+    /// The plan stopped its last turn at a usage limit, and nothing runs (`nexus_workbench::limit_stop`).
+    pub limited: Option<nexus_workbench::event::LimitStop>,
+}
+
+impl SideChatActivity {
+    fn of(thread: &nexus_workbench::event::ThreadSummary) -> SideChatActivity {
+        SideChatActivity {
+            id: thread.id.clone(),
+            activity: nexus_workbench::attention::Activity::of(thread),
+            limited: nexus_workbench::limit_stop::shown(thread.limited, thread.status),
+        }
+    }
+}
+
 impl CodeSession {
+    /// Its side chat `id`, as the last overview read it.
+    pub fn side_chat_activity(&self, id: &str) -> Option<&SideChatActivity> {
+        self.side_chats.iter().find(|side| side.id == id)
+    }
+
     /// How many things its agent left running that the sidebar can name: its background work and the linked
     /// sessions it waits on. 0 when only an older host's flag says it works in the background.
     pub fn background_count(&self) -> usize {
@@ -242,6 +278,7 @@ impl CodeSession {
             source: thread.source_thread_id.clone(),
             has_worktree: thread.worktree.is_some(),
             side_chat: thread.side_chat,
+            side_chats: Vec::new(),
             start_choices: thread.start_choices.clone(),
             compact: thread.capabilities.as_ref().is_some_and(|caps| caps.compact),
             orchestration: thread.orchestration,
@@ -267,6 +304,7 @@ impl CodeSession {
             background_work: thread.background.clone(),
             background_total: thread.background_total as usize,
             waits_on: thread.waits_on.clone(),
+            wake: thread.wake.clone(),
             title: if thread.title.trim().is_empty() {
                 "New session".into()
             } else {
@@ -383,6 +421,10 @@ pub enum Status {
     Background,
     /// [`Status::Background`], and a reply the person has not read.
     BackgroundUnread,
+    /// The turn ended, nothing runs, and its agent set a wake-up (`nexus_workbench::attention::Mark::Scheduled`).
+    Scheduled,
+    /// [`Status::Scheduled`], and a reply the person has not read.
+    ScheduledUnread,
 }
 
 impl Status {
@@ -654,20 +696,10 @@ impl CodeStore {
         }
     }
 
-    /// [`CodeStore::open`] on the store in the data folder `dir`.
+    /// [`CodeStore::open`] on the store in the data folder `dir`. For reads only (`local_store.rs`): it neither migrates
+    /// nor writes, so it never waits for a running session's write lock.
     pub fn open_in(dir: &std::path::Path, scope: impl Into<SessionScope>) -> Result<Option<CodeStore>, String> {
         Ok(crate::local_store::open_in(dir)?.map(|store| CodeStore {
-            data: dir.to_path_buf(),
-            store,
-            scope: scope.into(),
-            include_local: false,
-        }))
-    }
-
-    /// [`CodeStore::open_in`] for reads only. Use it on the UI thread: it neither migrates nor writes, so it never waits
-    /// for a running session's write lock.
-    pub fn open_reading_in(dir: &std::path::Path, scope: impl Into<SessionScope>) -> Result<Option<CodeStore>, String> {
-        Ok(crate::local_store::open_reading_in(dir)?.map(|store| CodeStore {
             data: dir.to_path_buf(),
             store,
             scope: scope.into(),
@@ -846,6 +878,12 @@ impl CodeReader {
             records.extend(self.store().threads(SessionScope::local_text())?);
         }
         Ok(records)
+    }
+
+    /// The archived projects, by name: the sidebar's "Archived" group offers each one back.
+    pub fn archived_projects(&self) -> Result<Vec<ArchivedProject>, String> {
+        let projects = self.store().projects().map_err(|error| error.to_string())?;
+        Ok(archived_projects(projects))
     }
 
     /// The sidebar's active projects and archived sessions, from one scoped thread snapshot.
@@ -1037,6 +1075,48 @@ pub fn project_order(a: &CodeProject, b: &CodeProject) -> std::cmp::Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
+/// An archived project, as the sidebar's "Archived" group lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArchivedProject {
+    pub id: String,
+    pub name: String,
+}
+
+/// The archived ones of `projects`, by name (then id, so equal names keep one order).
+pub fn archived_projects(projects: Vec<nexus_workbench::event::Project>) -> Vec<ArchivedProject> {
+    let mut archived: Vec<ArchivedProject> = projects
+        .into_iter()
+        .filter(|project| project.archived)
+        .map(|project| ArchivedProject {
+            id: project.id,
+            name: project.name,
+        })
+        .collect();
+    archived.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    archived
+}
+
+/// Whether a project at `path` is the empty workspace a session with no project runs in (`wb_project_default`): a
+/// folder named `nexus` right in a home folder (`/home/<name>`, `/Users/<name>`, `/root` or `C:\Users\<name>`), on this
+/// computer, a server or a cloud machine alike. A repository cloned there (it has a remote) stays a project.
+pub fn is_empty_workspace(path: &str, remotes: &[String]) -> bool {
+    if !remotes.is_empty() {
+        return false;
+    }
+    let parts: Vec<&str> = path.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
+    match parts.as_slice() {
+        ["root", "nexus"] => true,
+        ["home" | "Users", _, "nexus"] => true,
+        [drive, users, _, "nexus"] => drive.ends_with(':') && users.eq_ignore_ascii_case("users"),
+        _ => false,
+    }
+}
+
 /// `projects` with their sessions out of `threads`, in [`project_order`] with their sessions in [`place_order`];
 /// archived ones left out. `machine`: the server they are on (None: this computer).
 pub fn group(
@@ -1045,8 +1125,18 @@ pub fn group(
     machine: Option<&str>,
 ) -> Vec<CodeProject> {
     let mut sessions: HashMap<String, Vec<CodeSession>> = HashMap::new();
+    let mut sides: HashMap<String, Vec<SideChatActivity>> = HashMap::new();
     for thread in threads {
-        if thread.archived || thread.side_chat {
+        if thread.archived {
+            continue;
+        }
+        if thread.side_chat {
+            if let Some(parent) = thread.source_thread_id.as_deref() {
+                sides
+                    .entry(parent.to_string())
+                    .or_default()
+                    .push(SideChatActivity::of(&thread));
+            }
             continue;
         }
         let mut session = CodeSession::of(thread);
@@ -1054,12 +1144,16 @@ pub fn group(
         sessions.entry(session.project_id.clone()).or_default().push(session);
     }
     for list in sessions.values_mut() {
+        for session in list.iter_mut() {
+            session.side_chats = sides.remove(&session.id).unwrap_or_default();
+        }
         list.sort_by(place_order);
     }
     let mut projects: Vec<CodeProject> = projects
         .into_iter()
         .filter(|project| !project.archived)
         .map(|project| CodeProject {
+            empty_workspace: is_empty_workspace(&project.path, &project.remotes),
             sessions: sessions.remove(&project.id).unwrap_or_default(),
             id: project.id,
             name: project.name,
@@ -1621,46 +1715,6 @@ pub fn message_time_exact(at_ms: i64) -> String {
         .unwrap_or_default()
 }
 
-/// Nexus UI's `milliseconds`: "850 ms", "2.4 s", "3 min 5 s".
-pub(crate) fn duration(ms: u64) -> String {
-    if ms < 1000 {
-        return format!("{ms} ms");
-    }
-    let seconds = ms as f64 / 1000.;
-    if seconds < 60. {
-        format!("{seconds:.1} s")
-    } else {
-        format!("{} min {} s", (seconds / 60.).floor(), (seconds % 60.).round())
-    }
-}
-
-/// Nexus UI's `usd`: cents when they say it all, else four places, six under a cent.
-pub(crate) fn usd(value: f64) -> String {
-    let abs = value.abs();
-    if abs == 0. {
-        "$0.00".into()
-    } else if abs >= 100. || (value * 100. - (value * 100.).round()).abs() < 1e-9 {
-        format!("${value:.2}")
-    } else if abs >= 0.01 {
-        format!("${value:.4}")
-    } else {
-        format!("${value:.6}")
-    }
-}
-
-/// Nexus UI's `compact`: 1.2k, 34k, 1.5M.
-pub(crate) fn compact(n: u64) -> String {
-    let short = |value: f64, places: usize| {
-        let text = format!("{value:.places$}");
-        text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
-    };
-    match n {
-        0..1000 => n.to_string(),
-        1000..1_000_000 => format!("{}k", short(n as f64 / 1000., if n < 10_000 { 1 } else { 0 })),
-        _ => format!("{}M", short(n as f64 / 1_000_000., 1)),
-    }
-}
-
 /// How long ago, as the sidebar's mono ages say it: `now`, `5m`, `3h`, `2d`, `4w`.
 /// How long ago, as the Nexus app's `shortAgo` (`status.tsx`): "now", "5m", "3h", "6d", then the
 /// local date ("Oct 26").
@@ -1826,6 +1880,24 @@ fn place_page(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_empty_workspace_is_nexus_right_in_a_home_folder_with_no_remote() {
+        use super::is_empty_workspace;
+        let none: &[String] = &[];
+        assert!(is_empty_workspace("/home/ana/nexus", none));
+        assert!(is_empty_workspace("/Users/ana/nexus/", none));
+        assert!(is_empty_workspace("/root/nexus", none));
+        assert!(is_empty_workspace(r"C:\Users\ana\nexus", none));
+        assert!(!is_empty_workspace("/home/ana/code/nexus", none));
+        assert!(!is_empty_workspace("/home/ana/nexus-desktop", none));
+        assert!(!is_empty_workspace("/srv/ana/nexus", none));
+        // A repository cloned at ~/nexus stays a project.
+        assert!(!is_empty_workspace(
+            "/home/ana/nexus",
+            &["git@github.com:org/nexus.git".to_string()]
+        ));
+    }
+
     #[test]
     fn setup_updates_keep_one_row_before_the_queued_user_message() {
         let setup = |status: &str, output: &str, exit: Option<i32>| {
@@ -2003,6 +2075,38 @@ mod tests {
     }
 
     #[test]
+    fn archived_projects_leave_the_list_and_wait_in_the_archive_by_name() {
+        let project = |id: &str, name: &str, archived: bool| -> nexus_workbench::event::Project {
+            serde_json::from_value(
+                json!({ "id": id, "name": name, "path": ".", "branch": null, "addedAt": 1, "archived": archived }),
+            )
+            .unwrap()
+        };
+        let projects = || {
+            vec![
+                project("p1", "web", true),
+                project("p2", "api", false),
+                project("p3", "Docs", true),
+            ]
+        };
+        let listed: Vec<String> = group(projects(), [], None).into_iter().map(|p| p.id).collect();
+        assert_eq!(listed, ["p2"]);
+        assert_eq!(
+            archived_projects(projects()),
+            [
+                ArchivedProject {
+                    id: "p3".into(),
+                    name: "Docs".into()
+                },
+                ArchivedProject {
+                    id: "p1".into(),
+                    name: "web".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn page_cards_keep_their_agent_path_and_event_positions() {
         let text = || Block::Text("[Draft](https://gw.example.com/app/acme/pages/pag_1)".into());
         let nested = || in_agent(&["agent".into()], text());
@@ -2012,6 +2116,28 @@ mod tests {
             matches!(&blocks[1], Block::Inside {path, block} if path == &["agent"] && matches!(block.as_ref(), Block::Page { page_id, .. } if page_id == "pag_1"))
         );
         assert!(matches!(&blocks[4], Block::Page { page_id, .. } if page_id == "pag_1"));
+    }
+
+    #[test]
+    fn a_side_chat_never_lists_but_its_parent_keeps_its_state() {
+        use nexus_workbench::event::ThreadStatus;
+        let parent = ordered_thread("parent", "p", 10, Some(10));
+        let mut side = ordered_thread("side", "p", 20, Some(20));
+        side.side_chat = true;
+        side.source_thread_id = Some("parent".into());
+        side.status = ThreadStatus::Approval;
+        let mut archived = ordered_thread("old-side", "p", 5, Some(5));
+        archived.side_chat = true;
+        archived.archived = true;
+        archived.source_thread_id = Some("parent".into());
+        let projects = group(vec![ordered_project("p")], [parent, side, archived], None);
+        let sessions = &projects[0].sessions;
+        assert_eq!(sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["parent"]);
+        assert_eq!(sessions[0].side_chats.len(), 1);
+        let kept = sessions[0].side_chat_activity("side").expect("the side chat's state");
+        assert_eq!(kept.activity.status, ThreadStatus::Approval);
+        assert_eq!(kept.activity.updated_at, 20);
+        assert!(sessions[0].side_chat_activity("old-side").is_none());
     }
 
     fn added_project(id: &str, added_at: i64) -> nexus_workbench::event::Project {
@@ -2971,6 +3097,7 @@ mod tests {
             output_tokens: 11_000,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_writes: None,
             cost_usd: cost,
             parent: parent.map(str::to_string),
         };
@@ -3099,15 +3226,6 @@ mod tests {
         assert_eq!(message_time(now - 40 * 86_400_000, now), "1 month ago");
         assert_eq!(message_time(now + 5_000, now), "Just now");
         assert!(message_time_exact(now).contains(" at "));
-    }
-
-    #[test]
-    fn durations_counts_and_costs_read_as_nexus_ui_says_them() {
-        assert_eq!(duration(850), "850 ms");
-        assert_eq!(duration(185_000), "3 min 5 s");
-        assert_eq!(compact(1_500_000), "1.5M");
-        assert_eq!(compact(34_000), "34k");
-        assert_eq!(usd(0.004), "$0.004000");
     }
 
     #[test]

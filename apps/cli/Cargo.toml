@@ -1,7 +1,7 @@
 [package]
 name = "nexus-cli"
-description = "The `nexus` CLI as one Rust binary (phase E): every command of commands.json, the same config, output and exit codes as the TypeScript CLI (@nexus/cli), and `nexus update` for a native binary."
-# The CLI's semver is the Factory's, eng/VERSION (eng/RELEASES.md); build.rs reads it and adds the git sha.
+description = "The `nexus` CLI as one Rust binary: every command of commands.json, the same config, output and exit codes as the TypeScript CLI (@nexus/cli), and `nexus update` for a native binary."
+# The CLI's semver is the repository's VERSION file; build.rs reads it and adds the git sha.
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,20 +20,24 @@ name = "nexus"
 path = "src/main.rs"
 
 [features]
-# Every build Nexus ships today keeps `staff` (the release, nightly and CI builds, and `cargo install`, take the defaults).
-# The open-source build is `--no-default-features`: it leaves staff-only commands out.
-default = []
+# Use `--no-default-features` to build without Grok, or add `--features grok` to include it.
+default = ["grok"]
 # Staff-only commands, for Nexus's own people: `nexus triage` (`src/triage.rs`). The Gateway refuses anyone else.
 staff = []
 # Plans (`src/plans.rs`): `billing plans`, `billing plan` and the "Plan" row. Off: pricing v2.0 sells no plans.
 plans = []
+# Grok on the person's subscription (`nexus grok`, `--agent grok`).
+grok = ["nexus-workbench/grok"]
+# `nexus pages publish`/`update` print the page's short link, `<Nexus UI>/a/<page id>`, not `/app/<org>/pages/<id>`.
+# Off until the production Gateway serves `GET /v1/pages/{id}/link`. To ship it, add "page-short-links" to `default`.
+page-short-links = []
 
 [dependencies]
 # Client crates only: tests/dependencies.rs fails if the tree reaches a Gateway server crate.
 # The providers an organization may bring a key for (`nexus keys`), and the agent routes (`agent_routes.rs`).
 # `nexus chat --image`: the files as base64 (the workspace's pin, which nexus-client already builds).
 base64.workspace = true
-nexus-client = { workspace = true, features = ["blocking", "mcp"] }
+nexus-client = { workspace = true, features = ["blocking", "mcp", "runner"] }
 serde.workspace = true
 serde_json.workspace = true
 reqwest = { workspace = true, features = ["blocking", "rustls-no-provider"] }
@@ -67,6 +71,9 @@ nix.workspace = true
 # `nexus codex` with phone control speaks to Codex's app-server: a WebSocket on a Unix socket (src/codex_remote.rs).
 futures.workspace = true
 tokio-tungstenite.workspace = true
+# `nexus claude` with phone control runs Claude Code's TUI in a terminal the CLI owns (src/claude_remote/pty.rs), with
+# nexus-workbench's version.
+portable-pty = "=0.9.0"
 
 [dev-dependencies]
 axum.workspace = true

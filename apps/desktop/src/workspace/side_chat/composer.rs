@@ -2,12 +2,14 @@
 //! composer's (`code_dock.rs`).
 use super::*;
 use crate::palette::Palette;
-use crate::workspace::code_dock::{self, MODES, menu_box, menu_label, menu_row};
+use crate::workspace::code_dock::{self, MODES, effort, menu_box, menu_label, menu_row};
+use crate::workspace::queue_drag::{QueuedDrag, drop_before, grip};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use nexus_workbench::event::{Effort, SessionAgent};
+use nexus_workbench::picker_values::Values;
 
 /// The composer menu that is open: the model's, or reasoning and permissions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -16,18 +18,28 @@ pub(super) enum Section {
     Effort,
 }
 
-pub(super) struct Choice {
-    pub(super) id: String,
-    pub(super) name: String,
-    efforts: Vec<Effort>,
-}
 pub(super) struct Rewrite {
     pub seq: i64,
     pub from: String,
     pub input: Entity<TextareaState>,
+    /// The side thread's queue holds while the rewrite is open (`queue_hold.rs`). Dropped only once the save
+    /// answered, so letting go never races the new text.
+    hold: crate::workspace::queue_hold::QueueHold,
 }
 
-fn catalog(value: &Value, agent: SessionAgent) -> Vec<Choice> {
+impl Rewrite {
+    pub(super) fn new(chat: &SideChat, seq: i64, from: String, input: Entity<TextareaState>) -> Rewrite {
+        let hold = crate::workspace::queue_hold::QueueHold::new(chat.runs.clone(), chat.summary.id.clone(), seq);
+        Rewrite { seq, from, input, hold }
+    }
+
+    /// The save answered: `wb_queue_edit` let the queue go, so closing the rewrite says nothing more.
+    pub(super) fn saved(self) {
+        self.hold.edited();
+    }
+}
+
+fn catalog(value: &Value, agent: SessionAgent) -> Vec<Model> {
     let agent = serde_json::to_value(agent).unwrap_or(Value::Null);
     value
         .as_array()
@@ -36,10 +48,13 @@ fn catalog(value: &Value, agent: SessionAgent) -> Vec<Choice> {
         .filter(|row| row["agent"] == agent)
         .flat_map(|row| row["models"].as_array().into_iter().flatten())
         .filter_map(|row| {
-            Some(Choice {
+            Some(Model {
                 id: row["id"].as_str()?.into(),
                 name: row["name"].as_str()?.into(),
                 efforts: serde_json::from_value(row["efforts"].clone()).unwrap_or_default(),
+                synthetic_default: false,
+                resolved_id: row["resolvedId"].as_str().map(String::from),
+                fast: row["fast"].as_bool().unwrap_or_default(),
             })
         })
         .collect()
@@ -67,9 +82,9 @@ impl SideChat {
             return;
         }
         self.settings = Some(section);
-        self.model_input.update(cx, |input, cx| {
-            input.set_value(self.summary.model.clone().unwrap_or_default(), window, cx)
-        });
+        let model = self.picker_values().model.unwrap_or_default();
+        self.model_input
+            .update(cx, |input, cx| input.set_value(model, window, cx));
         // Focus stays in the side chat, so Esc closes the menu.
         match section {
             Section::Model => self.model_input.focus_handle(cx).focus(window, cx),
@@ -111,13 +126,35 @@ impl SideChat {
             self.models = models
                 .iter()
                 .filter(|m| m.usable)
-                .map(|m| Choice {
+                .map(|m| Model {
                     id: m.id.clone(),
                     name: m.name.clone(),
                     efforts: vec![],
+                    synthetic_default: false,
+                    resolved_id: None,
+                    fast: false,
                 })
                 .collect();
         }
+    }
+    /// `drag` was dropped on the queued row `target`: the engine moves it there, as in the session (`drop_queued`).
+    pub(super) fn drop_queued(&mut self, drag: &QueuedDrag, target: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if drag.thread() != self.summary.id {
+            return;
+        }
+        let order: Vec<i64> = self
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Queued { seq, .. } => Some(*seq),
+                _ => None,
+            })
+            .collect();
+        let Some(before) = drop_before(&order, drag.seq(), target) else {
+            return;
+        };
+        let args = json!({"threadId":self.summary.id,"seq":drag.seq(),"before":before});
+        self.command("wb_queue_move", args, false, None, window, cx);
     }
     pub(super) fn edit_queued(&mut self, seq: i64, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.retired || !self.pending.valid() {
@@ -126,7 +163,7 @@ impl SideChat {
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(false));
         input.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
         input.focus_handle(cx).focus(window, cx);
-        self.rewrite = Some(Rewrite { seq, from: text, input });
+        self.rewrite = Some(Rewrite::new(self, seq, text, input));
         cx.notify();
     }
     pub(super) fn preserve_gone_rewrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -172,15 +209,39 @@ impl SideChat {
         );
     }
 
-    /// The reasoning levels the side thread's model takes: its own when the agent reported them, else the agent's usual
-    /// ones (`Harness::usual_efforts`).
+    /// The reasoning choices for the model shown in the composer.
     pub(super) fn efforts(&self) -> Vec<(Effort, &'static str)> {
-        let reported = self
-            .models
-            .iter()
-            .find(|m| Some(m.id.as_str()) == self.summary.model.as_deref())
-            .filter(|m| !m.efforts.is_empty());
-        side_efforts(self.summary.agent, reported.map(|model| model.efforts.as_slice()))
+        effort::options(self.summary.agent, &self.models, self.picker_values().model.as_deref())
+    }
+
+    fn picker_values(&self) -> Values {
+        Values::with_pending(
+            self.summary.model.as_deref(),
+            self.summary.effort,
+            self.summary.permission_mode,
+            self.summary.pending.as_ref(),
+        )
+    }
+
+    pub(super) fn pick_model(&mut self, model: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.picker_values().effort;
+        let next = effort::effort_after_model_change(
+            self.summary.agent,
+            &self.models,
+            model,
+            effort::ModelEffort::for_session(self.summary.parent_thread_id.as_deref(), current),
+        );
+        let mut args = json!({"model":model.unwrap_or_default()});
+        if let Some(next) = effort::model_effort_update(
+            next,
+            effort::EffortState {
+                confirmed: self.summary.effort,
+                shown: current,
+            },
+        ) {
+            args["effort"] = json!(next.map_or("", Effort::as_str));
+        }
+        self.update_thread(args, window, cx);
     }
 
     fn update_thread(&mut self, args: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -204,12 +265,13 @@ impl SideChat {
 
     /// The model menu: Default, the agent's models, and a model by its identifier.
     pub(super) fn render_model_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
-        let selected = self.summary.model.as_deref();
+        let values = self.picker_values();
+        let selected = values.model.as_deref();
         self.side_menu("side-model-menu", 280., p, cx)
             .child(menu_label("Model", p))
             .child(
                 menu_row("side-model-default", "Default".into(), None, selected.is_none(), p)
-                    .on_click(cx.listener(|this, _, window, cx| this.update_thread(json!({"model":""}), window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_model(None, window, cx))),
             )
             .children(self.models.iter().map(|model| {
                 let id = model.id.clone();
@@ -220,7 +282,7 @@ impl SideChat {
                     selected == Some(id.as_str()),
                     p,
                 )
-                .on_click(cx.listener(move |this, _, window, cx| this.update_thread(json!({"model":id}), window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick_model(Some(&id), window, cx)))
             }))
             .when(self.models_loading, |menu| {
                 menu.child(
@@ -252,7 +314,7 @@ impl SideChat {
                         code_dock::answer_button("side-custom-model", "Use", false, !self.sending, p).on_click(
                             cx.listener(|this, _, window, cx| {
                                 let model = this.model_input.read(cx).value().trim().to_owned();
-                                this.update_thread(json!({"model":model}), window, cx);
+                                this.pick_model((!model.is_empty()).then_some(model.as_str()), window, cx);
                             }),
                         ),
                     ),
@@ -263,26 +325,22 @@ impl SideChat {
     /// Reasoning and permissions, as the session's effort menu.
     pub(super) fn render_effort_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let efforts = self.efforts();
+        let current = self.picker_values().effort;
         let mut menu = self.side_menu("side-effort-menu", 300., p, cx);
         if !efforts.is_empty() {
             menu = menu
                 .child(menu_label("Reasoning", p))
                 .child(
-                    menu_row(
-                        "side-effort-default",
-                        "Default".into(),
-                        None,
-                        self.summary.effort.is_none(),
-                        p,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.update_thread(json!({"effort":""}), window, cx))),
+                    menu_row("side-effort-default", "Default".into(), None, current.is_none(), p).on_click(
+                        cx.listener(|this, _, window, cx| this.update_thread(json!({"effort":""}), window, cx)),
+                    ),
                 )
                 .children(efforts.into_iter().map(|(effort, label)| {
                     menu_row(
                         SharedString::from(format!("side-effort-{}", effort.as_str())),
                         label.into(),
                         None,
-                        self.summary.effort == Some(effort),
+                        current == Some(effort),
                         p,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -342,7 +400,19 @@ impl SideChat {
                     .border_color(p.faint)
                     .bg(p.raised)
                     .text_size(px(13.))
-                    .child(div().text_color(p.faint).child("Queued"))
+                    // Nothing in the queue goes while the rewrite is open (`queue_hold.rs`).
+                    .child(
+                        div()
+                            .id(("side-queued-paused", ix))
+                            .text_color(p.faint)
+                            .child("Paused")
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    "The queue waits while you edit. Save or Cancel lets it go on.",
+                                )
+                                .build(window, cx)
+                            }),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -365,8 +435,28 @@ impl SideChat {
                     .into_any_element();
             }
             let edit = text.to_string();
-            code_dock::queued_chip(("side-queued", ix), ix, text, p)
+            // As the session's queue: with two or more, a row's grip drags it onto another row (`queue_drag.rs`).
+            let grip = (queued.len() > 1 && !self.sending).then(|| {
+                let drag = QueuedDrag::new(self.summary.id.clone(), seq, code_dock::queue_line(text).into(), p);
+                grip(("side-queued-grip", ix), drag, p)
+                    .debug_selector(move || format!("side-grip-{seq}"))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("Drag to reorder").build(window, cx)
+                    })
+                    .into_any_element()
+            });
+            let target = p.hover;
+            code_dock::queued_chip_led(("side-queued", ix), ix, text, grip, p)
                 .when(self.sending, |chip| chip.opacity(0.5))
+                // The row a drop would land on lights up; the dragged row itself does not.
+                .drag_over::<QueuedDrag>(
+                    move |style, drag, _, _| {
+                        if drag.seq() == seq { style } else { style.bg(target) }
+                    },
+                )
+                .on_drop(
+                    cx.listener(move |this, drag: &QueuedDrag, window, cx| this.drop_queued(drag, seq, window, cx)),
+                )
                 .child(
                     code_dock::text_button(SharedString::from(format!("side-steer-{seq}")), "Send now", false, p)
                         .debug_selector(move || format!("side-steer-{seq}"))
@@ -422,39 +512,12 @@ impl SideChat {
     }
 }
 
-/// The levels the side composer offers `agent`: the model's `reported` ones, else the agent's usual ones.
-fn side_efforts(agent: SessionAgent, reported: Option<&[Effort]>) -> Vec<(Effort, &'static str)> {
-    let usual = nexus_workbench::harness::harness(agent).usual_efforts();
-    code_dock::EFFORTS
-        .iter()
-        .copied()
-        .filter(|(effort, _)| reported.unwrap_or(usual).contains(effort))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{catalog, kept_rewrite, side_efforts};
+    use super::{catalog, kept_rewrite};
     use nexus_workbench::event::{Effort, SessionAgent};
     use serde_json::json;
 
-    /// With the model's list unknown, each agent gets its usual levels; a reported list wins.
-    #[test]
-    fn side_efforts_follow_the_agents_usual_levels() {
-        let levels = |agent| -> Vec<Effort> {
-            side_efforts(agent, None)
-                .into_iter()
-                .map(|(effort, _)| effort)
-                .collect()
-        };
-        use Effort::{High, Low, Max, Medium, Ultra, Xhigh};
-        assert_eq!(levels(SessionAgent::Claude), [Low, Medium, High, Xhigh, Max]);
-        assert_eq!(levels(SessionAgent::Codex), [Low, Medium, High, Xhigh, Max, Ultra]);
-        assert_eq!(levels(SessionAgent::Antigravity), [Low, Medium, High]);
-        assert!(levels(SessionAgent::Nexus).is_empty());
-        assert!(levels(SessionAgent::Cursor).is_empty());
-        assert_eq!(side_efforts(SessionAgent::Nexus, Some(&[High])), [(High, "High")]);
-    }
     #[test]
     fn a_consumed_queue_keeps_new_edits_without_replacing_the_composer() {
         assert_eq!(kept_rewrite("next", "old", "rewritten"), Some("next\nrewritten".into()));

@@ -31,17 +31,6 @@ pub(super) fn decimal(text: &str) -> Option<(bool, &str, &str)> {
         .then_some((negative, whole, fraction))
 }
 
-pub(super) fn thousands(whole: &str) -> String {
-    let mut out = String::new();
-    for (ix, digit) in whole.chars().enumerate() {
-        if ix > 0 && (whole.len() - ix) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
 /// Money as the page shows it: thousands split, cents only when there are some (`$1,180`, `$184.20`, `$0.000042`).
 pub(super) fn money(text: &str) -> String {
     let Some((negative, whole, fraction)) = decimal(text) else {
@@ -54,7 +43,7 @@ pub(super) fn money(text: &str) -> String {
     } else {
         format!(".{fraction:0<2}")
     };
-    format!("{sign}${}{fraction}", thousands(whole))
+    format!("{sign}${}{fraction}", crate::ui::format::thousands(whole))
 }
 
 /// Money to the cent, for a receipt or what is owed: `$184.20`. Sub-cent digits are cut, not rounded.
@@ -64,7 +53,7 @@ pub(super) fn cents(text: &str) -> String {
     };
     let sign = if negative { "-" } else { "" };
     let fraction = format!("{fraction:0<2}");
-    format!("{sign}${}.{}", thousands(whole), &fraction[..2])
+    format!("{sign}${}.{}", crate::ui::format::thousands(whole), &fraction[..2])
 }
 
 pub(super) fn number(text: &str) -> f64 {
@@ -784,8 +773,8 @@ pub(super) fn nothing_to_confirm(error: &nexus_client::Error) -> bool {
 }
 
 /// What the page says after Gateway confirmed the charge with no bank page to open: paid only for `succeeded`.
-pub(super) fn confirmed_note(answer: &Value) -> &'static str {
-    if ui::text(answer, "status") == "succeeded" {
+pub(super) fn confirmed_note(answer: &nexus_client::billing::Confirmation) -> &'static str {
+    if answer.status.as_deref() == Some("succeeded") {
         "The payment went through."
     } else {
         "Stripe is taking the payment. It shows here once Stripe confirms it."
@@ -926,14 +915,14 @@ impl Deferred {
         if let Some((below, add)) = &self.topup {
             steps.push((
                 Verb::Put,
-                "/v1/billing/auto-topup".to_string(),
+                nexus_client::billing::AUTO_TOPUP.to_string(),
                 json!({ "enabled": true, "belowUsd": below, "addUsd": add }),
             ));
         }
         if self.pay_after && !after_on {
             steps.push((
                 Verb::Put,
-                "/v1/billing/after-the-fact".to_string(),
+                nexus_client::billing::AFTER_THE_FACT.to_string(),
                 json!({ "enabled": true }),
             ));
         }
@@ -1010,16 +999,4 @@ pub(super) fn plain_number(text: &str) -> String {
         }
         None => text.to_string(),
     }
-}
-
-/// A path segment for a URL.
-pub(super) fn encode(text: &str) -> String {
-    let mut out = String::new();
-    for byte in text.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(byte as char),
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
 }

@@ -23,6 +23,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::settings_registry::{Dest, NavItem, Part, Visibility, layout, nav_items};
+use super::settings_results::{NARROW_WIDTH, page_title, settings_gutter};
 use super::settings_search::{Hit, search};
 use super::settings_view::SettingsSection;
 use super::{Place, View, Workspace, glyph};
@@ -32,8 +33,6 @@ use crate::palette::Palette;
 
 /// How long "Saved" stays beside a control.
 const SAVED_FOR: Duration = Duration::from_secs(2);
-/// Below this width the page's margins narrow.
-const NARROW_WIDTH: f32 = 900.;
 
 /// What happened to a change, beside its control.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +85,8 @@ pub(super) struct Shell {
     pub folded: bool,
     /// The nav row or sub-row the keyboard is on.
     pub cursor: Option<NavItem>,
+    /// Around the Assistant's page or view: while the keys are inside it, Esc is the view's (`settings_assistant.rs`).
+    pub assistant_focus: FocusHandle,
     /// Each control's last change, by its field's anchor.
     pub status: HashMap<&'static str, RowStatus>,
     _query: Subscription,
@@ -134,6 +135,7 @@ impl Shell {
             fold_motion: false,
             folded: false,
             cursor: None,
+            assistant_focus: cx.focus_handle(),
             status: HashMap::new(),
             _query: subscription,
         }
@@ -148,8 +150,9 @@ impl SettingsSection {
     pub(super) fn needs_account(self) -> bool {
         match self {
             Self::Page(id) => !id.is_native() || id.builder().needs_account(),
-            Self::Account | Self::ApiKeys | Self::GatewayLink(_) => true,
-            Self::Appearance | Self::Notifications | Self::Shortcuts | Self::LocalProviders => false,
+            Self::Account | Self::ApiKeys | Self::GatewayLink(_) | Self::AssistantView(_) => true,
+            // Without an account, the Assistant's page says why it is not here (`settings_assistant.rs`).
+            Self::Appearance | Self::Notifications | Self::Shortcuts | Self::LocalProviders | Self::Assistant => false,
         }
     }
 }
@@ -161,8 +164,8 @@ impl Workspace {
         if self.is_local() {
             return Visibility::signed_out(managed);
         }
-        let mut visibility =
-            Visibility::from_account(self.account.as_ref(), managed).with_assistant(self.assistant_available());
+        let mut visibility = Visibility::from_account(self.org_scope.account.as_ref(), managed)
+            .with_assistant(self.assistant_available());
         visibility.local_providers = self.byo_entry();
         visibility
     }
@@ -197,6 +200,11 @@ impl Workspace {
         {
             return;
         }
+        // An Assistant view needs the Assistant here; without it, its page says why.
+        let section = match section {
+            SettingsSection::AssistantView(_) if self.assistant_away().is_some() => SettingsSection::Assistant,
+            other => other,
+        };
         if !self.is_local()
             && let SettingsSection::GatewayLink(dest) = section
         {
@@ -237,6 +245,7 @@ impl Workspace {
             .as_ref()
             .map(|ctx| (ctx.gateway.url().to_string(), ctx.org.clone(), ctx.email.clone()));
         let access = self
+            .org_scope
             .account
             .as_ref()
             .map(|account| (account.role.clone(), account.permissions.clone()));
@@ -277,6 +286,9 @@ impl Workspace {
                             window,
                             cx,
                         )),
+                        SettingsSection::Assistant | SettingsSection::AssistantView(_) => {
+                            self.build_assistant_section(*each, account.clone(), window, cx)
+                        }
                         SettingsSection::Page(id) if id.is_native() => {
                             let builder = id.builder();
                             if self.is_local() && builder.needs_account() {
@@ -307,9 +319,10 @@ impl Workspace {
         if section != SettingsSection::Shortcuts {
             self.settings.shortcuts.update(cx, |page, cx| page.stop(cx));
         }
-        self.reset_chat();
+        // Not `reset_chat`: its stop at the blank chat would drop the Settings views just built or kept.
+        self.clear_chat(cx);
         self.close_workbench_for_settings();
-        self.view = View::Settings(section);
+        self.set_view(View::Settings(section));
         self.settings.shell.last_section = Some(section);
         self.title = "Settings".into();
         self.settings.shell.fold_motion = std::mem::take(&mut self.settings.shell.row_clicked);
@@ -329,10 +342,7 @@ impl Workspace {
             self.settings.shell.status.clear();
             self.settings.scroll.set_offset(point(px(0.), px(0.)));
             if shown.contains(&SettingsSection::Notifications) {
-                self.settings.session_notifications = crate::notify::setting();
-                self.settings.session_note = None;
-                self.settings.path_notifications = crate::path_notices::setting();
-                self.settings.path_note = None;
+                self.settings.this_computer.load();
                 self.refresh_channels(cx);
             }
             if shown.contains(&SettingsSection::ApiKeys)
@@ -487,11 +497,6 @@ impl Workspace {
             self.open_settings(SettingsSection::GatewayLink(dest), window, cx);
             return;
         }
-        // Account › Assistant opens the Assistant's own views here: What Nexus knows first, Approvals beside it.
-        if dest == Dest::Assistant && self.assistant_available() {
-            self.open_native(crate::pages::PageId::AgentMemory, window, cx);
-            return;
-        }
         match dest.first_for(&self.settings_visibility()) {
             Some(section) => match dest.target() {
                 Some(anchor) => self.open_settings_field(section, anchor, window, cx),
@@ -501,7 +506,7 @@ impl Workspace {
         }
     }
 
-    fn open_hit(&mut self, hit: &Hit, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_hit(&mut self, hit: &Hit, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_local() && hit.section.is_none() {
             let section = SettingsSection::GatewayLink(hit.dest);
             match hit.anchor {
@@ -511,15 +516,10 @@ impl Workspace {
             self.settings.shell.searching = false;
             return;
         }
-        // Account › Assistant's hits open the Assistant's own views: Passwords and payments, Privacy, else What Nexus
-        // knows. Without the Assistant here they open in the browser.
+        // Account › Assistant's hits open its page or one of its views inside Settings: a view is a place, not a
+        // field to scroll to. Without the Assistant here, its page says why.
         if hit.dest == Dest::Assistant {
-            let view = super::settings_registry::assistant_view(hit.anchor);
-            if self.assistant_available() {
-                self.open_native(view, window, cx);
-            } else {
-                self.open_in_browser(view.web_path(), cx);
-            }
+            self.open_settings(hit.section.unwrap_or(SettingsSection::Assistant), window, cx);
             self.settings.shell.searching = false;
             return;
         }
@@ -536,7 +536,7 @@ impl Workspace {
         self.settings.shell.searching = false;
     }
 
-    fn settings_hits(&self, cx: &App) -> Vec<Hit> {
+    pub(super) fn settings_hits(&self, cx: &App) -> Vec<Hit> {
         search(&self.settings.shell.query.read(cx).value(), &self.settings_visibility())
     }
 
@@ -567,6 +567,9 @@ impl Workspace {
             )
         {
             self.settings_nav_key(key, window, cx);
+            return true;
+        }
+        if key.key == "escape" && self.assistant_settings_escape(window, cx) {
             return true;
         }
         if key.key == "escape"
@@ -715,6 +718,7 @@ impl Workspace {
     /// Leave Settings for the last place before it, or a new session when Settings came first.
     pub(super) fn back_to_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.shortcuts.update(cx, |page, cx| page.stop(cx));
+        self.leave_language_setting();
         let before = self.history[..self.history_at]
             .iter()
             .rposition(|place| !matches!(place, Place::Settings(_) | Place::SettingsField(_, _)));
@@ -736,6 +740,10 @@ impl Workspace {
         self.schedule_navigation_scroll(window, cx);
         if self.settings.shell.searching && !self.settings.shell.query.read(cx).value().trim().is_empty() {
             return self.render_settings_results(palette, window, cx).into_any_element();
+        }
+        // An Assistant view has its own frame: it fills the pane under its breadcrumb.
+        if let SettingsSection::AssistantView(part) = section {
+            return self.render_assistant_part(part, palette, window, cx);
         }
         let dest = section.dest();
         let visibility = self.settings_visibility();
@@ -767,8 +775,8 @@ impl Workspace {
             (true, false) => row.title(),
             (false, _) => section.label(),
         };
-        // Header and page share one centred column, as wide as the open section. A row's widest sibling would push
-        // a narrow section's form to the left of its own header (This computer: Projects and History are wide).
+        // Header and page share one column, as wide as the open section, at the pane's left gutter: next to the nav,
+        // as in Amp and Claude desktop.
         let width_cap = px(section.content_width());
         let locked = self.settings_account_status(section).is_some();
         let account_loading = !locked && section.needs_account() && shell.account_ctx.is_none();
@@ -780,17 +788,7 @@ impl Workspace {
                 h_flex()
                     .h(px(28.))
                     .gap(px(12.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_size(px(20.))
-                            .line_height(px(28.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.strong)
-                            .child(title),
-                    )
+                    .child(page_title(title, palette))
                     .when(locked, |row| row.child(ui::requires_sign_in(palette))),
             );
         if !locked && section == SettingsSection::Page(crate::pages::PageId::Policy) {
@@ -887,7 +885,9 @@ impl Workspace {
                             Some(view) => view.clone().into_any_element(),
                             None => self.render_web_section(*id, palette, cx).into_any_element(),
                         },
-                        SettingsSection::GatewayLink(_) => div().into_any_element(),
+                        SettingsSection::Assistant => self.render_assistant_settings(view.as_ref(), palette, cx),
+                        // Drawn whole by `render_assistant_part`, above.
+                        SettingsSection::GatewayLink(_) | SettingsSection::AssistantView(_) => div().into_any_element(),
                     }
                 };
                 let anchors: &[&'static str] = match each {
@@ -912,7 +912,8 @@ impl Workspace {
                     .w_full()
                     .min_w(px(0.))
                     .max_w(px(each.content_width()))
-                    .pt(px(24.))
+                    // The intro reads as the title's second line, as a place's subtitle does (`ui::place`).
+                    .pt(px(8.))
                     .child(div().w_full().min_w(px(0.)).child(body))
             });
         h_flex()
@@ -944,13 +945,12 @@ impl Workspace {
                         this.settings.shell.jump.set(None);
                         cx.notify();
                     }))
-                    .px(px(if narrow { 24. } else { ui::SETTINGS_GUTTER }))
+                    .px(settings_gutter(narrow))
                     .pb(px(64.))
                     .child(
                         v_flex()
                             .w_full()
                             .max_w(width_cap)
-                            .mx_auto()
                             .child(header)
                             .when(page.is_none() && account_loading, |body| {
                                 body.child(ui::skeleton(3, palette).pt(px(24.)))
@@ -961,136 +961,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The full search view keeps descriptions readable while the sidebar remains available.
-    fn render_settings_results(&self, palette: Palette, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let hits = self.settings_hits(cx);
-        let count = hits.len();
-        let selected = self.settings.shell.selected.min(count.saturating_sub(1));
-        let rows: Vec<_> = hits
-            .into_iter()
-            .enumerate()
-            .map(|(ix, hit)| {
-                let crumbs = hit.breadcrumb.join(" › ");
-                let locked = self.is_local() && hit.requires_sign_in();
-                let web = hit.section.is_none() && !locked;
-                let anchor = ScrollAnchor::for_handle(self.settings.shell.results_scroll.clone());
-                if selected == ix && self.settings.shell.results_selected.replace(Some(selected)) != Some(selected) {
-                    let window = window.window_handle();
-                    let reveal = anchor.clone();
-                    let epoch = self.navigation_epoch;
-                    let at = self.history_at;
-                    let query = self.settings.shell.query.read(cx).value().to_string();
-                    let weak = cx.weak_entity();
-                    cx.defer(move |cx| {
-                        let _ = window.update(cx, |_, window, cx| {
-                            let current = weak.upgrade().is_some_and(|view| {
-                                view.read_with(cx, |view, cx| {
-                                    view.navigation_epoch == epoch
-                                        && view.history_at == at
-                                        && view.navigation_allowed()
-                                        && matches!(view.view, View::Settings(_))
-                                        && view.settings.shell.searching
-                                        && view.settings.shell.selected == selected
-                                        && view.settings.shell.query.read(cx).value().as_ref() == query
-                                })
-                            });
-                            if current {
-                                reveal.scroll_to(window, cx);
-                            }
-                        });
-                    });
-                }
-                v_flex()
-                    .id(SharedString::from(format!("settings-result-{ix}")))
-                    .anchor_scroll(Some(anchor))
-                    .w_full()
-                    .min_w(px(0.))
-                    .p(px(14.))
-                    .gap(px(6.))
-                    .rounded(px(12.))
-                    .bg(if selected == ix {
-                        palette.selected
-                    } else {
-                        palette.background
-                    })
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
-                            .child(ui::label(hit.label, palette))
-                            .when(locked, |row| row.child(ui::requires_sign_in(palette))),
-                    )
-                    .child(ui::setting_detail(crumbs, palette))
-                    .child(ui::setting_detail(hit.description, palette))
-                    .child(
-                        h_flex().mt(px(4.)).child(
-                            ui::button(
-                                SharedString::from(format!("settings-result-open-{ix}")),
-                                if web { "Open in browser" } else { "Open setting" },
-                                palette,
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.settings.shell.selected = ix;
-                                this.open_hit(&hit, window, cx);
-                            })),
-                        ),
-                    )
-            })
-            .collect();
-        div()
-            .id("settings-results")
-            .track_scroll(&self.settings.shell.results_scroll)
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(ui::READ_WIDTH + 96.))
-                    .p(px(24.))
-                    .gap(px(12.))
-                    .child(
-                        h_flex()
-                            .h(px(44.))
-                            .text_size(px(20.))
-                            .line_height(px(28.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.strong)
-                            .child("Search settings"),
-                    )
-                    .child(ui::lead("Find a setting by name, task or familiar label.", palette))
-                    .child(ui::setting_detail(
-                        format!(
-                            "{count} {} · ↑ ↓ to move · Enter to open",
-                            if count == 1 { "result" } else { "results" }
-                        ),
-                        palette,
-                    ))
-                    .when(count == 0, |column| {
-                        column
-                            .child(ui::empty(
-                                "No matching settings",
-                                "Try another term, or browse This computer.",
-                                palette,
-                            ))
-                            .child(
-                                ui::button("settings-empty-computer", "Browse This computer", palette).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.settings
-                                            .shell
-                                            .query
-                                            .update(cx, |state, cx| state.set_value("", window, cx));
-                                        this.settings.shell.query_text.clear();
-                                        this.settings.shell.searching = false;
-                                        this.open_dest(Dest::Computer, window, cx);
-                                    }),
-                                ),
-                            )
-                    })
-                    .children(rows),
-            )
-    }
-
     /// Computer's banner while the Nexus app owns the shared store: its local settings are read-only here. Take over
-    /// waits for the Nexus app to quit and never takes the lock from it (`owner.rs`). Gateway settings stay usable.
+    /// waits for the Nexus app to quit and never takes the lock from it (`services/owner.rs`). Gateway settings stay usable.
     fn render_ownership_banner(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let note = self.owner.note()?;
         let taking_over = self.owner.polling();
@@ -1150,7 +1022,7 @@ impl Workspace {
 
     /// A section this build does not draw: its page opens in the browser, by name.
     fn render_web_section(&self, id: crate::pages::PageId, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let detail = if self.account.is_some() {
+        let detail = if self.org_scope.account.is_some() {
             "This build does not draw it yet. It opens in Nexus in your browser."
         } else {
             "It shows here once your account has loaded. Until then, it opens in your browser."
@@ -1453,7 +1325,7 @@ impl Workspace {
     /// A part's label: a 16 lead (your initials; the organization's logo; the person icon for
     /// Personal), its name, and on the right your role there ("Just you" for Personal).
     fn render_nav_part(&self, part: Part, palette: Palette) -> Div {
-        let account = self.account.as_ref();
+        let account = self.org_scope.account.as_ref();
         let personal = account.is_some_and(|account| account.personal);
         let (lead, name, right): (AnyElement, SharedString, SharedString) = match part {
             Part::You => (
@@ -1465,11 +1337,6 @@ impl Workspace {
                 )
                 .into_any_element(),
                 "You".into(),
-                SharedString::default(),
-            ),
-            Part::Code => (
-                icon16(Lucide::Code, palette.icon).into_any_element(),
-                "Code".into(),
                 SharedString::default(),
             ),
             Part::Org if personal => (
@@ -1569,7 +1436,7 @@ fn dest_icon(dest: Dest) -> Lucide {
         Dest::Assistant => Lucide::BotMessageSquare,
         Dest::Preferences => Lucide::SlidersHorizontal,
         Dest::Computer => Lucide::Laptop,
-        Dest::Subsessions => Lucide::Workflow,
+        Dest::KeepAwake => Lucide::Clock,
         Dest::Privacy => Lucide::Lock,
         Dest::Subscriptions => Lucide::Bot,
         Dest::ApiKeys => Lucide::KeyRound,

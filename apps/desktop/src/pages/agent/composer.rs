@@ -6,6 +6,7 @@
 //! (`AgentPage::new`'s keystroke hook). Enter still sends when no menu is open. Each read is quiet: while the agent API
 //! has no route for it, or on any failure, the chip is not drawn and `@` lists nothing. The chat still sends.
 
+use crate::workspace::glass::FloatingGround;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -119,7 +120,9 @@ impl AgentPage {
     /// Saves a model from the picker; the chip shows it once saved.
     fn choose_model(&mut self, model: &str, window: &mut Window, cx: &mut Context<Self>) {
         let same = self.boxed.model.as_ref().is_some_and(|view| view.model == model);
-        if same || self.boxed.saving {
+        // With no model allowed, nothing can be picked.
+        let none = self.boxed.model.as_ref().is_some_and(words::no_model_allowed);
+        if same || none || self.boxed.saving {
             self.boxed.model_open = false;
             return cx.notify();
         }
@@ -362,37 +365,57 @@ impl AgentPage {
             .w(px(260.))
             .max_h(px(320.))
             .overflow_y_scroll();
-        for (index, (id, label, hint)) in words::MODEL_PICKS.iter().enumerate() {
-            picker = picker.child(model_row(index, id, label, Some(hint), &view.model, palette, cx));
-        }
-        let mut makers: Vec<&str> = Vec::new();
-        for option in &view.models {
-            if !makers.contains(&option.maker.as_str()) {
-                makers.push(&option.maker);
+        if let Some(note) = no_model_note(view, &self.ctx.org_name) {
+            picker = picker
+                .child(
+                    div()
+                        .px(px(8.))
+                        .pt(px(7.))
+                        .text_size(px(13.))
+                        .text_color(palette.foreground)
+                        .child(note),
+                )
+                .child(
+                    div()
+                        .px(px(8.))
+                        .pb(px(7.))
+                        .text_size(px(12.))
+                        .text_color(super::quiet_ink(palette))
+                        .child(words::ASK_ADMIN),
+                );
+        } else {
+            for (index, (id, label, hint)) in words::MODEL_PICKS.iter().enumerate() {
+                picker = picker.child(model_row(index, id, label, Some(hint), &view.model, palette, cx));
             }
-        }
-        let mut slot = words::MODEL_PICKS.len();
-        for maker in makers {
-            picker = picker.child(
-                div()
-                    .px(px(8.))
-                    .pt(px(6.))
-                    .pb(px(2.))
-                    .text_size(px(11.))
-                    .text_color(super::quiet_ink(palette))
-                    .child(maker.to_string()),
-            );
-            for option in view.models.iter().filter(|option| option.maker == maker) {
-                slot += 1;
-                picker = picker.child(model_row(
-                    slot,
-                    &option.id,
-                    &option.name,
-                    None,
-                    &view.model,
-                    palette,
-                    cx,
-                ));
+            let mut makers: Vec<&str> = Vec::new();
+            for option in &view.models {
+                if !makers.contains(&option.maker.as_str()) {
+                    makers.push(&option.maker);
+                }
+            }
+            let mut slot = words::MODEL_PICKS.len();
+            for maker in makers {
+                picker = picker.child(
+                    div()
+                        .px(px(8.))
+                        .pt(px(6.))
+                        .pb(px(2.))
+                        .text_size(px(11.))
+                        .text_color(super::quiet_ink(palette))
+                        .child(maker.to_string()),
+                );
+                for option in view.models.iter().filter(|option| option.maker == maker) {
+                    slot += 1;
+                    picker = picker.child(model_row(
+                        slot,
+                        &option.id,
+                        &option.name,
+                        None,
+                        &view.model,
+                        palette,
+                        cx,
+                    ));
+                }
             }
         }
         if let Some(error) = &view.models_error {
@@ -423,7 +446,7 @@ fn popover(id: &'static str, content: impl IntoElement, palette: Palette) -> Sta
         div()
             .p(px(6.))
             .rounded(px(12.))
-            .bg(palette.menu)
+            .floating_ground(12.0, palette.menu, true, &palette)
             .border_1()
             .border_color(palette.border)
             .child(content),
@@ -540,6 +563,11 @@ fn chip(
         )
 }
 
+/// The line the model menu shows when the policy allows no model; None otherwise.
+fn no_model_note(view: &ModelView, org: &str) -> Option<String> {
+    words::no_model_allowed(view).then(|| words::no_model_line(org))
+}
+
 /// What the workspace's tests read and press (`workspace/assistant_thread_tests.rs`).
 #[cfg(test)]
 impl AgentPage {
@@ -547,6 +575,11 @@ impl AgentPage {
     pub fn chip_label(&self) -> Option<String> {
         let view = self.boxed.model.as_ref()?;
         Some(words::chip_label(&view.model, &view.models))
+    }
+
+    /// The model menu's no-model line, or None while a model can be picked.
+    pub fn model_note(&self) -> Option<String> {
+        no_model_note(self.boxed.model.as_ref()?, &self.ctx.org_name)
     }
 
     /// The open menu's rows, by label.

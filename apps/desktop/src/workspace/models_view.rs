@@ -3,6 +3,7 @@
 //! versions folded under one row, as in the model menu. A second tab lists the providers (`models_providers.rs`), as
 //! the Nexus app's Models › Providers.
 
+use crate::ui::format;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex};
@@ -72,8 +73,8 @@ impl Workspace {
         if !matches!(self.view, View::Models) {
             self.visit(Place::Models);
         }
-        self.reset_chat();
-        self.view = View::Models;
+        self.reset_chat(cx);
+        self.set_view(View::Models);
         self.title = "Models".into();
         // The catalog comes with the model list; the Providers tab also reads the providers.
         account_gateway.list_models();
@@ -279,9 +280,9 @@ impl Workspace {
                                 .text_color(palette.muted)
                                 .child(model.id.clone()),
                         )
-                        .child(number(64., &catalog::usd(model.input)))
-                        .child(number(64., &catalog::usd(model.output)))
-                        .child(number(64., &catalog::tokens(model.context)))
+                        .child(number(64., &format::usd_per_million(model.input)))
+                        .child(number(64., &format::usd_per_million(model.output)))
+                        .child(number(64., &format::context_window(model.context)))
                 }))
                 .when(folded > 0 || (state.show_older && !searching), |list| {
                     let label = if state.show_older {

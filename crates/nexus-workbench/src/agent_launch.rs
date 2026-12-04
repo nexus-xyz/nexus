@@ -161,6 +161,18 @@ pub async fn choose_model(client: &Client, agent: SessionAgent, asked: Option<&s
         }))
 }
 
+/// Read Grok's effective configuration on a blocking worker before using the personal login.
+pub(crate) async fn check_grok_subscription(
+    program: PathBuf,
+    cwd: PathBuf,
+    mut env: HashMap<String, String>,
+) -> Result<(), String> {
+    nexus_local_agents::grok::subscription_env(&mut env);
+    tokio::task::spawn_blocking(move || nexus_local_agents::grok::check_subscription(&program, &cwd, &env))
+        .await
+        .map_err(|_| "Could not verify Grok subscription settings.".to_owned())?
+}
+
 /// Checks the payer and chooses the model before a Gateway session is opened.
 pub async fn prepare(
     client: &Client,
@@ -197,6 +209,12 @@ pub async fn prepare_with_auto(
                 label(agent),
             )
         });
+    }
+    if agent.coding() == Some(nexus_agents::Agent::Grok) {
+        if request.provider.is_some() {
+            return Err("Grok runs on your local subscription only.".into());
+        }
+        check_grok_subscription(program.to_owned(), request.cwd.clone(), env.clone()).await?;
     }
     let path_env = env.get("PATH").cloned().unwrap_or_default();
     let mut routed_effort = None;
@@ -508,7 +526,6 @@ pub(crate) fn prepare_saved_key(request: &crate::LaunchRequest) -> Result<Prepar
         .map(|model| provider_model(request.agent, model));
     let mut args = request.args.clone();
     if let Some(agent) = request.agent.coding()
-        && !crate::mcp_servers::in_session(request.agent)
         && let Some(model) = &model
     {
         args = agents::replace_model(agent, &args, model);
@@ -546,6 +563,10 @@ pub async fn local_subscription(
         unreachable!("the subscription provider has no Nexus client")
     };
     strip_gateway_env(&mut env);
+    env.insert(
+        nexus_agent_memory::tools::SHARING_ENV.into(),
+        request.memory_sharing.as_str().into(),
+    );
     let mut launch = crate::Launch {
         attribution: None,
         spawn: crate::process::Spawn {
@@ -561,6 +582,9 @@ pub async fn local_subscription(
         session_mcp: crate::mcp_servers::SessionMcp::default(),
     };
     configure_mcp(&mut launch);
+    if coding == nexus_agents::Agent::Codex {
+        crate::mcp_servers::codex_memory::configure(&mut launch.spawn.args, &launch.spawn.env);
+    }
     (launch.spawn.args, launch.spawn.env) =
         agents::subscription_launch(coding, credential, None, launch.spawn.args, launch.spawn.env);
     Ok(launch)
@@ -719,6 +743,9 @@ pub async fn launch(
     if eligible {
         nexus_client::commit_trailer::mark(&mut options.env, nexus_client::commit_trailer::Surface::Desktop);
     }
+    if agent == nexus_agents::Agent::Codex {
+        crate::mcp_servers::codex_memory::configure(&mut options.args, &options.env);
+    }
     let model_catalog = options.model_catalog.or(catalog.as_deref());
     agents::agent_launch(
         agent,
@@ -748,6 +775,7 @@ pub(crate) mod tests {
             args: vec![],
             scope: SessionScope::Local,
             prompt_counts: None,
+            memory_sharing: Default::default(),
         }
     }
 
@@ -776,6 +804,21 @@ pub(crate) mod tests {
             Ok(Prepared::Local {
                 model: None,
                 args: vec![]
+            })
+        );
+    }
+
+    #[cfg(feature = "opencode")]
+    #[test]
+    fn saved_key_opencode_still_replaces_an_existing_model_flag() {
+        let mut request = local_request(SessionAgent::Opencode);
+        request.model = Some("nexus/provider/new-model".into());
+        request.args = vec!["acp".into(), "--model".into(), "provider/old-model".into()];
+        assert_eq!(
+            prepare_saved_key(&request),
+            Ok(Prepared::Local {
+                model: Some("provider/new-model".into()),
+                args: vec!["acp".into(), "--model".into(), "provider/new-model".into()],
             })
         );
     }
@@ -1018,6 +1061,7 @@ pub(crate) mod tests {
             args: vec!["--model".into(), "auto".into()],
             scope: "gw|org".into(),
             prompt_counts: Some(auto_route::Counts::of("```rust\nfn main() {}\n```", false)),
+            memory_sharing: Default::default(),
         }
     }
 
@@ -1026,8 +1070,46 @@ pub(crate) mod tests {
             id: "opus".into(),
             name: "Opus 5.5".into(),
             efforts: Vec::new(),
+            synthetic_default: false,
             resolved_id: Some("claude-opus-5-5".into()),
+            fast: false,
         }
+    }
+
+    #[cfg(feature = "grok")]
+    #[tokio::test]
+    async fn grok_config_refusal_precedes_the_gateway_session_record() {
+        nexus_client::install_tls();
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let (url, server) = fake_gateway(move |path, _| {
+            seen.lock().expect("recorded Gateway requests").push(path.to_owned());
+            match path {
+                "/v1/orgs/settings" => (200, json!({"agentSubscriptions":true})),
+                "/v1/agents/sessions" => (200, json!({"id":"unexpected-session"})),
+                _ => (404, json!({})),
+            }
+        })
+        .await;
+        let client = Client::new(nexus_client::ClientOptions::new(&url));
+        let request = crate::LaunchRequest {
+            agent: SessionAgent::Grok,
+            model: None,
+            ..auto_request(Via::Subscription)
+        };
+        let refused = open_session(
+            &client,
+            &request,
+            Path::new("unused"),
+            HashMap::from([("GROK_AUTH_PATH".into(), "alternate".into())]),
+            None,
+            None,
+            &crate::provider::SessionFacts { usage_data: false },
+        )
+        .await;
+        assert!(matches!(refused, Err(message) if message.contains("GROK_AUTH_PATH")));
+        assert_eq!(*calls.lock().expect("recorded Gateway requests"), ["/v1/orgs/settings"]);
+        server.abort();
     }
 
     #[tokio::test]
@@ -1180,7 +1262,9 @@ pub(crate) mod tests {
             id: id.into(),
             name: name.into(),
             efforts: Vec::new(),
+            synthetic_default: false,
             resolved_id: resolved.map(String::from),
+            fast: false,
         };
         let limit = |label: &str, used: f64, resets_at: Option<i64>| crate::plans::Limit {
             models: Vec::new(),

@@ -79,6 +79,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
             sessions: vec![session],
             machine: None,
             added_at: 0,
+            empty_workspace: false,
         }];
         if let View::Code(view) = &mut workspace.view {
             view.set(transcript, cx);

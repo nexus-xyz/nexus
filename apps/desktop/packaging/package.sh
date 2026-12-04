@@ -22,13 +22,27 @@
 # Windows: packaging/package.ps1.
 set -euo pipefail
 
+caller_pwd="$PWD"
 crate="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$crate"
 bin=nexus-desktop-gpui
 # The release sets NEXUS_DESKTOP_BUILD_VERSION (an internal build's `<version>-internal.<n>`); else Cargo.toml's.
 version="${NEXUS_DESKTOP_BUILD_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}"
-out="$crate/target/package"
-cef_root="${CEF_PATH:-$crate/target/cef}"
+
+# This crate is a member of the root workspace, so cargo writes to the root's target/.
+if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
+  if [[ "$CARGO_TARGET_DIR" = /* ]]; then
+    target_dir="$CARGO_TARGET_DIR"
+  else
+    target_dir="$caller_pwd/$CARGO_TARGET_DIR"
+    export CARGO_TARGET_DIR="$target_dir"
+  fi
+else
+  target_dir="$(cd "$crate/../.." && pwd)/target"
+fi
+target_dir="${target_dir%/}"
+out="$target_dir/package"
+cef_root="${CEF_PATH:-$target_dir/cef}"
 
 profile="${NEXUS_PROFILE:-dist}"
 if [[ -z "${NO_BUILD:-}" ]]; then
@@ -36,7 +50,7 @@ if [[ -z "${NO_BUILD:-}" ]]; then
   # The release keeps it as an artifact. It changes nothing in the binaries.
   cargo build --profile "$profile" --locked --bins --timings
 fi
-built="target/$profile"
+built="$target_dir/$profile"
 [[ -x "$built/$bin" ]] || { echo "no $built/$bin; build first" >&2; exit 1; }
 rm -rf "$out"
 mkdir -p "$out"
@@ -77,22 +91,20 @@ copy_cef_notices() {
 }
 
 # Nexus's own license (MIT), its NOTICE and the third-party notices of what the binary embeds: every package carries
-# them beside CEF's. LICENSE and NOTICE are in oss/community here, and at the root of the public repository, two
-# folders above the app. $1 the destination.
+# them beside CEF's. LICENSE and NOTICE are at the repository root, two folders above the app. $1 the destination.
 copy_nexus_notices() {
   local to="$1" file src
   [[ -f "$crate/THIRD_PARTY_NOTICES.txt" ]] || { echo "no THIRD_PARTY_NOTICES.txt in $crate; a package must carry it" >&2; exit 1; }
   cp "$crate/THIRD_PARTY_NOTICES.txt" "$to/THIRD_PARTY_NOTICES.txt"
   for file in LICENSE NOTICE; do
-    src="$crate/oss/community/$file"
-    [[ -f "$src" ]] || src="$crate/../../$file"
-    [[ -f "$src" ]] || { echo "no $file in $crate/oss/community or $crate/../..; a package must carry it" >&2; exit 1; }
+    src="$crate/../../$file"
+    [[ -f "$src" ]] || { echo "no $file in $crate/../..; a package must carry it" >&2; exit 1; }
     cp "$src" "$to/$file"
   done
 }
 
-# Nexus's app icon `assets/icons/$1`, or the neutral `assets/held/$2` where the marks are not in the tree (the
-# open-source repo: export manifest, B2).
+# Nexus's app icon `assets/icons/$1`, or the neutral `assets/held/$2` where the marks are not in the tree (logos
+# pending clearance).
 app_icon() {
   if [[ -f "assets/icons/$1" ]]; then echo "assets/icons/$1"; else echo "assets/held/$2"; fi
 }
@@ -117,12 +129,8 @@ package_linux() {
   fi
   cp "$(app_icon 128x128@2x.png app-icon.png)" "$stage/$bin.png"
   cp packaging/linux/nexus-desktop-gpui.desktop "$stage/"
-  # The public tree keeps the license at its repository root.
-  local license_file="$crate/oss/community/LICENSE"
-  if [ ! -f "$license_file" ]; then
-    license_file="$crate/../../LICENSE"
-  fi
-  cp "$license_file" "$stage/LICENSE"
+  # The license is at the repository root.
+  cp "$crate/../../LICENSE" "$stage/LICENSE"
   cp packaging/linux/install.sh "$stage/"
   chmod +x "$stage/install.sh"
   if [[ -n "${NO_ARCHIVE:-}" ]]; then

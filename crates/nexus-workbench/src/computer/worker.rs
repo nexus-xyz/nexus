@@ -9,7 +9,7 @@ use std::time::Duration;
 pub(super) async fn bounded<T>(f: BoxFuture<'_, Result<T>>) -> Result<T> {
     tokio::time::timeout(Duration::from_secs(5), f)
         .await
-        .map_err(|_| "Computer request timed out.".to_string())?
+        .map_err(|_| TIMED_OUT.to_string())?
 }
 pub(super) fn hash(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))
@@ -122,7 +122,14 @@ impl Api {
         }
         let heartbeats = async {
             let mut marker = None;
+            // A host that yields to another runner here stays out of the list, after one presence that says so.
+            let mut listed = false;
             loop {
+                let serving = self.workbench().inner.host.serves_computer();
+                if !serving && !listed {
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    continue;
+                }
                 if let Ok(backend) = self.computer_backend() {
                     let identity = backend.identity().clone();
                     let enabled = self.computer_enabled(backend.as_ref()).await;
@@ -141,7 +148,12 @@ impl Api {
                         if self.workbench().sync_current(backend.as_ref())
                             && let Some(transport) = backend.computer()
                         {
-                            let _ = bounded(transport.presence(info, enabled)).await;
+                            let published = bounded(transport.presence(info, enabled)).await;
+                            if published.is_ok() {
+                                listed = serving;
+                            }
+                            // Kept for the Devices page: why the phone can't see this computer, or sees it off.
+                            self.workbench().note_presence(&identity, published.map(|()| enabled));
                             marker = Some(next);
                         }
                     }
@@ -162,6 +174,7 @@ impl Api {
     async fn computer_enabled(&self, backend: &dyn Backend) -> bool {
         let wb = self.workbench();
         wb.sync_current(backend)
+            && wb.inner.host.serves_computer()
             && wb
                 .store()
                 .control_enabled_in(backend.identity(), backend.device_trust())
@@ -178,9 +191,19 @@ impl Api {
         let identity = backend.identity().clone();
         let decisions = wb.store().phone_pairing_outbox(&identity.scope, &identity.user);
         if let Ok(decisions) = decisions {
+            // The first failure is kept for the Devices page, and logged when it changes.
+            let mut failure = None;
             for decision in decisions {
-                let _ = self.publish_phone_pairing(backend.as_ref(), decision).await;
+                let cancelled = decision.state == "cancelled";
+                if let Err(error) = self.publish_phone_pairing(backend.as_ref(), decision).await {
+                    failure.get_or_insert(crate::session_sync::control::PairingFailure {
+                        identity: identity.clone(),
+                        error,
+                        cancelled,
+                    });
+                }
             }
+            wb.note_pairing_send(&identity, failure);
         }
         // A prior claim attempt is never executed again. Only a provable row or stored reply can recover it.
         let pending = wb.store().computer_pending(&identity.scope, &identity.user);
@@ -261,7 +284,18 @@ impl Api {
                     message: "Connect this device in the other computer's Nexus settings first.".into(),
                 }
             } else {
-                self.execute_computer(&backend, &info, request.clone()).await
+                // The request opened with its sender's verified signature.
+                wb.note_control_use(&identity, &target.sender, None);
+                let outcome = self.execute_computer(&backend, &info, request.clone()).await;
+                // A session it started names its sender too. The store's guard is let go before it is taken again.
+                let created = match &outcome {
+                    Outcome::Created { thread_id, .. } => wb.store().control_by_sync(&identity, thread_id),
+                    _ => Ok(None),
+                };
+                if let Ok(Some(created)) = created {
+                    wb.note_control_use(&identity, &target.sender, Some(&created.local));
+                }
+                outcome
             };
             let Ok(reply) = bounded(transport.seal_reply(target.clone(), outcome)).await else {
                 continue;
