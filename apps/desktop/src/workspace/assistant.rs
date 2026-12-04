@@ -423,6 +423,7 @@ impl Workspace {
                 .account(cx)
                 .map(|account| account.name.trim().to_string())
                 .filter(|name| !name.is_empty()),
+            self_id: self.org_scope.account(cx).and_then(|account| account.user_id.clone()),
             hand_off: Some(std::rc::Rc::new({
                 let this = this.clone();
                 move |line, window, cx| {

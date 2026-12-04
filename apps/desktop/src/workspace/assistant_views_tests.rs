@@ -151,6 +151,118 @@ fn approvals_reads_the_tiers_and_resets_a_learned_rule(cx: &mut TestAppContext) 
     });
 }
 
+/// Per-person trust: the list reads with names from the members, a row the cap lowered says so, and a change or an
+/// add sends one person's level and shows the view it answered.
+#[gpui_kit::test]
+fn approvals_lists_trust_and_sets_one_persons_level(cx: &mut TestAppContext) {
+    use nexus_desktop_core::agent_trust::TrustLevel;
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let mut backend = BackendProbe::new();
+    backend.member_count = 3;
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, PageId::AgentApprovals, cx)
+        .downcast::<ApprovalsPage>()
+        .expect("Approvals");
+    let with_trust = |trust: Value| {
+        let mut body = approvals_body(json!([]));
+        body["trustCap"] = json!("replies");
+        body["trust"] = trust;
+        body
+    };
+    let entry = |user: &str, level: &str, effective: &str| json!({ "userId": user, "level": level, "effective": effective, "since": "2026-12-01T09:00:00Z" });
+    answer(
+        &backend,
+        |call| *call == Call::Approvals,
+        200,
+        with_trust(json!([
+            entry("user-2", "trusted", "replies"),
+            entry("user-gone", "never", "never")
+        ])),
+        cx,
+    );
+    page.read_with(cx, |page, _| {
+        let rows = page.trust_rows();
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.name.as_str(), row.note.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "Member 2",
+                    "Your organization allows up to Replies, so it acts as Replies."
+                ),
+                ("Someone no longer in your organization", "Never messages them."),
+            ]
+        );
+    });
+
+    page.update_in(cx, |page, window, cx| {
+        page.add_person("user-0", TrustLevel::AskFirst, window, cx)
+    });
+    let save = Call::SaveTrust {
+        body: r#"{"trust":{"user-0":"ask_first"}}"#.into(),
+    };
+    assert_eq!(calls(&backend).last(), Some(&save));
+    answer(
+        &backend,
+        |call| *call == save,
+        200,
+        with_trust(json!([
+            entry("user-2", "trusted", "replies"),
+            entry("user-0", "ask_first", "ask_first")
+        ])),
+        cx,
+    );
+    page.read_with(cx, |page, _| {
+        assert_eq!(page.status(), Some("Member 0: Ask first."));
+        assert_eq!(page.trust_rows().len(), 2);
+        assert_eq!(
+            page.trust_rows()[0].level,
+            TrustLevel::AskFirst,
+            "Ask first stays a row"
+        );
+    });
+
+    // A refused change keeps the list and says why.
+    page.update_in(cx, |page, window, cx| {
+        page.add_person("user-1", TrustLevel::Never, window, cx)
+    });
+    let refused = Call::SaveTrust {
+        body: r#"{"trust":{"user-1":"never"}}"#.into(),
+    };
+    answer(
+        &backend,
+        |call| *call == refused,
+        400,
+        json!({ "detail": "Not a member." }),
+        cx,
+    );
+    page.read_with(cx, |page, _| assert_eq!(page.trust_rows().len(), 2));
+}
+
+/// An older agent API sends no trust: the page reads as before and draws no list.
+#[gpui_kit::test]
+fn approvals_without_trust_fields_draws_no_list(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    let page = open(&workspace, PageId::AgentApprovals, cx)
+        .downcast::<ApprovalsPage>()
+        .expect("Approvals");
+    answer(
+        &backend,
+        |call| *call == Call::Approvals,
+        200,
+        approvals_body(json!([])),
+        cx,
+    );
+    page.read_with(cx, |page, _| {
+        let view = page.view().expect("read");
+        assert_eq!((view.trust_cap, view.trust.as_ref()), (None, None));
+        assert!(page.trust_rows().is_empty());
+    });
+}
+
 /// A16: What Nexus knows draws the notes as files by kind, deletes one line of a note by editing the rest, and opens
 /// the errand that taught a line.
 #[gpui_kit::test]

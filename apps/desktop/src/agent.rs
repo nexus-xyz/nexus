@@ -120,6 +120,10 @@ pub enum Call {
     SaveLine {
         body: String,
     },
+    /// `PUT /agent/approvals/settings` with `{"trust":{"<userId>":"<level>"}}`: one person's trust.
+    SaveTrust {
+        body: String,
+    },
     /// Privacy and trust: the pause, what Nexus can see, and Revoke all access, each built and checked by
     /// `agent_privacy::Request`'s constructors.
     Privacy(nexus_desktop_core::agent_privacy::Request),
@@ -292,6 +296,11 @@ impl Call {
         rules::line_body(Some(&body)).then_some(Call::SaveLine { body })
     }
 
+    /// Set one person's trust; None for an empty id.
+    pub fn save_trust(user_id: &str, level: nexus_desktop_core::agent_trust::TrustLevel) -> Option<Call> {
+        nexus_desktop_core::agent_trust::trust_body(user_id, level).map(|body| Call::SaveTrust { body })
+    }
+
     /// The watches' list.
     pub fn watches() -> Call {
         Call::Watches {
@@ -368,7 +377,9 @@ impl Call {
             Call::LinkProject { body } => (Method::POST, rules::PROJECT_LINK_PATH.into(), Some(body.clone())),
             Call::Learning { body } => (Method::PUT, rules::MEMORY_LEARNING_PATH.into(), Some(body.clone())),
             Call::ImportMemory { body } => (Method::POST, rules::MEMORY_IMPORT_PATH.into(), Some(body.clone())),
-            Call::SaveLine { body } => (Method::PUT, rules::APPROVALS_SETTINGS_PATH.into(), Some(body.clone())),
+            Call::SaveLine { body } | Call::SaveTrust { body } => {
+                (Method::PUT, rules::APPROVALS_SETTINGS_PATH.into(), Some(body.clone()))
+            }
             Call::Privacy(request) => {
                 let (method, path, body) = request.request();
                 (method, path.into(), body)
