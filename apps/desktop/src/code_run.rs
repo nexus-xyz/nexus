@@ -2643,6 +2643,7 @@ impl Host for GpuiHost {
                 model,
                 team,
                 access,
+                agent_token,
                 mut args,
             } = nexus_workbench::agent_launch::open_session(
                 &client,
@@ -2801,7 +2802,8 @@ impl Host for GpuiHost {
                 eligible,
                 LaunchOptions {
                     core_url: &gateway,
-                    api_key: &token,
+                    // The agent's own session key; the sign-in's only from an older Gateway.
+                    api_key: agent_token.as_deref().unwrap_or(&token),
                     session_id: &session_id,
                     team: team.as_deref(),
                     model: if request.model.is_some() && !opencode {

@@ -435,8 +435,53 @@ mod launch {
         request
     }
 
+    /// Gateway mints the agent its own key for the session: both routes' credentials carry it, never the sign-in's.
+    #[tokio::test]
+    async fn the_agent_runs_on_its_own_session_key_when_gateway_mints_one() {
+        nexus_client::install_tls();
+        let (url, server) = fake_gateway(|path, _| match path {
+            "/v1/orgs/settings" => (200, json!({ "agentSubscriptions": true })),
+            "/v1/agents/sessions" => (200, json!({ "id": "sess_1", "team": "platform" })),
+            "/v1/agents/sessions/sess_1/token" => (200, json!({ "token": "nxa_session.mac" })),
+            _ => (404, json!({})),
+        })
+        .await;
+        let mut options = nexus_client::ClientOptions::new(&format!("{url}/"));
+        options.api_key = Some("nx_test".into());
+        let client = Client::new(options);
+        let env = HashMap::new();
+
+        let through_gateway = request(Via::Nexus);
+        let cx = gateway_cx(&through_gateway, &client, &env);
+        let cloud = NexusCloudProvider::new(client.clone());
+        let prepared = cloud.prepare(SessionAgent::Claude, &cx).await.expect("prepared");
+        let credential = cloud
+            .credential(SessionAgent::Claude, &prepared, &cx)
+            .await
+            .expect("credential");
+        let Credential::Gateway { token, .. } = credential else {
+            panic!("a Gateway credential");
+        };
+        assert_eq!(token.expose(), "nxa_session.mac");
+
+        let on_plan = request(Via::Subscription);
+        let cx = gateway_cx(&on_plan, &client, &env);
+        let plan = CliSubscriptionProvider::new(nexus_agents::Agent::Claude, None);
+        let prepared = plan.prepare(SessionAgent::Claude, &cx).await.expect("prepared");
+        let credential = plan
+            .credential(SessionAgent::Claude, &prepared, &cx)
+            .await
+            .expect("credential");
+        server.abort();
+        let Credential::AgentLogin { usage, .. } = credential else {
+            panic!("the agent's login");
+        };
+        assert_eq!(usage.expect("a usage sink").token.expose(), "nxa_session.mac");
+    }
+
     /// Cloud wraps today's launch through Gateway: the Gateway session with `via: nexus`, then Gateway's credential on
-    /// it, with the sign-in's key and the team Gateway answered.
+    /// it, with the team Gateway answered. This Gateway mints no session key, as an older one does: the sign-in's key
+    /// stays.
     #[tokio::test]
     async fn cloud_opens_the_gateway_session_and_gives_its_credential() {
         nexus_client::install_tls();
@@ -599,6 +644,7 @@ mod launch {
             model: None,
             team: None,
             args: Vec::new(),
+            agent_token: None,
         };
         let cx = gateway_cx(&nexus, &client, &env);
         assert!(matches!(
