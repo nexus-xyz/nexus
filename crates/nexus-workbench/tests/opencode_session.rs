@@ -114,6 +114,10 @@ async fn opencode_gets_the_app_server_only_on_a_host_with_app_tools() {
             config.terminal = true;
             config
         });
+        // The project's own opencode.json stays off: the person did not trust it.
+        s.workbench
+            .set_claude_trust(&s.project, false)
+            .expect("project not trusted");
         *s.host.session_mcp.lock().expect("host MCP settings") = SessionMcp {
             cloud_without_tools,
             servers: if cloud_without_tools {
