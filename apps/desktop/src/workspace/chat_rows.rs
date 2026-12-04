@@ -36,12 +36,15 @@ pub(super) struct RowMenu {
 
 impl Workspace {
     /// A chat's row: its title, and at the right the arc while it answers; "…" takes that place on hover (canon
-    /// `session_row`: no age, no state word).
+    /// `session_row`: no age, no state word). `indented`: the row sits under a group's head (the archive, a section),
+    /// set in inside the row as a session's is, so its pill runs the full width.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_chat_row(
         &self,
         sb: &Sidebar,
         session: &SessionSummary,
         archived: bool,
+        indented: bool,
         // Rows carry no age now (the canon's); callers still pass the time they read.
         _now: i64,
         palette: Palette,
@@ -137,8 +140,8 @@ impl Workspace {
             })
         })
         .relative()
-        // In the archive group the indent sits inside the row, so its pill runs the full width.
-        .when(archived, |row| row.pl(px(super::sidebar::SESSION_INDENT)))
+        // Under a group's head the indent sits inside the row, so its pill runs the full width.
+        .when(indented, |row| row.pl(px(super::sidebar::SESSION_INDENT)))
         .child(tail)
         .on_click(sb.ask(SidebarEvent::OpenChat(clicked)))
         .on_mouse_down(
@@ -290,7 +293,7 @@ impl Workspace {
         self.refresh_code(cx);
         let request = account_gateway.request(Verb::Get, nexus_client::chat::ARCHIVED.into(), None);
         fetch(cx, request, |this, answer, _| {
-            this.archived_chats = Some(
+            this.chat_sessions.set_archived(
                 answer
                     .map(|page| {
                         page.get("sessions")
@@ -346,13 +349,13 @@ impl Workspace {
         if expansion.visible() {
             rows.extend(hidden);
             super::sidebar_marks::in_place_while(expansion.moving(), || {
-                match &self.archived_chats {
+                match self.chat_sessions.archived() {
                     None => rows.push(note("Loading…", palette)),
                     Some(Err(error)) => rows.push(note(error, palette)),
                     Some(Ok(chats)) => rows.extend(
                         chats
                             .iter()
-                            .map(|session| self.render_chat_row(sb, session, true, now, palette, cx)),
+                            .map(|session| self.render_chat_row(sb, session, true, true, now, palette, cx)),
                     ),
                 }
                 rows.extend(self.archived_code.iter().map(|session| {
@@ -374,7 +377,7 @@ impl Workspace {
                     .iter()
                     .map(|project| self.render_archived_project(project, palette, cx)),
             );
-            if matches!(&self.archived_chats, Some(Ok(chats)) if chats.is_empty())
+            if matches!(self.chat_sessions.archived(), Some(Ok(chats)) if chats.is_empty())
                 && self.archived_code.is_empty()
                 && self.archived_projects.is_empty()
                 && !hidden_any

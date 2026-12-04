@@ -113,6 +113,12 @@ export default function Computers() {
       <Row label={confirmLabel(computers.approver.name)} icon="keys" detail="Type the fingerprint it shows in Settings → Devices." href={CONFIRM_HREF} />
     </Section>
   ) : null;
+  // Gateway offers to trust every device the person signs in on. This phone keeps approvals until the person opts in.
+  const trustGateway = computers.gatewayWaits ? (
+    <Section title="Device trust" footer="Nexus Gateway now trusts every device you sign in on, with no approval. This phone keeps asking for approvals until you choose otherwise here.">
+      <Row label="Trust Gateway's list" icon="keys" value="Trust" valueTone="primary" onPress={() => { haptic("selection"); computers.trustGateway(); }} />
+    </Section>
+  ) : null;
   // Gateway vouches for the person's devices: computers show up with no scan. Only a removed phone acts.
   const connect = !computers.gateway
     ? <ConnectButton label="Connect a computer" icon="scan" primary onPress={() => router.push("/computers/connect")} />
@@ -134,6 +140,7 @@ export default function Computers() {
 
   return (
     <Page onRefresh={() => void computers.refresh()}>
+      {trustGateway}
       {confirm}
       {waiting}
       {empty ? <View style={styles.empty}>

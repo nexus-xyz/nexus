@@ -30,7 +30,7 @@ fn init(cx: &mut App) {
     }
 }
 impl Workspace {
-    pub(super) fn browser_detach_key(&self, session: &str) -> Option<Key> {
+    pub(super) fn browser_detach_key(&self, session: &str, cx: &App) -> Option<Key> {
         let code = self.code.as_ref()?;
         let (data, scope) = code.store_source();
         let origin = crate::side::browser::agent::LocalOrigin {
@@ -38,7 +38,7 @@ impl Workspace {
             scope: scope.into(),
             machine: None,
         };
-        if !self.owns_browser_origin(&origin, session) {
+        if !self.owns_browser_origin(&origin, session, cx) {
             return None;
         }
         if self.session_account_gateway().is_none() {
@@ -55,7 +55,7 @@ impl Workspace {
         })
     }
     pub(super) fn browser_origin(&self, session: &str, window: WindowId, cx: &App) -> Option<Origin> {
-        let key = self.browser_detach_key(session)?;
+        let key = self.browser_detach_key(session, cx)?;
         #[cfg(test)]
         let runs = self.browser_detach_runs.clone().or_else(|| self.runs(session))?;
         #[cfg(not(test))]

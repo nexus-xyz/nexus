@@ -43,7 +43,7 @@ impl Workspace {
             .to_string();
         detach::revoke_stale(cx);
         let key = self
-            .commands_key(&session)
+            .commands_key(&session, cx)
             .ok_or("This local session source is not ready.")?;
         if detach::moving(&key, cx) {
             detach::focus(&key, cx);
@@ -51,7 +51,7 @@ impl Workspace {
         }
         // Focusing an already-qualified retained owner needs no replacement runner.
         // New ownership still requires concrete matching local Runs.
-        let origin = self.commands_origin(&session, window.window_handle().window_id())?;
+        let origin = self.commands_origin(&session, window.window_handle().window_id(), cx)?;
         let key = origin.key.clone();
         if self.side.shared_keys.get(&session) != Some(&key) {
             return Err("Open Commands for this session's original local source first.".into());
@@ -93,7 +93,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Entity<SharedTerminals>> {
         let origin = detach::origin(owner, cx)?;
-        if self.commands_key(&origin.key.session).as_ref() != Some(&origin.key) {
+        if self.commands_key(&origin.key.session, cx).as_ref() != Some(&origin.key) {
             return None;
         }
         let session = origin.key.session.clone();
@@ -123,7 +123,9 @@ impl Workspace {
         let Some(session) = self.selected_commands_session().map(str::to_string) else {
             return;
         };
-        let Some(key) = self.commands_key(&session) else { return };
+        let Some(key) = self.commands_key(&session, cx) else {
+            return;
+        };
         if self.side.shared_keys.get(&session) == Some(&key) && self.side.shared.contains_key(&session) {
             return;
         }
@@ -143,12 +145,12 @@ impl Workspace {
         }
         cx.notify();
     }
-    pub(in crate::workspace) fn selected_commands_key(&self) -> Option<detach::Key> {
+    pub(in crate::workspace) fn selected_commands_key(&self, cx: &App) -> Option<detach::Key> {
         self.selected_commands_session()
-            .and_then(|session| self.commands_key(session))
+            .and_then(|session| self.commands_key(session, cx))
     }
-    pub(crate) fn commands_matches_key(&self, key: &detach::Key) -> bool {
-        self.commands_key(&key.session).as_ref() == Some(key)
+    pub(crate) fn commands_matches_key(&self, key: &detach::Key, cx: &App) -> bool {
+        self.commands_key(&key.session, cx).as_ref() == Some(key)
     }
 
     pub(crate) fn commands_copy(&self, key: &detach::Key, commands: EntityId, cx: &App) -> bool {
@@ -159,7 +161,7 @@ impl Workspace {
                 .get(&key.session)
                 .is_some_and(|current| current.entity_id() != commands && current.read(cx).is_current())
     }
-    pub(crate) fn commands_return_target(&self, key: &detach::Key) -> bool {
+    pub(crate) fn commands_return_target(&self, key: &detach::Key, cx: &App) -> bool {
         if !self.navigation_allowed()
             || !key
                 .identity
@@ -167,7 +169,7 @@ impl Workspace {
         {
             return false;
         }
-        self.commands_matches_key(key)
+        self.commands_matches_key(key, cx)
             || self.commands_return.as_ref().is_some_and(|ticket| ticket.key == *key)
             || self.browser_return.as_ref().is_some_and(|ticket| {
                 ticket.key.identity == key.identity

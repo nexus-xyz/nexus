@@ -1,8 +1,12 @@
-import { CoreError, type CoreClient } from "@nexus/kit";
+import type { CoreClient } from "@nexus/kit";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { cloudOff } from "./cloud-off";
 import { cloudError, type CloudSessions } from "./cloud-sessions";
 
-/** GET /v1/sessions is the feature check. The disabled Gateway does not mount the route. */
+/**
+ * GET /v1/sessions is the feature check. A Gateway without cloud sessions does not mount the route (404), and a role
+ * that may not use them gets a 403: both read as `disabled`, a plain state, not an error (`cloud-off.ts`).
+ */
 export function useCloudSessions(core: CoreClient, enabled: boolean) {
   const [result, setResult] = useState<{ core: CoreClient; value: CloudSessions }>();
   const [loading, setLoading] = useState(false);
@@ -18,7 +22,7 @@ export function useCloudSessions(core: CoreClient, enabled: boolean) {
       },
       (error: unknown) => {
         if (controller.signal.aborted) return;
-        const value: CloudSessions = error instanceof CoreError && error.status === 404
+        const value: CloudSessions = cloudOff(error)
           ? { state: "disabled" }
           : { state: "error", error: cloudError(error) };
         setResult({ core, value });

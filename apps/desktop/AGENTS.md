@@ -12,7 +12,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - `src/workspace/`: the window. `Workspace` (`workspace/mod.rs`) is the root view.
   Feature state lives in structs next to the code that uses it, such as `ChatTurns` (`workspace/live_chat.rs`),
   `ChatEdits` (`workspace/chat_rewind.rs`), `ChatOpening` (`workspace/warm_chat.rs`),
-  `SidebarFrame` (`workspace/sidebar.rs`, field `sidebar`), `OrgScope` (`workspace/org_scope.rs`, field `org_scope`) and `Clones` (`workspace/clones.rs`, field `clones`:
+  `SidebarFrame` (`workspace/sidebar.rs`, field `sidebar`), `OrgWindow` (`workspace/org_scope.rs`, field `org_scope`) and `Clones` (`workspace/clones.rs`, field `clones`:
   the clone form and the server folder form; ask `clones.busy(cx)` and close both with `clones.clear()`).
   The clone form is its own view (`CloneForm`, `clones.form()`): it owns its fields and its progress poll, draws
   itself, and asks the window to clone with `CloneEvent::Submit`.
@@ -27,6 +27,12 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   takes the dialog back to step one.
   has no copy. Read it with `cloud_ui.missing_repo(cx)` and `missing_on(cx)`, open it with `set_missing`; it sends
   `MissingEvent` (clone, cloud, cancel).
+  Add a project is its own view too (`ProjectDialog`, `workspace/project_dialog/dialog.rs`, field `project_dialog`,
+  read with `project_dialog_view()`). It owns the mode, the chosen computer and its menu, the typed repository, the
+  folder field, the adding flag and the focus, and follows the servers itself. Open it with `open_project_dialog`. It
+  sends `ProjectDialogEvent` (close, open settings, open forms, clear forms, start a clone, add the folder), and the
+  window answers in `project_dialog.rs`. On open forms the window opens the clone form in `clones` and hands it back
+  weakly (`ProjectDialog::forms_opened`) in the same step, which moves the focus to its first field.
   The sign-in page is its own view (`SignIn`, `workspace/sign_in_view.rs`, field `sign_in.view`). It owns the form, the
   code's countdown and the sidebar's collapse onto it, and sends `SignInEvent` (submit, cancel, new code, switched,
   continue without an account, tick). The window answers in `sign_in.rs` and hands it what it shows with `show`.
@@ -44,8 +50,11 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   The plan usage probe is `PlanProbe` (`workspace/plan_probe.rs`, field `plan_probe`). It owns the selected host's
   plans as read, the agents still waiting and the running reading. Read them with `plan_probe.reading()`, `plans()`
   and `waiting()`, read again with `forget()`; `probe_plans` (`new_code.rs`) asks it whether a reading is `due`.
+  The organization shown is its own entity (`OrgScope`, `org_scope.entity`): it owns the account and the spend reads.
+  Read the account with `org_scope.account(cx)`. It changes only through `enter` and `leave`, and it sends
+  `OrgScopeEvent` (`Changed`, `Left`).
 - `src/workspace/overlay.rs`: the one `Option<Overlay>` for menus and dialogs.
-- `src/workspace/org_scope.rs`: what resets when the organization changes.
+- `src/workspace/org_scope.rs`: the organization shown, and what resets when it changes (`leave_org`).
 - `src/pages/`: native Settings and account pages.
 - `src/side/`: the side pane tools (browser, terminals, files, changes).
 - `src/web/`: the embedded browser (CEF).
@@ -77,7 +86,9 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 
 1. Write a struct for it in the feature's own module, for example `ChatTurns` in `workspace/live_chat.rs`.
 2. Hold it in `Workspace` as one field. Never add a loose field to `Workspace`.
-3. Add it to the reset in `leave_org` if it is scoped to an organization.
+3. If it is scoped to an organization, reset it when the organization changes.
+   A field on `Workspace` goes in the reset in `leave_org`, where the order is fixed.
+   An entity of its own follows `OrgScopeEvent::Left` instead (`follow_org`).
 4. When it changes often or has its own view, make it an `Entity` that sends typed events.
    `NoticeHost`, `Sidebar` and `SearchPalette` are the examples.
 

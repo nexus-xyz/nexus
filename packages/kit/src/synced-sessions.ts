@@ -58,7 +58,7 @@ const KEY_MESSAGES: Record<SyncedKeyError["kind"], string> = {
 export interface SyncedReader {
   deviceId: string;
   holder: DeviceKey;
-  /** The devices list's mode (`deviceTrustMode`). With `gateway`, a signer Gateway lists as trusted is trusted. */
+  /** The mode this device follows (`settleDeviceTrust`). With `gateway`, a signer Gateway lists as trusted is trusted. */
   trust?: DeviceTrustMode;
 }
 

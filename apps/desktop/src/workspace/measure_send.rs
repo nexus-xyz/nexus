@@ -60,8 +60,8 @@ impl Workspace {
         };
         if !crate::measure::on()
             || self.measure != MeasureStep::Waiting
-            || self.org_scope.account.is_none()
-            || !self.sessions_loaded
+            || self.org_scope.account(cx).is_none()
+            || !self.chat_sessions.loaded()
         {
             return;
         }
@@ -271,15 +271,11 @@ impl Workspace {
 
     /// The sidebar's row for `id`, as a click passes it; a bare one when the list does not have it.
     fn measure_summary(&self, id: String) -> SessionSummary {
-        self.sessions
-            .iter()
-            .find(|session| session.id == id)
-            .cloned()
-            .unwrap_or(SessionSummary {
-                id,
-                title: String::new(),
-                day: None,
-                at_ms: None,
-            })
+        self.chat_sessions.find(&id).cloned().unwrap_or(SessionSummary {
+            id,
+            title: String::new(),
+            day: None,
+            at_ms: None,
+        })
     }
 }

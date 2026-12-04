@@ -37,7 +37,7 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = account(false);
     workspace.accept_navigation_identity(&account, cx);
-    workspace.org_scope.account = Some(account);
+    workspace.org_scope.put_account(Some(account), cx);
     // An agent API, as `NEXUS_AGENTS_API_URL` or the setting gives one.
     workspace.agent = true;
     workspace
@@ -160,7 +160,7 @@ fn the_row_breathes_counts_unread_replies_and_says_needs_you(cx: &mut TestAppCon
     workspace.update(cx, |workspace, cx| {
         let mut other = account(true);
         other.org = "org-b".into();
-        workspace.org_scope.account = Some(other);
+        workspace.org_scope.put_account(Some(other), cx);
         workspace.assistant_account(cx);
         assert!(workspace.assistant.kept.is_none());
         assert_eq!(workspace.assistant.row, RowState::default());
@@ -682,12 +682,12 @@ fn a_switch_lands_on_the_same_assistant_view_and_back_returns(cx: &mut TestAppCo
         assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)));
 
         // The switch leaves for Personal: the view is remembered, and the old account's late answer lands nothing.
-        workspace.before_switch();
+        workspace.before_switch(cx);
         workspace.new_chat(window, cx);
         assert!(!workspace.land_after_switch(window, cx), "still the old account");
         let mut personal = account(true);
         personal.org = "me".into();
-        workspace.org_scope.account = Some(personal);
+        workspace.org_scope.put_account(Some(personal), cx);
         assert!(workspace.land_after_switch(window, cx));
         assert!(matches!(workspace.view, View::Page(PageId::AgentErrands)));
         let (back, view) = workspace.accounts.back_target().expect("a way back");
@@ -699,7 +699,7 @@ fn a_switch_lands_on_the_same_assistant_view_and_back_returns(cx: &mut TestAppCo
         assert!(workspace.accounts.back_target().is_none());
 
         // A switch from the inbox opens nothing.
-        workspace.before_switch();
+        workspace.before_switch(cx);
         assert!(!workspace.land_after_switch(window, cx));
     });
 }
@@ -710,7 +710,7 @@ fn the_switcher_shows_each_accounts_assistant(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
-    workspace.update(cx, |workspace, _| {
+    workspace.update(cx, |workspace, cx| {
         let now = crate::code::now_ms();
         let peek = |needs_you: bool, ago: i64| super::super::account_states::Peek {
             needs_you,
@@ -722,16 +722,24 @@ fn the_switcher_shows_each_accounts_assistant(cx: &mut TestAppContext) {
         workspace.accounts.set_peek("other", peek(true, 3_600_000));
         workspace.accounts.set_peek("old", peek(true, 25 * 3_600_000));
         let (shown, live) = workspace
-            .account_peek(&other_org("other", "Other", false))
+            .account_peek(&other_org("other", "Other", false), cx)
             .expect("kept");
         assert!(shown.needs_you && !live);
-        assert!(workspace.account_peek(&other_org("old", "Old", false)).is_none());
-        assert!(workspace.account_peek(&other_org("never", "Never", false)).is_none());
+        assert!(workspace.account_peek(&other_org("old", "Old", false), cx).is_none());
+        assert!(
+            workspace
+                .account_peek(&other_org("never", "Never", false), cx)
+                .is_none()
+        );
         let (_, live) = workspace
-            .account_peek(&other_org("org-a", "Acme", false))
+            .account_peek(&other_org("org-a", "Acme", false), cx)
             .expect("live");
         assert!(live);
         workspace.agent = false;
-        assert!(workspace.account_peek(&other_org("other", "Other", false)).is_none());
+        assert!(
+            workspace
+                .account_peek(&other_org("other", "Other", false), cx)
+                .is_none()
+        );
     });
 }

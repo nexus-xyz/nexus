@@ -23,7 +23,7 @@ pub(in crate::workspace) use returning::Ticket;
 pub(crate) use returning::{closed, source_closed};
 impl Workspace {
     /// A pending ticket is a locator only; the original accepted reader must be present.
-    pub(in crate::workspace) fn commands_key(&self, session: &str) -> Option<Key> {
+    pub(in crate::workspace) fn commands_key(&self, session: &str, cx: &App) -> Option<Key> {
         if !self.navigation_allowed()
             || self
                 .gateway_account_authority
@@ -39,7 +39,7 @@ impl Workspace {
             return None;
         }
         let identity = self.terminal_identity.as_ref()?;
-        let account = self.org_scope.account.as_ref()?;
+        let account = self.org_scope.account(cx)?;
         if self.current_identity(account).as_ref() != Some(identity) {
             return None;
         }
@@ -68,13 +68,19 @@ impl Workspace {
         &self,
         session: &str,
         window: WindowId,
+        cx: &App,
     ) -> Result<(Key, Rc<crate::code_run::CodeRunner>, Guard), String> {
-        let origin = self.commands_origin(session, window)?;
+        let origin = self.commands_origin(session, window, cx)?;
         Ok((origin.key, origin.runner, origin.guard))
     }
-    pub(in crate::workspace) fn commands_origin(&self, session: &str, window: WindowId) -> Result<Origin, String> {
+    pub(in crate::workspace) fn commands_origin(
+        &self,
+        session: &str,
+        window: WindowId,
+        cx: &App,
+    ) -> Result<Origin, String> {
         let key = self
-            .commands_key(session)
+            .commands_key(session, cx)
             .ok_or("This local Commands source is not ready.")?;
         let runner = self.runner.clone().ok_or("The original command owner is not ready.")?;
         if !runner.commands_in_process() {

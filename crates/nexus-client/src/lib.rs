@@ -53,6 +53,7 @@ pub mod base;
 pub mod billing;
 pub mod chat;
 pub mod commit_trailer;
+pub mod computers;
 pub mod config;
 pub mod connectors;
 pub mod design_systems;

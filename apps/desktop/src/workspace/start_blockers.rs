@@ -93,7 +93,7 @@ impl Item {
 }
 
 impl Workspace {
-    pub(super) fn start_blocker_items(&self) -> Vec<Item> {
+    pub(super) fn start_blocker_items(&self, cx: &App) -> Vec<Item> {
         if !matches!(self.view, View::NewCode) {
             return Vec::new();
         }
@@ -158,8 +158,7 @@ impl Workspace {
         let local_only = nexus_workbench::harness::harness(agent).session_features().local_only;
         let organization = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map_or("your organization", |account| account.org_name.as_str());
         let via = self.code_form.effective_via();
         let local = self
@@ -203,7 +202,7 @@ impl Workspace {
             login_blocks,
             login_installed: local.is_some_and(|local| local.installed),
             no_key,
-            budget: self.budget_line().is_some(),
+            budget: self.budget_line(cx).is_some(),
         };
         // An agent that signs in on its own (agy) says how, in place of Nexus's sign-in.
         let api_key = local.is_some_and(|local| local.login == Some(nexus_client::local_agents::Login::ApiKey));
@@ -284,7 +283,7 @@ impl Workspace {
                 Blocker::Budget => {
                     // "Use Max plan": the plan's name as the payer chip says it.
                     let plan = use_plan.then(|| self.code_form.access.as_ref().map(|access| access.payer(agent, Via::Subscription, organization).1)).flatten();
-                    Item { title: self.budget_line().unwrap_or_default(), text: String::new(), command: None,
+                    Item { title: self.budget_line(cx).unwrap_or_default(), text: String::new(), command: None,
                         actions: vec![(String::new(), Fix::Limit(plan))], step: None }
                 }
             }
@@ -392,15 +391,15 @@ impl Workspace {
                 && matches!(self.plan_probe.plans(), Some(plans) if plans.iter().any(|plan| plan.agent == self.code_form.agent && plan.account.is_some() && plan.signed_in)))
     }
 
-    pub(super) fn start_blocked(&self) -> bool {
+    pub(super) fn start_blocked(&self, cx: &App) -> bool {
         self.plan_login_waiting()
             || self.auto_agent_pending()
             || self.plans_off_stops_start()
-            || !self.start_blocker_items().is_empty()
+            || !self.start_blocker_items(cx).is_empty()
     }
 
     pub(super) fn render_start_blockers(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let items = self.start_blocker_items();
+        let items = self.start_blocker_items(cx);
         if items.is_empty() {
             let waiting = if self.plan_login_waiting() {
                 Some("Checking your plan sign-in…")
@@ -746,14 +745,14 @@ mod tests {
                 plan: None,
             }]));
             // No answer yet: nothing blocks.
-            assert!(workspace.start_blocker_items().is_empty());
+            assert!(workspace.start_blocker_items(cx).is_empty());
             workspace.auto_route.answer = Some(nexus_client::auto_route::Answer::AskToPay {
                 model: "claude-sonnet-5-5".into(),
                 name: "anthropic/claude-sonnet-5.5".into(),
                 access: Some("byok".into()),
                 effort: None,
             });
-            let items = workspace.start_blocker_items();
+            let items = workspace.start_blocker_items(cx);
             assert_eq!(items.len(), 1);
             assert!(items[0].title.contains("no room"), "{}", items[0].title);
             assert!(items[0].text.contains("Sonnet 5.5"), "{}", items[0].text);
@@ -762,7 +761,7 @@ mod tests {
 
             workspace.fix_start(Fix::ApiOnce, window, cx);
             assert_eq!(workspace.code_form.effective_via(), Via::Nexus);
-            assert!(workspace.start_blocker_items().is_empty());
+            assert!(workspace.start_blocker_items(cx).is_empty());
             // Never remembered: the saved pick is still the plan.
             assert_eq!(workspace.code_form.via, Some(Via::Subscription));
             // Another agent, or the next session, asks again.
@@ -785,12 +784,12 @@ mod tests {
                 answer: None,
             });
             workspace.code_form.pick_auto_any();
-            assert!(!workspace.start_blocked());
+            assert!(!workspace.start_blocked(cx));
             workspace.auto_route.task = Some(gpui_kit::Task::ready(()));
             assert!(workspace.auto_agent_pending());
-            assert!(workspace.start_blocked());
+            assert!(workspace.start_blocked(cx));
             workspace.auto_route.task = None;
-            assert!(!workspace.start_blocked());
+            assert!(!workspace.start_blocked(cx));
         });
     }
 
@@ -845,7 +844,7 @@ mod tests {
                 .update(cx, |input, cx| input.set_value("keep this draft", window, cx));
             workspace.composer.edit(cx, |composer, _| composer.empty = false);
 
-            let items = workspace.start_blocker_items();
+            let items = workspace.start_blocker_items(cx);
             assert_eq!(items.len(), 1);
             assert!(items[0].title.contains("isn't signed in"));
             // Claude signs in from Settings › Coding agents, and Team API stays on offer.
@@ -862,7 +861,7 @@ mod tests {
 
             // A lost login: it names its account and offers its sign-in again, not another account.
             workspace.readiness.lost_claude = Some("ana@acme.dev".into());
-            let items = workspace.start_blocker_items();
+            let items = workspace.start_blocker_items(cx);
             assert_eq!(items.len(), 1);
             assert!(
                 items[0].title.starts_with("ana@acme.dev is signed out of"),
@@ -880,7 +879,7 @@ mod tests {
 
             local.login = Some(Login::Plan);
             workspace.readiness.local = Some(Ok(vec![local]));
-            assert!(workspace.start_blocker_items().is_empty());
+            assert!(workspace.start_blocker_items(cx).is_empty());
 
             // Two Claude logins on this computer and no choice yet: New session asks, one action per email.
             let login = |account: Option<&str>, email: &str| {
@@ -896,7 +895,7 @@ mod tests {
                 // The same person twice is one choice.
                 login(Some("a_2"), "ANA@acme.dev"),
             ])));
-            let items = workspace.start_blocker_items();
+            let items = workspace.start_blocker_items(cx);
             assert_eq!(items.len(), 1);
             assert_eq!(items[0].title, "Choose your Claude account");
             let labels: Vec<&str> = items[0].actions.iter().map(|(label, _)| label.as_str()).collect();
@@ -913,12 +912,12 @@ mod tests {
             workspace
                 .plan_probe
                 .set_reading(Some(Ok(vec![login(None, "ana@acme.dev")])));
-            assert!(workspace.start_blocker_items().is_empty());
+            assert!(workspace.start_blocker_items(cx).is_empty());
             // One login that another organization uses is asked for, not taken over.
             let mut settings = nexus_desktop_core::settings::Settings::default();
             settings.remember_org_account("acme", "claude", None);
             crate::pages::subscriptions::note_chosen(&settings);
-            let items = workspace.start_blocker_items();
+            let items = workspace.start_blocker_items(cx);
             assert_eq!(items.len(), 1);
             assert!(
                 items[0].title.starts_with("Which Claude account does "),
@@ -953,7 +952,7 @@ mod tests {
                 plan: None,
             };
             workspace.readiness.local = Some(Ok(vec![agy]));
-            let items = workspace.start_blocker_items();
+            let items = workspace.start_blocker_items(cx);
             assert!(!items.is_empty());
             assert!(items[0].title.contains("Google AI plan"), "{}", items[0].title);
             assert!(items[0].text.contains("modelProvider"), "{}", items[0].text);
@@ -974,7 +973,7 @@ mod tests {
                 login: Some(Login::SignedOut),
                 plan: None,
             }]));
-            let items = workspace.start_blocker_items();
+            let items = workspace.start_blocker_items(cx);
             assert_eq!(items[0].step, Some(AgentStep::SignIn { team_api: false }));
             assert!(workspace.render_start_blockers(palette, cx).is_some());
             workspace.code_form.access = Some(AgentAccess {
@@ -982,7 +981,7 @@ mod tests {
                 answer: None,
             });
             // Plans off: the setup line says so in place of the strip, and the start waits.
-            assert!(workspace.start_blocker_items().is_empty());
+            assert!(workspace.start_blocker_items(cx).is_empty());
             assert!(workspace.plans_off_stops_start());
             assert!(workspace.render_plans_off(palette, cx).is_some());
             assert!(!workspace.composer_send_enabled(cx));
@@ -1025,9 +1024,9 @@ mod tests {
                 login: Some(Login::Plan),
                 plan: None,
             }]));
-            assert!(workspace.start_blocker_items().is_empty());
+            assert!(workspace.start_blocker_items(cx).is_empty());
             workspace.cloud_ui.on = true;
-            let items = workspace.start_blocker_items();
+            let items = workspace.start_blocker_items(cx);
             assert_eq!(items.len(), 1);
             assert!(items[0].title.ends_with("doesn't run on Cloud"), "{}", items[0].title);
             assert!(!workspace.composer_send_enabled(cx));

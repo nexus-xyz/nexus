@@ -168,8 +168,8 @@ fn setup<'a>(
     (workspace, files, cx)
 }
 fn key(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Key {
-    workspace.read_with(cx, |workspace, _| {
-        workspace.files_key(THREAD).expect("accepted source Files key")
+    workspace.read_with(cx, |workspace, cx| {
+        workspace.files_key(THREAD, cx).expect("accepted source Files key")
     })
 }
 fn detached(owner: u64, cx: &mut VisualTestContext) -> (AnyWindowHandle, Entity<Files>) {

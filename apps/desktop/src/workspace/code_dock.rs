@@ -1165,7 +1165,7 @@ impl Workspace {
                     )
                 })
             });
-            let org = self.session_pick_org();
+            let org = self.session_pick_org(cx);
             let pick = self.code_form.start_session_pick(agent, pair, mode);
             let answer = runs.update(id.clone(), model, effort, mode);
             cx.spawn(async move |this, cx| {
@@ -1190,7 +1190,7 @@ impl Workspace {
                             }
                         }
                     }
-                    if answer.is_ok() && org == this.session_pick_org() {
+                    if answer.is_ok() && org == this.session_pick_org(cx) {
                         this.accept_session_pick(org, pick);
                     }
                     this.refresh_code(cx);

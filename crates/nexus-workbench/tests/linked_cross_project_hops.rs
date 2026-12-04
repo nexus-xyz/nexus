@@ -85,6 +85,9 @@ async fn a_start_back_in_the_roots_project_is_trust_checked() {
     let b = trusted_repo(&s, "brepo");
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let in_b = finished_child(&s, &lead.id, into(&b.id, "Lead in b")).await;
+    s.workbench
+        .set_claude_trust(&s.project, false)
+        .unwrap_or_else(|e| panic!("{e}"));
     let (code, message) = refused(&s, &in_b.id, into(&s.project, "Build at home")).await;
     assert_eq!(code, OrchCode::ProjectUntrusted, "{message}");
     s.workbench

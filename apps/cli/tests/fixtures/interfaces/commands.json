@@ -4066,7 +4066,7 @@
         {
           "name": "devices control",
           "usage": "nexus devices control [on|off] [--json]",
-          "description": "Phone control for this computer's `nexus claude` and `nexus codex` sessions. When Gateway trusts every device you sign in on, it is on until you turn it off. Otherwise it is off until you turn it on. With no setting, says where it stands",
+          "description": "Phone control for this computer's `nexus claude` and `nexus codex` sessions. It is off until you turn it on. With no setting, says where it stands",
           "flags": [
             {
               "name": "--json",
@@ -4078,7 +4078,7 @@
         {
           "name": "devices trust",
           "usage": "nexus devices trust [gateway] [--json]",
-          "description": "Whether this computer follows Gateway's device trust. A computer that approved devices before keeps asking for approvals until you run `nexus devices trust gateway`",
+          "description": "Whether this computer follows Gateway's device trust. This computer keeps asking for approvals until you run `nexus devices trust gateway`",
           "flags": [
             {
               "name": "--json",

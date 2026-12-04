@@ -583,10 +583,12 @@ impl Render for FilePicker {
                     .child(v_flex().px(px(6.)).pt(px(2.)).pb(px(8.)).children(rows)),
             )
             .when_some(foot, |dialog, foot| {
+                // The dialog clips to a rectangle, not to its rounded corners: the foot rounds its own.
                 dialog.child(
                     div()
                         .px(px(16.))
                         .py(px(10.))
+                        .rounded_b(px(14.))
                         .bg(palette.hover)
                         .text_size(px(12.))
                         .text_color(palette.faint)

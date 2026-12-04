@@ -708,8 +708,10 @@ fn an_organization_switch_forgets_the_old_organizations_payer_and_spend(cx: &mut
             subscriptions: true,
             answer: Some(serde_json::json!({ "org": "org-a" })),
         });
-        workspace.org_scope.spend = Some(serde_json::json!({ "org": "org-a" }));
-        workspace.org_pays_changed();
+        workspace
+            .org_scope
+            .put_spend(Some(serde_json::json!({ "org": "org-a" })), cx);
+        workspace.org_pays_changed(cx);
         // Organization B's spend read fails: nothing of A's comes back.
         workspace.handle(crate::gateway::Event::Spend(None), window, cx);
         assert!(
@@ -717,7 +719,7 @@ fn an_organization_switch_forgets_the_old_organizations_payer_and_spend(cx: &mut
             "A's payer access must not survive the switch"
         );
         assert!(
-            workspace.org_scope.spend.is_none(),
+            workspace.org_scope.entity.read(cx).spend().is_none(),
             "A's spend must not survive the switch"
         );
     });
@@ -734,7 +736,9 @@ fn the_org_menu_switch_forgets_the_old_organizations_payer_and_spend(cx: &mut Te
             subscriptions: true,
             answer: Some(serde_json::json!({ "org": "org-a" })),
         });
-        workspace.org_scope.spend = Some(serde_json::json!({ "org": "org-a" }));
+        workspace
+            .org_scope
+            .put_spend(Some(serde_json::json!({ "org": "org-a" })), cx);
         let b = crate::workspace::org_menu::Org {
             id: "org-b".into(),
             slug: Some("b".into()),
@@ -752,7 +756,7 @@ fn the_org_menu_switch_forgets_the_old_organizations_payer_and_spend(cx: &mut Te
             "A's payer access must not survive the switch"
         );
         assert!(
-            workspace.org_scope.spend.is_none(),
+            workspace.org_scope.entity.read(cx).spend().is_none(),
             "A's spend must not survive the switch"
         );
     });
@@ -768,10 +772,12 @@ fn a_sign_out_forgets_the_payer_and_spend(cx: &mut TestAppContext) {
             subscriptions: true,
             answer: None,
         });
-        workspace.org_scope.spend = Some(serde_json::json!({ "org": "org-a" }));
+        workspace
+            .org_scope
+            .put_spend(Some(serde_json::json!({ "org": "org-a" })), cx);
         workspace.clear_session(cx);
         assert!(workspace.code_form.access.is_none());
-        assert!(workspace.org_scope.spend.is_none());
+        assert!(workspace.org_scope.entity.read(cx).spend().is_none());
     });
 }
 

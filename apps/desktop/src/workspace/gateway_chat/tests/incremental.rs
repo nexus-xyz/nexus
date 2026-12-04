@@ -78,7 +78,15 @@ fn a_token_leaves_unchanged_history_alone_and_grows_the_same_answer(cx: &mut Tes
             streaming,
             "a growing answer keeps its native text"
         );
-        assert_eq!(workspace.sessions.iter().filter(|session| session.id == "a").count(), 1);
+        assert_eq!(
+            workspace
+                .chat_sessions
+                .list()
+                .iter()
+                .filter(|session| session.id == "a")
+                .count(),
+            1
+        );
     });
     assert!(rendered(&workspace, cx, 5).contains("one two three"));
 }

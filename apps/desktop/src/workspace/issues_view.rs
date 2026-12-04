@@ -103,7 +103,7 @@ impl Workspace {
         if self.account_gateway().is_none() {
             return;
         }
-        self.visit(Place::Issues);
+        self.visit(Place::Issues, cx);
         if !matches!(self.view, View::Issues) {
             self.reset_chat(cx);
             self.set_view(View::Issues, cx);

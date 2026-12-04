@@ -808,11 +808,11 @@ async fn zero_session_computer_creates_once_and_lost_claim_is_uncertain_after_re
             .iter()
             .any(|d| d["id"] == phone && d["encryptionKey"] == e2e::b64u(&phone_key.encryption_key()))
     );
-    // Approving the phone scoped nothing on the second desktop. Scoped to its granted devices on purpose (as
-    // `nexus devices serve` does), the phone's grant there does not extend to an unlinked desktop.
+    // Scoped to its granted devices (as `nexus devices serve` does under approvals), the second desktop lets in the
+    // phone it approved, and no unlinked desktop.
     other_wb
         .store()
-        .set_granted_control(other_backend.identity(), true)
+        .set_granted_control(other_backend.identity(), other_backend.device_trust(), true)
         .expect("scoped on purpose");
     let other_project = other_wb
         .add_project(&root.join("repo"))

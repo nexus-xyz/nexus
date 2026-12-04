@@ -34,7 +34,7 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = account("org-a", "person-a");
     workspace.accept_navigation_identity(&account, cx);
-    workspace.org_scope.account = Some(account);
+    workspace.org_scope.put_account(Some(account), cx);
     workspace
 }
 fn fixture<'a>(cx: &'a mut TestAppContext, backend: &BackendProbe) -> (Entity<Workspace>, &'a mut VisualTestContext) {
@@ -242,7 +242,7 @@ fn changed_local_store_binding_and_unknown_code_sources_never_fall_back_on_histo
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.visit(Place::Code("private-code".into()));
+        workspace.visit(Place::Code("private-code".into()), cx);
         let at = workspace.history_at;
         workspace.navigation_sources.insert(
             at,
@@ -555,15 +555,15 @@ fn sign_out_only_returns_to_local_after_the_choice(cx: &mut TestAppContext) {
     let (workspace, cx) = fixture(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
-        workspace.sessions.push(chat("old"));
+        workspace.chat_sessions.add_first(chat("old"));
         *backend.marker.lock().unwrap() = None;
         workspace.handle(Event::SignedOut, window, cx);
         assert!(matches!(workspace.auth, Auth::SignedOut { .. }));
-        assert!(workspace.sessions.is_empty());
+        assert!(workspace.chat_sessions.list().is_empty());
         workspace.local_mode.remembered = true;
         workspace.handle(Event::SignedOut, window, cx);
         assert!(workspace.is_local());
-        assert!(workspace.org_scope.account.is_none());
+        assert!(workspace.org_scope.account(cx).is_none());
         assert_eq!(workspace.code_scope.as_deref(), Some("|"));
         workspace.handle(Event::SignInFailed("cancelled request".into()), window, cx);
         assert!(workspace.is_local());
@@ -592,7 +592,7 @@ fn sign_out_only_returns_to_local_after_the_choice(cx: &mut TestAppContext) {
 }
 
 fn enter_local_fixture(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.org_scope.account = None;
+    workspace.org_scope.put_account(None, cx);
     workspace.auth = Auth::SignedOut { error: None };
     workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
     workspace.local_mode.remembered = true;
@@ -710,7 +710,7 @@ fn first_sign_in_from_local_starts_onboarding_without_waiting_for_account_detail
         workspace.handle(Event::SignedIn, window, cx);
         assert!(matches!(workspace.auth, Auth::SignedIn));
         assert!(workspace.onboarding.active());
-        assert!(workspace.org_scope.account.is_none());
+        assert!(workspace.org_scope.account(cx).is_none());
         assert_eq!(workspace.code_scope.as_deref(), Some("|"));
         assert!(backend.calls.lock().unwrap().contains(&"load_account"));
     });

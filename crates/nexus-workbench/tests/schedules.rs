@@ -476,6 +476,9 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
         (s.project.as_str(), lead.via)
     );
     assert_eq!(view.schedule.created_by.as_deref(), Some(lead.id.as_str()));
+    // Off until the person turns it on.
+    assert!(!view.schedule.enabled);
+    assert!(!saved(&s, &view.schedule.id).schedule.enabled);
     let bad = AgentSchedule {
         max_runs_per_day: Some(500),
         ..ask

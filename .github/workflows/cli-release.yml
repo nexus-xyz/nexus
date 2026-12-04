@@ -72,7 +72,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_VERSION: "1.94"
   DOWNLOADS_URL: https://downloads.nexus.inc
   # Without these, the release is not served natively: the Gateway's installer reads the version's manifest.
   REQUIRED_TARGETS: darwin-arm64,darwin-x64,linux-x64,linux-arm64
@@ -234,12 +233,9 @@ jobs:
         run: |
           echo "NEXUS_BUILD_SHA=${COMMIT::7}" >> "$GITHUB_ENV"
           mkdir -p "$OUT"
-      # RUSTUP_TOOLCHAIN wins over rust-toolchain.toml (1.97), so the CLI keeps building on RUST_VERSION.
-      - name: Rust ${{ env.RUST_VERSION }}
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
-          rustup default "$RUST_VERSION"
-          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+      # The toolchain in the commit's rust-toolchain.toml, which the CLI's checks (cli.yml, crates.yml) test with.
+      - name: Rust
+        run: rustup toolchain install --no-self-update
 
       - name: macOS, darwin-arm64 and darwin-x64
         if: matrix.platform == 'darwin'

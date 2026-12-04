@@ -380,9 +380,7 @@ impl Workspace {
         };
         let before = (self.current.as_deref() == Some(id.as_str()))
             .then(|| std::mem::replace(&mut self.title, title.clone().into()));
-        if let Some(row) = self.sessions.iter_mut().find(|session| session.id == id) {
-            row.title = title.clone();
-        }
+        self.chat_sessions.rename(&id, &title);
         let request = account_gateway.request(Verb::Patch, chat_path(&id), Some(json!({ "title": title })));
         fetch(cx, request, move |this, answer, cx| {
             if let Err(error) = answer {
@@ -408,7 +406,7 @@ impl Workspace {
             self.open_chat.set_archived(archived);
         }
         if archived {
-            self.sessions.retain(|session| session.id != id);
+            self.chat_sessions.remove(&id);
         }
         let request = account_gateway.request(Verb::Patch, chat_path(&id), Some(json!({ "archived": archived })));
         fetch(cx, request, move |this, answer, cx| {
@@ -431,7 +429,7 @@ impl Workspace {
         self.cancel_chat(&id);
         self.overlay.close_chat_menu();
         self.overlay.close_row_menu();
-        self.sessions.retain(|session| session.id != id);
+        self.chat_sessions.remove(&id);
         let request = account_gateway.request(Verb::Delete, chat_path(&id), None);
         fetch(cx, request, |this, answer, cx| {
             if let Err(error) = answer {

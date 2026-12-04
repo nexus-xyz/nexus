@@ -4,8 +4,11 @@ use gpui_kit::TestAppContext;
 use nexus_workbench::event::{Effort, PermissionMode, SessionAgent};
 use serde_json::{Value, json};
 
-fn set_org(workspace: &mut Workspace) {
-    workspace.org_scope.account = crate::gateway::Account::from_json(&json!({"tenant":{"id":ORG},"role":"admin"}));
+fn set_org(workspace: &mut Workspace, cx: &mut gpui_kit::App) {
+    workspace.org_scope.put_account(
+        crate::gateway::Account::from_json(&json!({"tenant":{"id":ORG},"role":"admin"})),
+        cx,
+    );
 }
 
 fn new_form(workspace: &mut Workspace) {
@@ -25,7 +28,7 @@ fn an_older_reply_cannot_replace_a_newer_accepted_pick(cx: &mut TestAppContext) 
     let updates = Updates::default();
     workspace.update_in(cx, |workspace, window, cx| {
         open(workspace, window, cx, &updates, Some("high"), None);
-        set_org(workspace);
+        set_org(workspace, cx);
         workspace.update_session(Some(Some("plain".into())), None, None, cx);
         workspace.update_session(Some(Some("narrow".into())), None, None, cx);
     });
@@ -49,7 +52,7 @@ fn a_new_session_pick_supersedes_an_open_sessions_waiting_reply(cx: &mut TestApp
     let updates = Updates::default();
     workspace.update_in(cx, |workspace, window, cx| {
         open(workspace, window, cx, &updates, Some("high"), None);
-        set_org(workspace);
+        set_org(workspace, cx);
         workspace.update_session(Some(Some("plain".into())), None, None, cx);
         new_form(workspace);
         assert!(workspace.select_launch_row(row("narrow")));
@@ -69,7 +72,7 @@ fn a_panel_mode_pick_does_not_supersede_a_model_and_effort_pick(cx: &mut TestApp
     let updates = Updates::default();
     workspace.update_in(cx, |workspace, window, cx| {
         open(workspace, window, cx, &updates, Some("high"), None);
-        set_org(workspace);
+        set_org(workspace, cx);
         let row = row("narrow");
         let (model, effort, mode) =
             workspace.panel_session_update(&row, super::super::super::PanelPick::Effort(Some(Effort::Low)));
@@ -98,7 +101,7 @@ fn a_linked_model_refusal_is_shown_after_a_permission_cycle(cx: &mut TestAppCont
     let updates = Updates::default();
     workspace.update_in(cx, |workspace, window, cx| {
         open(workspace, window, cx, &updates, Some("high"), Some("parent"));
-        set_org(workspace);
+        set_org(workspace, cx);
         workspace.update_session(Some(Some("plain".into())), None, None, cx);
         workspace.cycle_open_session_mode(
             SessionAgent::Codex,
@@ -138,7 +141,7 @@ fn opening_a_project_draft_does_not_supersede_a_waiting_model_pick(cx: &mut Test
     );
     workspace.update_in(cx, |workspace, window, cx| {
         open(workspace, window, cx, &updates, Some("high"), None);
-        set_org(workspace);
+        set_org(workspace, cx);
         workspace.update_session(Some(Some("narrow".into())), None, None, cx);
         workspace.open_new_code_in("local-project".into(), window, cx);
     });
@@ -158,7 +161,7 @@ fn a_shared_mode_survives_changing_to_another_agent_in_the_same_group(cx: &mut T
     crate::paths::save_new_session_defaults(ORG, json!({"agent":"claude","mode":"default"}));
     workspace.update_in(cx, |workspace, window, cx| {
         open(workspace, window, cx, &updates, Some("high"), None);
-        set_org(workspace);
+        set_org(workspace, cx);
         workspace.update_session(None, None, Some(PermissionMode::Plan), cx);
         new_form(workspace);
     });
@@ -189,7 +192,7 @@ fn an_accepted_pick_merges_into_live_defaults_without_rewriting_the_draft(cx: &m
     );
     workspace.update_in(cx, |workspace, window, cx| {
         open(workspace, window, cx, &updates, Some("xhigh"), None);
-        set_org(workspace);
+        set_org(workspace, cx);
         workspace.update_session(Some(Some("narrow".into())), None, Some(PermissionMode::Plan), cx);
         new_form(workspace);
     });
@@ -217,7 +220,7 @@ fn a_refusal_is_shown_only_on_its_session_and_clears_on_success(cx: &mut TestApp
     let updates = Updates::default();
     let session = workspace.update_in(cx, |workspace, window, cx| {
         open(workspace, window, cx, &updates, Some("high"), None);
-        set_org(workspace);
+        set_org(workspace, cx);
         workspace.update_session(Some(Some("plain".into())), None, None, cx);
         workspace.archived_code[0].clone()
     });

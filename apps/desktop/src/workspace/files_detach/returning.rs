@@ -182,7 +182,7 @@ impl Workspace {
             self.files_return = None;
             return;
         }
-        if self.files_key(&ticket.key.session).as_ref() != Some(&ticket.key) {
+        if self.files_key(&ticket.key.session, cx).as_ref() != Some(&ticket.key) {
             return;
         }
         self.sync_draft(window, cx);

@@ -748,8 +748,7 @@ impl Workspace {
         // the CEF/session identity inside Browser intact, remapping only the new UI lookup.
         let org = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.org.as_str())
             .unwrap_or_default();
         let home_key =
@@ -813,7 +812,7 @@ impl Workspace {
                 continue;
             }
             if self.terminal_identity.as_ref() != Some(&saved.identity)
-                || !self.owns_browser_origin(&saved.source, &saved.session)
+                || !self.owns_browser_origin(&saved.source, &saved.session, cx)
                 || self.side.browsers.contains_key(&saved.session)
             {
                 self.side.parked_browsers.push(saved);
@@ -822,7 +821,7 @@ impl Workspace {
             let browser = cx.new(|cx| Browser::restore(saved.browser, window, cx));
             if !(saved.authority)()
                 || self.terminal_identity.as_ref() != Some(&saved.identity)
-                || !self.owns_browser_origin(&saved.source, &saved.session)
+                || !self.owns_browser_origin(&saved.source, &saved.session, cx)
             {
                 browser.update(cx, |browser, cx| drop(browser.retain(cx)));
                 continue;
@@ -993,7 +992,7 @@ impl Workspace {
         self.side.scope = Some(Scope::Session(session.into()));
         self.side.tool = Tool::Browser;
         self.side.open = true;
-        let profile = self.browser_profile();
+        let profile = self.browser_profile(cx);
         let browser = cx.new(|cx| Browser::fixture_local(session, page, profile, window, cx));
         assert!(
             browser.read(cx).profile() == profile,
@@ -1010,7 +1009,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Browser>> {
-        if let Some(owner) = self.browser_detach_key(&key) {
+        if let Some(owner) = self.browser_detach_key(&key, cx) {
             if let Some(browser) = self.restore_returned_browser(&owner, window, cx) {
                 return Some(browser);
             }
@@ -1019,7 +1018,7 @@ impl Workspace {
             }
         }
         let place = browser_place(&key);
-        let profile = self.browser_profile_of(place.as_ref().ok());
+        let profile = self.browser_profile_of(place.as_ref().ok(), cx);
         // A Code session's agent drives its browser: a local session's, and a server session's, whose host passes its
         // agent's browser calls here (`machines/server_tools.rs`). Not home's, a project's or a cloud session's.
         let agent = match &place {
@@ -1058,7 +1057,7 @@ impl Workspace {
             &self.terminal_identity,
             &self.gateway_account_authority,
         ) {
-            if self.owns_browser_origin(&origin, &key) {
+            if self.owns_browser_origin(&origin, &key, cx) {
                 browser.update(cx, |browser, _| {
                     browser.bind_permission_owner(origin, identity.clone(), proof.clone())
                 });
@@ -1066,7 +1065,7 @@ impl Workspace {
         }
         // A parked owner already holds its exact Runs/source. A fresh reader may become ready before
         // this Workspace's runner; attach that owner without recapturing or falling back to dynamic routing.
-        let validated_key = self.browser_detach_key(&key);
+        let validated_key = self.browser_detach_key(&key, cx);
         let restored = validated_key
             .as_ref()
             .is_some_and(|key| super::browser_detach::attached(key, &browser, window, cx));
@@ -1131,8 +1130,13 @@ impl Workspace {
 
     /// A caller's authenticated local store must own this session before any browser is created: a session in that
     /// store, or one that the caller's SSH server holds.
-    pub(crate) fn owns_browser_origin(&self, origin: &crate::side::browser::agent::LocalOrigin, thread: &str) -> bool {
-        self.browser_refusal(origin, thread).is_none()
+    pub(crate) fn owns_browser_origin(
+        &self,
+        origin: &crate::side::browser::agent::LocalOrigin,
+        thread: &str,
+        cx: &App,
+    ) -> bool {
+        self.browser_refusal(origin, thread, cx).is_none()
     }
 
     /// Why this window does not take a browser call from `origin` for session `thread`, or `None` when it does.
@@ -1140,6 +1144,7 @@ impl Workspace {
         &self,
         origin: &crate::side::browser::agent::LocalOrigin,
         thread: &str,
+        cx: &App,
     ) -> Option<&'static str> {
         if !self.navigation_allowed()
             || self
@@ -1151,8 +1156,7 @@ impl Workspace {
             })
             || self
                 .org_scope
-                .account
-                .as_ref()
+                .account(cx)
                 .and_then(|account| self.current_identity(account))
                 .as_ref()
                 != self.terminal_identity.as_ref()
@@ -1199,8 +1203,9 @@ impl Workspace {
         &self,
         origin: &crate::side::browser::agent::LocalOrigin,
         thread: &str,
+        cx: &App,
     ) -> Option<crate::backend::ExecutionAuthority> {
-        self.owns_browser_origin(origin, thread)
+        self.owns_browser_origin(origin, thread, cx)
             .then(|| self.gateway_account_authority.clone())
             .flatten()
     }
@@ -1264,10 +1269,10 @@ impl Workspace {
     }
 
     /// The website profile of a browser at `place`: a cloud machine's own, else the sign-in's ([`Self::browser_profile`]).
-    fn browser_profile_of(&self, place: Option<&Place>) -> Profile {
+    fn browser_profile_of(&self, place: Option<&Place>, cx: &App) -> Profile {
         match place.and_then(Place::machine) {
             Some(machine) => cloud_profile(machine),
-            None => self.browser_profile(),
+            None => self.browser_profile(cx),
         }
     }
 
@@ -1275,11 +1280,10 @@ impl Workspace {
     /// project), and read again when the agent stops.
     /// The website profile of the sign-in on screen, as the Nexus app picks it (`configure_browser_profile`): its
     /// Gateway, organization and credential, saved unless the organization keeps nothing on this computer.
-    fn browser_profile(&self) -> Profile {
+    fn browser_profile(&self, cx: &App) -> Profile {
         let org = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.org.clone())
             .unwrap_or_default();
         let marker = self.gateway.marker().unwrap_or_default();
@@ -1299,7 +1303,7 @@ impl Workspace {
         if self.side.browsers.is_empty() {
             return;
         }
-        let current = self.browser_profile();
+        let current = self.browser_profile(cx);
         let profiles: Vec<(String, Profile)> = self
             .side
             .browsers
@@ -1371,8 +1375,7 @@ impl Workspace {
         if home {
             let org = self
                 .org_scope
-                .account
-                .as_ref()
+                .account(cx)
                 .map(|account| account.org.as_str())
                 .unwrap_or_default();
             let window_id = format!("{:?}", window.window_handle().window_id());
@@ -1479,14 +1482,14 @@ impl Workspace {
                 !self.side.has_folder()
                     && self.side.files_error.is_none()
                     && !self
-                        .selected_files_key()
+                        .selected_files_key(cx)
                         .is_some_and(|key| super::files_detach::reserved(&key, window.window_handle().window_id(), cx))
             }
             Tool::Terminal => !self.side.has_terminal(),
             Tool::Browser => {
                 self.side.browser().is_none()
                     && !self
-                        .browser_detach_key(&self.side.browser_key())
+                        .browser_detach_key(&self.side.browser_key(), cx)
                         .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
             }
             Tool::Artifacts => !has_page,
@@ -1610,7 +1613,7 @@ impl Workspace {
                     .entry(thread)
                     .or_default()
                     .push(comment.clone());
-                self.save_diff_comments();
+                self.save_diff_comments(cx);
                 cx.notify();
             }
             ChangesEvent::Touched => {
@@ -1639,7 +1642,7 @@ impl Workspace {
         if let Some(machine) = self.side.server.clone() {
             return self.ensure_server_commands(machine, id, window, cx);
         }
-        let key = self.commands_key(&id)?;
+        let key = self.commands_key(&id, cx)?;
         if let Some(terminal) = self.restore_returned_commands(&key, window, cx) {
             return Some(terminal);
         }
@@ -1648,7 +1651,7 @@ impl Workspace {
             return None;
         }
         let (key, runner, guard) = self
-            .commands_attached_source(&id, window.window_handle().window_id())
+            .commands_attached_source(&id, window.window_handle().window_id(), cx)
             .ok()?;
         let terminal = cx.new(|cx| SharedTerminals::new_guarded(runner, id.clone(), guard, window, cx));
         self.rebind_shared_terminal(&terminal, id.clone(), window, cx);
@@ -1929,7 +1932,7 @@ impl Workspace {
             && !self.side.home.home
             && (self.side.files_error.is_some()
                 || self
-                    .selected_files_key()
+                    .selected_files_key(cx)
                     .is_some_and(|key| super::files_detach::reserved(&key, window.window_handle().window_id(), cx)));
         if !self.can_pick_tool(tool) && !files_elsewhere {
             return;
@@ -2368,14 +2371,14 @@ impl Workspace {
                     self.side.has_folder()
                         || self.side.files_error.is_some()
                         || self
-                            .selected_files_key()
+                            .selected_files_key(cx)
                             .is_some_and(|key| super::files_detach::owner(&key, cx).is_some())
                 }
                 Tool::Terminal => self.side.has_terminal(),
                 Tool::Browser => {
                     self.side.browser().is_some()
                         || self
-                            .browser_detach_key(&self.side.browser_key())
+                            .browser_detach_key(&self.side.browser_key(), cx)
                             .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
                 }
                 Tool::Artifacts => self.account_gateway().is_some() && self.page.is_some() && !self.library_reading(),
@@ -3192,7 +3195,7 @@ mod pending_tests {
                     workspace.code_form.project = Some("chosen-other-project".into());
                 } else {
                     workspace.view = View::Library;
-                    workspace.visit(super::super::Place::Library);
+                    workspace.visit(super::super::Place::Library, cx);
                 }
                 assert!(!workspace.waiting_for_restored_scope());
                 assert!(workspace.side.restoring_scope.is_none());
@@ -3257,7 +3260,7 @@ mod pending_tests {
                 assert!(matches!(workspace.side_scope(), Scope::Project(id) if id == "project"));
                 assert!(workspace.ensure_shared_terminal(window, cx).is_none());
             }
-            assert!(workspace.pending_created(&draft, "thread"));
+            assert!(workspace.pending_created(&draft, "thread", cx));
             assert!(matches!(workspace.side_scope(), Scope::Session(id) if id == "thread"));
         });
     }

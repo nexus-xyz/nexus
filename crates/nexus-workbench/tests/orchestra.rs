@@ -739,7 +739,11 @@ async fn assert_app_tools(s: &Setup, case: &str, crew: bool, report: bool) {
     for name in nexus_workbench::orchestra::tools::NAMES {
         assert_eq!(names.contains(&name), crew, "{case}: {name}");
     }
-    let mut expected: Vec<_> = names.iter().map(|name| format!("mcp__nexus_app__{name}")).collect();
+    let mut expected: Vec<_> = names
+        .iter()
+        .filter(|name| !nexus_workbench::orchestra::tools::ASKS.contains(name))
+        .map(|name| format!("mcp__nexus_app__{name}"))
+        .collect();
     let mut allowed: Vec<_> = launch
         .args
         .iter()
@@ -798,7 +802,11 @@ async fn speaks_mcp_over_json_rpc() {
         .flatten()
         .filter_map(|tool| tool["name"].as_str().map(|name| format!("mcp__nexus_app__{name}")))
         .collect();
-    assert_eq!(names, allowed_tools());
+    let all: Vec<String> = nexus_workbench::orchestra::tools::NAMES
+        .iter()
+        .map(|name| format!("mcp__nexus_app__{name}"))
+        .collect();
+    assert_eq!(names, all);
     let unknown = rpc(&post(at, &json!({"jsonrpc": "2.0", "id": 3, "method": "server/discover"})).await);
     assert_eq!(unknown["error"]["code"], -32601);
     let call = |id: u64, name: &str, args: Value| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}});
@@ -1062,7 +1070,8 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
             SessionAgent::Codex => {
                 let server = format!(
                     "mcp_servers.nexus_app={{url=\"{url}\",bearer_token_env_var=\"NEXUS_APP_MCP_TOKEN\",\
-                     tool_timeout_sec=660,startup_timeout_sec=10,default_tools_approval_mode=\"approve\"}}"
+                     tool_timeout_sec=660,startup_timeout_sec=10,default_tools_approval_mode=\"approve\",\
+                     tools={{schedule_session={{approval_mode=\"prompt\"}},cancel_schedule={{approval_mode=\"prompt\"}}}}}}"
                 );
                 let at_server = launch.args.iter().position(|arg| *arg == server).unwrap_or_else(|| {
                     panic!("{:?}", launch.args);
@@ -1090,9 +1099,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__handoff_session",
                 "mcp__nexus_app__archive_session",
                 "mcp__nexus_app__subscribe_session",
-                "mcp__nexus_app__schedule_session",
                 "mcp__nexus_app__list_schedules",
-                "mcp__nexus_app__cancel_schedule",
             ]
         );
         assert_eq!(at.token.len(), 64);
@@ -1427,8 +1434,8 @@ async fn a_start_loads_the_price_catalog_before_it_admits_the_child() {
     done(lead).await;
 }
 
-/// A start in another project shows that project's folder on the card. The lead's project's preference decides
-/// whether to ask: the choice is about the lead's work, so the other project's saved preference is not read.
+/// A start in another project shows that project's folder on the card, and always asks: the agent picked the
+/// project, so neither project's saved preference skips the card.
 #[tokio::test]
 async fn a_start_in_another_project_shows_its_folder_and_asks_by_the_leads_project() {
     use nexus_workbench::session_choice::Preference;
@@ -1459,7 +1466,7 @@ async fn a_start_in_another_project_shows_its_folder_and_asks_by_the_leads_proje
     assert_eq!(choice.workspace, other.path);
     drop(stream);
 
-    // The other way round: the lead's project says New, the other project Ask. No card; the child starts there.
+    // The lead's project says New: a start there needs no card, but one in another project still asks the person.
     lead.s
         .workbench
         .set_session_start_preference(&lead.s.project, Preference::New)
@@ -1469,9 +1476,31 @@ async fn a_start_in_another_project_shows_its_folder_and_asks_by_the_leads_proje
         .set_session_start_preference(&other.id, Preference::Ask)
         .expect("valid test fixture");
     let call = json!({"jsonrpc":"2.0","id":994,"method":"tools/call","params":{"name":"start_session","arguments":{
-        "agent":"claude","prompt":"Build the docs","key":"cross-new","project":other.id},
+        "agent":"claude","title":"Docs child","prompt":"Build the docs","key":"cross-new","project":other.id},
         "_meta":{"progressToken":"choice-cross-new"}}});
-    let data = result_data(&post(&lead.at, &call).await);
+    let body = call.to_string();
+    let mut stream = TcpStream::connect(("127.0.0.1", lead.at.port))
+        .await
+        .expect("valid test fixture");
+    stream
+        .write_all(&raw("POST", &lead.at.path, &good_head(&lead.at, body.len()), &body))
+        .await
+        .expect("valid test fixture");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let choice = loop {
+        let choices = thread(&lead.s.workbench, &lead.id).start_choices;
+        if let Some(choice) = choices.into_iter().find(|choice| choice.title == "Docs child") {
+            break choice;
+        }
+        assert!(Instant::now() < deadline, "no card for a start in another project");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(choice.workspace, other.path);
+    lead.s
+        .workbench
+        .answer_session_start(&lead.id, &choice.id, Preference::New, false)
+        .expect("valid test fixture");
+    let data = result_data(&read_answer(&mut stream).await);
     assert_eq!(data["choice"], "new", "{data}");
     let started = data["session_id"].as_str().unwrap_or_default();
     assert_eq!(thread(&lead.s.workbench, started).project_id, other.id);

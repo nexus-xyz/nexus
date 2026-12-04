@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 use super::keystore::{Audience, KeyStore, Recipient, StoredKey};
 use super::org_key;
 use super::trust::{self, Holder, Keys, Listed, Trusted};
-use super::{Backend, Batch, ContentKey, ContentPolicy, DeviceTrust, Event, Identity, KEY_ROTATED, Policy, STORE_FULL};
+use super::{
+    Backend, Batch, ContentKey, ContentPolicy, DeviceTrust, Event, Identity, KEY_ROTATED, Policy, STORE_FULL,
+    THREAD_GONE,
+};
 use crate::Result;
 
 mod computer;
@@ -190,6 +193,36 @@ pub(crate) fn wire_event(event: &Event) -> std::result::Result<Value, &'static s
         "keyVersion": key_version,
         "sealed": sealed,
     }))
+}
+
+/// Threads in one `GET /v1/threads` page: Gateway's most.
+const THREAD_PAGE: usize = 200;
+/// Pages one archive comparison reads at most. Threads past them are left alone.
+const MAX_THREAD_PAGES: usize = 10;
+
+/// One `GET /v1/threads` page: each thread's id and whether it is archived, and the next page's `before`. None when a
+/// thread does not say whether it is archived, as from a Gateway before archives.
+type ArchivePage = (Vec<(String, bool)>, Option<String>);
+fn archive_page(page: &Value) -> std::result::Result<Option<ArchivePage>, &'static str> {
+    let threads = page.get("threads").and_then(Value::as_array).ok_or(INVALID_ANSWER)?;
+    let mut read = Vec::with_capacity(threads.len());
+    for thread in threads {
+        let id = thread.get("threadId").and_then(Value::as_str).ok_or(INVALID_ANSWER)?;
+        let Some(archived) = thread.get("archived").and_then(Value::as_bool) else {
+            return Ok(None);
+        };
+        read.push((id.to_string(), archived));
+    }
+    let next = match page.get("nextBefore") {
+        None | Some(Value::Null) => None,
+        Some(next) => Some(
+            next.as_str()
+                .ok_or(INVALID_ANSWER)
+                .and_then(|next| thread_path(next))?
+                .to_string(),
+        ),
+    };
+    Ok(Some((read, next)))
 }
 
 /// Gateway's `lastSeq`: the highest stored event number, or none for an empty thread.
@@ -774,6 +807,40 @@ impl Backend for GatewayBackend {
         })
     }
 
+    fn archives(&self) -> BoxFuture<'_, Result<Option<std::collections::HashMap<String, bool>>>> {
+        Box::pin(async move {
+            let mut archives = std::collections::HashMap::new();
+            let mut before: Option<String> = None;
+            for _ in 0..MAX_THREAD_PAGES {
+                let mut path = format!("/v1/threads?archived=include&limit={THREAD_PAGE}");
+                if let Some(before) = &before {
+                    path.push_str(&format!("&before={before}"));
+                }
+                let page = self.client.get(&path).await.map_err(|error| refusal(&error))?;
+                let Some((threads, next)) = archive_page(&page)? else {
+                    return Ok(None);
+                };
+                archives.extend(threads);
+                match next {
+                    Some(next) => before = Some(next),
+                    None => break,
+                }
+            }
+            Ok(Some(archives))
+        })
+    }
+
+    fn set_archived(&self, thread: &str, archived: bool) -> BoxFuture<'_, Result<()>> {
+        let path = thread_path(thread).map(|thread| format!("/v1/threads/{thread}/archived"));
+        Box::pin(async move {
+            self.client
+                .put(&path?, json!({ "archived": archived }))
+                .await
+                .map_err(|error| refusal(&error))?;
+            Ok(())
+        })
+    }
+
     fn delete(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
         let thread = thread_path(thread).map(str::to_string);
         Box::pin(async move {
@@ -795,6 +862,28 @@ mod tests {
     use crate::event::SessionAgent;
     use crate::session_sync::{Status, Usage};
     use nexus_client::{CoreError, Transport};
+
+    #[test]
+    fn an_archive_page_reads_each_thread_and_the_next_page_and_an_older_gateway_reads_as_none() {
+        let next = "0190a000-0000-7000-8000-000000000002";
+        let page = json!({
+            "threads": [{ "threadId": "a", "archived": true }, { "threadId": "b", "archived": false }],
+            "nextBefore": next,
+        });
+        assert_eq!(
+            archive_page(&page),
+            Ok(Some((vec![("a".into(), true), ("b".into(), false)], Some(next.into()))))
+        );
+        let last = json!({ "threads": [], "nextBefore": null });
+        assert_eq!(archive_page(&last), Ok(Some((vec![], None))));
+        // A Gateway from before archives does not say: nothing is read as brought back.
+        let older = json!({ "threads": [{ "threadId": "a", "archived": true }, { "threadId": "b" }] });
+        assert_eq!(archive_page(&older), Ok(None));
+        // A cursor that is not a thread id never goes in a path.
+        let odd = json!({ "threads": [], "nextBefore": "x&scope=team" });
+        assert_eq!(archive_page(&odd), Err(INVALID_THREAD));
+        assert_eq!(archive_page(&json!({})), Err(INVALID_ANSWER));
+    }
 
     fn event(epoch: Option<u64>, sealed: Option<&[u8]>) -> Event {
         Event {

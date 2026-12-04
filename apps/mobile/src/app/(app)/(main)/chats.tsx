@@ -8,7 +8,6 @@ import { spokenAgo } from "@/ago";
 import { useAuth, useCore, useStored } from "@/auth";
 import { ChatMenu } from "@/chat-menu";
 import type { DrawerOrganization } from "@/drawer-organization";
-import { CLOUD_ON } from "@/cloud-on";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { cloudHref } from "@/cloud-sessions";
 import { allEntries, drawerAgents, entrySections, filterDrawerSessions, stateWord, type DrawerEntry, type RowState } from "@/drawer-groups";
@@ -223,7 +222,7 @@ export default function Sessions() {
       ) : undefined}
       ListEmptyComponent={history.loading ? <ActivityIndicator color={theme.muted} /> : (
         <Text style={[styles.note, { color: theme.muted }]}>
-          {agent ? `No sessions by ${agent}.` : CLOUD_ON ? "Your Chat, computer and cloud sessions appear here." : "Your Chat and computer sessions appear here."}
+          {agent ? `No sessions by ${agent}.` : "Your Chat, computer and cloud sessions appear here."}
         </Text>
       )}
       renderSectionHeader={({ section }) => <Text accessibilityRole="header" style={[styles.shelf, { color: theme.tertiary }]} maxFontSizeMultiplier={ACCESSIBILITY_FONT_SCALE}>{section.title}</Text>}

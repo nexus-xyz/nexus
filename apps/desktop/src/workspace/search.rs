@@ -431,7 +431,7 @@ impl Workspace {
         let now = code::now_ms();
         // The sessions, chats and Code together, newest first.
         let mut sessions: Vec<(i64, Row)> = Vec::new();
-        for chat in &self.sessions {
+        for chat in self.chat_sessions.list() {
             let at = chat.at_ms.unwrap_or(0);
             sessions.push((
                 at,
@@ -478,8 +478,8 @@ impl Workspace {
                 .collect(),
             inbox: self.inbox,
             assistant: self.assistant_available(),
-            online_preference: self.is_local() || self.online_preference_available(),
-            visibility: self.settings_visibility(),
+            online_preference: self.is_local() || self.online_preference_available(cx),
+            visibility: self.settings_visibility(cx),
             searchable: self.account_gateway().is_some(),
         }
     }
@@ -716,7 +716,7 @@ impl Workspace {
         let sub = if self.projects_offline(cx) {
             "You're offline. New projects wait until Nexus reconnects.".to_string()
         } else {
-            format!("Repos and people, in {}", self.org_shown())
+            format!("Repos and people, in {}", self.org_shown(cx))
         };
         vec![Row {
             group: "Commands".into(),
@@ -1034,7 +1034,7 @@ impl Workspace {
                 }
             },
             Target::Chat(id) => {
-                if let Some(chat) = self.sessions.iter().find(|chat| chat.id == id).cloned() {
+                if let Some(chat) = self.chat_sessions.find(&id).cloned() {
                     self.open(&chat, window, cx);
                 }
             }
@@ -1042,7 +1042,7 @@ impl Workspace {
             Target::Hit(hit) => {
                 let hit = *hit;
                 if hit.entity == "session"
-                    && let Some(chat) = self.sessions.iter().find(|chat| chat.id == hit.id).cloned()
+                    && let Some(chat) = self.chat_sessions.find(&hit.id).cloned()
                 {
                     self.open(&chat, window, cx);
                 } else if hit.entity == "session" {

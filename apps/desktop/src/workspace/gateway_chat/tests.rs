@@ -53,7 +53,7 @@ pub(in crate::workspace) fn fixture_model(
     workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = account("org-a", "person-a");
     workspace.accept_navigation_identity(&account, cx);
-    workspace.org_scope.account = Some(account);
+    workspace.org_scope.put_account(Some(account), cx);
     workspace.gateway_account_authority = Some(crate::backend::ExecutionAuthority::from_read(
         probe.epoch.clone(),
         probe.epoch.load(std::sync::atomic::Ordering::SeqCst),

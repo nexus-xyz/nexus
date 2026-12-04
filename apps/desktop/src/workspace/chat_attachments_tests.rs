@@ -197,13 +197,9 @@ struct AccountGuard {
     marker: String,
 }
 impl AccountGuard {
-    fn assert_current(&self, workspace: &Workspace) {
+    fn assert_current(&self, workspace: &Workspace, cx: &gpui_kit::App) {
         assert!(matches!(workspace.auth, Auth::SignedIn));
-        let account = workspace
-            .org_scope
-            .account
-            .as_ref()
-            .expect("actual Account read accepted");
+        let account = workspace.org_scope.account(cx).expect("actual Account read accepted");
         assert_eq!(account.org, "attachment-org");
         assert_eq!(account.person_id.as_deref(), Some("attachment-person"));
         assert_eq!(workspace.gateway.marker().as_deref(), Some(self.marker.as_str()));
@@ -252,7 +248,7 @@ fn authenticated_fixture<'a>(
         marker,
     };
     let (workspace, cx) = fixture_on(cx, gateway, events, Some(snapshot));
-    workspace.read_with(cx, |workspace, _| guard.assert_current(workspace));
+    workspace.read_with(cx, |workspace, cx| guard.assert_current(workspace, cx));
     (workspace, cx, guard)
 }
 fn open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
@@ -346,9 +342,9 @@ fn unavailable_attachments_keep_available_files_and_block_incomplete_retries(cx:
     let (workspace, cx, authority) = authenticated_fixture(cx, &server);
     open(&workspace, cx);
     workspace.update_in(cx, |this, _, cx| {
-        authority.assert_current(this);
+        authority.assert_current(this, cx);
         this.retry(cx);
-        authority.assert_current(this);
+        authority.assert_current(this, cx);
         assert!(server.messages.lock().expect("message requests").is_empty());
         assert!(
             this.chat_turns.asking.is_none(),
@@ -368,9 +364,9 @@ fn unavailable_attachments_keep_available_files_and_block_incomplete_retries(cx:
             panic!("missing attachment error")
         };
         assert!(errors[0].contains("notes.csv"));
-        authority.assert_current(this);
+        authority.assert_current(this, cx);
         this.retry(cx);
-        authority.assert_current(this);
+        authority.assert_current(this, cx);
         assert!(server.messages.lock().expect("message requests").is_empty());
         assert!(
             this.chat_turns.asking.is_none(),
@@ -403,7 +399,7 @@ fn unavailable_attachments_keep_available_files_and_block_incomplete_retries(cx:
             "retry must not duplicate images"
         );
         assert_eq!(this.open_chat.entries()[0].attachments.files.len(), 1);
-        authority.assert_current(this);
+        authority.assert_current(this, cx);
         this.retry(cx);
         assert!(this.chat_turns.asking.is_some());
         assert_eq!(this.open_chat.entries()[0].attachments.images.len(), 1);
@@ -520,7 +516,7 @@ fn attachment_results_follow_a_chat_that_keeps_running_after_navigation(cx: &mut
         this.open_chat.set_entries(vec![entry]);
         this.current = Some("saved chat".into());
         this.chat_turns.asking = Some(1);
-        assert!(this.detach_live_chat());
+        assert!(this.detach_live_chat(cx));
         this.current = Some("other chat".into());
         this.open_chat
             .set_entries(vec![super::Entry::user(2, "Other prompt".into())]);

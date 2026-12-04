@@ -2404,6 +2404,11 @@ impl Host for GpuiHost {
         let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
         Some(Arc::new(sessions))
     }
+    /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
+    fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
+        let children = nexus_workbench::linked::local_child::GatewayLocalChildren::new(self.client()?);
+        Some(Arc::new(children))
+    }
     /// Settings › Agents › Antigravity's Sandbox switch, read from the saved settings each time agy starts.
     fn antigravity_sandbox(&self) -> bool {
         crate::desktop_settings::load().antigravity_sandboxed()
@@ -2643,6 +2648,7 @@ impl Host for GpuiHost {
                 model,
                 team,
                 access,
+                agent_token,
                 mut args,
             } = nexus_workbench::agent_launch::open_session(
                 &client,
@@ -2801,7 +2807,8 @@ impl Host for GpuiHost {
                 eligible,
                 LaunchOptions {
                     core_url: &gateway,
-                    api_key: &token,
+                    // The agent's own session key; the sign-in's only from an older Gateway.
+                    api_key: agent_token.as_deref().unwrap_or(&token),
                     session_id: &session_id,
                     team: team.as_deref(),
                     model: if request.model.is_some() && !opencode {
@@ -4318,6 +4325,25 @@ mod tests {
         }
     }
 
+    /// For a test's failure message: the time since `since`, and what the runner sent on `events` so far. A start that
+    /// failed shows here as `StartFailed` with its error. `Changed` and `Streamed` are only counted.
+    fn runner_said(events: &mut UnboundedReceiver<CodeEvent>, since: std::time::Instant) -> String {
+        let mut said = Vec::new();
+        let mut changed = 0;
+        while let Ok(event) = events.try_recv() {
+            match event {
+                CodeEvent::Changed | CodeEvent::Streamed => changed += 1,
+                event => said.push(format!("{event:?}")),
+            }
+        }
+        format!(
+            "after {:.1?}; the runner sent {} change notices and {:?}",
+            since.elapsed(),
+            changed,
+            said
+        )
+    }
+
     // Quarantine owner: Kristian Sosnin (GitHub: slumber). Expires 2026-12-07.
     // Failed: https://github.com/nexus-xyz/nexus/actions/runs/46459439529
     #[test]
@@ -4328,7 +4354,7 @@ mod tests {
         let mut settings = settings_with(&data, cleanup::Rules::default());
         settings.set_branch_prefix(Some("jd/".into())).expect("a valid prefix");
         // The prefix saved when the store is taken.
-        let (runner, _events) = CodeRunner::start_in(
+        let (runner, mut events) = CodeRunner::start_in(
             data.clone(),
             GATEWAY,
             &scope,
@@ -4337,26 +4363,30 @@ mod tests {
         .expect("the store opens")
         .expect("free, so taken");
         // The agent does not start (no sign-in for this Gateway): the session and its worktree are made first.
+        let asked = std::time::Instant::now();
         runner.create("draft-0".into(), new_session(&project, "Fix the login"));
         assert!(
             wait_for(Duration::from_secs(10), || branches(&runner)
                 .iter()
                 .any(|branch| branch.starts_with("jd/"))),
-            "the new session's branch starts with the saved prefix: {:?}",
-            branches(&runner)
+            "the new session's branch starts with the saved prefix: {:?}, {}",
+            branches(&runner),
+            runner_said(&mut events, asked)
         );
         // Settings saves another prefix here (`Workspace::settings_saved`): the next session uses it.
         settings
             .set_branch_prefix(Some("team/".into()))
             .expect("a valid prefix");
         runner.apply_settings(&settings);
+        let asked = std::time::Instant::now();
         runner.create("draft-0".into(), new_session(&project, "Fix the logout"));
         assert!(
             wait_for(Duration::from_secs(10), || branches(&runner)
                 .iter()
                 .any(|branch| branch.starts_with("team/"))),
-            "the next session's branch starts with the new prefix: {:?}",
-            branches(&runner)
+            "the next session's branch starts with the new prefix: {:?}, {}",
+            branches(&runner),
+            runner_said(&mut events, asked)
         );
         drop(runner);
         let _ = std::fs::remove_dir_all(data);
@@ -4378,7 +4408,7 @@ mod tests {
         std::fs::write(repo.join("feature.txt"), "feature only\n").expect("a feature file");
         git(&repo, &["add", "feature.txt"]);
         git(&repo, &["commit", "--quiet", "-m", "feature"]);
-        let (runner, _events) = CodeRunner::start_in(
+        let (runner, mut events) = CodeRunner::start_in(
             data.clone(),
             GATEWAY,
             &scope,
@@ -4389,11 +4419,13 @@ mod tests {
         )
         .expect("the store opens")
         .expect("free, so taken");
+        let asked = std::time::Instant::now();
         runner.create("draft-0".into(), new_session(&project, "Start from main"));
         assert!(
             wait_for(Duration::from_secs(10), || branches(&runner).len() == 1),
-            "no worktree yet: {:?}",
-            sessions_held(&runner)
+            "no worktree yet: {:?}, {}",
+            sessions_held(&runner),
+            runner_said(&mut events, asked)
         );
         let first = sessions_held(&runner).pop().unwrap().worktree.unwrap();
         assert_eq!(first.base, "origin/main");
@@ -4405,8 +4437,14 @@ mod tests {
 
         let mut picked = new_session(&project, "Start from feature");
         picked.base = Some("feature".into());
+        let asked = std::time::Instant::now();
         runner.create("draft-0".into(), picked);
-        assert!(wait_for(Duration::from_secs(10), || branches(&runner).len() == 2));
+        assert!(
+            wait_for(Duration::from_secs(10), || branches(&runner).len() == 2),
+            "no second worktree yet: {:?}, {}",
+            sessions_held(&runner),
+            runner_said(&mut events, asked)
+        );
         let picked = sessions_held(&runner)
             .into_iter()
             .filter_map(|session| session.worktree)

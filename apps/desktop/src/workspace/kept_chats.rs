@@ -114,7 +114,7 @@ impl Workspace {
         if self.chat_busy() {
             return;
         }
-        for session in self.sessions.iter().take(PRELOAD) {
+        for session in self.chat_sessions.list().iter().take(PRELOAD) {
             self.preload_chat(&session.id);
         }
     }

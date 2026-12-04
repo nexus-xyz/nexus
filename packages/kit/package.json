@@ -14,6 +14,7 @@
     "./e2e-store": "./src/e2e-store.ts",
     "./pairing": "./src/pairing.ts",
     "./device-trust": "./src/device-trust.ts",
+    "./device-trust-pin": "./src/device-trust-pin.ts",
     "./recovery": "./src/recovery.ts",
     "./remote-control": "./src/remote-control.ts",
     "./computer-sessions": "./src/computer-sessions.ts",

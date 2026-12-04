@@ -1,0 +1,60 @@
+{
+  "description": "The device trust pin, for every implementation to check against: the runner's KeyStore::settle_trust (src/session_sync/keystore/trust_pin.rs) and the kit's settleDeviceTrust (packages/kit/src/device-trust-pin.ts). Each case starts with no pin. memory is what the device remembers of approvals: none, a verified holder, or a confirmed approver. A step either reads a devices list whose trust is offered and expects followed, or is the person's opt_in. owner, when a step names it, is another person on the same device. A device follows Gateway only after the person opts in, on a new device too.",
+  "cases": [
+    {
+      "name": "a verified holder stays on approvals when the list says gateway",
+      "memory": "verified",
+      "steps": [
+        { "offered": "gateway", "followed": "approvals" },
+        { "offered": "gateway", "followed": "approvals" }
+      ]
+    },
+    {
+      "name": "a confirmed approver stays on approvals when the list says gateway",
+      "memory": "anchor",
+      "steps": [
+        { "offered": "approvals", "followed": "approvals" },
+        { "offered": "gateway", "followed": "approvals" }
+      ]
+    },
+    {
+      "name": "a verified holder follows gateway after the opt-in, and a return to approvals needs a new one",
+      "memory": "verified",
+      "steps": [
+        { "offered": "gateway", "followed": "approvals" },
+        { "opt_in": true },
+        { "offered": "gateway", "followed": "gateway" },
+        { "offered": "gateway", "followed": "gateway" },
+        { "offered": "approvals", "followed": "approvals" },
+        { "offered": "gateway", "followed": "approvals" }
+      ]
+    },
+    {
+      "name": "one person's opt-in does not move another person on the same device",
+      "memory": "verified",
+      "steps": [
+        { "opt_in": true, "owner": "user_bob" },
+        { "offered": "gateway", "followed": "approvals" },
+        { "offered": "gateway", "followed": "gateway", "owner": "user_bob" }
+      ]
+    },
+    {
+      "name": "a new device stays on approvals until the person opts in",
+      "memory": "none",
+      "steps": [
+        { "offered": "gateway", "followed": "approvals" },
+        { "offered": "gateway", "followed": "approvals" },
+        { "opt_in": true },
+        { "offered": "gateway", "followed": "gateway" }
+      ]
+    },
+    {
+      "name": "a device that only read approvals stays on approvals when the list says gateway",
+      "memory": "none",
+      "steps": [
+        { "offered": "approvals", "followed": "approvals" },
+        { "offered": "gateway", "followed": "approvals" }
+      ]
+    }
+  ]
+}

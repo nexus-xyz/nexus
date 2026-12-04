@@ -1,5 +1,5 @@
 import { CoreError, type CoreClient, type E2eDevice } from "@nexus/kit";
-import { deviceTrustMode, type DeviceTrustMode } from "@nexus/kit/device-trust";
+import type { DeviceTrustMode } from "@nexus/kit/device-trust";
 import type { DeviceKey } from "@nexus/kit/e2e";
 import type { ComputerAgent, ComputerAgentChoices, ComputerBranchList, ComputerEffort, ComputerHandoffChoices, ComputerOperation, ComputerPresence, ComputerProjectChoice, ComputerRequest, ComputerRequestEnvelope, ComputerScope, ComputerSelection, ComputerSessionChanges, ComputerSessionSettings, ExecutionOrigin } from "@nexus/kit/computer-types";
 import { checkComputerPresence, type ComputerProblem, isComputerEffort, openComputerReply, sealComputerRequest } from "@nexus/kit/computer-sessions";
@@ -8,6 +8,7 @@ import { followComputerEvents } from "@nexus/kit/synced-follow";
 import { computerIssue, issueText } from "./computer-status";
 import { connectionSignal, RECONNECT_MS } from "./reconnect";
 import { shownError } from "./shown-error";
+import { phoneTrustMode } from "./trust-pin";
 
 export interface ComputerSaved {
   draft: string;
@@ -76,7 +77,7 @@ export class ComputerSession {
   private readAgain = false;
   private submitting = false;
   private directory: E2eDevice[] = [];
-  /** The mode `directory` came with (`deviceTrustMode`). */
+  /** The mode this phone follows for `directory` (`phoneTrustMode`). */
   private trust: DeviceTrustMode = "approvals";
   private serverTime = 0;
   private checkedAt = 0;
@@ -230,7 +231,7 @@ export class ComputerSession {
     const self = thisDevice(directory.devices, sender.holder);
     if (!self || self.id !== sender.deviceId || self.state !== "trusted") throw new Error("This phone must be paired with a trusted computer first.");
     // The mode of the list just read: with `gateway`, a computer Gateway lists as trusted is trusted.
-    const trust = deviceTrustMode(directory);
+    const trust = phoneTrustMode(directory);
     const computers: ComputerPresence[] = [];
     let problem: ComputerProblem | undefined;
     for (const presence of listed.computers) {

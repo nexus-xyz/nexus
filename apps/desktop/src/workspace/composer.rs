@@ -543,6 +543,7 @@ impl Workspace {
             // The window's subscription keeps the draft first (`Workspace::new`).
             ComposerEvent::Edited => {
                 self.chat_skills_typed(cx);
+                self.slash_recent_typed(cx);
                 // A sleeping cloud machine starts waking at the first key, before the message is sent.
                 let typed = !self.composer.state(cx).empty;
                 self.wake_on_typing(typed, cx);
@@ -1249,15 +1250,15 @@ impl Workspace {
             || !self.pending_diff_comments().is_empty()
             || !self.pending_replies().is_empty())
             && self.composer.state(cx).attaching == 0
-            && !self.start_blocked()
-            && self.budget_line().is_none()
+            && !self.start_blocked(cx)
+            && self.budget_line(cx).is_none()
     }
 
     /// Send (`.composer-send`): a 28px filled circle with an arrow, faded while there is nothing to send.
     fn render_send(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = self.composer_send_enabled(cx);
         let title: SharedString = self
-            .budget_line()
+            .budget_line(cx)
             .unwrap_or_else(|| {
                 if self.code_running() {
                     tr("Queue: sent when this turn ends ({keys})").replace("{keys}", "Enter")
@@ -1286,14 +1287,14 @@ impl Workspace {
     fn render_queue(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = (!self.composer.state(cx).empty || !self.draft.is_empty())
             && self.composer.state(cx).attaching == 0
-            && self.budget_line().is_none();
+            && self.budget_line(cx).is_none();
         let now = if cfg!(target_os = "macos") {
             "⌘↩"
         } else {
             "Ctrl+Enter"
         };
         let title: SharedString = self
-            .budget_line()
+            .budget_line(cx)
             .unwrap_or_else(|| tr("Queue: sent when this answer ends (Enter). Send now: {keys}").replace("{keys}", now))
             .into();
         h_flex()

@@ -114,6 +114,10 @@ async fn opencode_gets_the_app_server_only_on_a_host_with_app_tools() {
             config.terminal = true;
             config
         });
+        // The project's own opencode.json stays off: the person did not trust it.
+        s.workbench
+            .set_claude_trust(&s.project, false)
+            .expect("project not trusted");
         *s.host.session_mcp.lock().expect("host MCP settings") = SessionMcp {
             cloud_without_tools,
             servers: if cloud_without_tools {
@@ -540,7 +544,7 @@ fn project_config_off(s: &Setup) -> Vec<String> {
 
 #[tokio::test]
 async fn opencode_loads_the_projects_own_config_only_after_the_person_trusts_the_project() {
-    let s = setup("opencode-trust", Default::default());
+    let s = setup_unanswered("opencode-trust", Default::default());
     let repo = s.root.join("repo");
     std::fs::write(
         repo.join("opencode.json"),

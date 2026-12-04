@@ -1,10 +1,9 @@
 //! `nexus devices`: this computer as a trusted device for end-to-end encrypted session sync, as Settings ›
 //! Devices pairs the desktop app and a browser (the key directory ADR's I2 to I4). When Gateway trusts every device the
 //! person signs in on (`trust: "gateway"`), signing in registers this computer (`this_computer.rs`), and `pair` only
-//! registers it and finishes. `trust gateway` is the opt-in of a computer that relied on approvals. Under approvals,
-//! `pair` registers this computer's
-//! key (`device_key.rs`) and shows its 16-character code and a QR code; the person approves it from a device that is
-//! already trusted, which compares the code itself. Gateway is not trusted for that check. Then the person compares the
+//! registers it and finishes. Every computer keeps asking for approvals until `trust gateway`, the person's opt-in.
+//! Under approvals, `pair` registers this computer's key (`device_key.rs`) and shows its 16-character code and a QR
+//! code; the person approves it from a device that is already trusted, which compares the code itself. Gateway is not trusted for that check. Then the person compares the
 //! approver's code the other way (threat model S1): Gateway names the approver, so this computer locks no
 //! content key until the person confirms it. `list` and `revoke` work on the person's devices; a revocation is signed
 //! with this computer's key. `org-key` pins the organization's recovery key by its fingerprint (ADR I7, threat model
@@ -44,11 +43,11 @@ pub const DEVICES_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "control [on|off] [--json]",
-        "Phone control for this computer's `nexus claude` and `nexus codex` sessions. When Gateway trusts every device you sign in on, it is on until you turn it off. Otherwise it is off until you turn it on. With no setting, says where it stands",
+        "Phone control for this computer's `nexus claude` and `nexus codex` sessions. It is off until you turn it on. With no setting, says where it stands",
     ),
     (
         "trust [gateway] [--json]",
-        "Whether this computer follows Gateway's device trust. A computer that approved devices before keeps asking for approvals until you run `nexus devices trust gateway`",
+        "Whether this computer follows Gateway's device trust. This computer keeps asking for approvals until you run `nexus devices trust gateway`",
     ),
     (
         "serve [--install] [--uninstall] [--json]",
@@ -499,7 +498,7 @@ fn pair_with_gateway(cmd: &Cmd, gateway: &str, directory: &Value) -> Result<i32>
     ));
     if !follows {
         return Err(CliError::hint(
-            "This computer keeps asking for approvals, and Gateway now trusts every device you sign in on.",
+            "This computer keeps asking for approvals, and Gateway trusts every device you sign in on.",
             crate::this_computer::OPT_IN,
         )
         .into());
@@ -510,8 +509,8 @@ fn pair_with_gateway(cmd: &Cmd, gateway: &str, directory: &Value) -> Result<i32>
     Ok(0)
 }
 
-/// `nexus devices trust [gateway]`: whether this computer follows Gateway's device trust. A computer that relied on
-/// approvals keeps them when Gateway starts to trust every device. `gateway` is the person's opt-in, as the desktop's
+/// `nexus devices trust [gateway]`: whether this computer follows Gateway's device trust. Every computer keeps
+/// approvals when Gateway trusts every device, a new one too. `gateway` is the person's opt-in, as the desktop's
 /// Settings › Devices › Trust Gateway's list is. Then this computer registers, as a sign-in does.
 fn trust_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     let style = cmd.style;
@@ -573,16 +572,16 @@ fn trust_command(args: &[String], cmd: &Cmd) -> Result<i32> {
                 style.ok
             ));
             cmd.out(style.dim(
-                "Every device Gateway lists can read your synced sessions and control this computer. Revoke one with `nexus devices revoke`.",
+                "Every device Gateway lists can read your synced sessions. Phone control stays off until you run `nexus devices control on`. Revoke a device with `nexus devices revoke`.",
             ));
         }
         (DeviceTrust::Gateway, DeviceTrust::Approvals) => {
             cmd.out(format!(
-                "{} Gateway now trusts every device you sign in on, with no approval. This computer keeps asking for approvals until you choose otherwise.",
+                "{} Gateway trusts every device you sign in on, with no approval. This computer keeps asking for approvals until you choose otherwise.",
                 style.info
             ));
             cmd.out(style.dim(&format!(
-                "{} Then every device Gateway lists can read your synced sessions and control this computer.",
+                "{} Then every device Gateway lists can read your synced sessions.",
                 crate::this_computer::OPT_IN
             )));
         }

@@ -70,12 +70,23 @@ impl Default for Timing {
     }
 }
 
-/// The linked-session tool names as the agent knows them, for Claude Code's `--allowedTools`.
+/// The linked-session tool names as the agent knows them, for Claude Code's `--allowedTools`: all but
+/// [`tools::ASKS`].
 pub fn allowed_tools() -> Vec<String> {
     tools::NAMES
         .iter()
+        .filter(|name| !tools::ASKS.contains(name))
         .map(|name| format!("mcp__{SERVER}__{name}"))
         .collect()
+}
+
+/// Codex's approval of each of [`tools::ASKS`]: the person decides each call.
+fn codex_asks() -> String {
+    let tools: Vec<_> = tools::ASKS
+        .iter()
+        .map(|name| format!("{name}={{approval_mode=\"prompt\"}}"))
+        .collect();
+    format!("tools={{{}}}", tools.join(","))
 }
 
 /// The app toolsets an agent can use under its launch settings.
@@ -116,6 +127,7 @@ pub(crate) fn definitions(
 
 /// Adds the app server to an agent's launch config. The token stays in the environment.
 /// Include loopback in both proxy exclusions so the credential reaches the app directly.
+/// Claude Code and Codex pre-approve every crew tool but [`tools::ASKS`], which the person approves each call.
 pub fn inject(spawn: &mut Spawn, agent: SessionAgent, grant: &Grant, port: u16) -> Option<Value> {
     inject_tools(spawn, harness(agent).app_tools(), grant, port)
 }
@@ -168,9 +180,10 @@ fn inject_tools(spawn: &mut Spawn, tools: AppTools, grant: &Grant, port: u16) ->
         AppTools::CodexOverride => {
             let server = format!(
                 "mcp_servers.{SERVER}={{url={},bearer_token_env_var={},tool_timeout_sec={timeout},\
-                 startup_timeout_sec=10,default_tools_approval_mode=\"approve\"}}",
+                 startup_timeout_sec=10,default_tools_approval_mode=\"approve\",{}}}",
                 Value::from(url),
                 Value::from(TOKEN_VAR),
+                codex_asks(),
             );
             let at = spawn
                 .args
@@ -318,6 +331,7 @@ impl Workbench {
             crate::output_media::FEATURE.to_string(),
             crate::PROJECT_PIN_ARCHIVE.to_string(),
             crate::side_chat::FEATURE.to_string(),
+            crate::side_chat::READ_ONLY_FEATURE.to_string(),
             crate::moving::FEATURE.to_string(),
         ];
         if self.config().terminal {
@@ -470,6 +484,53 @@ mod tests {
         grant
     }
 
+    /// Whether a tool writes what outlasts the crew. A new tool fails here until it is sorted.
+    fn lasting(name: &str) -> bool {
+        match name {
+            tools::SCHEDULE | tools::UNSCHEDULE => true,
+            tools::START
+            | tools::MESSAGE
+            | tools::WAIT
+            | tools::LIST
+            | tools::LIST_PROJECTS
+            | tools::STOP
+            | tools::HANDOFF
+            | tools::ARCHIVE
+            | tools::SUBSCRIBE
+            | tools::SCHEDULES => false,
+            _ => panic!("{name}: say whether it writes what outlasts the crew"),
+        }
+    }
+
+    #[test]
+    fn neither_agent_runs_a_tool_that_writes_lasting_state_without_the_person() {
+        let grant = grant();
+        let allowed = allowed_tools();
+        let mut claude = spawn(&["-p"], &[]);
+        inject(&mut claude, SessionAgent::Claude, &grant, 1);
+        let claude_allowed = claude
+            .args
+            .iter()
+            .find_map(|arg| arg.strip_prefix("--allowedTools="))
+            .expect("Claude Code's allowance");
+        let mut codex = spawn(&["app-server"], &[]);
+        inject(&mut codex, SessionAgent::Codex, &grant, 1);
+        let codex_server = &codex.args[1];
+        for tool in tools::list(crate::linked::SubsessionAgents::all()) {
+            let name = tool["name"].as_str().expect("a name");
+            let full = format!("mcp__{SERVER}__{name}");
+            let pre_allowed = claude_allowed.split(',').any(|each| each == full);
+            assert_eq!(pre_allowed, allowed.contains(&full), "{name}");
+            let codex_asks = codex_server.contains(&format!("{name}={{approval_mode=\"prompt\"}}"));
+            if lasting(name) {
+                assert!(!pre_allowed && codex_asks, "{name} runs without the person");
+                assert_eq!(tool["annotations"]["readOnlyHint"], false, "{name}");
+            } else {
+                assert!(pre_allowed && !codex_asks, "{name}");
+            }
+        }
+    }
+
     #[test]
     fn claude_gets_a_second_config_the_tools_and_the_token_only_in_its_environment() {
         let grant = grant();
@@ -490,7 +551,7 @@ mod tests {
                 ),
                 "--allowedTools=mcp__nexus_app__start_session,mcp__nexus_app__message_session,\
                  mcp__nexus_app__wait_sessions,mcp__nexus_app__list_sessions,mcp__nexus_app__list_projects,mcp__nexus_app__stop_session,\
-                 mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__schedule_session,mcp__nexus_app__list_schedules,mcp__nexus_app__cancel_schedule"
+                 mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__list_schedules"
                     .to_string(),
             ]
         );
@@ -519,7 +580,8 @@ mod tests {
                 format!(
                     "mcp_servers.nexus_app={{url=\"http://127.0.0.1:4123/mcp/{id}\",bearer_token_env_var=\
                      \"NEXUS_APP_MCP_TOKEN\",tool_timeout_sec=660,startup_timeout_sec=10,\
-                     default_tools_approval_mode=\"approve\"}}"
+                     default_tools_approval_mode=\"approve\",tools={{schedule_session={{approval_mode=\"prompt\"}},\
+                     cancel_schedule={{approval_mode=\"prompt\"}}}}}}"
                 ),
                 "app-server".to_string(),
             ]

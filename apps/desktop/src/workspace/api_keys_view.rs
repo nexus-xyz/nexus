@@ -300,7 +300,10 @@ impl Workspace {
                     let rows = keys
                         .iter()
                         .enumerate()
-                        .map(|(ix, token)| (ROW_INSET, self.key_row(ix, token, this_year, palette, cx)))
+                        .map(|(ix, token)| {
+                            let edge = ui::CardEdge::of(ix, keys.len());
+                            (ROW_INSET, self.key_row(ix, token, edge, this_year, palette, cx))
+                        })
                         .collect();
                     column.child(card(rows, palette))
                 };
@@ -309,7 +312,8 @@ impl Workspace {
                     let count = apps.iter().map(|app| app.sign_ins.len()).sum();
                     let mut rows = Vec::new();
                     for (ix, app) in apps.iter().enumerate() {
-                        self.app_rows(ix, app, this_year, palette, cx, &mut rows);
+                        let edge = ui::CardEdge::of(ix, apps.len());
+                        self.app_rows(ix, app, edge, this_year, palette, cx, &mut rows);
                     }
                     column = column
                         .child(head("Signed-in apps", Some(count), palette))
@@ -491,11 +495,14 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// A key the person made: its name, its prefix and dates, and Revoke.
+    /// A key the person made: its name, its prefix and dates, and Revoke. A new key's tint rounds the corners it shares
+    /// with the card (`edge`).
+    #[allow(clippy::too_many_arguments)]
     fn key_row(
         &self,
         ix: usize,
         token: &ApiToken,
+        edge: ui::CardEdge,
         this_year: i32,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -509,7 +516,7 @@ impl Workspace {
         } else {
             dates(token, fresh, this_year)
         };
-        ui::card_row()
+        ui::card_edge(ui::card_row(), edge)
             .group(group.clone())
             .when(fresh, |row| row.bg(Palette::success().opacity(0.06)))
             .child(
@@ -545,11 +552,13 @@ impl Workspace {
     }
 
     /// An app's row, and when it is open, each of its sign-ins and a row that signs the others out. An app with one
-    /// sign-in has nothing to open: its row is the sign-in.
+    /// sign-in has nothing to open: its row is the sign-in. `edge`: the card's edges the app's rows meet.
+    #[allow(clippy::too_many_arguments)]
     fn app_rows(
         &self,
         ix: usize,
         app: &App,
+        edge: ui::CardEdge,
         this_year: i32,
         palette: Palette,
         cx: &mut Context<Self>,
@@ -608,8 +617,9 @@ impl Workspace {
             short_day(app.latest(), this_year)
         );
         let key = app.key.clone();
-        let header = ui::focusable(
-            lead(ui::card_row())
+        // Open, its sign-ins show under it in the card.
+        let header = ui::card_focusable(
+            lead(ui::card_edge(ui::card_row(), edge.above(open)))
                 .id(SharedString::from(format!("settings-app-{ix}")))
                 .cursor_pointer()
                 .hover(|style| style.bg(palette.hover))

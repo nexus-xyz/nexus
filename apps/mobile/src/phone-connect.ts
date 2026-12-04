@@ -1,6 +1,6 @@
 import type { CoreClient, DeviceThreadKey, E2eDevice } from "@nexus/kit";
 import type { PhoneInvitation, ComputerScope, PhonePairingEnvelope, PhonePairingRequest } from "@nexus/kit/computer-types";
-import { deviceTrustMode, handoverOf, trustedDevices } from "@nexus/kit/device-trust";
+import { handoverOf, trustedDevices } from "@nexus/kit/device-trust";
 import type { DeviceReader } from "@nexus/kit/remote-control";
 import { b64u, fromB64u, lockContentKey, type DeviceKey } from "@nexus/kit/e2e";
 import { approvePending, deviceFingerprint, deviceStatus, thisDevice, webCryptoSigner } from "@nexus/kit/pairing";
@@ -10,8 +10,9 @@ import { createDeviceKey, loadDeviceKey } from "./device-key";
 import { DEVICE_NAME } from "./code-reader";
 import { connectionSignal } from "./reconnect";
 import { load, Storage } from "./store";
+import { phoneTrustMode } from "./trust-pin";
 
-/** The devices list as Gateway sends it, with its `trust` mode (`deviceTrustMode`). */
+/** The devices list as Gateway sends it, with the `trust` it offers (`phoneTrustMode` reads it). */
 type DeviceList = Awaited<ReturnType<CoreClient["e2eDevices"]>>;
 
 /** Validates the current account and scanned identity before registering or approving anything. Keeps the phone key. */
@@ -93,7 +94,7 @@ async function continueDelivery(core: CoreClient, invitation: PhoneInvitation, r
   const self = thisDevice(devices, receipt.holder);
   if (self?.state === "trusted" && self.id === receipt.deviceId
       && devices.some((device) => device.id === invitation.inviterDeviceId && device.state === "pending")) {
-    const sender = { deviceId: receipt.deviceId, holder: receipt.holder, trust: deviceTrustMode(directory) };
+    const sender = { deviceId: receipt.deviceId, holder: receipt.holder, trust: phoneTrustMode(directory) };
     const inviter = await verifyPhoneInvitation({ invitation, scope: receipt.envelope.scope, devices, reader: sender });
     await trustInviter(core, invitation, devices, inviter, sender, signal);
   }
@@ -120,7 +121,7 @@ export async function connectPhone(
   if (scope.personId !== invitation.scope.personId) throw new Error("Use the same Nexus account as the computer, then scan again.");
   const list = await core.e2eDevices(connectionSignal(signal));
   // With `gateway`, Gateway vouches for the person's devices: a trusted computer needs no approval chain here.
-  const trust = deviceTrustMode(list);
+  const trust = phoneTrustMode(list);
   let devices = list.devices;
   if (scope.tenantId !== invitation.scope.tenantId) {
     await verifyPhoneInvitation({ invitation, scope: { ...scope, tenantId: invitation.scope.tenantId }, devices });

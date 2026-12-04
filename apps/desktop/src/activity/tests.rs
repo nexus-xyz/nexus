@@ -66,7 +66,7 @@ fn revocation_cleans_the_indicator_and_resume_cannot_regrant_access(cx: &mut Tes
             window,
             cx,
         );
-        browser.allow_agent();
+        browser.fixture_trusted_agent();
         browser
     });
     browser.update(cx, |browser, cx| {
@@ -97,7 +97,7 @@ fn concurrent_runs_survive_each_other_and_expiry_revokes_a_paused_grant(cx: &mut
             window,
             cx,
         );
-        browser.allow_agent();
+        browser.fixture_trusted_agent();
         browser
     });
     let other = cx.update(|window, cx| {
@@ -110,7 +110,7 @@ fn concurrent_runs_survive_each_other_and_expiry_revokes_a_paused_grant(cx: &mut
                 window,
                 cx,
             );
-            browser.allow_agent();
+            browser.fixture_trusted_agent();
             browser
         })
     });
@@ -219,7 +219,7 @@ fn transfer_keeps_paused_grants_and_rejects_old_or_expired_controls(cx: &mut Tes
         let (page, _) = crate::web::fixture_page(601);
         let (browser, cx) = cx.add_window_view(|window, cx| {
             let mut browser = Browser::fixture_retained("same-session", page, window, cx);
-            browser.allow_agent();
+            browser.fixture_trusted_agent();
             browser
         });
         let flag = live.clone();
@@ -287,7 +287,7 @@ fn duplicate_session_ids_and_deferred_retired_registration_do_not_share_controls
             window,
             cx,
         );
-        browser.allow_agent();
+        browser.fixture_trusted_agent();
         browser
     });
     let second = cx.update(|window, cx| {
@@ -300,7 +300,7 @@ fn duplicate_session_ids_and_deferred_retired_registration_do_not_share_controls
                 window,
                 cx,
             );
-            browser.allow_agent();
+            browser.fixture_trusted_agent();
             browser
         })
     });

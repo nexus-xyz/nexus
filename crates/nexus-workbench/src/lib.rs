@@ -351,6 +351,11 @@ pub trait Host: Send + Sync + 'static {
     fn cloud_session(&self, _thread_id: &str) -> Option<String> {
         None
     }
+    /// Gateway's routes for the local children this computer runs ([`linked::local_child`]). None, the default: this
+    /// host runs none.
+    fn local_children(&self) -> Option<Arc<dyn linked::local_child::LocalChildren>> {
+        None
+    }
     /// The Sandbox switch (Settings › Agents › Antigravity), read as agy starts.
     fn antigravity_sandbox(&self) -> bool {
         false
@@ -4258,9 +4263,17 @@ impl Workbench {
         check_images(&images)?;
         self.check_saved_provider_launch(thread_id)?;
         self.clear_limit_stop(thread_id)?;
-        // A discovered command stays bound to this process. Never launch or rotate a process to run a stale name.
+        // A discovered command stays bound to its live process: never rotate that process to run a stale name. With no
+        // process, the message launches or resumes the agent as any prompt does, and Claude Code runs the command
+        // itself, as `claude "/name"` does. An agent that reports no commands gets the text as typed.
         if from.is_none()
             && let Some(name) = commands::native_name(text)
+            && self.live(thread_id).is_some_and(|live| {
+                harness::harness(live.agent)
+                    .session_features()
+                    .native_commands
+                    .is_some()
+            })
         {
             Gated::gate(self).check_saved_provider_start(thread_id, creating)?;
             return self.send_native_command(thread_id, name, text, images);
@@ -4920,7 +4933,8 @@ impl Workbench {
             return Err(linked::NO_WORKTREE.into());
         }
         // Never above an ancestor's mode or effort, whatever was stored when it last ran.
-        let mut record = self.clamp_to_ancestors(record)?;
+        let record = self.clamp_to_ancestors(record)?;
+        let mut record = self.side_chat_read_only(record)?;
         if record.summary.agent.permission_settings().is_some()
             && (record.summary.permission_mode != PermissionMode::Default || record.summary.parent_thread_id.is_some())
         {
@@ -5915,6 +5929,15 @@ impl Workbench {
                     ..
                 } = &event
                 {
+                    // A side chat only reads: every ask is refused at once, and nobody is asked.
+                    if self.record(thread_id).is_ok_and(|record| record.summary.side_chat) {
+                        let say = Say::Deny {
+                            request_id: request_id.clone(),
+                            message: Some(crate::side_chat::ASK_REFUSED.into()),
+                        };
+                        let outs = live.tell(say);
+                        return self.outs(thread_id, live, outs);
+                    }
                     // Only a permission ask of Nexus's own agent, in Auto or Full access, is allowed at once with no
                     // request shown. A coding agent's ask, a question and a plan wait for the person
                     // ([`driver::answers_ask`]).

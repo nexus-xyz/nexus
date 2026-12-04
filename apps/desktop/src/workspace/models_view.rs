@@ -71,7 +71,7 @@ impl Workspace {
             return;
         };
         if !matches!(self.view, View::Models) {
-            self.visit(Place::Models);
+            self.visit(Place::Models, cx);
         }
         self.reset_chat(cx);
         self.set_view(View::Models, cx);
@@ -168,12 +168,14 @@ impl Workspace {
             .overflow_hidden()
             .child(filters)
             .child(
+                // The strip clips to a rectangle, not to its rounded corners: the fade rounds its own.
                 div()
                     .absolute()
                     .top_0()
                     .right_0()
                     .bottom_0()
                     .w(px(24.))
+                    .rounded_r(px(8.))
                     .bg(linear_gradient(
                         90.,
                         linear_color_stop(palette.hover.opacity(0.), 0.),

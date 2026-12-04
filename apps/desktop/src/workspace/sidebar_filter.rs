@@ -284,7 +284,8 @@ impl Workspace {
     pub(super) fn filter_kept(&self, sb: &Sidebar) -> Kept<'_> {
         let query = sb.filter.query.as_str();
         let chats = self
-            .sessions
+            .chat_sessions
+            .list()
             .iter()
             .filter(|chat| sb.filter.scope == Scope::Sidebar && matches(query, &[&chat.title]))
             .collect();
@@ -477,7 +478,7 @@ impl Workspace {
     pub(super) fn filter_open_row(&mut self, target: &Open, window: &mut Window, cx: &mut Context<Self>) {
         match target {
             Open::Chat(id) => {
-                let chat = self.sessions.iter().find(|chat| &chat.id == id).cloned().or_else(|| {
+                let chat = self.chat_sessions.find(id).cloned().or_else(|| {
                     let hit = self
                         .sidebar
                         .state(cx)

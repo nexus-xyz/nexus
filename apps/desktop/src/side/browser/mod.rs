@@ -270,11 +270,16 @@ impl Browser {
         browser
     }
 
-    /// A Code session's browser on this computer or on a server: its agent may drive it, and it starts trusting the
-    /// agent with every tab until the person takes over, as in the Nexus app. Another browser (home, a project, a cloud
-    /// session) has no agent.
+    /// A Code session's browser on this computer or on a server: its agent may drive it. No tab trusts the agent yet,
+    /// so its first action on a tab asks the person. Another browser (home, a project, a cloud session) has no agent.
     pub fn allow_agent(&mut self) {
         self.agent_control = true;
+    }
+
+    /// An agent's browser where the person already answered "Always in this session".
+    #[cfg(test)]
+    pub(crate) fn fixture_trusted_agent(&mut self) {
+        self.allow_agent();
         self.tabs.control_all(true);
     }
 
@@ -522,7 +527,7 @@ impl Browser {
     }
 
     /// The agent's button in the toolbar, for a local Code session's browser: lit while the agent may use the browser.
-    /// Clicking it takes the browser back (every tab), or hands every tab to the agent again, as the session starts.
+    /// Clicking it takes the browser back (every tab), or hands every tab to the agent ("Trust all tabs").
     fn render_agent_toggle(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if !self.agent_control {
             return None;
@@ -1887,6 +1892,8 @@ mod tests {
             assert!(!browser.aura_lit(cx));
             browser.allow_agent();
             assert!(browser.render_agent_toggle(palette, cx).is_some());
+            // The person trusts every tab ("Always in this session").
+            browser.tabs.control_all(true);
             // Allowed but idle: still no aura.
             assert!(!browser.aura_lit(cx));
             let epoch = browser.tabs.tabs[0].begin("browser_click").unwrap();

@@ -16,6 +16,7 @@ import { failureCause, PairingError, type FailureCause } from "./connection-erro
 import { pendingApprovals, type PendingApproval } from "./pending-approvals";
 import { connectionSignal, RECONNECT_MS } from "./reconnect";
 import { shownError } from "./shown-error";
+import { gatewayListWaits, trustGatewayHere } from "./trust-pin";
 
 /**
  * This phone as a sender to the person's computers. When Gateway vouches for the person's devices (`trust`
@@ -91,6 +92,8 @@ export function useComputers() {
   // computers Gateway lists that do not verify here, with why: none vanishes without a word. `approver`: the device
   // that approved this phone, while the person has not confirmed it here; until then no computer is trusted.
   const [state, setState] = useState<{ owner: object; computers: ComputerPresence[]; issues: ComputerIssue[]; pending: PendingApproval[]; serverTime: number; at: number; error?: string; needsPairing?: boolean; gateway?: boolean; approver?: E2eDevice; approvedBy?: string }>({ owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0 });
+  // Gateway offers to trust every device the person signs in on, and this phone keeps approvals until they opt in here.
+  const [waits, setWaits] = useState(false);
   const refresh = useCallback(async () => {
     if (!gateway || reading.current === owner) return;
     reading.current = owner;
@@ -115,7 +118,10 @@ export function useComputers() {
       const issues = checked.filter((c): c is ComputerIssue => "problem" in c);
       setState({ owner, computers, issues, pending, serverTime: list.serverTime, at: Date.now(), gateway: trusts, approver, approvedBy });
     } catch (e) { if (current.current !== owner) return; setState((s) => ({ ...(s.owner === owner ? s : { owner, computers: [], issues: [], pending: [], serverTime: 0, at: 0 }), ...(e instanceof PairingError ? { pending: [], issues: [], gateway: e.trust === "gateway", approver: undefined, approvedBy: undefined } : {}), needsPairing: e instanceof PairingError, error: e instanceof CoreError && e.status === 404 ? "Update Nexus Gateway to connect computers from this phone." : e instanceof CoreError ? shownError(e) : e instanceof Error ? e.message : String(e) })); }
-    finally { if (reading.current === owner) reading.current = undefined; }
+    finally {
+      if (reading.current === owner) reading.current = undefined;
+      if (current.current === owner) setWaits(gatewayListWaits());
+    }
   }, [core, gateway, owner]);
   useFocusEffect(useCallback(() => {
     void refresh();
@@ -129,6 +135,13 @@ export function useComputers() {
   return {
     ...visible,
     refresh,
+    gatewayWaits: waits,
+    /** The person chose, on this phone, to trust Gateway's device list. */
+    trustGateway: () => {
+      trustGatewayHere();
+      setWaits(false);
+      void refresh();
+    },
     awake: (computer: ComputerPresence) => computer.enabled && computer.expiresAt > now(),
     // Its listed presence has lapsed: Remove from list can take it off. Unknown expiry reads as online.
     offline: (computer: { expiresAt?: number }) => visible.at > 0 && computer.expiresAt !== undefined && computer.expiresAt <= now(),

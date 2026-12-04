@@ -147,7 +147,7 @@ impl EventEmitter<SidebarEvent> for Sidebar {}
 /// What only the sidebar holds: its folds, hovers, drags, filter and scroll. It is a view of its own, so a change here
 /// draws the sidebar and not the window around it. It draws the rows from the Workspace's data (`render`), which it
 /// reads when the Workspace changes, and it asks for what it cannot do itself with a [`SidebarEvent`]. The session lists
-/// the rows show (`sessions`, `archived_chats`) stay on `Workspace`: the chat uses them too.
+/// the rows show (`chat_sessions`) stay on `Workspace`: the chat uses them too.
 pub(super) struct Sidebar {
     workspace: WeakEntity<Workspace>,
     _workspace_changed: Subscription,
@@ -651,19 +651,14 @@ impl Workspace {
 
     /// The organization's name as the switcher shows it ("Personal" for the person's own account) and its mark: the
     /// logo, the person's icon, or the initials. The sidebar's switcher and the panel's pill both show them.
-    pub(super) fn org_mark(&self, palette: Palette) -> (SharedString, AnyElement) {
+    pub(super) fn org_mark(&self, palette: Palette, cx: &App) -> (SharedString, AnyElement) {
         let name: SharedString = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.org_name.clone().into())
             .unwrap_or_else(|| "Nexus".into());
-        let logo = self
-            .org_scope
-            .account
-            .as_ref()
-            .and_then(|account| account.org_logo.clone());
-        let personal = self.org_scope.account.as_ref().is_some_and(|account| account.personal);
+        let logo = self.org_scope.account(cx).and_then(|account| account.org_logo.clone());
+        let personal = self.org_scope.account(cx).is_some_and(|account| account.personal);
         let name: SharedString = if personal { tr("Personal") } else { name };
         let mark = match logo {
             None if personal => glyph(Lucide::User, palette.icon).size(px(16.)).into_any_element(),
@@ -701,11 +696,10 @@ impl Workspace {
     /// "by NEXUS" under it (`OrgBrand`); without one, the initials. A build without the wordmark (`WORDMARK_HELD`) shows
     /// the name alone.
     fn render_org(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let (name, mark) = self.org_mark(palette);
+        let (name, mark) = self.org_mark(palette, cx);
         let has_logo = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .is_some_and(|account| account.org_logo.is_some());
         let label = if has_logo && !crate::assets::WORDMARK_HELD {
             v_flex()
@@ -853,7 +847,8 @@ impl Workspace {
         } else if filtering {
             Vec::new()
         } else {
-            self.sessions
+            self.chat_sessions
+                .list()
                 .iter()
                 .filter(|session| self.chat_project(&session.id).is_none())
                 .collect()
@@ -1619,8 +1614,7 @@ impl Workspace {
     fn render_person(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let name: SharedString = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.name.clone().into())
             .unwrap_or_else(|| {
                 if self.is_local() {
@@ -1721,8 +1715,7 @@ impl Workspace {
 
         let email = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.email.clone())
             .unwrap_or_default();
         let theme = |choice: ThemeChoice, id: &'static str, label: SharedString| {

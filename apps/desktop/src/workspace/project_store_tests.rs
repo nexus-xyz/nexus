@@ -94,7 +94,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<BackendFixture>, 
 fn read(workspace: &Entity<Workspace>, account: Account, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects_account_read(&account, cx);
-        workspace.org_scope.account = Some(account);
+        workspace.org_scope.put_account(Some(account), cx);
         cx.notify();
     });
     cx.run_until_parked();
@@ -492,7 +492,7 @@ fn a_hidden_project_waits_under_archived_and_comes_back(cx: &mut TestAppContext)
             sidebar.archived_open = true;
             sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
         });
-        workspace.archived_chats = Some(Ok(Vec::new()));
+        workspace.chat_sessions.set_archived(Ok(Vec::new()));
     });
     assert!(!drawn(cx, "project-gw:pay"));
     assert!(drawn(cx, "project-l-pay"), "its folder's sessions stay in sight");
@@ -516,7 +516,7 @@ fn every_new_part_draws_in_both_modes(cx: &mut TestAppContext) {
                 sidebar.archived_open = true;
                 sidebar.archived_fold_motion = super::super::folder_motion::Transition::settled(1.);
             });
-            workspace.archived_chats = Some(Ok(Vec::new()));
+            workspace.chat_sessions.set_archived(Ok(Vec::new()));
             cx.notify();
         });
         for menu in ["gw:web", "l-web"] {

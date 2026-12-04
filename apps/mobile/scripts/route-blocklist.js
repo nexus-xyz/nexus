@@ -9,12 +9,10 @@ const on = (flag) => flag?.trim().toLowerCase() === "on";
 
 /**
  * The files and folders under src/app (a folder ends in "/") that a build with this environment leaves out:
- * cloud sessions, errands and guest mode unless their flag is on, and the development screens in a production bundle.
+ * errands and guest mode unless their flag is on, and the development screens in a production bundle.
  */
 function hiddenRoutes(env) {
   const hidden = [];
-  // src/cloud-on.ts reads exactly "on".
-  if (env.EXPO_PUBLIC_NEXUS_CLOUD_SESSIONS !== "on") hidden.push("(app)/(main)/cloud-sessions/");
   if (!on(env.EXPO_PUBLIC_NEXUS_AGENT_ERRANDS)) {
     hidden.push("(app)/(main)/errands.tsx", "(app)/(main)/assistant-projects.tsx", "(app)/(main)/assistant-project.tsx", "(app)/(drawer)/(chat)/errand/");
   }

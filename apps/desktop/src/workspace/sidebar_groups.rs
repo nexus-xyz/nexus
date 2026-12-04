@@ -256,7 +256,8 @@ impl Workspace {
 
     /// The chats filed in `home`, newest first.
     pub(super) fn chats_in(&self, home: &Home) -> Vec<&SessionSummary> {
-        self.sessions
+        self.chat_sessions
+            .list()
             .iter()
             .filter(|session| self.chat_project(&session.id).as_ref() == Some(home))
             .collect()
@@ -395,7 +396,7 @@ impl Workspace {
                                 .children(self.account_gateway().is_some().then(|| {
                                     // The New project dialog, in both modes; off while Gateway mode is offline. Local
                                     // mode is never offline here: its dialog still makes a project on this computer.
-                                    let detail = format!("Repos and people, in {}", self.org_shown());
+                                    let detail = format!("Repos and people, in {}", self.org_shown(cx));
                                     let row = item("project-new", Lucide::FolderPlus, tr("New project"), detail.into());
                                     if self.projects_offline(cx) {
                                         return v_flex()
@@ -451,7 +452,7 @@ impl Workspace {
                 .map_err(Clone::clone)
         });
         let (who, mode, gateway) = (
-            self.project_who(),
+            self.project_who(cx),
             self.org_scope.projects_mode.clone(),
             self.projects_gateway(),
         );
@@ -490,7 +491,7 @@ impl Workspace {
         if self.account_gateway().is_none() {
             return;
         }
-        let refused = if !self.project_scope_ready() {
+        let refused = if !self.project_scope_ready(cx) {
             Some("Wait for the workspace to open, then try again.".into())
         } else if self.runner.is_none() {
             Some(self.read_only_note())
@@ -531,10 +532,10 @@ impl Workspace {
         };
         // Local mode has no Gateway list: no project holds a repository, and no folder is in a group.
         if !self.org_scope.projects_mode.read(cx).mode().gateway() {
-            return Inputs::local(&self.projects, &self.groups.groups.projects, self.org_shown(), &path);
+            return Inputs::local(&self.projects, &self.groups.groups.projects, self.org_shown(cx), &path);
         }
         self.gateway_view(cx)
-            .map(|view| view.import_inputs(self.org_shown(), &path))
+            .map(|view| view.import_inputs(self.org_shown(cx), &path))
             .unwrap_or_default()
     }
 
@@ -546,7 +547,7 @@ impl Workspace {
         };
         let inputs = self.import_inputs(true, cx);
         let (personal_org, mode, gateway) = (
-            self.personal_org(),
+            self.personal_org(cx),
             self.org_scope.projects_mode.clone(),
             self.projects_gateway(),
         );
@@ -632,7 +633,7 @@ impl Workspace {
 
     /// The ⋯ menu of Import, while open: Import into the organization, off while offline.
     fn render_import_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let org = self.org_shown();
+        let org = self.org_shown(cx);
         let offline = self.projects_offline(cx);
         self.overlay.local_head_menu().then(|| {
             let on_import = (!offline).then(|| -> OnClick {
@@ -660,7 +661,7 @@ impl Workspace {
 
     /// The one-time offer card, while it shows (`import_offer`).
     fn render_offer_card(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let org = self.org_shown();
+        let org = self.org_shown(cx);
         self.import_offer(cx).map(|count| {
             let on_review = Box::new(cx.listener(|this, _, window, cx| this.open_import_sheet(window, cx)));
             let on_dismiss = Box::new(cx.listener(|this, _, _, cx| this.dismiss_import_offer(cx)));
@@ -965,7 +966,7 @@ impl Workspace {
     ) -> AnyElement {
         div()
             .pl(px(super::sidebar::SESSION_INDENT - 8.))
-            .child(self.render_chat_row(sb, chat, false, now, palette, cx))
+            .child(self.render_chat_row(sb, chat, false, false, now, palette, cx))
             .into_any_element()
     }
 

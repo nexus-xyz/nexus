@@ -144,7 +144,10 @@ pub(super) fn words(card: &Card, now: chrono::DateTime<chrono::Utc>) -> Words {
 impl Workspace {
     /// The card above the person row; nothing until its figures are read.
     pub(super) fn render_sidebar_budget(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let card = card(self.org_scope.spend.as_ref()?, self.org_scope.own_budget.as_ref())?;
+        let card = card(
+            self.org_scope.entity.read(cx).spend()?,
+            self.org_scope.entity.read(cx).own_budget(),
+        )?;
         let words = words(&card, chrono::Utc::now());
         Some(
             div()

@@ -48,8 +48,7 @@ impl Workspace {
         if !identity.matches_credential(self.gateway.url(), self.gateway.marker().as_deref())
             || self
                 .org_scope
-                .account
-                .as_ref()
+                .account(cx)
                 .and_then(|account| self.current_identity(account))
                 .as_ref()
                 != Some(&identity)
@@ -144,7 +143,7 @@ impl Workspace {
             return false;
         }
         let binding = self.chat_run.binding.as_ref().expect("current chat execution").clone();
-        let choices = self.chat_choices();
+        let choices = self.chat_choices(cx);
         let draft = self.detach_draft();
         let key = self.chat_run.at.unwrap_or(self.chat_turns.turn);
         let run = Run {
@@ -245,7 +244,7 @@ impl Workspace {
         let binding = self.chat_run.binding.as_ref().expect("current execution").clone();
         let model = self.model.clone();
         let baseline = binding.state.borrow().runs.get(&key).map(|run| run.session_web_search);
-        let (choices, flag) = self.pending_chat_choices(baseline);
+        let (choices, flag) = self.pending_chat_choices(baseline, cx);
         self.choices.web_search = flag;
         let mut state = binding.state.borrow_mut();
         if !state.permits(binding.incarnation) {
@@ -358,11 +357,7 @@ impl Workspace {
                 state
                     .runs
                     .values()
-                    .filter(|run| {
-                        run.id
-                            .as_ref()
-                            .is_some_and(|id| !self.sessions.iter().any(|session| session.id == *id))
-                    })
+                    .filter(|run| run.id.as_ref().is_some_and(|id| self.chat_sessions.find(id).is_none()))
                     .filter_map(|run| {
                         run.id.as_ref().map(|id| crate::model::SessionSummary {
                             id: id.clone(),
@@ -377,7 +372,7 @@ impl Workspace {
         // What the sidebar and the tray show, and the message count, to tell a streamed delta (the main area alone
         // draws again) from a change. A new message, a new or renamed session, or a finished turn draws everything.
         let shown_before = (
-            self.sessions.len(),
+            self.chat_sessions.list().len(),
             self.current.clone(),
             self.chat_turns.asking,
             self.title.clone(),
@@ -388,9 +383,7 @@ impl Workspace {
             .is_some_and(|run| run.finished.is_none() && run.restore_edit.is_none())
             && rewrite.is_none();
         for summary in named {
-            if !self.sessions.iter().any(|session| session.id == summary.id) {
-                self.sessions.insert(0, summary);
-            }
+            self.chat_sessions.add_if_new(summary);
         }
         self.chat_queue.queues = queues;
         self.open_chat.taken_up_to(next_entry);
@@ -474,7 +467,7 @@ impl Workspace {
         if streamed
             && shown_before
                 == (
-                    self.sessions.len(),
+                    self.chat_sessions.list().len(),
                     self.current.clone(),
                     self.chat_turns.asking,
                     self.title.clone(),

@@ -722,7 +722,7 @@ impl Workspace {
             && let Some(id) = self.code_form.provider.clone()
             && let Some(runner) = self.runner.as_ref()
             && self.local_code_blocker().is_none()
-            && !self.start_blocked()
+            && !self.start_blocked(cx)
         {
             let source = runner.source_guard();
             let signed_out = self.gateway.signed_out_guard();
@@ -842,7 +842,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if matches!(self.view, View::NewCode) && self.start_blocked() {
+        if matches!(self.view, View::NewCode) && self.start_blocked(cx) {
             // Plans off hold the message: their setup line says what to do, and it sends once the plan is picked.
             if self.hold_for_plans(cx) {
                 cx.notify();
@@ -872,7 +872,7 @@ impl Workspace {
                 self.code_state
                     .diff_comments
                     .remove(super::diff_comments::NEW_CODE_DRAFT);
-                self.save_diff_comments();
+                self.save_diff_comments(cx);
                 self.composer.edit(cx, |composer, _| composer.note = None);
                 self.composer
                     .text
@@ -950,7 +950,7 @@ impl Workspace {
                     self.begin_upload(&mut draft, &prompt, window, cx);
                     runs.send(id.clone(), prompt, draft, queued);
                     self.code_state.diff_comments.remove(&id);
-                    self.save_diff_comments();
+                    self.save_diff_comments(cx);
                     self.replies_sent(&id);
                 }
                 None
@@ -988,7 +988,7 @@ impl Workspace {
         };
         self.cancel_dictation();
         if let Some(new) = new {
-            self.replace_diff_comments(Vec::new());
+            self.replace_diff_comments(Vec::new(), cx);
             self.start_pending(new, submitted.as_ref(), window, cx);
         }
         self.upload_view();
@@ -1141,7 +1141,7 @@ impl Workspace {
     }
 
     /// The session was made: the draft view takes its id in place, so nothing reopens.
-    pub(super) fn pending_created(&mut self, draft: &str, id: &str) -> bool {
+    pub(super) fn pending_created(&mut self, draft: &str, id: &str, cx: &App) -> bool {
         let View::Code(view) = &mut self.view else {
             return false;
         };
@@ -1165,7 +1165,7 @@ impl Workspace {
                 }
             }
         }
-        self.visit(Place::Code(id.to_string()));
+        self.visit(Place::Code(id.to_string()), cx);
         true
     }
 

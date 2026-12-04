@@ -84,7 +84,11 @@ struct ReplyPayload {
 }
 impl GatewayBackend {
     async fn computer_presences(&self, trusted: &Trusted) -> Result<Vec<(Presence, Value)>> {
-        let listed = self.client.get("/v1/computers").await.map_err(|e| refusal(&e))?;
+        let listed = self
+            .client
+            .get(nexus_client::computers::LIST)
+            .await
+            .map_err(|e| refusal(&e))?;
         let mut result = Vec::new();
         for value in listed["computers"].as_array().ok_or(INVALID)?.iter().take(128) {
             let Ok(p) = serde_json::from_value::<Presence>(value.clone()) else {

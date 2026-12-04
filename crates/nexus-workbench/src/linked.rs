@@ -5,11 +5,13 @@
 //! spend cap ([`spend`]). The tests in tests/linked.rs,
 //! tests/linked_results.rs and tests/linked_halts.rs cover each scenario.
 
+mod caller_trust;
 pub mod cloud;
 pub mod cross_project;
 pub mod halts;
 pub mod handoff;
 mod list_projects;
+pub mod local_child;
 pub mod messages;
 mod reports;
 pub mod results;
@@ -493,7 +495,8 @@ impl Workbench {
     /// A start that fails before the agent runs ends with a failed turn, so a wait on the child ends.
     ///
     /// Refused, in this order: a parent not in this workbench's organization (`org_mismatch`), with orchestration off
-    /// (`off`), or in Plan only (`plan_mode`); a bad prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
+    /// (`off`), under a limited launch (`caller_trust.rs`, `project_untrusted`), or in Plan only (`plan_mode`); a bad
+    /// prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
     /// active linked session (`children_limit`), the parent's worktrees (`worktrees_limit`); a paused tree (`paused`)
     /// or past the tree's starts (`starts_limit`); another agent than the parent's with cross-agent subsessions off,
     /// or an agent the person turned off for subsessions (`agent_not_allowed`); a `project` other than the parent's own with cross-project subsessions off
@@ -633,6 +636,7 @@ impl Workbench {
                 "This session can't start other sessions: its orchestration is off.",
             );
         }
+        self.caller_trusted(parent)?;
         // The parent and every session above it, nearest first: a child runs under all of them.
         let mut chain = vec![parent.clone()];
         chain.extend(self.ancestors(parent)?);
@@ -1216,9 +1220,12 @@ impl Workbench {
         Ok(mode)
     }
 
-    /// Refuses `mode` for a linked session above any of its ancestors'.
+    /// Refuses `mode` for a linked session above any of its ancestors', and any mode but Plan only for a side chat.
     pub(crate) fn check_mode(&self, thread_id: &str, mode: PermissionMode) -> crate::Result<()> {
         let record = self.record(thread_id)?;
+        if record.summary.side_chat && mode != crate::side_chat::MODE {
+            return Err(crate::side_chat::MODE_REFUSED.into());
+        }
         let ceiling = self.mode_ceiling(&self.ancestors(&record)?);
         driver::check_mode(record.summary.agent, mode, ceiling)?;
         let Some(ceiling) = ceiling else {

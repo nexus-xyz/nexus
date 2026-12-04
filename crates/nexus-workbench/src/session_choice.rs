@@ -416,8 +416,13 @@ impl Workbench {
         // A later decrease still clamps it again in start_child.
         child.permission_mode = Some(preview.summary.permission_mode);
         child.model = preview.summary.model.clone();
-        // The choice is about the parent's work: its project's preference, also for a child in another project.
-        let preference = self.session_start_preference(&record.summary.project_id)?;
+        // The choice is about the parent's work: its project's preference. A child in another project always asks:
+        // the agent picked that project, not the person.
+        let preference = if project.id == record.summary.project_id {
+            self.session_start_preference(&record.summary.project_id)?
+        } else {
+            Preference::Ask
+        };
         let choice = if preference == Preference::Ask {
             let id = uuid::Uuid::new_v4().to_string();
             let (answer, mut received) = watch::channel(None);
