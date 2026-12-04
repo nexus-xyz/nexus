@@ -353,7 +353,7 @@ impl Workspace {
                             .w_full()
                             .max_w(px(self.chat_widths().composer))
                             .gap(px(8.))
-                            .child(self.render_composer(palette, cx))
+                            .child(self.composer.element())
                             // The where line under the box, as on Code's Home: "No project" and where it runs.
                             .child(self.render_where_line(true, palette, cx)),
                     )
@@ -385,7 +385,7 @@ impl Workspace {
                         // The Nexus app keeps its composer about 30px off the window's foot.
                         .pb(px(28.))
                         .children(self.render_move_here(palette, cx))
-                        .child(self.render_composer(palette, cx));
+                        .child(self.composer.element());
                     self.floating_dock(dock, palette, cx)
                 }),
         )

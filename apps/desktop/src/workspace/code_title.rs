@@ -434,7 +434,7 @@ impl Workspace {
                         this.overlay.close_session_menu();
                         match this.runs(&id) {
                             Some(runs) => runs.remove_worktree(id.clone()),
-                            None => this.refuse_read_only(),
+                            None => this.refuse_read_only(cx),
                         }
                         cx.notify();
                     }))
@@ -482,7 +482,7 @@ impl Workspace {
                         this.overlay.close_session_menu();
                         match this.runs(&id) {
                             Some(runs) => runs.stop(id.clone()),
-                            None => this.refuse_read_only(),
+                            None => this.refuse_read_only(cx),
                         }
                         cx.notify();
                     }))
@@ -516,11 +516,14 @@ impl Workspace {
                         }
                     }
                     Err(error) => {
-                        this.composer.note = Some(
-                            tr("Couldn't turn subsessions on or off: {error}")
-                                .replace("{error}", &error.to_string())
-                                .into(),
-                        )
+                        this.composer.set_note(
+                            Some(
+                                tr("Couldn't turn subsessions on or off: {error}")
+                                    .replace("{error}", &error.to_string())
+                                    .into(),
+                            ),
+                            cx,
+                        );
                     }
                 }
                 cx.notify();

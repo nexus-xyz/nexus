@@ -43,6 +43,9 @@ mod terminal_history;
 #[path = "store/linked_reports.rs"]
 mod linked_reports;
 
+#[path = "linked/cloud/storage.rs"]
+mod cloud_children;
+
 pub use crate::page::EventsPage;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -740,6 +743,8 @@ impl Store {
         db.execute_batch(memory_sharing::SCHEMA).map_err(sql)?;
         db.execute_batch(terminal_history::SCHEMA).map_err(sql)?;
         db.execute_batch(crate::project_links::SCHEMA).map_err(sql)?;
+        db.execute_batch(cloud_children::SCHEMA).map_err(sql)?;
+        cloud_children::migrate(&db)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;
@@ -1409,6 +1414,8 @@ impl Store {
         tx.execute("delete from linked_subscriptions where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from linked_reports where thread_id = ?1", [id])
+            .map_err(sql)?;
+        tx.execute("delete from cloud_children where parent_thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from events where thread_id = ?1", [id])
             .map_err(sql)?;

@@ -1100,12 +1100,19 @@ impl ErrandsPage {
                     .into_any_element(),
                 None => thread::bubble(palette, true).child(text.clone()).into_any_element(),
             },
-            Message::Forgotten { count } => thread::bubble(palette, true)
+            Message::Forgotten { count, notes } if notes.is_empty() => thread::bubble(palette, true)
                 .child(format!(
                     "{} forgot {count} {}.",
                     self.name(),
                     if *count == 1 { "note" } else { "notes" }
                 ))
+                .into_any_element(),
+            Message::Forgotten { notes, .. } => thread::bubble(palette, true)
+                .child(
+                    v_flex()
+                        .child(format!("{} forgot:", self.name()))
+                        .children(notes.iter().map(|note| format!("• {note}"))),
+                )
                 .into_any_element(),
             Message::Memories { notes, .. } => thread::bubble(palette, true)
                 .child(v_flex().children(notes.iter().map(|note| format!("• {}", note.text))))

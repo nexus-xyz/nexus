@@ -1,6 +1,6 @@
 //! The usage popover over the composer's usage gauge (`render_usage_donut` in `new_code.rs`). A click on the gauge
 //! opens it in place, instead of opening Settings. It shows each limit of the session's plan (the 5-hour, the weekly
-//! and each model's week): how much is left, a bar and when it resets. A Nexus-paid session shows the person's own
+//! and each model's week): how much is used, a bar and when it resets. A Nexus-paid session shows the person's own
 //! budget, as the sidebar's card does (`sidebar_budget.rs`). Then the session's cost and context, when one is open.
 //!
 //! It opens and closes with the design system's menu motion (`motion::presence` and `Phase::menu`): it fades in as it
@@ -282,7 +282,7 @@ fn plan_body(source: Source, read: PlanRead<'_>, now: i64, palette: Palette) -> 
         .into_any_element()
 }
 
-/// One limit: its name and share left, a bar of what is left, and when it resets.
+/// One limit: its name and share used, a bar of what is used, and when it resets.
 fn limit_row(limit: &Limit, name: &str, now: i64, palette: Palette) -> Option<AnyElement> {
     let left = allowance::left(limit)?;
     let low = left <= LOW_ALLOWANCE;
@@ -304,10 +304,10 @@ fn limit_row(limit: &Limit, name: &str, now: i64, palette: Palette) -> Option<An
                             .flex_none()
                             .text_size(px(12.))
                             .text_color(if low { palette.warning } else { palette.muted })
-                            .child(format!("{left}% left")),
+                            .child(format!("{}% used", 100 - left)),
                     ),
             )
-            .child(bar(left as f32 / 100., low, palette))
+            .child(bar((100 - left) as f32 / 100., low, palette))
             .child(quiet(reset, palette))
             .into_any_element(),
     )
@@ -377,14 +377,15 @@ fn fact(term: &'static str, value: String, palette: Palette) -> Div {
         .child(div().text_color(palette.foreground).child(value))
 }
 
-/// A track with what is left filled; amber when low. At least a sliver, so an empty limit still reads as a bar.
-fn bar(left: f32, low: bool, palette: Palette) -> Div {
+/// A track with what is used filled; amber when little is left. At least a sliver, so an unused limit still reads as
+/// a bar.
+fn bar(used: f32, low: bool, palette: Palette) -> Div {
     div().w_full().h(px(4.)).rounded(px(2.)).bg(palette.selected).child(
         div()
             .h_full()
             .rounded(px(2.))
             .bg(if low { palette.warning } else { palette.muted })
-            .w(relative(left.clamp(0.02, 1.))),
+            .w(relative(used.clamp(0.02, 1.))),
     )
 }
 

@@ -958,7 +958,9 @@ impl Workspace {
         }
         let text = self.composer.text.read(cx).value();
         if text.trim().is_empty() {
-            self.composer.note = Some("Write the prompt first: the link carries it.".into());
+            self.composer.edit(cx, |composer, _| {
+                composer.note = Some("Write the prompt first: the link carries it.".into())
+            });
             cx.notify();
             return;
         }
@@ -976,15 +978,18 @@ impl Workspace {
             self.code_form.model.as_deref(),
         );
         cx.write_to_clipboard(ClipboardItem::new_string(written.link));
-        self.composer.note = Some(if written.cut {
-            format!(
-                "Prompt link copied. It keeps the prompt's first {} characters.",
-                crate::links::MAX_PROMPT
-            )
-            .into()
-        } else {
-            "Prompt link copied".into()
-        });
+        self.composer.set_note(
+            Some(if written.cut {
+                format!(
+                    "Prompt link copied. It keeps the prompt's first {} characters.",
+                    crate::links::MAX_PROMPT
+                )
+                .into()
+            } else {
+                "Prompt link copied".into()
+            }),
+            cx,
+        );
         cx.notify();
     }
 
@@ -1221,16 +1226,11 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
 }
 
 /// The Assistant's own settings, each a native view (A24·e: ⌘K matches settings too, "Assistant › Approvals").
-/// Proactivity is a panel of the Approvals view and Projects are the Errands view's, so each opens that view.
+/// Projects are the Errands view's, so they open that view.
 const ASSISTANT_SETTINGS: &[(&str, &str, PageId)] = &[
     (
         "Approvals",
         "assistant nexus asks first ask before always allow spend limit rules revoke autonomy",
-        PageId::AgentApprovals,
-    ),
-    (
-        "Proactivity",
-        "assistant nexus how often writes first quiet hours do not disturb dial",
         PageId::AgentApprovals,
     ),
     (

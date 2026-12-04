@@ -20,7 +20,7 @@ use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
     Config, Emit, Host, Launch, LaunchRequest, Limits, NewThread, OrchCode, OrchError, ProcessEnd, StartChild,
-    ThreadPatch, Workbench,
+    SubsessionAgents, ThreadPatch, Workbench,
 };
 
 /// The model the host has no list price for.
@@ -216,6 +216,14 @@ pub fn bounded() -> Limits {
 /// A workbench over a git repository with one commit on `main`, making worktrees, with these limits.
 pub fn setup(name: &str, limits: Limits) -> Setup {
     setup_with(name, limits, true, |config| config)
+}
+
+/// [`setup`] with every agent on for subsessions, Antigravity too: it is off by default ([`SubsessionAgents`]).
+pub fn setup_all_agents(name: &str, limits: Limits) -> Setup {
+    setup_with(name, limits, true, |config| Config {
+        subsession_agents: SubsessionAgents::all(),
+        ..config
+    })
 }
 
 pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnOnce(Config) -> Config) -> Setup {

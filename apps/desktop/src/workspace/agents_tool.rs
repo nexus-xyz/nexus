@@ -6,6 +6,8 @@ mod detail;
 mod facts;
 
 mod crew_status;
+mod crew_waiting;
+pub(super) use crew_waiting::CrewLine;
 
 mod commands;
 mod loading;
@@ -365,6 +367,7 @@ impl Workspace {
                     }
                     Err(error) => state.error = Some(error),
                 }
+                this.sync_crew_line(cx);
                 cx.notify();
             });
             cx.background_executor().timer(every).await;
@@ -749,6 +752,9 @@ mod tests;
 
 #[cfg(test)]
 mod navigation_tests;
+
+#[cfg(test)]
+mod crew_waiting_tests;
 
 #[cfg(test)]
 mod compact_tab_tests;

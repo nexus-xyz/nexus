@@ -28,6 +28,9 @@ pub(super) struct CodeSessionState {
     pub(super) title_fit: code_title::title_fit::TitleFit,
     /// Which device controlled the open session lately, beside its title (`controlled_from.rs`).
     pub(super) controlled_from: controlled_from::ControlledFromState,
+    /// The sub-agent line under each session's transcript, by session id: open or closed, Stop all asking, the row
+    /// the keys rest on (`agents_tool/crew_waiting.rs`). A line that leaves drops its entry.
+    pub(super) crew_lines: HashMap<String, super::agents_tool::CrewLine>,
     /// Each session's or project's commands in tests, in place of the runner (`runs.rs`).
     #[cfg(test)]
     pub(super) run_fixtures: HashMap<String, super::runs::Runs>,
@@ -46,6 +49,7 @@ impl CodeSessionState {
             code_page_seen: None,
             title_fit: Default::default(),
             controlled_from: Default::default(),
+            crew_lines: HashMap::new(),
             #[cfg(test)]
             run_fixtures: HashMap::new(),
         }

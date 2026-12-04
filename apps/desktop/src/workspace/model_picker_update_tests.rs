@@ -89,7 +89,7 @@ fn model_row_saves_a_reset_only_after_workbench_accepts_the_update(cx: &mut Test
     workspace.update_in(cx, |workspace, window, cx| {
         open(workspace, window, cx, &updates, Some("xhigh"), None);
         workspace.org_scope.account = crate::gateway::Account::from_json(&json!({"tenant":{"id":ORG},"role":"admin"}));
-        workspace.composer.picker.browse = true;
+        workspace.composer.edit(cx, |composer, _| composer.picker.browse = true);
         workspace.pick_model_row(row("narrow"), window, cx);
     });
     let (patch, answer) = updates.take();
