@@ -324,7 +324,7 @@ impl Workspace {
         let state_mark = if picked {
             Some(super::sidebar::picked_mark(palette))
         } else {
-            // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions (P-154).
+            // A cloud child in its local parent's tree shows no cloud either: it is one of the tree's sessions.
             let in_local_tree = self.cloud_child_in_local_tree(session);
             match cloud {
                 Some(_) if mark == crate::code::Status::Idle && gateway_here.is_none() && !in_local_tree => {
