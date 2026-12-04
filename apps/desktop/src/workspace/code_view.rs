@@ -28,6 +28,7 @@ use super::code_dock::{Dock, PLAN_TOOL, QUESTION_TOOL, plan_of, plan_title};
 use super::code_pages::AutoPage;
 use super::message_editor;
 use super::message_text::MessageText;
+use super::mic::Field;
 use super::minimap::{Minimap, PREVIEW, Row, first_line};
 use super::{COPIED_FOR, Place, SettingsSection, View, Workspace, glyph, transcript};
 use crate::code::{self, AgentEnd, AgentRow, Block, CodeSession, MOVED_ON, Status, Transcript};
@@ -1849,7 +1850,7 @@ impl Workspace {
                         .items_end()
                         .gap(px(8.))
                         .children(images)
-                        .child(render_editor(editing, running, palette, cx))
+                        .child(render_editor(self, editing, running, palette, cx))
                         .child(message_editor::replaced_line(
                             message_editor::replies_after(&view.blocks, seq),
                             palette,
@@ -2063,6 +2064,9 @@ impl Workspace {
             error: None,
             _subscription: subscription,
         });
+        // A dictation that writes into an earlier editor goes with it.
+        self.cancel_edit_dictation();
+        self.quiet_composer_dictation(cx);
         cx.notify();
     }
 
@@ -2071,6 +2075,7 @@ impl Workspace {
             && !view.editing.as_ref().is_some_and(|editing| editing.busy)
         {
             view.editing = None;
+            self.cancel_edit_dictation();
             self.focus_composer(window, cx);
             cx.notify();
         }
@@ -2097,6 +2102,8 @@ impl Workspace {
         };
         editing.busy = true;
         editing.error = None;
+        // Send ends the editor's dictation first: the words in the field go, and none land after.
+        self.cancel_edit_dictation();
         let Some(runs) = self.runs(&thread) else {
             return;
         };
@@ -4499,8 +4506,14 @@ pub(super) fn restore_question(files: u32) -> String {
     }
 }
 
-/// The editor in a message's place (`message_editor.rs`): the composer's field, then Esc, Cancel and Send.
-fn render_editor(editing: &Editing, running: bool, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
+/// The editor in a message's place (`message_editor.rs`): the composer's field, then the mic, Esc, Cancel and Send.
+fn render_editor(
+    this: &Workspace,
+    editing: &Editing,
+    running: bool,
+    palette: Palette,
+    cx: &mut Context<Workspace>,
+) -> impl IntoElement {
     let busy = editing.busy;
     let empty = editing.input.read(cx).value().trim().is_empty() && editing.images.is_empty();
     let enabled = !busy && !empty && !running;
@@ -4515,14 +4528,27 @@ fn render_editor(editing: &Editing, running: bool, palette: Palette, cx: &mut Co
     )
     .when(enabled, |button| button.child(message_editor::enter_hint(palette)))
     .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx)));
-    message_editor::render(&editing.input, None, editing.error.clone(), cancel, send, palette)
-        // Esc leaves the editor, as the Nexus app's.
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" {
-                cx.stop_propagation();
-                this.cancel_edit(window, cx);
-            }
-        }))
+    let dictation = this.render_edit_dictation(&editing.input, palette, cx);
+    message_editor::render(
+        &editing.input,
+        None,
+        editing.error.clone(),
+        Some(dictation),
+        cancel,
+        send,
+        palette,
+    )
+    // Esc stops the editor's dictation, then leaves the editor, as the Nexus app's.
+    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+        if event.keystroke.key != "escape" {
+            return;
+        }
+        cx.stop_propagation();
+        match message_editor::escape(this.dictation.listening_in(None, Field::Editor)) {
+            message_editor::Escape::StopDictation => this.stop_dictation(cx),
+            message_editor::Escape::Cancel => this.cancel_edit(window, cx),
+        }
+    }))
 }
 
 /// "Restore to here"'s confirmation (`revert-turn.tsx`'s popover): how many files would change, then Cancel and

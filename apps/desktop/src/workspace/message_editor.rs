@@ -1,6 +1,7 @@
 //! The editor in a sent message's place, shared by a session (`code_view.rs`) and a side chat
 //! (`side_chat/edit_view.rs`): the composer's own field where the message was, its keys, and the line under it that says
-//! what Send replaces. While it is open, the turns that Send replaces dim under that line.
+//! what Send replaces. While it is open, the turns that Send replaces dim under that line. Its mic is the composer's,
+//! and the window's one dictation (`mic.rs`) writes at its caret.
 use super::composer;
 use crate::code::Block;
 use crate::palette::Palette;
@@ -59,17 +60,60 @@ fn key_hint(key: &'static str, palette: Palette) -> Div {
         .child(key)
 }
 
+/// What Esc does in the editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Escape {
+    /// The editor dictates: Esc stops the dictation and keeps its words.
+    StopDictation,
+    /// Esc cancels the edit.
+    Cancel,
+}
+
+/// Esc stops the editor's dictation first, and a second Esc cancels the edit.
+pub(super) fn escape(dictating: bool) -> Escape {
+    if dictating {
+        Escape::StopDictation
+    } else {
+        Escape::Cancel
+    }
+}
+
+/// The editor's dictation, as the composer's (`mic_view.rs`): the mic, which grows into the listening pill, and
+/// dictation's note while the editor dictates.
+pub(super) struct Dictation {
+    pub mic: AnyElement,
+    pub note: Option<AnyElement>,
+}
+
+/// A quiet line in the editor, over its buttons, with the link that may end it (dictation's).
+pub(super) fn note_line(note: SharedString, link: Option<AnyElement>, palette: Palette) -> AnyElement {
+    h_flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .text_size(px(12.5))
+        .line_height(px(18.))
+        .text_color(palette.muted)
+        .child(note)
+        .children(link)
+        .into_any_element()
+}
+
 /// The editor: the message's text in the composer's field (its fill, ring and corners), a quiet `note` (what stays with
-/// the message), the error a send met, and the row of Esc, `cancel` and `send`. The caller wires the buttons and Esc,
-/// since each view owns its own edit.
+/// the message), dictation's note, the error a send met, and the row of the mic, Esc, `cancel` and `send`. The caller
+/// wires the buttons and Esc, since each view owns its own edit.
 pub(super) fn render(
     input: &Entity<TextareaState>,
     note: Option<SharedString>,
     error: Option<SharedString>,
+    dictation: Option<Dictation>,
     cancel: impl IntoElement,
     send: impl IntoElement,
     palette: Palette,
 ) -> Div {
+    let (mic, dictation_note) = match dictation {
+        Some(Dictation { mic, note }) => (Some(mic), note),
+        None => (None, None),
+    };
     v_flex()
         .w(relative(0.8))
         .gap(px(8.))
@@ -88,15 +132,8 @@ pub(super) fn render(
                 .mx(px(-10.))
                 .child(Textarea::new(input).appearance(false)),
         )
-        .when_some(note, |card, note| {
-            card.child(
-                div()
-                    .text_size(px(12.5))
-                    .line_height(px(18.))
-                    .text_color(palette.muted)
-                    .child(note),
-            )
-        })
+        .when_some(note, |card, note| card.child(note_line(note, None, palette)))
+        .children(dictation_note)
         .when_some(error, |card, error| {
             card.child(
                 div()
@@ -111,6 +148,8 @@ pub(super) fn render(
                 .justify_end()
                 .items_center()
                 .gap(px(8.))
+                // The composer's mic and microphone menu, before the buttons; it grows into the pill while it listens.
+                .children(mic)
                 .child(key_hint("esc", palette))
                 .child(cancel)
                 .child(send),
@@ -215,6 +254,12 @@ mod tests {
         );
         assert!(replaced_label(1).starts_with("Send replaces the reply below ·"));
         assert!(replaced_label(4).starts_with("Send replaces the 4 replies below ·"));
+    }
+
+    #[test]
+    fn esc_stops_dictation_before_it_cancels() {
+        assert_eq!(escape(true), Escape::StopDictation);
+        assert_eq!(escape(false), Escape::Cancel);
     }
 
     #[test]

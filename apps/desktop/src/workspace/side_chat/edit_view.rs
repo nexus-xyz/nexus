@@ -61,8 +61,8 @@ impl SideChat {
             .into_any_element()
     }
 
-    /// The editor in a message's place, as the session's (`message_editor.rs`): the composer's field, then Esc, Cancel
-    /// and Send, and under it the line that says what Send replaces.
+    /// The editor in a message's place, as the session's (`message_editor.rs`): the composer's field, then the mic, Esc,
+    /// Cancel and Send, and under it the line that says what Send replaces.
     pub(super) fn render_editor(&self, editing: &Editing, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let busy = editing.busy;
         let running = self.summary.status.busy();
@@ -78,19 +78,21 @@ impl SideChat {
         )
         .when(enabled, |button| button.child(message_editor::enter_hint(p)))
         .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx)));
+        let dictation = self.render_edit_dictation(&editing.input, p, cx);
         let editor = message_editor::render(
             &editing.input,
             None,
             editing.error.clone().map(Into::into),
+            dictation,
             cancel,
             send,
             p,
         )
-        // Esc leaves the editor, as the session's.
+        // Esc stops the editor's dictation, then leaves the editor, as the session's.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
                 cx.stop_propagation();
-                this.cancel_edit(window, cx);
+                this.editor_escape(window, cx);
             }
         }));
         v_flex()

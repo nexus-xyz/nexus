@@ -1,4 +1,5 @@
 use super::*;
+use crate::workspace::mic::Field;
 
 impl Workspace {
     pub(in crate::workspace) fn open_side_chat(&self) -> Option<Entity<SideChat>> {
@@ -128,6 +129,16 @@ impl Workspace {
             }
             let deleted = match event {
                 SideEvent::EndDictation => return,
+                SideEvent::EndEditDictation => {
+                    if this.dictation.owns(Some(chat.entity_id()), Field::Editor) {
+                        this.end_side_dictation(chat.entity_id(), cx);
+                    }
+                    return;
+                }
+                SideEvent::QuietDictation => {
+                    this.quiet_side_dictation(chat.entity_id(), cx);
+                    return;
+                }
                 SideEvent::Closed(deleted) => deleted,
                 SideEvent::Slash(action) => {
                     this.run_slash_action(*action, window, cx);
@@ -168,36 +179,52 @@ impl Workspace {
         }
     }
 
-    /// Dictation's note for the session composer: none while a side chat dictates, as it shows there.
+    /// Dictation's note for the session composer: none while a side chat or a message's editor dictates, as it shows
+    /// there.
     pub(in crate::workspace) fn composer_mic_note(&self) -> Option<SharedString> {
-        self.mic_note.clone().filter(|_| self.dictation.owned_by(None))
+        self.mic_note
+            .clone()
+            .filter(|_| self.dictation.owns(None, Field::Composer))
     }
 
-    /// Dictation's note and its link for the side chat `chat`, while the dictation is its.
+    /// Dictation's note and its link for `field` in the side chat `chat`, while the dictation is its.
     pub(in crate::workspace) fn side_mic_note(
         &self,
         chat: EntityId,
+        field: Field,
     ) -> Option<(SharedString, Option<crate::workspace::mic::NoteLink>)> {
-        let note = self.mic_note.clone().filter(|_| self.dictation.owned_by(Some(chat)))?;
+        let note = self
+            .mic_note
+            .clone()
+            .filter(|_| self.dictation.owns(Some(chat), field))?;
         Some((note, self.dictation.link))
     }
 
-    /// The side chat's mic: stop its dictation, or start one into its composer (another composer's ends first).
+    /// The side chat's mic in `field`: stop its dictation, or start one into `input` (another field's ends first).
     pub(in crate::workspace) fn toggle_side_dictation(
         &mut self,
         chat: WeakEntity<SideChat>,
+        field: Field,
         input: Entity<TextareaState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dictation.busy() && self.dictation.owned_by(Some(chat.entity_id())) {
+        if self.dictation.listening_in(Some(chat.entity_id()), field) {
             self.stop_dictation(cx);
             return;
         }
         self.close_side_mic_menu(cx);
-        self.start_dictation_into(Some(input), window, cx);
+        self.start_dictating(Some(input), field, window, cx);
         self.dictation.side = Some(chat);
         self.notify_dictating_side(cx);
+    }
+
+    /// The side chat `chat` opened a message's editor: its composer goes quiet, so the composer's dictation stops. Its
+    /// words stay, and the last ones still land there.
+    pub(in crate::workspace) fn quiet_side_dictation(&mut self, chat: EntityId, cx: &mut Context<Self>) {
+        if self.dictation.listening_in(Some(chat), Field::Composer) {
+            self.stop_dictation(cx);
+        }
     }
 
     /// The side chat `chat` sent or closed: its dictation ends, keeping what is already in its composer.
@@ -221,8 +248,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Open the side chat `chat`'s microphone menu, and read the microphones for it.
-    pub(in crate::workspace) fn open_side_mic_menu(&mut self, chat: WeakEntity<SideChat>, cx: &mut Context<Self>) {
+    /// Open the microphone menu of `field` in the side chat `chat`, and read the microphones for it.
+    pub(in crate::workspace) fn open_side_mic_menu(
+        &mut self,
+        chat: WeakEntity<SideChat>,
+        field: Field,
+        cx: &mut Context<Self>,
+    ) {
         if self.dictation.busy() {
             return;
         }
@@ -232,6 +264,7 @@ impl Workspace {
             entity.update(cx, |_, cx| cx.notify());
         }
         self.dictation.side_menu = Some(chat);
+        self.dictation.menu_field = field;
         self.list_microphones(cx);
         cx.notify();
     }

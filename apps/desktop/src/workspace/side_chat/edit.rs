@@ -48,11 +48,23 @@ impl SideChat {
         })
     }
 
+    /// The field of the editor open in a message's place, if one is: dictation writes there while it is the editor's.
+    pub(in crate::workspace) fn edit_input(&self) -> Option<&Entity<TextareaState>> {
+        self.editing.as_ref().map(|editing| &editing.input)
+    }
+
+    /// Close the editor, and its dictation with it.
+    fn close_editor(&mut self, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            cx.emit(SideEvent::EndEditDictation);
+        }
+    }
+
     pub(super) fn ask_rewind(&mut self, seq: i64, cx: &mut Context<Self>) {
         if self.summary.status.busy() {
             return;
         }
-        self.editing = None;
+        self.close_editor(cx);
         self.rewinding = Some(Rewinding {
             seq,
             busy: false,
@@ -149,6 +161,9 @@ impl SideChat {
             }
         });
         self.rewinding = None;
+        // A dictation that writes into an earlier editor goes with it, and the quiet composer's stops.
+        self.close_editor(cx);
+        cx.emit(SideEvent::QuietDictation);
         self.editing = Some(Editing {
             seq,
             input,
@@ -162,7 +177,7 @@ impl SideChat {
 
     pub(super) fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.editing.as_ref().is_some_and(|editing| editing.busy) {
-            self.editing = None;
+            self.close_editor(cx);
             self.input.focus_handle(cx).focus(window, cx);
             cx.notify();
         }
@@ -187,6 +202,8 @@ impl SideChat {
         };
         editing.busy = true;
         editing.error = None;
+        // Send ends the editor's dictation first: the words in the field go, and none land after.
+        cx.emit(SideEvent::EndEditDictation);
         let (runs, permit) = (self.runs.clone(), self.pending.permit());
         let rewind = runs.call("wb_rewind_message", json!({"threadId": thread, "seq": seq}));
         cx.spawn_in(window, async move |this, cx| {
@@ -205,12 +222,12 @@ impl SideChat {
                 }
                 match answer {
                     Ok(_) => {
-                        this.editing = None;
+                        this.close_editor(cx);
                         this.input.focus_handle(cx).focus(window, cx);
                         this.read_now();
                     }
                     Err(error) if rewound => {
-                        this.editing = None;
+                        this.close_editor(cx);
                         this.put_back(&text, &images, seq, window, cx);
                         this.problem = Some(error);
                         this.read_now();

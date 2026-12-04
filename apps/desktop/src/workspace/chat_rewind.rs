@@ -8,6 +8,7 @@ use crate::workspace::glass::FloatingGround;
 use std::sync::Arc;
 
 use super::message_editor;
+use super::mic::Field;
 use crate::model::Role;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{InputEvent, TextareaState};
@@ -88,6 +89,8 @@ impl Workspace {
         if self.chat_busy() {
             return;
         }
+        // Rewind's confirmation takes an open editor's place, and its dictation with it.
+        self.cancel_edit_dictation();
         self.chat_edits.rewind = Some(ChatRewind {
             entry,
             editor: None,
@@ -103,6 +106,7 @@ impl Workspace {
         if self.chat_edits.rewind.as_ref().is_some_and(|open| !open.busy) {
             let editing = self.chat_edits.rewind.take().is_some_and(|open| open.editor.is_some());
             if editing {
+                self.cancel_edit_dictation();
                 self.focus_composer(window, cx);
             }
             cx.notify();
@@ -135,6 +139,9 @@ impl Workspace {
             error: None,
             ask: self.chat_edits.rewind_ask,
         });
+        // A dictation that writes into an earlier editor goes with it, and the quiet composer's stops.
+        self.cancel_edit_dictation();
+        self.quiet_composer_dictation(cx);
         cx.notify();
     }
 
@@ -201,6 +208,10 @@ impl Workspace {
             open.ask = ask;
         }
         self.chat_edits.rewind_edit = edit.is_some();
+        // Send ends the editor's dictation first: the words in the field go, and none land after.
+        if edit.is_some() {
+            self.cancel_edit_dictation();
+        }
         let attachments = refs.into_iter().map(|attachment| attachment.id).collect();
         account_gateway.rewind(ask, session, message, edit.unwrap_or(text), attachments);
         cx.notify();
@@ -424,18 +435,25 @@ impl Workspace {
                 .child(message_editor::enter_hint(palette))
                 .on_click(cx.listener(|this, _, window, cx| this.send_chat_edit(window, cx)))
         });
+        let dictation = self.render_edit_dictation(input, palette, cx);
         let editor = message_editor::render(
             input,
             chat_rewind::attachments_note(&entry.stored.attachments).map(Into::into),
             open.error.clone(),
+            Some(dictation),
             cancel,
             send,
             palette,
         )
+        // Esc stops the editor's dictation, then leaves the editor.
         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" {
-                cx.stop_propagation();
-                this.cancel_chat_rewind(window, cx);
+            if event.keystroke.key != "escape" {
+                return;
+            }
+            cx.stop_propagation();
+            match message_editor::escape(this.dictation.listening_in(None, Field::Editor)) {
+                message_editor::Escape::StopDictation => this.stop_dictation(cx),
+                message_editor::Escape::Cancel => this.cancel_chat_rewind(window, cx),
             }
         }));
         let replies = self
