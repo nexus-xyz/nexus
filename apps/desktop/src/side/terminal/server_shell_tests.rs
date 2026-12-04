@@ -101,7 +101,10 @@ fn wait_for(seen: &Arc<Mutex<Seen>>, done: impl Fn(&Seen) -> bool) {
 fn typing_reaches_the_server_in_order_and_its_output_comes_back() {
     let fake = Fake::new(0);
     let (shell, seen) = start(&fake, None);
-    // Quoted apart: only the output, not the echo of the typed line, holds each marker.
+    // The terminal echoes typed lines as they arrive, so an echo can land inside an
+    // output line. Echo off first; the quoting still keeps markers out of the commands.
+    shell.input(b"stty -echo; echo \"echo-\"\"off\"\n".to_vec());
+    wait_for(&seen, |seen| seen.text.contains("echo-off\r\n"));
     for n in 1..=20 {
         shell.input(format!("echo \"n-\"\"{n}-\"\n").into_bytes());
     }
