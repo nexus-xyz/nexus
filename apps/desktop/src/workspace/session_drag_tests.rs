@@ -233,7 +233,7 @@ fn a_session_dropped_on_a_section_head_lights_the_whole_section_and_the_pin_stil
     let c = center(cx, "session-drag-c").y;
     let a = center(cx, "session-drag-a").y;
     let b = center(cx, "session-drag-b").y;
-    assert!(c < a && a < b, "c (pinned), then a, then b: {c} {a} {b}");
+    assert!(c < a && a < b, "pinned c leads the dropped a and unpinned b");
 }
 
 #[gpui_kit::test]
