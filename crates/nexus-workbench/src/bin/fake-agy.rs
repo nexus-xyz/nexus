@@ -249,7 +249,11 @@ fn main() {
                 }
                 if agy_version.is_some() {
                     append("session-meta", &params["_meta"].to_string());
-                    if std::env::var_os("FAKE_AGY_APP_TOOLS").is_some() {
+                    if std::env::var_os("FAKE_AGY_APP_TOOLS").is_some()
+                        && params["mcpServers"]
+                            .as_array()
+                            .is_some_and(|servers| servers.iter().any(|server| server["name"] == "nexus_app"))
+                    {
                         let app = app_http::App::new(&params["mcpServers"], false);
                         app.request("initialize", json!({"protocolVersion":"2025-03-26"}));
                         let listed = app.request("tools/list", json!({}));
@@ -462,6 +466,10 @@ fn main() {
                         "name":"terminal_run", "arguments":{"command":"printf review-fixture", "request_id":"live-mode"}
                     }));
                     append("terminal-attempt", &result.to_string());
+                    let crew = app.request("tools/call", json!({
+                        "name":"start_session","arguments":{"prompt":"Test that a stale launch cannot start a subsession"}
+                    }));
+                    append("crew-attempt", &crew.to_string());
                 }
                 let status = if allowed { "completed" } else { "failed" };
                 say(update(

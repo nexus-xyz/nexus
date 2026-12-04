@@ -20,8 +20,8 @@ use super::{
 use crate::acp::{AppHttp, AutoMode, Driver, ModeMapping, Profile, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
-use crate::mcp_servers::{McpServer, Values};
-use crate::orchestra::Toolsets;
+use crate::mcp_servers::{AppServers, McpServer, Values};
+use crate::orchestra::{AppToolAccess, Toolsets};
 use crate::plans;
 
 /// Shown once on a new session or mode switch to Auto or Full access when agy does not offer ACP `auto`: agy's cloud
@@ -54,7 +54,13 @@ static APP_HTTP: AppHttp = AppHttp {
     },
     // agy accepts authenticated HTTP servers without advertising the ACP capability.
     supports: |_, version| version.is_some_and(|version| !nexus_local_agents::older_than(version, APP_HTTP_SINCE)),
-    terminal_allowed: |spawn| !spawn.args.iter().any(|arg| arg == SANDBOX_FLAG),
+    tool_access: |spawn| {
+        if spawn.args.iter().any(|arg| arg == SANDBOX_FLAG) {
+            AppToolAccess::ReportOnly
+        } else {
+            AppToolAccess::Full
+        }
+    },
     shell: "run_command",
     shell_disabled_at_launch: false,
     discovery_notification: None,
@@ -102,10 +108,37 @@ pub(crate) struct LaunchSettings {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TerminalStatus {
+pub(crate) enum ToolStatus {
     Available,
     Sandboxed,
     RestartRequired,
+}
+
+impl ToolStatus {
+    fn describe(self, offered: bool) -> &'static str {
+        match self {
+            Self::Sandboxed => "unavailable in the sandbox",
+            Self::RestartRequired => "unavailable until Antigravity restarts",
+            Self::Available if offered => "offered",
+            Self::Available => "unavailable",
+        }
+    }
+
+    pub(crate) fn crew_refusal(self) -> Option<crate::linked::OrchError> {
+        use crate::linked::{OrchCode, OrchError};
+        let (code, message) = match self {
+            Self::Sandboxed => (
+                OrchCode::Sandboxed,
+                "This Antigravity run is sandboxed, so it cannot start or manage subsessions. Turn off the Sandbox switch if it is on. Select a mode that runs outside the sandbox, then send a message.",
+            ),
+            Self::RestartRequired => (
+                OrchCode::RestartRequired,
+                "Antigravity needs a restart before it can start or manage subsessions. Send a message after this turn to apply its current settings.",
+            ),
+            Self::Available => return None,
+        };
+        Some(OrchError::new(code, message))
+    }
 }
 
 impl LaunchSettings {
@@ -116,13 +149,13 @@ impl LaunchSettings {
         }
     }
 
-    pub(crate) fn terminal_status(self, expected: Self) -> TerminalStatus {
+    pub(crate) fn tool_status(self, expected: Self) -> ToolStatus {
         if self.sandbox {
-            TerminalStatus::Sandboxed
+            ToolStatus::Sandboxed
         } else if self != expected {
-            TerminalStatus::RestartRequired
+            ToolStatus::RestartRequired
         } else {
-            TerminalStatus::Available
+            ToolStatus::Available
         }
     }
 
@@ -141,15 +174,19 @@ impl LaunchSettings {
         if self.sandbox {
             settings.push((SANDBOX_FLAG, "on".into()));
         }
-        if let Some(tools) = tools {
+        if tools.is_some() {
             settings.push(("nexus_app tools", self.permission.unwrap_or(mode_id).into()));
-            let terminal = match self.terminal_status(expected) {
-                TerminalStatus::Sandboxed => "unavailable in the sandbox",
-                TerminalStatus::RestartRequired => "unavailable until Antigravity restarts",
-                TerminalStatus::Available if tools.terminal => "offered",
-                TerminalStatus::Available => "unavailable",
-            };
-            settings.push(("Terminal tools", terminal.into()));
+        }
+        let status = self.tool_status(expected);
+        if tools.is_some() || status != ToolStatus::Available {
+            settings.push((
+                "Terminal tools",
+                status.describe(tools.is_some_and(|tools| tools.terminal)).into(),
+            ));
+            settings.push((
+                "Subsession tools",
+                status.describe(tools.is_some_and(|tools| tools.crew)).into(),
+            ));
         }
         ModeSettings(settings)
     }
@@ -164,10 +201,14 @@ const PAGE_CARD_LINE: &str = "The app shows a published page as a card, so you n
 const PAGE_LINK_LINE: &str = "After you create or update a page, print the viewer link from the tool answer's `View it:` line in your reply: the app shows the page as a card from that link.";
 
 /// The workbench's instructions as agy gets them, appended to its system prompt.
-pub(crate) fn instructions(tools: Option<Toolsets>) -> String {
+fn instructions(servers: &AppServers) -> String {
+    let tools = servers.session_tools;
     let mut text = crate::driver::session_tool_instructions_for(super::ToolNames::Bare, tools)
         .replace(PAGE_CARD_LINE, PAGE_LINK_LINE);
-    if tools.is_some_and(|tools| tools.terminal) {
+    if servers.tool_access == AppToolAccess::ReportOnly {
+        text = text.replacen(&format!("{}\n\n", crate::driver::SESSIONS_GUIDANCE), "", 1);
+        text.push_str("\n\nThis Antigravity run uses its sandbox. It cannot start or manage subsessions or use the shared Terminal. Tell the person when a request needs those tools.");
+    } else if tools.is_some_and(|tools| tools.terminal) {
         text.push_str("\n\nPrefer terminal_run to run_command for shell commands.");
     }
     text

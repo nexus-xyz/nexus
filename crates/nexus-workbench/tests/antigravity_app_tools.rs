@@ -13,6 +13,7 @@ use support::*;
 fn setup_agy(name: &str, version: &str, connect: bool) -> Setup {
     let s = setup_with(name, Default::default(), true, |mut config| {
         config.terminal = true;
+        config.subsession_agents = nexus_workbench::SubsessionAgents::all();
         config
     });
     // Each stand-in build needs its own path because the initialize result is cached by binary.
@@ -82,22 +83,35 @@ async fn antigravity_lists_its_toolsets_and_keeps_its_native_shell() {
             .approve(&id, &ask, Decision::Allow, None, None, None)
             .expect("person approves the native command");
         let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
-        assert_eq!(recorded(&s, "mcp_servers"), json!([{"name":"nexus_app","type":"http"}]));
-
-        let listed = recorded(&s, "app-tools");
-        let tools = listed["tools"].as_array().expect("authenticated tool list");
-        let has = |name| tools.iter().any(|tool| tool["name"] == name);
-        for name in ["start_session", "message_session", "wait_sessions", "subscribe_session"] {
-            assert!(has(name), "{name}");
-        }
-        for name in ["terminal_run", "terminal_read", "terminal_input"] {
-            assert_eq!(has(name), terminal, "{name}");
+        if terminal {
+            assert_eq!(recorded(&s, "mcp_servers"), json!([{"name":"nexus_app","type":"http"}]));
+            let listed = recorded(&s, "app-tools");
+            for name in [
+                "start_session",
+                "message_session",
+                "wait_sessions",
+                "subscribe_session",
+                "terminal_run",
+                "terminal_read",
+                "terminal_input",
+            ] {
+                assert!(has_tool(&listed, name), "{name}");
+            }
+        } else {
+            assert_eq!(recorded(&s, "mcp_servers"), json!([]));
+            assert!(!s.host.memory.join("app-tools").exists());
         }
         let meta = recorded(&s, "session-meta");
         let guidance = meta["antigravity"]["systemPrompt"]["append"]
             .as_str()
             .expect("Antigravity guidance");
-        assert!(guidance.contains("Call list_projects") && guidance.contains("viewer link"));
+        assert!(guidance.contains("viewer link"));
+        assert_eq!(guidance.contains("Call list_projects"), terminal);
+        assert_eq!(
+            guidance.contains("It cannot start or manage subsessions or use the shared Terminal."),
+            !terminal
+        );
+        assert_eq!(guidance.contains("Use start_session for coordinated work"), terminal);
         assert_eq!(guidance.contains("Prefer terminal_run"), terminal);
         assert!(!guidance.contains("nexus_app__terminal_run"));
 
@@ -203,16 +217,43 @@ async fn antigravity_arm_uses_the_launch_mode_sandbox_switch_and_auto_evidence()
                 let primer = start_agy(&s, PermissionMode::Auto, "learn Auto").await;
                 answered(&s.workbench, &primer, "learn Auto").await;
             }
-            let id = start_agy(&s, mode, "inspect tools").await;
-            answered(&s.workbench, &id, "inspect tools").await;
+            let parent = root(
+                &s,
+                NewThread {
+                    permission_mode: PermissionMode::BypassPermissions,
+                    ..new_root(&s.project, "Review sessions")
+                },
+            )
+            .await;
+            let subsession = s
+                .workbench
+                .start_child(
+                    &parent.id,
+                    nexus_workbench::StartChild {
+                        permission_mode: Some(mode),
+                        ..child(SessionAgent::Antigravity, "inspect tools")
+                    },
+                )
+                .await
+                .expect("start Antigravity subsession");
+            wait_for(&s.workbench, &subsession.id, |events| turn_ends(events).len() == 1).await;
             let listed = recorded(&s, "app-tools");
-            assert!(has_tool(&listed, "start_session"), "{mode:?} {switch} {auto:?}");
-            let terminal = !switch && (mode != PermissionMode::Auto || auto == Some(true));
-            assert_eq!(
-                has_tool(&listed, "terminal_run"),
-                terminal,
-                "{mode:?} {switch} {auto:?}"
-            );
+            let sandboxed = switch || (mode == PermissionMode::Auto && auto != Some(true));
+            assert!(has_tool(&listed, "report_to_parent"), "{mode:?} {switch} {auto:?}");
+            if sandboxed {
+                assert_eq!(listed["tools"].as_array().expect("tool list").len(), 1);
+            }
+            for tool in [
+                "terminal_run",
+                "start_session",
+                "message_session",
+                "schedule_session",
+                "handoff_session",
+                "stop_session",
+                "archive_session",
+            ] {
+                assert_eq!(has_tool(&listed, tool), !sandboxed, "{tool} {mode:?} {switch} {auto:?}");
+            }
             s.workbench.shutdown().await;
             let _ = std::fs::remove_dir_all(s.root);
         })
@@ -225,6 +266,7 @@ async fn assert_terminal_needs_restart(s: &Setup, id: &str, permission: Value) {
     assert_eq!(running["toolPermission"], permission);
     assert!(running.get("--sandbox").is_none(), "{running}");
     assert_eq!(running["Terminal tools"], "unavailable until Antigravity restarts");
+    assert_eq!(running["Subsession tools"], "unavailable until Antigravity restarts");
 
     let error = s
         .workbench
@@ -242,7 +284,7 @@ async fn assert_terminal_needs_restart(s: &Setup, id: &str, permission: Value) {
 }
 
 #[tokio::test]
-async fn live_auto_switch_refuses_terminal_until_the_corrected_launch() {
+async fn live_auto_switch_refuses_terminal_and_crew_until_the_corrected_launch() {
     let s = setup_agy("agy-switch-with-terminal", "1.5.24", true);
     set_env(&s, "FAKE_AGY_NO_AUTO", "1");
     set_env(&s, "FAKE_AGY_TRY_TERMINAL", "1");
@@ -267,6 +309,10 @@ async fn live_auto_switch_refuses_terminal_until_the_corrected_launch() {
         attempted.to_string().contains("terminal_restart_required"),
         "{attempted}"
     );
+    let crew = recorded(&s, "crew-attempt");
+    assert_eq!(crew["isError"], true);
+    assert!(crew.to_string().contains("restart_required"), "{crew}");
+    assert!(s.workbench.list_children(&id).expect("subsessions").sessions.is_empty());
     s.workbench
         .send(&id, "corrected launch")
         .await
@@ -275,7 +321,8 @@ async fn live_auto_switch_refuses_terminal_until_the_corrected_launch() {
     let settings = s.workbench.runs_as(&thread(&s.workbench, &id));
     assert_eq!(settings["--sandbox"], "on");
     assert_eq!(settings["toolPermission"], "proceed-in-sandbox");
-    assert!(!has_tool(&recorded(&s, "app-tools"), "terminal_run"));
+    assert_eq!(settings["Subsession tools"], "unavailable in the sandbox");
+    assert_eq!(recorded(&s, "mcp_servers"), json!([]));
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
@@ -295,6 +342,7 @@ async fn stale_auto_support_revokes_terminal_before_the_first_prompt() {
         let ask = approval(&s.workbench, &id).await;
         assert!(has_tool(&recorded(&s, "app-tools"), "terminal_run"));
         assert!(!has_tool(&recorded(&s, "prompt-tools"), "terminal_run"));
+        assert!(!has_tool(&recorded(&s, "prompt-tools"), "start_session"));
         assert_terminal_needs_restart(&s, &id, Value::Null).await;
 
         s.workbench
@@ -307,7 +355,7 @@ async fn stale_auto_support_revokes_terminal_before_the_first_prompt() {
             .expect("restart with Auto fallback");
         answered(&s.workbench, &id, "corrected launch").await;
         assert_eq!(s.workbench.runs_as(&thread(&s.workbench, &id))["--sandbox"], "on");
-        assert!(!has_tool(&recorded(&s, "prompt-tools"), "terminal_run"));
+        assert_eq!(recorded(&s, "mcp_servers"), json!([]));
         s.workbench.shutdown().await;
         let _ = std::fs::remove_dir_all(s.root);
     }

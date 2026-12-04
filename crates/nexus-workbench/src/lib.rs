@@ -2681,15 +2681,18 @@ impl Workbench {
         harness::antigravity::LaunchSettings::new(mode, self.inner.host.antigravity_sandbox(), auto)
     }
 
-    fn antigravity_terminal_status(
-        &self,
-        live: &Live,
-        mode: PermissionMode,
-    ) -> Option<harness::antigravity::TerminalStatus> {
+    fn antigravity_tool_status(&self, live: &Live, mode: PermissionMode) -> Option<harness::antigravity::ToolStatus> {
         let launch = live.antigravity_launch?;
         let auto = live.state().agy_auto_offered;
         let expected = self.antigravity_launch_needed(mode, auto);
-        Some(launch.terminal_status(expected))
+        Some(launch.tool_status(expected))
+    }
+
+    fn crew_launch_refusal(&self, thread: &str) -> Option<linked::OrchError> {
+        let live = self.live(thread)?;
+        live.antigravity_launch?;
+        let mode = self.record(thread).ok()?.summary.permission_mode;
+        self.antigravity_tool_status(&live, mode)?.crew_refusal()
     }
 
     /// A change to agy's launch settings takes effect on the next turn after the current run goes idle.
@@ -6426,6 +6429,7 @@ impl Workbench {
                     && let Some(grant) = state.grant.as_mut()
                 {
                     grant.toolsets.terminal = false;
+                    grant.toolsets.crew = false;
                 }
             }
             Out::Taken { texts } => {

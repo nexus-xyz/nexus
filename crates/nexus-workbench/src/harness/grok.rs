@@ -42,7 +42,7 @@ static APP_HTTP: AppHttp = AppHttp {
                 .ok_or_else(|| crate::acp::app_http_unchecked("Grok"))
         })
     },
-    terminal_allowed: |_| true,
+    tool_access: |_| crate::orchestra::AppToolAccess::Full,
     shell: "run_terminal_command",
     shell_aliases: &["run_terminal_cmd"],
     supports: crate::acp::requires_http_advertisement,
@@ -70,7 +70,8 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     sign_in_help: Cow::Borrowed("Run `grok login` in a terminal"),
     gateway_provider: None,
     app_http: Some(&APP_HTTP),
-    meta: |mode, open, tools| {
+    meta: |mode, open, servers| {
+        let tools = servers.session_tools;
         let mut meta = json!({"yoloMode": false});
         // Grok 1.0.100 keeps the session/new rules in its system prompt and reuses them on session/load.
         if let SessionOpen::New = open {

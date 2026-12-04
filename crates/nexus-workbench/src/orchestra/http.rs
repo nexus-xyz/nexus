@@ -461,6 +461,11 @@ async fn answer(checked: Checked) -> Response<Body> {
                 }
                 return json_response(&rpc_result(&id, result));
             }
+            if tools::NAMES.contains(&name)
+                && let Some(error) = workbench.crew_launch_refusal(&caller)
+            {
+                return json_response(&rpc_result(&id, tools::result(Err(error))));
+            }
             let call = if grant.toolsets.crew || (grant.toolsets.report && name == tools::REPORT) {
                 tools::call(&workbench, &caller, name, arguments).await
             } else {

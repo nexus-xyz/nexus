@@ -78,6 +78,26 @@ pub fn allowed_tools() -> Vec<String> {
         .collect()
 }
 
+/// The app toolsets an agent can use under its launch settings.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum AppToolAccess {
+    #[default]
+    Full,
+    ReportOnly,
+}
+
+impl AppToolAccess {
+    fn restrict(self, tools: Toolsets) -> Toolsets {
+        match self {
+            Self::Full => tools,
+            Self::ReportOnly => Toolsets {
+                report: tools.report,
+                ..Toolsets::default()
+            },
+        }
+    }
+}
+
 /// The tools available under this run's grant, as listed by the server.
 pub(crate) fn definitions(
     toolsets: Toolsets,
@@ -321,14 +341,18 @@ impl Workbench {
         if !tools.offered() {
             return;
         }
-        let crew = summary.orchestration && summary.depth < self.config().orchestration.depth();
-        let report = summary.parent_thread_id.is_some();
-        let terminal = self.config().terminal
-            && match tools {
-                AppTools::AcpHttp(profile) => (profile.terminal_allowed)(spawn),
-                _ => true,
-            };
-        if !crew && !report && !terminal {
+        let access = match tools {
+            AppTools::AcpHttp(profile) => (profile.tool_access)(spawn),
+            _ => AppToolAccess::Full,
+        };
+        mcp.app_servers.tool_access = access;
+        let toolsets = access.restrict(Toolsets {
+            crew: summary.orchestration && summary.depth < self.config().orchestration.depth(),
+            report: summary.parent_thread_id.is_some(),
+            terminal: self.config().terminal,
+            ..Toolsets::default()
+        });
+        if !toolsets.crew && !toolsets.report && !toolsets.terminal {
             return;
         }
         let notice = |text: String| {
@@ -381,9 +405,7 @@ impl Workbench {
                 // Stopped meanwhile: the run ends before its agent reads anything.
                 return;
             };
-            grant.toolsets.crew = crew;
-            grant.toolsets.report = report;
-            grant.toolsets.terminal = terminal;
+            grant.toolsets = toolsets;
             grant.choice_identity = self.inner.host.session_choice_identity();
             grant.clone()
         };

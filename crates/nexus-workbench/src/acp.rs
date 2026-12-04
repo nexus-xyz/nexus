@@ -61,7 +61,7 @@ pub struct Profile {
     /// Gateway's refusal, not the agent's missing login, so the agent's own sign-in help would mislead.
     pub gateway_provider: Option<&'static str>,
     pub app_http: Option<&'static AppHttp>,
-    pub meta: fn(PermissionMode, SessionOpen, Option<crate::orchestra::Toolsets>) -> Value,
+    pub meta: fn(PermissionMode, SessionOpen, &crate::mcp_servers::AppServers) -> Value,
     pub modes: Option<ModeMapping>,
     pub auto: Option<AutoMode>,
     /// Whether mode evidence updates the workbench's launch settings.
@@ -425,7 +425,7 @@ impl Driver {
         } else {
             SessionOpen::New
         };
-        let meta = (self.profile.meta)(self.started_mode, open, self.mcp.app_servers.session_tools);
+        let meta = (self.profile.meta)(self.started_mode, open, &self.mcp.app_servers);
         let servers = &self.mcp.servers;
         if self.resume {
             self.loading = true;

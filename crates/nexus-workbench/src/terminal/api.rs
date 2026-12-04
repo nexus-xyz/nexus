@@ -45,13 +45,13 @@ impl Workbench {
     }
 
     fn check_terminal_launch(&self, thread: &str, mode: PermissionMode) -> Result<(), String> {
-        use crate::harness::antigravity::TerminalStatus;
+        use crate::harness::antigravity::ToolStatus;
 
-        match self.live(thread).and_then(|live| self.antigravity_terminal_status(&live, mode)) {
-            Some(TerminalStatus::Sandboxed) => {
+        match self.live(thread).and_then(|live| self.antigravity_tool_status(&live, mode)) {
+            Some(ToolStatus::Sandboxed) => {
                 Err("terminal_sandboxed: This run uses the agent's sandboxed shell.".into())
             }
-            Some(TerminalStatus::RestartRequired) => {
+            Some(ToolStatus::RestartRequired) => {
                 Err("terminal_restart_required: Send a message after this turn to restart the agent with its current settings.".into())
             }
             _ => Ok(()),

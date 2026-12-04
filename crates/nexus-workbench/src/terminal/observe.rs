@@ -80,15 +80,15 @@ impl Workbench {
                 .unwrap_or_else(|| "native_execution_unintercepted".into())
         };
         let mode = self.record(thread)?.summary.permission_mode;
-        let status = self.antigravity_terminal_status(live, mode);
+        let status = self.antigravity_tool_status(live, mode);
         let reason = match code.as_str() {
-            "agent_own_shell" if status == Some(crate::harness::antigravity::TerminalStatus::Sandboxed) => {
+            "agent_own_shell" if status == Some(crate::harness::antigravity::ToolStatus::Sandboxed) => {
                 format!(
                     "{} launched with its sandbox. Nexus withholds Terminal tools.",
                     harness.label()
                 )
             }
-            "agent_own_shell" if status == Some(crate::harness::antigravity::TerminalStatus::RestartRequired) => {
+            "agent_own_shell" if status == Some(crate::harness::antigravity::ToolStatus::RestartRequired) => {
                 format!(
                     "{} runs this command in its own shell. Terminal tools need a restart.",
                     harness.label()

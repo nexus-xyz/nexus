@@ -19,8 +19,8 @@ pub struct AppHttp {
     pub(crate) prepare: Prepare,
     /// Decide from the advertised capability and build version on both ACP initialize requests.
     pub(crate) supports: fn(bool, Option<&str>) -> bool,
-    /// Whether the launch can use the Terminal tab's host shell.
-    pub(crate) terminal_allowed: fn(&Spawn) -> bool,
+    /// Limits app toolsets for this launch.
+    pub(crate) tool_access: fn(&Spawn) -> orchestra::AppToolAccess,
     pub(crate) shell_aliases: &'static [&'static str],
     pub(crate) shell: &'static str,
     /// An agent whose shell is disabled in its spawn config must restart if the live probe disagrees.
