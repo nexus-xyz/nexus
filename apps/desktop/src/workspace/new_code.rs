@@ -2984,11 +2984,18 @@ impl Workspace {
                         "No agent is installed here."
                     }),
             );
-        } else if session.is_none() && !searching && starred == 0 {
-            list = list
-                .child(heading("Pinned".into()))
-                .child(note("Pin a model to keep it here, with a digit to pick it."));
         }
+        // The digit that picks a row while the search is empty: 0 on Auto, 1 to 9 on the pinned models.
+        let digit_badge = |digit: String| {
+            div()
+                .flex_none()
+                .px(px(5.))
+                .rounded(px(4.))
+                .bg(palette.hover)
+                .text_size(px(11.))
+                .text_color(palette.muted)
+                .child(digit)
+        };
         // Auto picks the agent too: one row above the agents, for a new session with two or more agents Auto routes.
         if session.is_none() && !searching && self.offers_auto_any() {
             let picked = self.code_form.auto_any;
@@ -3006,10 +3013,17 @@ impl Workspace {
                     .on_click(self.composer.ask(super::composer::ComposerEvent::PickAnyAgent))
                     .child(Icon::new(Lucide::Sparkles).size(px(13.)).text_color(palette.icon))
                     .child(div().flex_1().min_w(px(0.)).truncate().child("Auto · any agent"))
+                    .child(digit_badge("0".into()))
                     .child(div().w(px(14.)).flex_none().when(picked, |slot| {
                         slot.child(Icon::new(Lucide::Check).size(px(13.)).text_color(palette.foreground))
                     })),
             );
+        }
+        // Pinned follows Auto, as when it holds models. Empty, it says how to fill it.
+        if !rows.is_empty() && session.is_none() && !searching && starred == 0 {
+            list = list
+                .child(heading("Pinned".into()))
+                .child(note("Pin a model to keep it here, with a digit to pick it."));
         }
         // Browsing lists by source (P32): Your plans, then Gateway. A plan's rows end with the agent that runs them.
         let mut last = None;
@@ -3062,18 +3076,7 @@ impl Workspace {
                                 .child(agent),
                         )
                     })
-                    .when_some(shortcut, |item, shortcut| {
-                        item.child(
-                            div()
-                                .flex_none()
-                                .px(px(5.))
-                                .rounded(px(4.))
-                                .bg(palette.hover)
-                                .text_size(px(11.))
-                                .text_color(palette.muted)
-                                .child(shortcut),
-                        )
-                    })
+                    .when_some(shortcut, |item, shortcut| item.child(digit_badge(shortcut)))
                     .child(div().w(px(14.)).flex_none().when(picked, |slot| {
                         slot.child(Icon::new(Lucide::Check).size(px(13.)).text_color(palette.foreground))
                     })),

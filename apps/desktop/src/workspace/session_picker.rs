@@ -16,7 +16,7 @@ use super::code_picker::{Catalog, Model, Source};
 use super::model_menu::maker_mark;
 use super::new_code::{LaunchMenu, LaunchRow};
 use super::overlay::OverlaySlot;
-use super::{View, Workspace, menu_item_hover};
+use super::{View, Workspace};
 use crate::model::{AUTO, ModelChoice, maker_name};
 use crate::motion;
 use crate::palette::Palette;
