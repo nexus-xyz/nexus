@@ -35,3 +35,4 @@ pub(crate) mod update_recovery;
 pub(crate) mod vault_device;
 pub(crate) mod wakeups;
 pub(crate) mod watchdog;
+pub(crate) mod will_sleep;
