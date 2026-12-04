@@ -97,13 +97,7 @@ fn wait_for(seen: &Arc<Mutex<Seen>>, done: impl Fn(&Seen) -> bool) {
     }
 }
 
-// Quarantine owner: GitHub goerll. Expires 2026-12-11.
-// Failed: https://github.com/nexus-xyz/nexus/actions/runs/47337376881/job/145056095949 (macOS)
 #[test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "Flaky: the shell never reported the new size on macOS CI; passes on Linux and Windows"
-)]
 fn typing_reaches_the_server_in_order_and_its_output_comes_back() {
     let fake = Fake::new(0);
     let (shell, seen) = start(&fake, None);
@@ -114,8 +108,8 @@ fn typing_reaches_the_server_in_order_and_its_output_comes_back() {
     for n in 1..=20 {
         shell.input(format!("echo \"n-\"\"{n}-\"\n").into_bytes());
     }
-    // The resize goes apart from the typed lines, so the shell can read its size before the resize lands: ask until
-    // the new size shows.
+    // A shell whose line editor writes back the size it read (bash, `/bin/sh` on macOS) can undo the resize while it
+    // reads the typed lines. The host sets the size again at the shell's next output: ask until the new size shows.
     shell.resize(120, 30);
     let asked = Instant::now();
     loop {
