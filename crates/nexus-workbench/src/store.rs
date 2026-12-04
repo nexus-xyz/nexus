@@ -749,6 +749,7 @@ impl Store {
         db.execute_batch(cloud_children::SCHEMA).map_err(sql)?;
         cloud_children::migrate(&db)?;
         db.execute_batch(local_children::SCHEMA).map_err(sql)?;
+        local_children::migrate(&db)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;

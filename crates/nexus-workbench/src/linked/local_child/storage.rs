@@ -12,6 +12,22 @@ create table if not exists local_children (
 );
 ";
 
+/// A table made before turns were reported gets the mark, with no turn reported.
+pub(crate) fn migrate(db: &rusqlite::Connection) -> Result<()> {
+    let has: i64 = db
+        .query_row(
+            "select count(*) from pragma_table_info('local_children') where name = 'reported_seq'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql)?;
+    if has == 0 {
+        db.execute_batch("alter table local_children add column reported_seq integer not null default 0")
+            .map_err(sql)?;
+    }
+    Ok(())
+}
+
 /// A local child as this computer keeps it: its Gateway session, its thread here, and the last turn end it reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalChildRow {
