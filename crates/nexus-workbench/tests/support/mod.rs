@@ -33,6 +33,8 @@ pub const TOP_PRICE: f64 = 0.001;
 #[derive(Default)]
 pub struct TestHost {
     pub sync: Mutex<Option<Arc<dyn nexus_workbench::session_sync::Backend>>>,
+    /// Gateway's routes for local children, as a fake gives them (`tests/local_children.rs`).
+    pub local_children: Mutex<Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>>>,
     pub launches: Mutex<Vec<LaunchRequest>>,
     pub choice_identity: Mutex<Option<String>>,
     pub memory: PathBuf,
@@ -77,6 +79,9 @@ impl Host for TestHost {
 
     fn session_sync(&self) -> Option<Arc<dyn nexus_workbench::session_sync::Backend>> {
         self.sync.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
+        self.local_children.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     fn session_choice_identity(&self) -> Option<String> {
         self.choice_identity

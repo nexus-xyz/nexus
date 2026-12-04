@@ -351,6 +351,11 @@ pub trait Host: Send + Sync + 'static {
     fn cloud_session(&self, _thread_id: &str) -> Option<String> {
         None
     }
+    /// Gateway's routes for the local children this computer runs ([`linked::local_child`]). None, the default: this
+    /// host runs none.
+    fn local_children(&self) -> Option<Arc<dyn linked::local_child::LocalChildren>> {
+        None
+    }
     /// The Sandbox switch (Settings › Agents › Antigravity), read as agy starts.
     fn antigravity_sandbox(&self) -> bool {
         false

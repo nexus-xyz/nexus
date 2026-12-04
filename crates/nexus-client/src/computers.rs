@@ -10,6 +10,33 @@ pub const LIST: &str = "/v1/computers";
 /// per person per organization. `PUT` with a computer that is not the person's answers 404 `computer_not_found`.
 pub const DEFAULT: &str = "/v1/computers/default";
 
+use crate::url::enc;
+
+/// `GET`: the open local sessions of computer `id` with inputs to deliver, oldest first.
+pub fn sessions(id: &str) -> String {
+    format!("{LIST}/{}/sessions", enc(id))
+}
+
+/// `POST` `{ "runnerId" }`: takes session `id` as its runner. The answer holds the `fencingToken`.
+pub fn session_runner(id: &str) -> String {
+    format!("/v1/sessions/{}/runner", enc(id))
+}
+
+/// `POST` `{ "fencingToken" }`: renews the runner's lease on session `id`.
+pub fn session_runner_renew(id: &str) -> String {
+    format!("/v1/sessions/{}/runner/renew", enc(id))
+}
+
+/// `POST` `{ "fencingToken", "seq", "threadId"?, "error"? }`: confirms input `seq` of session `id`.
+pub fn session_delivered(id: &str) -> String {
+    format!("/v1/sessions/{}/delivered", enc(id))
+}
+
+/// `POST` `{ "fencingToken", "seq", "status", "text" }`: a finished turn of session `id`.
+pub fn session_turns(id: &str) -> String {
+    format!("/v1/sessions/{}/turns", enc(id))
+}
+
 /// The person's default computer for local children. `None`: Gateway picks by its rules.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

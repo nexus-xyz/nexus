@@ -46,13 +46,20 @@ impl Store {
             .map_err(sql)?;
         payer.map(|p| serde_json::from_str(&p).map_err(sql)).transpose()
     }
-    pub(crate) fn computer_info(&self, scope: &str, owner: &str) -> Result<Info> {
+    /// This computer's id, made once and kept: its presence and its queue of local children name it.
+    pub(crate) fn computer_id(&self) -> Result<String> {
         self.db
             .execute(
                 "insert or ignore into computer_identity(id,computer_id,name) values(1,?1,?2)",
                 params![uuid::Uuid::new_v4().to_string(), default_name()],
             )
             .map_err(sql)?;
+        self.db
+            .query_row("select computer_id from computer_identity where id=1", [], |r| r.get(0))
+            .map_err(sql)
+    }
+    pub(crate) fn computer_info(&self, scope: &str, owner: &str) -> Result<Info> {
+        self.computer_id()?;
         let (computer_id, name) = self
             .db
             .query_row("select computer_id,name from computer_identity where id=1", [], |r| {

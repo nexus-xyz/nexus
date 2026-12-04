@@ -497,6 +497,11 @@ impl Host for HeadlessHost {
         let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
         Some(Arc::new(sessions))
     }
+    /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
+    fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
+        let children = nexus_workbench::linked::local_child::GatewayLocalChildren::new(self.client()?);
+        Some(Arc::new(children))
+    }
     /// The app's own switch ([`crate::local::set_antigravity_sandbox`]): on, agy runs with `--sandbox` here too.
     fn antigravity_sandbox(&self) -> bool {
         crate::local::antigravity_sandbox()

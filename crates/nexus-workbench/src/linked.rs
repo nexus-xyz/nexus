@@ -10,6 +10,7 @@ pub mod cross_project;
 pub mod halts;
 pub mod handoff;
 mod list_projects;
+pub mod local_child;
 pub mod messages;
 mod reports;
 pub mod results;
