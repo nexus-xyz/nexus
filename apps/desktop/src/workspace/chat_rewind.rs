@@ -229,7 +229,7 @@ impl Workspace {
                     open.error = Some(error.into());
                 } else {
                     self.put_back_prompt(&text, attachments::Draft::default(), window, cx);
-                    self.composer.note = Some(error.into());
+                    self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
                 }
                 return;
             }
@@ -255,14 +255,14 @@ impl Workspace {
             return;
         }
         // The images' thumbnails are made off the UI thread, as an attach's.
-        self.composer.attaching += 1;
+        self.composer.edit(cx, |composer, _| composer.attaching += 1);
         cx.spawn_in(window, async move |this, cx| {
             let prepared = cx
                 .background_executor()
                 .spawn(async move { attachments::prepare(files) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.composer.attaching -= 1;
+                this.composer.edit(cx, |composer, _| composer.attaching -= 1);
                 let mut draft = attachments::Draft::default();
                 let problem = attachments::merge(&mut draft, prepared);
                 // The person can leave while thumbnails are prepared too. Restore instead of sending elsewhere.
@@ -304,11 +304,14 @@ impl Workspace {
         } else {
             self.put_back_prompt(&text, draft, window, cx);
         }
-        self.composer.note = if rejected {
-            Some("This message wasn't sent. Its draft was kept in the original account.".into())
-        } else {
-            problem.map(Into::into)
-        };
+        self.composer.set_note(
+            if rejected {
+                Some("This message wasn't sent. Its draft was kept in the original account.".into())
+            } else {
+                problem.map(Into::into)
+            },
+            cx,
+        );
         cx.notify();
     }
 
@@ -331,7 +334,8 @@ impl Workspace {
         );
         self.put_back(text, window, cx);
         if problem.is_some() {
-            self.composer.note = problem.map(Into::into);
+            self.composer
+                .edit(cx, |composer, _| composer.note = problem.map(Into::into));
         }
     }
 

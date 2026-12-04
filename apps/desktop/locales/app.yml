@@ -137,6 +137,15 @@ _version: 2
 "No sessions yet. + starts one here.":
   es: "Todavía no hay sesiones. + abre una aquí."
   pt-BR: "Ainda não há sessões. + inicia uma aqui."
+"Move sessions here from their ⋯ menu, or drag them.":
+  es: "Mueve sesiones aquí desde su menú ⋯, o arrástralas."
+  pt-BR: "Mova sessões para cá pelo menu ⋯ delas, ou arraste-as."
+"New section":
+  es: "Nueva sección"
+  pt-BR: "Nova seção"
+"Move to section":
+  es: "Mover a sección"
+  pt-BR: "Mover para seção"
 "Sessions in no project show here":
   es: "Las sesiones sin proyecto aparecen aquí"
   pt-BR: "As sessões sem projeto aparecem aqui"

@@ -95,11 +95,16 @@ impl Workbench {
             if op == "stage_shell" && !human {
                 return Err("terminal_user_action_required".into());
             }
-            let watch = match args.get("watch") {
-                None | Some(Value::Null) => false,
-                Some(Value::Bool(watch)) => *watch,
-                Some(_) => return Err("terminal_invalid_arguments: watch must be true or false.".into()),
+            let flag = |name: &str| match args.get(name) {
+                None | Some(Value::Null) => Ok(false),
+                Some(Value::Bool(set)) => Ok(*set),
+                Some(_) => Err(format!("terminal_invalid_arguments: {name} must be true or false.")),
             };
+            let watch = flag("watch")?;
+            let keep_running = flag("keep_running")?;
+            if keep_running && op != "run" {
+                return Err("terminal_invalid_arguments: keep_running is supported only on terminal_run.".into());
+            }
             if watch {
                 if op != "run" {
                     return Err("terminal_invalid_arguments: watch is supported only on terminal_run.".into());
@@ -139,6 +144,7 @@ impl Workbench {
                 // opens is one the person may type into, so it keeps the person's pager.
                 state.info.agent_written = !human && !state.info.interactive;
                 state.watch.requested = watch && !human && op == "run";
+                state.keep_running = keep_running && !human;
                 state.info.decision_source = Some(
                     if human {
                         "person"
@@ -270,6 +276,18 @@ impl Workbench {
         }
         let mut state = entry.state();
         match op {
+            // Ctrl+C reaches only the foreground process, and many servers and watchers ignore it. Stop hangs up the
+            // command and ends its whole process group, as the person's Stop does. No lease: it only ends what the
+            // agent still controls, and a command that already ended is returned as it is.
+            "stop" if !human => {
+                agent_control(&state, mode)?;
+                if !matches!(state.info.status.as_str(), "starting" | "running") {
+                    return Ok(json!(state.info.for_agent()));
+                }
+                drop(state);
+                entry.stop();
+                return Ok(json!(entry.view(false)));
+            }
             "input" | "interrupt" => {
                 if !human {
                     agent_write(&state, mode, &args)?;

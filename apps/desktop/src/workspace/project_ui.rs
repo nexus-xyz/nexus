@@ -1,5 +1,6 @@
 //! The window's own state for its projects, held by `OrgScope` (`org_scope.rs`): a Gateway project's name being edited
-//! in its row (`gateway_rows.rs`), and the project page over the main area (`project_page/`). `leave_org` replaces it,
+//! in its row (`gateway_rows.rs`), a section's name being edited in its head (`sidebar_sections.rs`), and the project
+//! page over the main area (`project_page/`). `leave_org` replaces it,
 //! so nothing of the old organization's projects stays open.
 //!
 //! The page takes the main area until Esc, its X, or another view: then the view under it shows again, as it was. The
@@ -16,6 +17,8 @@ use super::projects_mode::Cloud;
 pub(super) struct ProjectUi {
     /// A Gateway project's name being edited in its row.
     pub renaming: Option<ProjectRenaming>,
+    /// A section's name being edited in its head (`sidebar_sections.rs`).
+    pub section_renaming: Option<super::sidebar_sections::SectionRenaming>,
     /// The open project page, and the window's watch on its events.
     page: Option<(Entity<ProjectPage>, Subscription)>,
 }

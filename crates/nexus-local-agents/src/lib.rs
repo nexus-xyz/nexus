@@ -33,6 +33,7 @@ mod codex_rollouts;
 pub mod grok;
 mod grok_models;
 pub mod launch;
+pub mod model_alias;
 pub mod models;
 pub mod native_memory;
 pub mod opencode_models;

@@ -1,7 +1,7 @@
 //! The morning brief at the top of the Assistant's thread (brand v5 A1·A, "Writes first"; Nexus UI's `agent-brief.tsx`).
 //! It is the brief Slack's DM got that morning (`GET /agent/brief/today`): the greeting in one of Nexus's bubbles, then
 //! up to three lines in a second with the tail, the errands that need the person under a hairline beside a filled dot,
-//! the clock under it, and "Why am I seeing this?" (A10·b, `assistant_views/proactivity.rs`).
+//! and the clock under it.
 //!
 //! The read is quiet: while the agent API has the brief off, with none today, or on any failure, the thread shows what
 //! it showed before. The page reads it when it opens, and again when the person comes back after an hour away.
@@ -14,7 +14,7 @@ use gpui_kit::*;
 
 use super::{AgentPage, bubble, from_nexus, quiet_ink};
 use crate::agent::Call;
-use crate::pages::assistant_views::{self, WhySheet};
+use crate::pages::assistant_views;
 use crate::pages::ui;
 use crate::palette::Palette;
 use nexus_desktop_core::agent_brief::{self as words, Brief};
@@ -24,10 +24,9 @@ const READ_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// The brief's avatar keeps its own turn, apart from the thread's entries.
 const AVATAR_ID: usize = 1_000_000;
 
-/// The brief on show, with its "Why am I seeing this?".
+/// The brief on show.
 pub struct Shown {
     pub brief: Brief,
-    why: Option<Entity<WhySheet>>,
 }
 
 /// The brief's read: what shows, the call in flight, and when it was last asked.
@@ -47,7 +46,7 @@ impl AgentPage {
             Call::Brief,
             window,
             cx,
-            |page, reply, _, cx| {
+            |page, reply, _, _| {
                 let Some(brief) = words::brief_to_show(reply.status, reply.body.as_ref()) else {
                     page.brief.shown = None;
                     return;
@@ -55,11 +54,7 @@ impl AgentPage {
                 if page.brief.shown.as_ref().is_some_and(|shown| shown.brief == brief) {
                     return;
                 }
-                let why = brief
-                    .why
-                    .clone()
-                    .map(|why| assistant_views::why_sheet(page.ctx.clone(), why, cx));
-                page.brief.shown = Some(Shown { brief, why });
+                page.brief.shown = Some(Shown { brief });
             },
         ));
     }
@@ -82,12 +77,6 @@ impl AgentPage {
     pub fn brief(&self) -> Option<&Brief> {
         self.brief.shown.as_ref().map(|shown| &shown.brief)
     }
-
-    /// Its "Why am I seeing this?", as the test reads it.
-    #[cfg(test)]
-    pub fn brief_why(&self) -> Option<Entity<WhySheet>> {
-        self.brief.shown.as_ref().and_then(|shown| shown.why.clone())
-    }
 }
 
 /// An ISO 8601 time on this computer's clock: `07:58`.
@@ -96,7 +85,7 @@ fn clock(at: &str) -> Option<String> {
     Some(at.with_timezone(&chrono::Local).format("%H:%M").to_string())
 }
 
-/// The brief's row (A1·A): Nexus's avatar beside the greeting's bubble and the body's, the clock, and the Why.
+/// The brief's row (A1·A): Nexus's avatar beside the greeting's bubble and the body's, and the clock.
 pub(super) fn row(shown: &Shown, palette: Palette) -> Div {
     let brief = &shown.brief;
     let has_body = !brief.lines.is_empty() || brief.errands.is_some();
@@ -131,7 +120,6 @@ pub(super) fn row(shown: &Shown, palette: Palette) -> Div {
         .gap(px(4.))
         .child(head)
         .children(body)
-        .children(time)
-        .children(shown.why.clone());
+        .children(time);
     from_nexus(AVATAR_ID, false, column, palette)
 }

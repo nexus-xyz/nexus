@@ -146,7 +146,8 @@ impl Workspace {
             Caret::Start => 0,
             Caret::End => step.text.len(),
         };
-        self.composer.empty = step.text.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = step.text.trim().is_empty());
         self.composer.text.update(cx, |state, cx| {
             if state.value().as_ref() != step.text {
                 state.set_value(step.text, window, cx);

@@ -10,7 +10,6 @@ describe("Account › Assistant", () => {
     const sections = assistantSections(uiLink);
     expect(sections.map((s) => [s.label, s.href ?? s.url])).toEqual([
       ["Integrations", "/integrations"],
-      ["Proactivity", "/proactivity"],
       ["Approvals", "https://nexus.inc/app/acme/agent?view=approvals"],
       ["Passwords and payments", "/vault"],
       ["Memory", "/assistant-memory"],

@@ -126,10 +126,21 @@ pub(super) fn cloud_parts(link: Option<CloudLink>, palette: Palette) -> Option<A
     )
 }
 
-/// The run-location menu's "Cloud by default for this project" row; greyed with the line in Local mode.
-pub(super) fn cloud_default_row(cloud: Option<Cloud>, palette: Palette) -> Option<AnyElement> {
-    let off = cloud?.unavailable();
-    let row = if off.is_some() {
+/// The project's row in Gateway mode, in a Gateway project (`cloud_default.rs`).
+pub(super) struct DefaultRow {
+    /// The new session follows the project's cloud default.
+    pub checked: bool,
+    /// Why the cloud default can't apply now (setup not checked, offline): the row is greyed with this line.
+    pub blocked: Option<&'static str>,
+    /// Picks the project's default.
+    pub pick: Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+/// The run-location menu's "Cloud by default for this project" row. In Local mode it is greyed with the line. In
+/// Gateway mode it shows only in a Gateway project: checked while the session follows the project's cloud default,
+/// greyed with why while it can't.
+pub(super) fn cloud_default_row(cloud: Option<Cloud>, row: Option<DefaultRow>, palette: Palette) -> Option<AnyElement> {
+    let still = || {
         unavailable(super::code_dock::menu_row_still(
             "launch-machine-cloud-default",
             CLOUD_DEFAULT.into(),
@@ -137,20 +148,35 @@ pub(super) fn cloud_default_row(cloud: Option<Cloud>, palette: Palette) -> Optio
             false,
             palette,
         ))
-    } else {
+        .on_click(|_, _, cx| cx.stop_propagation())
+    };
+    if let Some(line) = cloud?.unavailable() {
+        return Some(v_flex().child(still()).child(note(line, palette)).into_any_element());
+    }
+    let row = row?;
+    if let Some(blocked) = row.blocked {
+        return Some(
+            v_flex()
+                .child(still())
+                .child(note(blocked.into(), palette))
+                .into_any_element(),
+        );
+    }
+    let pick = row.pick;
+    Some(
         super::code_dock::menu_row(
             "launch-machine-cloud-default",
             CLOUD_DEFAULT.into(),
             Some(CLOUD_DEFAULT_HINT.into()),
-            false,
+            row.checked,
             palette,
         )
-    }
-    .on_click(|_, _, cx| cx.stop_propagation());
-    Some(match off {
-        Some(line) => v_flex().child(row).child(note(line, palette)).into_any_element(),
-        None => row.into_any_element(),
-    })
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            pick(window, cx);
+        })
+        .into_any_element(),
+    )
 }
 
 /// A project row's setup status chip (design board CHIP). Cloud ready is a quiet cloud; Needs setup an outlined word;

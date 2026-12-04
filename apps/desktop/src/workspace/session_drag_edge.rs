@@ -58,6 +58,8 @@ impl Sidebar {
     fn folded(&self, place: &Place) -> bool {
         match place {
             Place::Project(lead) => self.folded_projects.contains(lead),
+            // A section never folds.
+            Place::Section(_) => false,
             Place::Aside(group) => !self.open_aside.contains(group),
             Place::Archived => !self.archived_open,
         }
@@ -103,6 +105,7 @@ impl Sidebar {
                     .or_insert_with(|| super::folder_motion::Transition::settled(0.))
                     .retarget(1., motion::UI_LONG);
             }
+            Place::Section(_) => {}
             Place::Aside(group) => {
                 self.open_aside.insert(*group);
                 self.aside_fold_motion
@@ -225,6 +228,7 @@ mod tests {
         );
         let row = Target::Row(super::super::session_drop::Spot {
             project: "p".into(),
+            section: None,
             members: ["p".to_string()].into_iter().collect(),
             listed: ["a".to_string()].into_iter().collect(),
             id: "a".into(),

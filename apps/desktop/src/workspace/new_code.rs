@@ -926,7 +926,7 @@ impl Workspace {
         }
         let untouched = self.composer.text.read(cx).value().trim().is_empty()
             && self.draft.is_empty()
-            && self.composer.attaching == 0
+            && self.composer.state(cx).attaching == 0
             && self.overlay.launch_menu().is_none();
         let plain = self.new_session_plain();
         if untouched && self.code_form.plain != plain {
@@ -959,8 +959,11 @@ impl Workspace {
             return;
         }
         self.visit(Place::NewCode);
-        self.reset_chat();
+        self.reset_chat(cx);
         self.set_view(View::NewCode);
+        // The project's cloud default is set by what opened it (`cloud_default.rs`).
+        self.cloud_ui.project = None;
+        self.cloud_ui.run_picked = false;
         self.load_diff_comments();
         self.title = SharedString::default();
         let org = self
@@ -1336,7 +1339,7 @@ impl Workspace {
     }
 
     /// The plan usage in the composer's toolbar, after the effort and in its faint ink: a donut of the 5-hour limit
-    /// left, and its number. Hover names each shared limit and its reset; a click opens the usage popover in place
+    /// used, and its number. Hover names each shared limit and its reset; a click opens the usage popover in place
     /// (`usage_meter.rs`). A plan it cannot read leaves the donut hollow, and the hover says why.
     pub(super) fn render_usage_donut(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         use nexus_workbench::allowance::{self, LOW_ALLOWANCE, Source};
@@ -1361,12 +1364,12 @@ impl Workspace {
         let mark = if nexus {
             Icon::new(Lucide::Gauge).size(px(14.)).into_any_element()
         } else {
-            usage_donut(shown.map(|shown| shown.left), low, palette).into_any_element()
+            usage_donut(shown.map(|shown| shown.used()), low, palette).into_any_element()
         };
-        // Low, the number says when it comes back: `8% · 41 min`.
+        // Low, the number says when it comes back: `92% · 41 min`.
         let text = shown.map(|shown| match shown.limit.resets_at {
-            Some(at) if low => format!("{}% · {}", shown.left, allowance::resets_in(at, now)),
-            _ => format!("{}%", shown.left),
+            Some(at) if low => format!("{}% · {}", shown.used(), allowance::resets_in(at, now)),
+            _ => format!("{}%", shown.used()),
         });
         let open = self.overlay.usage_meter();
         let gauge = h_flex()
@@ -1479,8 +1482,9 @@ impl Workspace {
         }
     }
 
-    /// The "+" of a Gateway group (`gateway_groups.rs`): a session in the copy that answers (`ready`), else in the cloud
-    /// on the group's first repository.
+    /// The "+" of a Gateway group (`gateway_groups.rs`): a session in the copy that answers (`ready`), in the cloud when
+    /// the project is Cloud ready (`cloud_default.rs`). With no copy here and no checked setup, on this computer with
+    /// the offer to clone the project's first repository.
     pub(super) fn open_new_in_gateway(
         &mut self,
         lead: &crate::code::CodeProject,
@@ -1490,6 +1494,20 @@ impl Workspace {
     ) {
         if let Some(project) = ready {
             self.open_new_code_in(project, window, cx);
+            return;
+        }
+        let in_project = super::gateway_groups::gateway_id(&lead.id)
+            .and_then(|id| self.gateway_view(cx)?.in_project(None, Some(id)));
+        if let Some(project) = in_project {
+            self.open_new_code(window, cx);
+            self.code_form.project = None;
+            let repo = project.repo.clone();
+            self.enter_project(Some(project), window, cx);
+            if !self.cloud_ui.on {
+                self.set_missing(repo, None, window, cx);
+            }
+            self.focus_composer(window, cx);
+            cx.notify();
             return;
         }
         let Some(repo) = lead.remotes.first().and_then(|remote| crate::links::repo_ref(remote)) else {
@@ -1511,7 +1529,7 @@ impl Workspace {
     pub(super) fn open_new_code_in(&mut self, project_id: String, window: &mut Window, cx: &mut Context<Self>) {
         let open = matches!(self.view, View::NewCode);
         self.open_new_code(window, cx);
-        self.code_form.project = Some(project_id);
+        self.code_form.project = Some(project_id.clone());
         self.code_form.plain = false;
         if open {
             self.code_form.switch_project();
@@ -1523,9 +1541,18 @@ impl Workspace {
         self.cloud_ui.on = false;
         self.check_claude_trust(cx);
         self.cloud_ui.missing = None;
-        self.cloud_ui.missing_on = None;
         self.code_form.remember();
         self.overlay.close_launch_menu();
+        // A folder here in a Gateway project runs where the project's default says (`cloud_default.rs`). A copy on a
+        // server stays there.
+        let here = self
+            .projects
+            .iter()
+            .any(|project| project.id == project_id && project.machine.is_none());
+        let in_project = here
+            .then(|| self.gateway_view(cx)?.in_project(Some(&project_id), None))
+            .flatten();
+        self.enter_project(in_project, window, cx);
         self.sync_draft(window, cx);
         self.focus_composer(window, cx);
         cx.notify();
@@ -1564,7 +1591,7 @@ impl Workspace {
             return;
         }
         let Some(runner) = &self.runner else {
-            self.refuse_read_only();
+            self.refuse_read_only(cx);
             cx.notify();
             return;
         };
@@ -1628,8 +1655,8 @@ impl Workspace {
             self.choose_worktree(window, cx);
         }
         if self.overlay.launch_menu() == Some(LaunchMenu::Project) {
-            self.drop_idle_menu_clone();
-            self.drop_idle_menu_server_folder();
+            self.drop_idle_menu_clone(cx);
+            self.drop_idle_menu_server_folder(cx);
             // A list that failed or had no GitHub sign-in is read again: GitHub may be connected since.
             if !self.is_local() && !matches!(self.github_picks(), Some(Ok(_))) {
                 self.load_cloud_repos(window, cx);
@@ -1693,7 +1720,8 @@ impl Workspace {
     }
 
     pub(super) fn close_launch_menu(&mut self, cx: &mut Context<Self>) {
-        self.composer.picker.who_pays_open = None;
+        self.composer
+            .edit(cx, |composer, _| composer.picker.who_pays_open = None);
         if self.overlay.close_launch_menu().is_some() {
             cx.notify();
         }
@@ -1767,9 +1795,13 @@ impl Workspace {
             .then(|| self.cloud_ui.repo.as_ref())
             .flatten();
         let missing = (!plain && !self.cloud_ui.on)
-            .then(|| self.cloud_ui.missing.as_ref())
+            .then(|| self.cloud_ui.missing_repo(cx).cloned())
             .flatten();
-        let project_label: SharedString = match (project, plain_project, cloud_repo.or(missing)) {
+        let missing_on = missing
+            .is_some()
+            .then(|| self.cloud_ui.missing_on(cx).map(String::from))
+            .flatten();
+        let project_label: SharedString = match (project, plain_project, cloud_repo.or(missing.as_ref())) {
             (_, Some(named), _) => named.name.clone().into(),
             (_, _, Some(repo)) => repo.name.clone().into(),
             _ if !plain && self.cloud_ui.on => "Pick a repository".into(),
@@ -1861,9 +1893,12 @@ impl Workspace {
         let cloud = self.cloud_ui.on;
         let server = project
             .and_then(|project| project.machine.as_deref())
-            .or(missing.and(self.cloud_ui.missing_on.as_deref()))
+            .or(missing_on.as_deref())
             .and_then(|machine| self.servers.iter().find(|server| server.id == machine));
+        let default_chip = (!plain && cloud).then(|| self.default_chip(cx)).flatten();
         let (machine_icon, machine): (Lucide, SharedString) = match server {
+            // The project's cloud default, as its own (`cloud_default.rs`).
+            _ if default_chip.is_some() => (Lucide::Cloud, default_chip.unwrap_or_default()),
             _ if cloud => (Lucide::Cloud, "Cloud".into()),
             Some(server) => (Lucide::Server, server.name.clone().into()),
             None => (Lucide::Laptop, crate::code::THIS_COMPUTER.into()),
@@ -1915,7 +1950,7 @@ impl Workspace {
             .w_full()
             .px(px(4.))
             .gap(px(2.))
-            .when(self.composer.layout.control_icons, |line| line.flex_wrap())
+            .when(self.composer.state(cx).layout.control_icons, |line| line.flex_wrap())
             // What and where sit together; the workspace follows.
             .child(project_chip)
             .children(branch_chip)
@@ -1943,13 +1978,15 @@ impl Workspace {
     fn render_machine_menu(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let plain = self.new_plain();
         let cloud = self.cloud_ui.on;
+        // The project's default row is checked instead of Cloud while the session follows it.
+        let following = (!plain).then(|| self.default_chip(cx)).flatten();
         let picked_server = self
             .code_form
             .project
             .as_ref()
             .and_then(|id| self.projects.iter().find(|project| &project.id == id))
             .and_then(|project| project.machine.clone())
-            .or_else(|| self.cloud_ui.missing.as_ref().and(self.cloud_ui.missing_on.clone()));
+            .or_else(|| self.cloud_ui.missing_on(cx).map(String::from));
         let servers: Vec<_> = self
             .servers
             .iter()
@@ -1967,7 +2004,10 @@ impl Workspace {
                     !cloud && !plain && picked_server.as_deref() == Some(server.id.as_str()),
                     palette,
                 )
-                .on_click(cx.listener(move |this, _, window, cx| this.run_on(Some(&id), window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_picked(false, cx);
+                    this.run_on(Some(&id), window, cx)
+                }))
             })
             .collect();
         self.launch_box("launch-machine-menu", 256., palette, cx)
@@ -1993,6 +2033,7 @@ impl Workspace {
                         this.leave_cloud(cx);
                         cx.notify();
                     } else {
+                        this.run_picked(false, cx);
                         this.run_on(None, window, cx);
                     }
                 })),
@@ -2002,16 +2043,24 @@ impl Workspace {
                     "launch-machine-cloud",
                     "Cloud".into(),
                     Some("A machine of its own. Keeps running when you close the laptop".into()),
-                    cloud,
+                    cloud && following.is_none(),
                     palette,
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.pick_cloud(window, cx))),
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if !this.new_plain() {
+                        this.run_picked(true, cx);
+                    }
+                    this.pick_cloud(window, cx)
+                })),
             )
-            // A project's own choice (`projects_mode.rs`): greyed while projects are off. Cloud above still runs a
-            // repository in the cloud in both modes.
+            // A project's own choice (`projects_mode.rs`, `cloud_default.rs`): greyed while projects are off. Cloud
+            // above still runs a repository in the cloud in both modes.
             .children(
                 (!plain)
-                    .then(|| super::projects_mode::cloud_default_row(self.project_cloud(cx), palette))
+                    .then(|| {
+                        let row = self.default_row(cx);
+                        super::projects_mode::cloud_default_row(self.project_cloud(cx), row, palette)
+                    })
                     .flatten(),
             )
             .children(servers)
@@ -2037,10 +2086,9 @@ impl Workspace {
             .on
             .then(|| self.cloud_ui.repo.clone())
             .flatten()
-            .or_else(|| self.cloud_ui.missing.clone());
+            .or_else(|| self.cloud_ui.take_missing_repo(cx));
         self.cloud_ui.on = false;
         self.cloud_ui.missing = None;
-        self.cloud_ui.missing_on = None;
         if let Some(repo) = wanted {
             let key = super::repo_groups::cloud_repo_key(&repo);
             let copy = self
@@ -2054,8 +2102,7 @@ impl Workspace {
                 (Some(copy), _) => return self.open_new_code_in(copy, window, cx),
                 (None, _) => {
                     self.code_form.project = None;
-                    self.cloud_ui.missing = Some(repo);
-                    self.cloud_ui.missing_on = server.map(String::from);
+                    self.set_missing(Some(repo), server.map(String::from), window, cx);
                     cx.notify();
                     return;
                 }
@@ -2070,8 +2117,8 @@ impl Workspace {
             (Some(project), _) => self.open_new_code_in(project, window, cx),
             // A server with no project yet: the project menu offers a folder there, or a clone (`ProjectPicker`).
             (None, Some(server)) => {
-                self.drop_idle_menu_clone();
-                self.drop_idle_menu_server_folder();
+                self.drop_idle_menu_clone(cx);
+                self.drop_idle_menu_server_folder(cx);
                 self.open_overlay(Overlay::LaunchMenu(LaunchMenu::Project));
                 self.open_server_folder_in_menu(server, false, window, cx);
             }
@@ -2082,7 +2129,7 @@ impl Workspace {
 
     /// A project or a server picked: the session has a project again, and the next New session opens so too
     /// (`rememberPlace`).
-    fn leave_plain(&mut self) {
+    pub(super) fn leave_plain(&mut self) {
         if !self.code_form.plain {
             return;
         }
@@ -2160,7 +2207,6 @@ impl Workspace {
         self.leave_plain();
         self.pick_cloud(window, cx);
         self.cloud_ui.missing = None;
-        self.cloud_ui.missing_on = None;
         // Picking it closes the project menu `pick_cloud` opened while no repository was picked.
         self.pick_repo(repo, window, cx);
     }
@@ -2181,7 +2227,7 @@ impl Workspace {
             .and_then(|id| self.projects.iter().find(|project| project.id == id))
             .and_then(|project| project.machine.clone());
         let server = self
-            .server_folder_in_menu()
+            .server_folder_in_menu(cx)
             .map(str::to_string)
             .or(picked_machine)
             .and_then(|machine| self.servers.iter().find(|server| server.id == machine));
@@ -2278,7 +2324,7 @@ impl Workspace {
     /// An agent that can't run here is a row under the models, in the panel's "not set up" fold.
     pub(super) fn render_launch_right(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.code_form;
-        let compact = self.composer.layout.chat_icons;
+        let compact = self.composer.state(cx).layout.chat_icons;
         let models = self.agent_catalog(form.agent);
         // The picked model, else the one Default runs ("Opus 5.5 · Default"), else the agent while its models are read.
         let model: SharedString = if let Some(model) = form.selected_server_model() {
@@ -2678,31 +2724,31 @@ impl Workspace {
 
     /// The model panel's list, with the same readiness and catalog guards as selection, and how many of its rows are
     /// favorites (listed first, under their own heading).
-    pub(super) fn launch_panel(&self) -> super::code_picker::Panel<SessionAgent> {
+    pub(super) fn launch_panel(&self, cx: &App) -> super::code_picker::Panel<SessionAgent> {
         super::code_picker::panel_rows(
             &self.launch_picker_catalog(),
             self.launch_picker_ready(),
             self.nexus_session_agent(),
             &self.code_form.favorites(),
-            &self.composer.picker.query,
-            self.composer.picker.browse,
+            &self.composer.state(cx).picker.query,
+            self.composer.state(cx).picker.browse,
         )
     }
 
-    pub(super) fn launch_rows(&self) -> Vec<LaunchRow> {
-        self.launch_panel().rows
+    pub(super) fn launch_rows(&self, cx: &App) -> Vec<LaunchRow> {
+        self.launch_panel(cx).rows
     }
 
     /// The calm panel's "All models" row, after the favorites: the cursor is on it.
-    pub(super) fn cursor_on_all_models(&self) -> bool {
-        let panel = self.launch_panel();
-        panel.calm && self.composer.picker.cursor == panel.rows.len()
+    pub(super) fn cursor_on_all_models(&self, cx: &App) -> bool {
+        let panel = self.launch_panel(cx);
+        panel.calm && self.composer.state(cx).picker.cursor == panel.rows.len()
     }
 
     /// "All models": the panel lists every model, by source.
     pub(super) fn browse_all_models(&mut self, cx: &mut Context<Self>) {
-        self.composer.picker.browse = true;
-        self.sync_model_rows();
+        self.composer.edit(cx, |composer, _| composer.picker.browse = true);
+        self.sync_model_rows(cx);
         cx.notify();
     }
 
@@ -2784,7 +2830,7 @@ impl Workspace {
     pub(super) fn pick_model_row(&mut self, row: LaunchRow, window: &mut Window, cx: &mut Context<Self>) {
         let open =
             self.overlay.launch_menu() == Some(LaunchMenu::Model) || self.dock_menu_is(super::code_dock::Menu::Model);
-        if !open || !self.can_pick_launch_row(&row) || !self.launch_rows().contains(&row) {
+        if !open || !self.can_pick_launch_row(&row) || !self.launch_rows(cx).contains(&row) {
             return;
         }
         if matches!(self.view, View::Chat) {
@@ -2810,7 +2856,7 @@ impl Workspace {
             self.refresh_picker_harness(cx);
         }
         self.reset_model_search(window, cx);
-        self.composer.picker.browse = false;
+        self.composer.edit(cx, |composer, _| composer.picker.browse = false);
         let (agent, model) = self.picked_pair();
         let server_models = self.session_pick().is_none() && self.code_form.server_models().is_some();
         let picked = LaunchRow {
@@ -2821,9 +2867,11 @@ impl Workspace {
                 self.listed_pick(agent, model.as_deref())
             },
         };
-        self.composer.picker.cursor = self.launch_rows().iter().position(|row| *row == picked).unwrap_or(0);
-        self.composer.picker.cursor_on_open = true;
-        self.reveal_model_cursor();
+        let cursor = self.launch_rows(cx).iter().position(|row| *row == picked).unwrap_or(0);
+        self.composer.edit(cx, |composer, _| composer.picker.cursor = cursor);
+        self.composer
+            .edit(cx, |composer, _| composer.picker.cursor_on_open = true);
+        self.reveal_model_cursor(cx);
     }
 
     /// Ctrl+1 to Ctrl+9 on the new-session screen: the favorite at that place. Whether the key was one.
@@ -2879,9 +2927,9 @@ impl Workspace {
         }
         let session = self.session_pick();
         let plain = self.chat_picker();
-        let panel = self.launch_panel();
+        let panel = self.launch_panel(cx);
         let (rows, starred, calm) = (panel.rows, panel.starred, panel.calm);
-        let searching = !self.composer.picker.query.trim().is_empty();
+        let searching = !self.composer.state(cx).picker.query.trim().is_empty();
         let heading = |text: SharedString| {
             div()
                 .flex_none()
@@ -2901,7 +2949,7 @@ impl Workspace {
                 .child(text)
         };
         // The calm panel lists the favorites and "All models"; the agents that can't run here wait for browsing.
-        let missing = self.missing_panel_rows();
+        let missing = self.missing_panel_rows(cx);
         let mut list = v_flex().p(px(6.)).gap(px(1.));
         // A search that finds only agents that can't run here lists them with no "No model matches." over them.
         if rows.is_empty() && !(searching && !missing.is_empty()) {
@@ -2939,7 +2987,7 @@ impl Workspace {
                     .cursor_pointer()
                     .text_size(px(13.))
                     .hover(|style| super::code_dock::menu_item_hover(style, palette))
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_auto_any(window, cx)))
+                    .on_click(self.composer.ask(super::composer::ComposerEvent::PickAnyAgent))
                     .child(Icon::new(Lucide::Sparkles).size(px(13.)).text_color(palette.icon))
                     .child(div().flex_1().min_w(px(0.)).truncate().child("Auto · any agent"))
                     .child(div().w(px(14.)).flex_none().when(picked, |slot| {
@@ -2961,7 +3009,7 @@ impl Workspace {
                 last = Some(source);
             }
             let runs_by = (source == super::code_picker::Source::Plans).then(|| label(row.agent));
-            let cursor = ix == self.composer.picker.cursor;
+            let cursor = ix == self.composer.state(cx).picker.cursor;
             let picked = self.launch_row_picked(row, session.as_ref());
             let shortcut = favorite.then_some(ix).filter(|ix| *ix < 9).map(|ix| {
                 let key = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
@@ -2980,12 +3028,12 @@ impl Workspace {
                     .text_size(px(13.))
                     .when(cursor, |item| item.bg(palette.menu_hover))
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if this.composer.picker.cursor != ix {
-                            this.composer.picker.cursor = ix;
+                        if this.composer.state(cx).picker.cursor != ix {
+                            this.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
                             cx.notify();
                         }
                     }))
-                    .on_click(cx.listener(move |this, _, window, cx| this.pick_model_row(pick_row.clone(), window, cx)))
+                    .on_click(self.composer.ask(super::composer::ComposerEvent::PickModel(pick_row)))
                     .child(maker_mark(agent_maker(row.agent), 13., palette))
                     .child(div().flex_1().min_w(px(0.)).truncate().child(self.row_name(row)))
                     .when_some(runs_by, |item, agent| {
@@ -3016,7 +3064,7 @@ impl Workspace {
         }
         // Calm: "All models" opens the browse groups.
         if calm {
-            let cursor = self.composer.picker.cursor == rows.len();
+            let cursor = self.composer.state(cx).picker.cursor == rows.len();
             list = list.child(
                 h_flex()
                     .id("launch-all-models")
@@ -3030,8 +3078,10 @@ impl Workspace {
                     .text_color(palette.muted)
                     .when(cursor, |item| item.bg(palette.menu_hover))
                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if !this.cursor_on_all_models() {
-                            this.composer.picker.cursor = this.launch_rows().len();
+                        if !this.cursor_on_all_models(cx) {
+                            let all_models = this.launch_rows(cx).len();
+                            this.composer
+                                .edit(cx, |composer, _| composer.picker.cursor = all_models);
                             cx.notify();
                         }
                     }))
@@ -3047,7 +3097,7 @@ impl Workspace {
                 .child(div().h(px(6.)).flex_none())
                 .children(self.render_missing_rows(&missing, rows.len(), palette, cx));
         }
-        let at_missing = self.missing_at_cursor(rows.len(), &missing);
+        let at_missing = self.missing_at_cursor(rows.len(), &missing, cx);
         let enter = match at_missing {
             Some(super::missing_agents::MissingRow::Fold(_)) if self.code_form.missing_open => "↵ close",
             Some(super::missing_agents::MissingRow::Fold(_)) => "↵ open",
@@ -3066,7 +3116,7 @@ impl Workspace {
             .child("↑↓ move")
             .child(enter)
             .child("esc close");
-        let detail = match rows.get(self.composer.picker.cursor) {
+        let detail = match rows.get(self.composer.state(cx).picker.cursor) {
             Some(row) if plain && row.agent == SessionAgent::Nexus => {
                 Some(self.render_gateway_detail(row.clone(), palette, cx))
             }
@@ -3118,10 +3168,9 @@ impl Workspace {
                                     .border_color(palette.border)
                                     .child(Icon::new(Lucide::Search).size(px(14.)).text_color(palette.faint))
                                     .child(
-                                        div()
-                                            .flex_1()
-                                            .text_size(px(13.))
-                                            .child(Input::new(&self.composer.picker.search).appearance(false)),
+                                        div().flex_1().text_size(px(13.)).child(
+                                            Input::new(&self.composer.state(cx).picker.search).appearance(false),
+                                        ),
                                     ),
                             )
                             .child(
@@ -3133,7 +3182,7 @@ impl Workspace {
                                         list.id("launch-model-list")
                                             .size_full()
                                             .overflow_y_scroll()
-                                            .track_scroll(&self.composer.picker.scroll),
+                                            .track_scroll(&self.composer.state(cx).picker.scroll),
                                     )
                                     .child(bottom_fade(palette.menu)),
                             )
@@ -3248,8 +3297,8 @@ impl Workspace {
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.code_form.toggle_favorite(&star_row);
-                            this.sync_model_rows();
-                            this.reveal_model_cursor();
+                            this.sync_model_rows(cx);
+                            this.reveal_model_cursor(cx);
                             cx.notify();
                         }))
                         // Amber only when starred; otherwise a faint outline.
@@ -3704,7 +3753,7 @@ impl Workspace {
                                     .w_full()
                                     .gap(px(8.))
                                     .children(self.render_usage_warning(palette, cx))
-                                    .child(self.render_composer(palette, cx))
+                                    .child(self.composer.element())
                                     .into_any_element(),
                             }),
                     )
@@ -3893,7 +3942,7 @@ fn five_hour<'a>(
         .or(Some(tightest))
 }
 
-/// The donut's hover: each shared limit, how much is left and when it resets; or why the plan cannot be read.
+/// The donut's hover: each shared limit, how much is used and when it resets; or why the plan cannot be read.
 fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, now: i64) -> String {
     use nexus_workbench::allowance::{self, Allowance};
     let name = source.name();
@@ -3929,8 +3978,9 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
             let left = allowance::left(limit)?;
             let reset = allowance::reset_text(&Allowance { limit, left }, now, &chrono::Local);
             Some(format!(
-                "{}: {left}% left. {reset}",
-                allowance::limit_label(&limit.label)
+                "{}: {}% used. {reset}",
+                allowance::limit_label(&limit.label),
+                100 - left
             ))
         })
         .collect();
@@ -3947,16 +3997,16 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
     lines.join("\n")
 }
 
-/// The donut: the share left as an arc over a full track, 2px thick. Low, the arc is the billing amber. Hollow (no
-/// arc) when nothing was read.
-fn usage_donut(left: Option<i64>, low: bool, palette: Palette) -> impl IntoElement {
+/// The donut: the share used as an arc over a full track, 2px thick. Low, the arc is the billing amber. Hollow (no
+/// arc) when nothing was read or nothing is used.
+fn usage_donut(used: Option<i64>, low: bool, palette: Palette) -> impl IntoElement {
     let arc = if low { palette.warning } else { palette.muted };
     gpui_kit::canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let center = bounds.center();
             let radius = 5.5_f32;
-            for (fraction, color) in [(1., palette.border), (left.unwrap_or(0) as f32 / 100., arc)] {
+            for (fraction, color) in [(1., palette.border), (used.unwrap_or(0) as f32 / 100., arc)] {
                 if fraction <= 0. {
                     continue;
                 }
@@ -4240,6 +4290,7 @@ mod tests {
             id: "team/model".into(),
             name: "Team model".into(),
             efforts: vec![Effort::Low],
+            synthetic_default: false,
             resolved_id: None,
             fast: false,
         }];
@@ -4509,7 +4560,7 @@ mod tests {
             checked_at: plan.fetched_at.expect("the fixture has a fetch time"),
         };
         let fresh = usage_hint(source, PlanRead::Read(Some(&plan)), 0);
-        assert!(fresh.starts_with("Weekly limit: 94% left. Resets in 10 min"));
+        assert!(fresh.starts_with("Weekly limit: 6% used. Resets in 10 min"));
         assert!(fresh.contains("As of today at "));
         assert!(fresh.ends_with("Run `grok` to refresh."));
         assert_eq!(five_hour(Some(&plan), None, 0).unwrap().left, 94);
@@ -4549,8 +4600,8 @@ mod tests {
             "A Claude limit just reset. Reading it again…"
         );
         let hint = usage_hint(claude, PlanRead::Read(Some(&plan)), 0);
-        assert!(hint.starts_with("5-hour limit: 72% left. Resets in"), "{hint}");
-        assert!(hint.contains("\nWeekly limit: 40% left. Resets in"), "{hint}");
+        assert!(hint.starts_with("5-hour limit: 28% used. Resets in"), "{hint}");
+        assert!(hint.contains("\nWeekly limit: 60% used. Resets in"), "{hint}");
     }
 
     fn project(id: &str) -> crate::code::CodeProject {
@@ -4756,6 +4807,7 @@ mod tests {
             model: Some("gpt-5-codex".into()),
             mode: None,
             workspace: Some(WorksIn::Worktree),
+            runs_on: None,
         });
         assert_eq!(form.agent, SessionAgent::Codex);
         // The project's model, on the model's own default effort.
@@ -4815,6 +4867,7 @@ mod tests {
             model: Some("gpt-5".into()),
             mode: Some(PermissionMode::AcceptEdits),
             workspace: Some(WorksIn::Worktree),
+            runs_on: None,
         });
         form.remember();
         assert_eq!(form.remembered["agent"], "claude");

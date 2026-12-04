@@ -56,7 +56,7 @@ pub enum ResultStatus {
 }
 
 impl ResultStatus {
-    fn of(status: TurnStatus) -> ResultStatus {
+    pub(crate) fn of(status: TurnStatus) -> ResultStatus {
         match status {
             TurnStatus::Completed => ResultStatus::Completed,
             TurnStatus::Interrupted => ResultStatus::Stopped,
@@ -256,6 +256,9 @@ pub struct ChildInfo {
     pub cost_usd: f64,
     /// Its last result is newer than what the parent read.
     pub has_result: bool,
+    /// Where it runs. Absent: on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<super::cloud::ChildTransport>,
 }
 
 /// What a parent may still do before its tree pauses or a limit refuses. `None` (`null` on the wire): no limit.
@@ -2074,6 +2077,7 @@ impl Workbench {
                 depth: summary.depth,
                 cost_usd: summary.cost_usd,
                 has_result: view.unread(),
+                location: None,
             });
         }
         let root = self.root_of(&parent)?;

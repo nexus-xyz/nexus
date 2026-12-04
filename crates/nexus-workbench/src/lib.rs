@@ -108,6 +108,7 @@ pub mod project_defaults;
 pub mod project_files;
 pub mod project_links;
 pub mod project_lookup;
+mod project_place;
 pub mod prompt_cache;
 pub mod prompt_stash;
 pub mod provider;
@@ -176,12 +177,13 @@ use crate::event::{
     SessionAgent, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary, TurnStatus, Usage,
     Via, WbEvent, Worktree,
 };
+pub use crate::linked::cloud::{ChildStart, ChildTransport, CloudChild};
 pub use crate::linked::handoff::HandOff;
 pub use crate::linked::results::{
     BlockReason, Blocked, ChildInfo, Children, LimitsLeft, ResultStatus, Running, SessionResult, Wait, WaitAnswer,
     WaitMode,
 };
-pub use crate::linked::{Halt, Limits, Link, OrchCode, OrchError, StartChild, Subsessions};
+pub use crate::linked::{Halt, Limits, Link, OrchCode, OrchError, StartChild, SubsessionAgents, Subsessions};
 use crate::plans::PlanUsage;
 use crate::process::Spawn;
 use crate::rotate::Accounts;
@@ -334,6 +336,16 @@ pub trait Host: Send + Sync + 'static {
         self.while_saved_provider_allowed(&mut || {})
     }
 
+    /// Gateway's session routes, for a subsession that runs on a cloud machine ([`linked::cloud`]). None, the default:
+    /// this host starts no cloud subsessions.
+    fn cloud_sessions(&self) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
+        None
+    }
+    /// The cloud session (`cs_…`) that session `thread_id` runs as, when Gateway started it on this host. None: a
+    /// session this computer started.
+    fn cloud_session(&self, _thread_id: &str) -> Option<String> {
+        None
+    }
     /// The Sandbox switch (Settings › Agents › Antigravity), read as agy starts.
     fn antigravity_sandbox(&self) -> bool {
         false
@@ -479,6 +491,9 @@ pub struct Config {
     /// "Enable cross-project subsessions" ([`Subsessions::cross_project_on`]): `start_session` may start a subsession
     /// in another project open here ([`linked::cross_project`]). On by default.
     pub cross_project_on: bool,
+    /// The agents `start_session`, `schedule_session` and `handoff_session` may start ([`Subsessions::agents`]): all
+    /// but Antigravity by default.
+    pub subsession_agents: SubsessionAgents,
     /// The deadlines of the agents' MCP server ([`orchestra`]).
     pub orchestra_timing: orchestra::Timing,
     /// How a wake-up an agent sets for itself is timed ([`wake`]): Claude Code's own limits.
@@ -505,6 +520,10 @@ pub struct Config {
     /// Where Nexus keeps its copy of each Claude Code transcript (`<this>/<session>/<id>.jsonl`,
     /// [`claude_transcripts`]); None: no copies.
     pub transcripts: Option<PathBuf>,
+    /// Other runners' stores on this computer whose record of who controlled it this one reads too, read only
+    /// ([`session_sync::control_records`]): the desktop's are the `nexus` CLI's. "Last used" is the latest across them.
+    /// None by default.
+    pub control_records: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -523,6 +542,7 @@ impl Default for Config {
             subsessions_first_start: Subsessions::default().first_start,
             cross_agent_off: Subsessions::default().cross_agent_off,
             cross_project_on: Subsessions::default().cross_project_on,
+            subsession_agents: Subsessions::default().agents,
             orchestra_timing: orchestra::Timing::default(),
             wake_timing: wake::Timing::default(),
             terminal: false,
@@ -534,6 +554,7 @@ impl Default for Config {
             schedule_clock: schedules::Clock::default(),
             shell: process::Shell::Login,
             transcripts: None,
+            control_records: Vec::new(),
         }
     }
 }
@@ -1078,6 +1099,8 @@ struct Inner {
     control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
     /// The last presence this computer published, for whom: whether it said Remote control is on, or why it failed.
     computer_presence: Mutex<Option<session_sync::control::Presence>>,
+    /// The last decision on a phone's pairing this computer failed to send, while it retries.
+    pairing_send: Mutex<Option<session_sync::control::PairingFailure>>,
     /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
     /// `control_loop::UNVERIFIED_NOTICE_EVERY`.
     control_notices: Mutex<HashMap<String, tokio::time::Instant>>,
@@ -1085,6 +1108,7 @@ struct Inner {
     /// Reads that must not wait for the store's lock (the log replayed on open, scope checks on every event).
     reader: Reader,
     host: Arc<dyn Host>,
+    agent_models: Option<Arc<agent_models::Cache>>,
     config: Mutex<Config>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     /// Set under `live` before an update installs; agent launch checks it under the same lock.
@@ -1551,8 +1575,9 @@ fn read_git(dir: &Path, own_worktree: bool) -> GitState {
     }
 }
 
-/// The repositories directly inside `dir`, read 8 at a time: changed ones first, then by name.
-fn child_repos(dir: &Path) -> Vec<Repo> {
+/// The repositories directly inside `dir`, read 8 at a time: changed ones first, then by name. The git panel lists
+/// them, and so does the Changes tab of a folder that is not a repository itself (a project of several repositories).
+pub fn child_repos(dir: &Path) -> Vec<Repo> {
     let paths: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -1799,7 +1824,16 @@ fn conversation_block(mut lines: Vec<String>) -> String {
 impl Workbench {
     /// Opens the workbench over `store`. Sessions that were busy when the app last stopped are marked interrupted.
     pub fn new(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
-        let workbench = Self::open(store, host, config, true)?;
+        Self::new_with_catalog(store, host, config, None)
+    }
+
+    fn new_with_catalog(
+        store: Store,
+        host: Arc<dyn Host>,
+        config: Config,
+        agent_models: Option<Arc<agent_models::Cache>>,
+    ) -> Result<Workbench> {
+        let workbench = Self::open(store, host, config, true, agent_models)?;
         workbench.recover()?;
         Ok(workbench)
     }
@@ -1808,10 +1842,16 @@ impl Workbench {
     /// (`nexus devices phone`). It recovers nothing, so the owner's running sessions and commands stay as they are. It
     /// starts no agent.
     pub fn attach(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
-        Self::open(store, host, config, false)
+        Self::open(store, host, config, false, None)
     }
 
-    fn open(store: Store, host: Arc<dyn Host>, config: Config, owner: bool) -> Result<Workbench> {
+    fn open(
+        store: Store,
+        host: Arc<dyn Host>,
+        config: Config,
+        owner: bool,
+        agent_models: Option<Arc<agent_models::Cache>>,
+    ) -> Result<Workbench> {
         let reader = store.reader();
         let store = Arc::new(Mutex::new(store));
         let terminals = if owner {
@@ -1830,10 +1870,12 @@ impl Workbench {
                 session_sync_wake: tokio::sync::Notify::new(),
                 control_policy: Mutex::new(None),
                 computer_presence: Mutex::new(None),
+                pairing_send: Mutex::new(None),
                 control_notices: Mutex::new(HashMap::new()),
                 reader,
                 store,
                 host,
+                agent_models,
                 config: Mutex::new(config),
                 live: Mutex::new(HashMap::new()),
                 update_restart: std::sync::atomic::AtomicBool::new(false),
@@ -4902,7 +4944,7 @@ impl Workbench {
         // line, which `claude.cmd` can't be started with. Inline only when the file can't be written (a full disk).
         let agent_harness = harness::harness(record.summary.agent);
         let config = self.config();
-        let prompt = match (agent_harness.instructions(), &config.memory) {
+        let memory = match (agent_harness.instructions(), &config.memory) {
             (harness::Instructions::All { .. }, Some(store)) => {
                 let guidance = agent_harness.app_tools().offered().then(|| {
                     nexus_agent_memory::tools::launch_guidance(
@@ -4911,7 +4953,7 @@ impl Workbench {
                     )
                 });
                 match store.instructions_for(Path::new(&folder), guidance.as_deref(), memory_sharing) {
-                    Ok(memory) if !memory.is_empty() => Some(format!("{}\n\n{memory}", driver::instructions())),
+                    Ok(memory) if !memory.is_empty() => Some(memory),
                     Ok(_) => None,
                     Err(error) => {
                         eprintln!("nexus-workbench: could not load shared memory: {error}");
@@ -4921,22 +4963,38 @@ impl Workbench {
             }
             _ => None,
         };
-        // The project's own instructions, when Claude Code won't load them itself, go after the shared memory too.
-        let prompt = match (prompt, trust.instructions.as_deref()) {
-            (Some(prompt), Some(project)) => Some(format!("{prompt}\n\n{project}")),
-            (prompt, _) => prompt,
+        // A folder that is no repository but holds the project's repositories: the agent is told what it has
+        // (project_place.rs). Then the project's own instructions, when Claude Code won't load them itself.
+        let place = matches!(agent_harness.instructions(), harness::Instructions::All { .. })
+            .then(|| project_place::note(&project.name, &cwd))
+            .flatten();
+        let after: Vec<&str> = [place.as_deref(), trust.instructions.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let after = (!after.is_empty()).then(|| after.join("\n\n"));
+        let prompt = match (&memory, &after) {
+            (None, None) => None,
+            _ => Some(
+                [Some(driver::instructions()), memory.clone(), after.clone()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ),
         };
         let instructions = if matches!(agent_harness.instructions(), harness::Instructions::All { file: true }) {
             let dir = config
                 .instructions
                 .unwrap_or_else(|| std::env::temp_dir().join("nexus-workbench"));
-            match &prompt {
-                Some(text) => config
+            // Shared memory's prompts are kept with it, so turning memory off deletes them.
+            match (&prompt, &memory) {
+                (Some(text), Some(_)) => config
                     .memory
                     .as_ref()
-                    .expect("prompt has a memory store")
+                    .expect("shared memory came from a memory store")
                     .prompt_file(text),
-                None => driver::instructions_file_with(&dir, trust.instructions.as_deref()),
+                _ => driver::instructions_file_with(&dir, after.as_deref()),
             }
             .inspect_err(|error| {
                 eprintln!(
@@ -6125,6 +6183,8 @@ impl Workbench {
                 } else {
                     TurnStatus::Completed
                 };
+                // No message waits to run next: the agent is about to go idle, so what it left running is its to clean up.
+                let settles = next.is_none();
                 // The plan refused the turn at its usage limit, and no message waits to run next: it stops there. Taken:
                 // a refused call says so again in the next turn, so a later failure is not read as this limit.
                 let refused = live.state().refused.take();
@@ -6203,6 +6263,10 @@ impl Workbench {
                 if recorded.is_ok() {
                     self.turn_ended(thread_id, live, row, status);
                     self.forward_due_name(thread_id, live);
+                    // Only a turn that completed: after the person's Stop or an error, the person decides what runs.
+                    if settles && status == TurnStatus::Completed {
+                        self.remind_leftover_commands(thread_id);
+                    }
                 }
                 recorded?;
                 sent?;

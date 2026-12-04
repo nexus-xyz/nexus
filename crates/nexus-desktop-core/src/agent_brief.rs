@@ -9,8 +9,6 @@
 
 use serde_json::Value;
 
-use crate::agent_proactivity::{Why, why_of};
-
 pub use crate::agent::BRIEF_PATH;
 /// The most lines a brief has ("three lines, then the errands in one line").
 pub const BRIEF_LINES: usize = 3;
@@ -28,8 +26,6 @@ pub struct Brief {
     pub lines: Vec<String>,
     /// The errands that need the person, in one line.
     pub errands: Option<String>,
-    /// "Why am I seeing this?" An older API, or one without proactivity, gives none.
-    pub why: Option<Why>,
 }
 
 /// How a read of the brief ended.
@@ -87,15 +83,12 @@ pub fn brief_of(body: &Value) -> Option<Option<Brief>> {
         None => None,
         Some(errands) => Some(text(errands)?),
     };
-    // A reason that is not one is left out: the brief still shows.
-    let why = brief.get("why").and_then(why_of);
     Some(Some(Brief {
         day: day_text.into(),
         at: at.into(),
         head,
         lines,
         errands,
-        why,
     }))
 }
 
@@ -127,7 +120,6 @@ pub fn brief_to_show(status: u16, body: Option<&Value>) -> Option<Brief> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_proactivity::{Kind, Level};
     use serde_json::json;
 
     fn body() -> Value {
@@ -142,12 +134,10 @@ mod tests {
         assert_eq!(brief.head, "Morning, Maya. Two things today:");
         assert_eq!(brief.lines.len(), 2);
         assert_eq!(brief.errands.as_deref(), Some("Dinner Friday needs you."));
-        let why = brief.why.expect("why");
-        assert_eq!((why.kind, why.level), (Kind::Brief, Level::Balanced));
-
+        // An older API still sends a `why`: the brief reads the same without it.
         let mut no_why = body();
-        no_why["brief"]["why"] = json!({ "kind": "brief" });
-        assert_eq!(brief_to_show(200, Some(&no_why)).expect("still a brief").why, None);
+        no_why["brief"].as_object_mut().expect("an object").remove("why");
+        assert_eq!(brief_to_show(200, Some(&no_why)), Some(brief.clone()));
 
         for (key, value) in [
             ("day", json!("18 Nov")),

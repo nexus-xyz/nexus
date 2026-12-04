@@ -23,10 +23,11 @@ use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::artifact_media::{self, ArtifactMedia};
 use super::glass::FloatingGround;
 use super::page_canvas::{self, Ask, Kind, Message};
 use super::page_comment_anchors::Anchor;
-use super::page_comment_card::{CardEvent, CardOn, PageCommentCard};
+use super::page_comment_card::{self as comment_card, CardAt, CardEvent, CardOn, PageCommentCard};
 use super::page_comments::{self as comments_rail, PageCommentsRail, RailEvent};
 use super::page_loading::{self, PageLoading};
 use super::side_pane::Tool;
@@ -79,6 +80,12 @@ pub(super) struct PagePanel {
     /// The comment card open over the page (`page_comment_card.rs`).
     card: Option<(Entity<PageCommentCard>, Subscription)>,
     _title: Option<Subscription>,
+}
+
+/// The comments list's width in a pane `pane_width` wide: the card's, or the pane less its insets when narrower.
+pub(super) fn list_width(pane_width: f32) -> f32 {
+    let inset = super::page_comments::POPOVER_INSET;
+    super::page_comments::POPOVER_WIDTH.min(pane_width - 2. * inset).max(0.)
 }
 
 /// What a try of a page loads, and what its failure report names.
@@ -163,9 +170,53 @@ enum Content {
     Pending,
     /// A page that did not load, twice: the failure card.
     Failed,
+    /// A screenshot or a video the session saved (`artifact_media.rs`).
+    Media(super::artifact_media::ArtifactMedia),
 }
 
 impl PagePanel {
+    /// The Artifacts tab showing `media`, an image or a video: no page, so no versions, Share, comments or Reload.
+    pub(super) fn showing_media(media: super::artifact_media::ArtifactMedia) -> Self {
+        PagePanel {
+            title: crate::code_media::file_name(media.path()).into(),
+            link: None,
+            content: Content::Media(media),
+            block: None,
+            version_key: None,
+            page_id: None,
+            opened_row: None,
+            item: None,
+            shared: false,
+            board_pending: None,
+            board_busy: None,
+            board_error: None,
+            named: true,
+            loading: None,
+            page_shown: true,
+            source: None,
+            retried: false,
+            comments: None,
+            comments_shown: false,
+            selection: None,
+            card: None,
+            _title: None,
+        }
+    }
+
+    pub(super) fn media(&self) -> Option<&super::artifact_media::ArtifactMedia> {
+        match &self.content {
+            Content::Media(media) => Some(media),
+            _ => None,
+        }
+    }
+
+    pub(super) fn media_mut(&mut self) -> Option<&mut super::artifact_media::ArtifactMedia> {
+        match &mut self.content {
+            Content::Media(media) => Some(media),
+            _ => None,
+        }
+    }
+
     /// Whether this panel shows `view`.
     fn shows(&self, view: &Entity<WebView>) -> bool {
         self.shows_id(view.entity_id())
@@ -221,8 +272,143 @@ fn track_page_event(event: &WebEvent, address: Option<&str>, shown: bool, loaded
 }
 
 impl Workspace {
+    /// Show `path`, an image or a video the open Code session's answer saved, in the Artifacts tab
+    /// (`artifact_media.rs`). The transcript's card may have read it already; else it is read off the UI thread.
+    pub(super) fn open_answer_media(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let super::View::Code(view) = &self.view else {
+            return;
+        };
+        // A server's images are read from it, as the transcript's cards read them; its videos are not on this
+        // computer and say so. None for a server that does not show media.
+        let Some(source) = self.media_source(&view.id) else {
+            return;
+        };
+        let read = view
+            .media
+            .get(path)
+            .filter(|media| !matches!(media, crate::code_media::Media::Loading))
+            .cloned();
+        let siblings = artifact_media::media_paths(&self.session_artifacts());
+        self.keep_shown_page(cx);
+        self.page = Some(PagePanel::showing_media(ArtifactMedia::new(path, siblings)));
+        self.side.page_replaced();
+        let path = path.to_string();
+        match read {
+            Some(media) => self.artifact_media_read(&path, media, window, cx),
+            None => {
+                let load = cx.background_executor().spawn(crate::code_media::load(
+                    source,
+                    path.clone(),
+                    artifact_media::kind_of(&path),
+                ));
+                cx.spawn_in(window, async move |this, cx| {
+                    let media = load.await;
+                    this.update_in(cx, |this, window, cx| {
+                        this.artifact_media_read(&path, media, window, cx)
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    /// `path` was read: show it, if the Artifacts tab still shows it. A video gets its player.
+    fn artifact_media_read(
+        &mut self,
+        path: &str,
+        media: crate::code_media::Media,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.artifact_media().is_none_or(|shown| shown.path() != path) {
+            return;
+        }
+        let player = match &media {
+            crate::code_media::Media::Video { file: Some(file), .. } => match url::Url::from_file_path(file) {
+                Ok(url) => Some(cx.new(|cx| WebView::document(url.as_str(), window, cx))),
+                Err(()) => {
+                    log::warn!("artifact video {}: not a file address", file.display());
+                    None
+                }
+            },
+            _ => None,
+        };
+        let file = self.answer_file(path, &media);
+        if let Some(shown) = self.page.as_mut().and_then(PagePanel::media_mut) {
+            shown.read(media, player, file);
+        }
+        cx.notify();
+    }
+
+    /// Where `path`, read as `media`, is on this computer: a video's own file, else the session folder's, when it is
+    /// there. Looked up once as it is read, not as the tab draws.
+    fn answer_file(&self, path: &str, media: &crate::code_media::Media) -> Option<std::path::PathBuf> {
+        if let crate::code_media::Media::Video { file: Some(file), .. } = media {
+            return Some(file.clone());
+        }
+        let super::View::Code(view) = &self.view else {
+            return None;
+        };
+        let folder = self.code.as_ref()?.folder(&view.id).ok()?;
+        let full = folder.path.join(path);
+        full.is_file().then_some(full)
+    }
+
+    /// The image or video the Artifacts tab shows, if it shows one.
+    pub(super) fn artifact_media(&self) -> Option<&ArtifactMedia> {
+        self.page.as_ref()?.media()
+    }
+
+    /// ‹ or ›, and ← →: the session's media item before or after the shown one. The list is read again, so media an
+    /// answer saved since shows too.
+    pub(super) fn step_artifact_media(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.artifact_media().map(|shown| shown.path().to_string()) else {
+            return;
+        };
+        let paths = artifact_media::media_paths(&self.session_artifacts());
+        if let Some(path) = artifact_media::media_neighbor(&paths, &shown, forward) {
+            self.open_answer_media(&path, window, cx);
+        }
+    }
+
+    /// ← and → step through media while it shows and the Workbench has the keys (in Full view, or after a click in
+    /// the tab): not while typing in the composer. False when they are not the tab's.
+    pub(super) fn artifact_media_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.artifact_media().is_none() || !self.side.showing(Tool::Artifacts) || !self.focus.is_focused(window) {
+            return false;
+        }
+        match key {
+            "left" => self.step_artifact_media(false, window, cx),
+            "right" => self.step_artifact_media(true, window, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Full view on media: an image opens in the lightbox, a video maximizes the tab as a page does.
+    pub(super) fn artifact_media_full_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.artifact_media() else {
+            return;
+        };
+        match shown.kind() {
+            nexus_workbench::inline_media::MediaKind::Image => {
+                if let Some(image) = shown.attachment() {
+                    self.open_image(&[image], 0, cx);
+                }
+            }
+            nexus_workbench::inline_media::MediaKind::Video => self.toggle_page_full_view(window, cx),
+        }
+    }
+
+    /// Whether Full view applies to the shown media: it read.
+    pub(super) fn artifact_media_ready(&self) -> bool {
+        self.artifact_media().is_some_and(ArtifactMedia::ready)
+    }
+
     /// Keep the shown page loaded, hidden, if it is a version of a page; the oldest past [`KEPT_PAGES`] closes.
-    fn keep_shown_page(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn keep_shown_page(&mut self, cx: &mut Context<Self>) {
         let Some(mut panel) = self.page.take() else {
             return;
         };
@@ -290,6 +476,7 @@ impl Workspace {
             rail.update(cx, |rail, cx| rail.reload(cx));
         }
         self.page = Some(panel);
+        self.note_session_page();
         self.find_page_item();
         self.side.page_replaced();
         crate::measure::page_mark("view");
@@ -364,6 +551,7 @@ impl Workspace {
             card: None,
             _title: Some(title),
         });
+        self.note_session_page();
         self.find_page_item();
         self.side.page_replaced();
         crate::measure::page_mark("view");
@@ -687,10 +875,14 @@ impl Workspace {
     ) -> Option<(Entity<PageCommentsRail>, Subscription)> {
         let gateway = self.account_gateway()?;
         let rail = cx.new(|cx| PageCommentsRail::new(gateway, page_id, version, window, cx));
-        let heard = cx.subscribe(&rail, |this, rail, event: &RailEvent, cx| {
+        let heard = cx.subscribe_in(&rail, window, |this, rail, event: &RailEvent, window, cx| {
             if let RailEvent::Asked { session, instruction } = event {
                 return this.open_board_chat(session.clone(), instruction.clone(), cx);
             }
+            if let RailEvent::Open(id) = event {
+                return this.open_comment_card(CardOn::Thread(id.clone()), CardAt::List, window, cx);
+            }
+            let rail = rail.clone();
             let Some(panel) = this
                 .page
                 .as_mut()
@@ -767,7 +959,7 @@ impl Workspace {
                 match point {
                     Some(at) => {
                         rail.update(cx, |rail, cx| rail.pick_anchor(anchor, cx));
-                        self.open_comment_card(CardOn::Draft, at, window, cx);
+                        self.open_comment_card(CardOn::Draft, CardAt::Point(at.0, at.1), window, cx);
                     }
                     None => {
                         panel.comments_shown = true;
@@ -788,7 +980,7 @@ impl Workspace {
             Message::OpenThread(id, point) => {
                 rail.update(cx, |rail, cx| rail.open_thread(id.clone(), cx));
                 match point {
-                    Some(at) => self.open_comment_card(CardOn::Thread(id), at, window, cx),
+                    Some((x, y)) => self.open_comment_card(CardOn::Thread(id), CardAt::Point(x, y), window, cx),
                     None => panel.comments_shown = true,
                 }
             }
@@ -798,8 +990,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Open the comment card on `on`, at `at` in the page's pixels, in place of one already open.
-    fn open_comment_card(&mut self, on: CardOn, at: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
+    /// Open the comment card on `on`, at `at`, in place of one already open.
+    fn open_comment_card(&mut self, on: CardOn, at: CardAt, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.page else { return };
         let Some((rail, _)) = &panel.comments else { return };
         let rail = rail.clone();
@@ -826,7 +1018,7 @@ impl Workspace {
             return;
         };
         rail.update(cx, |rail, cx| rail.pick_anchor(anchor, cx));
-        self.open_comment_card(CardOn::Draft, (x, y), window, cx);
+        self.open_comment_card(CardOn::Draft, CardAt::Point(x, y), window, cx);
     }
 
     /// Show the open page's comments, or hide them.
@@ -873,6 +1065,19 @@ impl Workspace {
     /// Whether someone else can open the open page: Share then reads Shared.
     pub(super) fn page_shared(&self) -> bool {
         self.page.as_ref().is_some_and(|panel| panel.shared)
+    }
+
+    /// A session's card or switcher opened the open page: remember that session for the Library's Open in session.
+    fn note_session_page(&mut self) {
+        let Some(id) = self
+            .page
+            .as_ref()
+            .filter(|panel| panel.block.is_some())
+            .and_then(|panel| panel.page_id.clone())
+        else {
+            return;
+        };
+        self.note_page_origin(&id);
     }
 
     /// Find the open page's item in the Library's lists. A page the lists do not have yet (one a chat just made, or
@@ -998,7 +1203,7 @@ impl Workspace {
         };
         self.side.leave_page_full();
         self.visit(Place::Chat(Some(session.clone())));
-        self.reset_chat();
+        self.reset_chat(cx);
         self.moving = None;
         self.current = Some(session.id);
         self.title = session.title.into();
@@ -1059,30 +1264,66 @@ impl Workspace {
         )
     }
 
-    /// The page and, while shown, its comments: a rail beside it, or a drawer over it when the Workbench is narrower
-    /// than [`comments_rail::DRAWER_BELOW`], so the page keeps its width.
-    fn with_comments(&self, panel: &PagePanel, pane_width: f32, page: AnyElement, palette: Palette) -> AnyElement {
-        let Some((rail, _)) = panel.comments.as_ref().filter(|_| panel.comments_shown) else {
+    /// The page and, while shown, its comments list: one popover over the page at its top right, the same in every
+    /// Workbench width, as Claude's. Full view only gives the page more room. A thread opened from a row has its card
+    /// beside the list.
+    fn with_comments(
+        &self,
+        panel: &PagePanel,
+        pane_width: f32,
+        page: AnyElement,
+        palette: Palette,
+        cx: &App,
+    ) -> AnyElement {
+        let list = panel
+            .comments
+            .as_ref()
+            .filter(|(rail, _)| panel.comments_shown && rail.read(cx).available())
+            .map(|(rail, _)| rail.clone());
+        let card = panel
+            .card
+            .as_ref()
+            .filter(|(card, _)| card.read(cx).at() == CardAt::List)
+            .map(|(card, _)| card.clone());
+        if list.is_none() && card.is_none() {
             return page;
-        };
-        if pane_width >= comments_rail::DRAWER_BELOW {
-            return h_flex()
-                .flex_1()
-                .min_h(px(0.))
-                .items_stretch()
-                .child(div().flex_1().min_w(px(0.)).flex().flex_col().child(page))
+        }
+        let inset = comments_rail::POPOVER_INSET;
+        let width = list_width(pane_width);
+        // The wrapper only places the popover: it has no hitbox, so the page below the popover keeps its clicks. The
+        // popover takes the mouse, so a click in its field does not also reach the page, and it has the card's ground,
+        // so the page does not read through it.
+        let list = list.map(|rail| {
+            div()
+                .absolute()
+                .top(px(inset))
+                .bottom(px(inset))
+                .right(px(inset))
+                .w(px(width))
+                .flex()
+                .flex_col()
                 .child(
                     div()
-                        .w(px(comments_rail::RAIL_WIDTH))
-                        .flex_none()
-                        .border_l_1()
-                        .border_color(palette.border)
-                        .child(rail.clone()),
+                        .debug_selector(|| "page-comments-list".into())
+                        .flex()
+                        .flex_col()
+                        .max_h_full()
+                        .min_h(px(0.))
+                        .overflow_hidden()
+                        .rounded(px(crate::tokens::radius::MODAL))
+                        .occlude()
+                        .floating_ground(crate::tokens::radius::MODAL, palette.menu, true, &palette)
+                        .border_1()
+                        .border_color(palette.menu_ring())
+                        .shadow(palette.pop_drop())
+                        .child(rail),
                 )
-                .into_any_element();
-        }
-        // The drawer floats over the page: it takes the mouse, so a click in its field does not also reach the page and
-        // give the page the keys, and it has the floating ground, so the page does not read through it.
+        });
+        // Left of the list where the pane has room for both; over the page's left in a narrow one.
+        let card = card.map(|card| {
+            let left = (pane_width - inset - width - inset - comment_card::CARD_WIDTH).max(inset);
+            div().absolute().top(px(inset)).left(px(left)).child(card)
+        });
         div()
             .relative()
             .flex_1()
@@ -1090,21 +1331,8 @@ impl Workspace {
             .flex()
             .flex_col()
             .child(page)
-            .child(
-                div()
-                    .debug_selector(|| "page-comments-drawer".into())
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(comments_rail::DRAWER_WIDTH.min(pane_width)))
-                    .occlude()
-                    .floating_ground(0., palette.menu, false, &palette)
-                    .border_l_1()
-                    .border_color(palette.border)
-                    .shadow(palette.pop_drop())
-                    .child(rail.clone()),
-            )
+            .children(list)
+            .children(card)
             .into_any_element()
     }
 
@@ -1126,7 +1354,13 @@ impl Workspace {
                 .size_full()
                 .child(header)
                 .children(board_bar)
-                .child(self.with_comments(panel, pane_width, self.render_page_content(panel, palette, cx), palette))
+                .child(self.with_comments(
+                    panel,
+                    pane_width,
+                    self.render_page_content(panel, palette, cx),
+                    palette,
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
@@ -1155,17 +1389,21 @@ impl Workspace {
                         )
                 });
                 // Beside the click that opened it, kept inside the window.
-                let card = panel.card.as_ref().filter(|_| commentable).map(|(card, _)| {
-                    let (x, y) = card.read(cx).at();
-                    div().absolute().top_0().left_0().child(
-                        deferred(
-                            anchored()
-                                .position_mode(AnchoredPositionMode::Local)
-                                .position(point(px(x + 14.), px(y - 10.)))
-                                .snap_to_window_with_margin(px(8.))
-                                .child(card.clone()),
-                        )
-                        .with_priority(1),
+                let card = panel.card.as_ref().filter(|_| commentable).and_then(|(card, _)| {
+                    let CardAt::Point(x, y) = card.read(cx).at() else {
+                        return None;
+                    };
+                    Some(
+                        div().absolute().top_0().left_0().child(
+                            deferred(
+                                anchored()
+                                    .position_mode(AnchoredPositionMode::Local)
+                                    .position(point(px(x + 14.), px(y - 10.)))
+                                    .snap_to_window_with_margin(px(8.))
+                                    .child(card.clone()),
+                            )
+                            .with_priority(1),
+                        ),
                     )
                 });
                 div()
@@ -1198,6 +1436,7 @@ impl Workspace {
                     .child(page_loading::failed(host, palette, retry))
                     .into_any_element()
             }
+            Content::Media(media) => media.render(self.focus.clone(), palette),
             Content::Text(text, scroll) => div()
                 .id("page-text")
                 .flex_1()

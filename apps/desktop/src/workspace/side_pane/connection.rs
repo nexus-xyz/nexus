@@ -57,7 +57,8 @@ impl Workspace {
     /// /status: the open session's Connection details in the Workbench, shown and read.
     pub(in crate::workspace) fn show_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let View::Code(view) = &self.view else {
-            self.composer.note = Some("Start a session first.".into());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some("Start a session first.".into()));
             cx.notify();
             return;
         };
@@ -238,7 +239,7 @@ impl Workspace {
                 // It runs on the runtime whether or not its answer is read; the session's status shows the end.
                 drop(runs.call("wb_stop", json!({ "threadId": id, "restart": true })));
             }
-            None => self.refuse_read_only(),
+            None => self.refuse_read_only(cx),
         }
         cx.notify();
     }
