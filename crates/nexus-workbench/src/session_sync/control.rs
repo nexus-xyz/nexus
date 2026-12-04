@@ -1,5 +1,5 @@
-//! Owner-device commands for synced Code sessions. The computer opts in locally; Gateway cannot enable it. When
-//! Gateway vouches for the person's devices (`DeviceTrust::Gateway`), it is on until the person turns it off here.
+//! Owner-device commands for synced Code sessions. The computer opts in locally; Gateway cannot enable it. Under
+//! approvals and under Gateway's device trust (`DeviceTrust::Gateway`) alike, it is off until the person turns it on.
 
 use std::collections::HashMap;
 

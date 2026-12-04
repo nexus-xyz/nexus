@@ -127,6 +127,9 @@ impl Fixture {
         let root = std::env::temp_dir().join(format!("nexus-control-inbox-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("folder");
         let keys = Arc::new(KeyStore::open(&root.join("keys.sqlite3")).expect("keys"));
+        // The person opted in to Gateway's trust on this laptop.
+        keys.trust_gateway(&crate::session_sync::approver::owner(&url, "ada"))
+            .expect("opted in");
         let laptop_key = laptop.encryption_key();
         let backend = GatewayBackend::connect(
             Client::new(ClientOptions::new(&url)),

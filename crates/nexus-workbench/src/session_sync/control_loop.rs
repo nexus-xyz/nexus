@@ -53,7 +53,7 @@ pub fn cli_control(store: &crate::store::Store, identity: &super::Identity) -> R
 }
 
 /// The CLI's Phone control switch under `trust`, as a CLI run reads it at each pass. Under approvals, the stored
-/// switch. Under Gateway's trust, on unless the person turned it off on this computer.
+/// switch. Under Gateway's trust, the person's own choice on this computer: off until they turn it on.
 pub fn cli_control_in(
     store: &crate::store::Store,
     identity: &super::Identity,

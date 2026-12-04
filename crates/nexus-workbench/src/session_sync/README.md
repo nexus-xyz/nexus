@@ -42,14 +42,14 @@ An approver sends its own handover with each approval (`approver::handover`, `ga
 When `GET /v1/devices` says `trust: "gateway"`, Gateway vouches for the person's devices (`trust::verify_gateway`).
 Then every listed device in state `trusted` is a holder, except a recovery key and an id this computer saw revoked.
 No approval chain, approver code or handover is needed, and nothing is remembered as verified.
-Remote control is then on until the person turns it off on this computer (`code_control_choices`).
+Remote control stays off until the person turns it on, on this computer (`code_control_choices`).
 A switch stored before that table stays as it was, off included.
 An absent or other `trust` keeps the approvals rules above.
 This computer pins its trust per person (`sync_trust_pins`, `KeyStore::settle_trust`).
-A computer that remembers a verified device or a confirmed approver relied on approvals, and keeps them when Gateway says `gateway`.
-It follows Gateway's trust only after the person opts in on the Devices page (`KeyStore::trust_gateway`).
+Every computer keeps approvals when Gateway says `gateway`, a new one too.
+It follows Gateway's trust only after the person opts in (`KeyStore::trust_gateway`).
+The opt-in is Trust Gateway's list on the Devices page, or `nexus devices trust gateway`.
 A return to approvals needs no opt-in, and a later Gateway trust needs a new one.
-A computer that never relied on approvals follows Gateway's trust, even when it read approvals before.
 Remember revocations durably and refresh the directory before preparing each batch's key.
 Each read of phone commands verifies the directory again, and checks each command's sender against it.
 A claim, a result or a lease names only this device, so it reuses this device's id from a verification in the last 30 seconds.
@@ -161,12 +161,11 @@ Under Gateway's device trust, `nexus auth login` registers the computer, as the 
 A run that finds no key registers it too.
 Under approvals, `nexus devices pair` makes the computer a trusted device, as before.
 The CLI follows the same trust pin as the desktop (`KeyStore::settle_trust`).
-A CLI that relied on approvals opts in to Gateway's trust with `nexus devices trust gateway`.
+A CLI opts in to Gateway's trust with `nexus devices trust gateway`, a new one too.
 Session sync and Phone control need a person's sign-in: an API key's sign-in cannot use them.
 
 Phone control of a CLI run follows the trust the CLI follows (`cli_control_in`).
-Under Gateway's trust it is on until the person runs `nexus devices control off`.
-Under approvals it is off until the person runs `nexus devices control on`.
+Under approvals and under Gateway's trust alike, it is off until the person runs `nexus devices control on`.
 The CLI keeps that switch in its own store, as the desktop keeps its own.
 Each run takes only its own thread's commands from the device inbox, through `control_loop.rs`.
 The desktop's runner uses the same run-once loop for every thread.

@@ -1,8 +1,7 @@
 //! `nexus devices control [on|off]`: this computer's Phone control switch for its `nexus claude` and
-//! `nexus codex` sessions, as the desktop app's Settings › Devices › Phone control is the app's. When this computer
-//! follows Gateway's device trust it is on until the person turns it off. Under approvals it is off until the person
-//! turns it on. The CLI keeps it in its own session log (`session_log::log_path`), because the desktop app's store
-//! belongs to the app. Each run reads it at every pass, with the trust its engine follows, so a change reaches running
+//! `nexus codex` sessions, as the desktop app's Settings › Devices › Phone control is the app's. Under approvals and
+//! under Gateway's device trust alike, it is off until the person turns it on. The CLI keeps it in its own session log
+//! (`session_log::log_path`), because the desktop app's store belongs to the app. Each run reads it at every pass, with the trust its engine follows, so a change reaches running
 //! sessions too. Every read here uses that trust as well (`this_computer::read`), so the CLI says what the run does.
 
 use nexus_workbench::session_sync::Identity;
@@ -129,12 +128,14 @@ mod tests {
     }
 
     #[test]
-    fn under_gateway_trust_phone_control_is_on_until_the_person_turns_it_off() {
+    fn under_gateway_trust_phone_control_is_off_until_the_person_turns_it_on() {
         let (store, dir) = store();
         let identity = Identity {
             scope: crate::session_log::scope("https://gw.test", "ten_acme"),
             user: "user_ada".into(),
         };
+        assert!(!cli_control_in(&store, &identity, DeviceTrust::Gateway).expect("read"));
+        set_cli_control(&store, &identity, true).expect("on");
         assert!(cli_control_in(&store, &identity, DeviceTrust::Gateway).expect("read"));
         set_cli_control(&store, &identity, false).expect("off");
         assert!(

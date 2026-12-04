@@ -1,8 +1,7 @@
 //! The device trust this computer is pinned to, per person on a Gateway. Gateway's `trust: "gateway"` makes every
-//! device it lists a key holder and turns Remote control on, so a computer that relied on approvals (it verified a
-//! device or confirmed an approver) moves to it only when the person opts in here ([`KeyStore::trust_gateway`]).
-//! Gateway's answer alone cannot move it. A computer that only read approvals relied on nothing, so it follows Gateway.
-//! Going back to approvals needs no opt-in, and a later Gateway trust needs a new one.
+//! device it lists a key holder, so a computer moves to it only when the person opts in here
+//! ([`KeyStore::trust_gateway`]), new or not. Gateway's answer alone cannot move it. Going back to approvals needs no
+//! opt-in, and a later Gateway trust needs a new one.
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use super::{KeyStore, check};
@@ -24,13 +23,9 @@ fn text(trust: DeviceTrust) -> &'static str {
 
 impl KeyStore {
     /// The trust this computer follows for `owner` when Gateway's device list names `offered`, pinned for the next read.
-    /// Approvals is always followed. Gateway is followed when the pin is Gateway, or when this computer remembers no
-    /// approval: a new computer, or one whose approvals pin only echoed Gateway. Otherwise it stays on approvals until
-    /// the person opts in.
+    /// Approvals is always followed. Gateway is followed only when the pin is Gateway: the person opted in. Otherwise
+    /// this computer stays on approvals until the person opts in, a new computer too.
     pub fn settle_trust(&self, owner: &str, offered: DeviceTrust) -> Result<DeviceTrust, &'static str> {
-        // A computer from before the pin existed that verified a device or confirmed an approver relied on approvals.
-        let memory = self.memory(owner)?;
-        let relied_on_approvals = !memory.verified.is_empty() || !memory.anchors.is_empty();
         let mut db = self.lock();
         // Read then write: immediate, so the app and the background service never interleave (see `add_holders`).
         let tx = check(db.transaction_with_behavior(TransactionBehavior::Immediate))?;
@@ -43,7 +38,6 @@ impl KeyStore {
         let followed = match (offered, pin.as_deref()) {
             (DeviceTrust::Approvals, _) => DeviceTrust::Approvals,
             (DeviceTrust::Gateway, Some("gateway")) => DeviceTrust::Gateway,
-            (DeviceTrust::Gateway, _) if !relied_on_approvals => DeviceTrust::Gateway,
             (DeviceTrust::Gateway, _) => DeviceTrust::Approvals,
         };
         check(tx.execute(
@@ -86,14 +80,19 @@ mod tests {
     }
 
     #[test]
-    fn a_computer_that_only_read_approvals_follows_gateway_trust_with_no_opt_in() {
-        // Gateway said approvals, and this computer pinned it, but nothing was ever approved or verified here: nothing
-        // relied on approvals, so Gateway's later trust needs no opt-in.
+    fn a_computer_that_only_read_approvals_needs_the_opt_in_for_gateway_trust() {
+        // Gateway said approvals, and this computer pinned it, but nothing was ever approved or verified here. Gateway's
+        // later trust still waits for the person.
         let keys = KeyStore::in_memory().expect("store");
         assert_eq!(
             keys.settle_trust(OWNER, DeviceTrust::Approvals),
             Ok(DeviceTrust::Approvals)
         );
+        assert_eq!(
+            keys.settle_trust(OWNER, DeviceTrust::Gateway),
+            Ok(DeviceTrust::Approvals)
+        );
+        keys.trust_gateway(OWNER).expect("opted in");
         assert_eq!(keys.settle_trust(OWNER, DeviceTrust::Gateway), Ok(DeviceTrust::Gateway));
     }
 
@@ -126,19 +125,31 @@ mod tests {
             keys.settle_trust(OWNER, DeviceTrust::Gateway),
             Ok(DeviceTrust::Approvals)
         );
-        // Another person on this computer has a pin of their own.
+        // Another person on this computer has a pin of their own: their opt-in moves no one else.
+        let bob = "https://gw.test|user_bob";
+        keys.trust_gateway(bob).expect("bob opted in");
+        assert_eq!(keys.settle_trust(bob, DeviceTrust::Gateway), Ok(DeviceTrust::Gateway));
         assert_eq!(
-            keys.settle_trust("https://gw.test|user_bob", DeviceTrust::Gateway),
-            Ok(DeviceTrust::Gateway)
+            keys.settle_trust(OWNER, DeviceTrust::Gateway),
+            Ok(DeviceTrust::Approvals)
         );
     }
 
     #[test]
-    fn a_new_computer_follows_gateway_trust_and_one_that_relied_on_approvals_does_not() {
+    fn a_new_computer_stays_on_approvals_until_the_person_opts_in() {
         let keys = KeyStore::in_memory().expect("store");
+        // No pin and no approval history: Gateway's answer alone does not move it, read after read.
+        assert_eq!(
+            keys.settle_trust(OWNER, DeviceTrust::Gateway),
+            Ok(DeviceTrust::Approvals)
+        );
+        assert_eq!(
+            keys.settle_trust(OWNER, DeviceTrust::Gateway),
+            Ok(DeviceTrust::Approvals)
+        );
+        keys.trust_gateway(OWNER).expect("opted in");
         assert_eq!(keys.settle_trust(OWNER, DeviceTrust::Gateway), Ok(DeviceTrust::Gateway));
-        assert_eq!(keys.settle_trust(OWNER, DeviceTrust::Gateway), Ok(DeviceTrust::Gateway));
-        // A computer from before the pin, which verified a device under approvals.
+        // A computer from before the pin, which verified a device under approvals, waits too.
         let older = "https://gw.test|user_cy";
         relied(&keys, older);
         assert_eq!(

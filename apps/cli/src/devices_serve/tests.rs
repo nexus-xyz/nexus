@@ -275,6 +275,22 @@ impl World {
             decisions: Mutex::default(),
         });
         let url = serve(fake.clone());
+        // The person opted in to Gateway's trust on this computer and turned Phone control on.
+        let keys = config.join("session-sync-keys.sqlite3");
+        KeyStore::open(&keys)
+            .expect("keys")
+            .trust_gateway(&nexus_workbench::session_sync::approver::owner(&url, PERSON))
+            .expect("opted in");
+        let identity = Identity {
+            scope: crate::session_log::scope(&url, TENANT),
+            user: PERSON.into(),
+        };
+        set_cli_control(
+            &Store::open(&config.join("session-log.sqlite3")).expect("log"),
+            &identity,
+            true,
+        )
+        .expect("Phone control on");
         let agent = root.join("bin").join("claude");
         // A stand-in Claude Code: it notes each start, and a session's process waits on its input as the real one does.
         nexus_workbench::process::write_fake_script(
@@ -285,7 +301,7 @@ impl World {
             places: Places {
                 dir: config.join("computer"),
                 log: config.join("session-log.sqlite3"),
-                keys: config.join("session-sync-keys.sqlite3"),
+                keys,
                 home: root.clone(),
                 desktop: None,
             },
