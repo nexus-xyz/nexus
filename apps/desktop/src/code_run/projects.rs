@@ -93,6 +93,12 @@ impl Projects {
         ask(&self.api, &self.runtime, |api| async move { api.computer_list().await })
     }
 
+    pub fn computer_remove_from_list(&self, computer_id: String) -> Answer<nexus_workbench::computer::ListRemoval> {
+        ask(&self.api, &self.runtime, move |api| async move {
+            api.computer_remove_from_list(computer_id).await
+        })
+    }
+
     pub fn computer_request(
         &self,
         computer_id: String,

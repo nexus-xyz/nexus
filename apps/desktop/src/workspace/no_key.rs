@@ -302,9 +302,13 @@ mod tests {
                 .composer
                 .text
                 .update(cx, |input, cx| input.set_value("Profile the decoder", window, cx));
-            workspace.composer.empty = false;
+            workspace.composer.edit(cx, |composer, _| composer.empty = false);
             workspace.submit_code("Profile the decoder".into(), false, window, cx);
-            assert_eq!(workspace.composer.note, None, "the line is the item: no note under it");
+            assert_eq!(
+                workspace.composer.state(cx).note,
+                None,
+                "the line is the item: no note under it"
+            );
             assert!(state::waiting(&START.into(), cx));
             assert!(state::waiting(&providers::key_added("anthropic"), cx));
             assert_eq!(workspace.composer.text.read(cx).value().as_ref(), "Profile the decoder");

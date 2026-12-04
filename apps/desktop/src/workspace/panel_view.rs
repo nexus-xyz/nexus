@@ -278,7 +278,7 @@ impl Workspace {
             state.set_value(text, window, cx);
             state.focus(window, cx);
         });
-        self.composer.empty = false;
+        self.composer.edit(cx, |composer, _| composer.empty = false);
         cx.notify();
     }
 
@@ -288,7 +288,7 @@ impl Workspace {
         apply_kit_theme(Palette::is_dark(self.theme, window.appearance()), window, cx);
         self.sync_placeholder(window, cx);
         let focused = self.composer.text.focus_handle(cx).is_focused(window);
-        self.composer.focused = focused;
+        self.composer.edit(cx, |composer, _| composer.focused = focused);
         let body = match self.auth {
             _ if self.panel_settings.is_some() => self.render_panel_settings(palette, cx).into_any_element(),
             Auth::SignedIn if matches!(self.view, View::Chat) && self.entries.is_empty() && !self.chat_open.loading => {
@@ -714,7 +714,7 @@ impl Workspace {
                     .pt(px(4.))
                     .pb(px(10.))
                     .children(self.render_move_here(palette, cx))
-                    .child(self.render_composer(palette, cx)),
+                    .child(self.composer.element()),
             )
     }
 

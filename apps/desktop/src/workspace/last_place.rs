@@ -309,9 +309,6 @@ mod tests {
             Place::Settings(SettingsSection::AssistantView(
                 crate::pages::assistant_views::Part::Vault,
             )),
-            Place::Settings(SettingsSection::AssistantView(
-                crate::pages::assistant_views::Part::Proactivity,
-            )),
             Place::Models,
             Place::Page(PageId::Usage),
             Place::Pull("t_1".into()),
@@ -320,6 +317,15 @@ mod tests {
             let page = page_of(&place);
             assert_eq!(place_of(&page, Some("Fix the login")), Some(place), "{page}");
         }
+    }
+
+    /// A place kept before the proactivity view was removed opens the Assistant's settings, not a dead view.
+    #[test]
+    fn a_kept_proactivity_view_opens_the_assistants_settings() {
+        assert_eq!(
+            place_of("/settings/assistant#proactivity", None),
+            Some(Place::Settings(SettingsSection::Assistant))
+        );
     }
 
     #[test]

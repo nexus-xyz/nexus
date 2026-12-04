@@ -191,9 +191,19 @@ impl Api {
         let identity = backend.identity().clone();
         let decisions = wb.store().phone_pairing_outbox(&identity.scope, &identity.user);
         if let Ok(decisions) = decisions {
+            // The first failure is kept for the Devices page, and logged when it changes.
+            let mut failure = None;
             for decision in decisions {
-                let _ = self.publish_phone_pairing(backend.as_ref(), decision).await;
+                let cancelled = decision.state == "cancelled";
+                if let Err(error) = self.publish_phone_pairing(backend.as_ref(), decision).await {
+                    failure.get_or_insert(crate::session_sync::control::PairingFailure {
+                        identity: identity.clone(),
+                        error,
+                        cancelled,
+                    });
+                }
             }
+            wb.note_pairing_send(&identity, failure);
         }
         // A prior claim attempt is never executed again. Only a provable row or stored reply can recover it.
         let pending = wb.store().computer_pending(&identity.scope, &identity.user);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountServices, accountsLine, byOffer, canDo, canDoLine, connectionStatus, connectorAction, integrationsOn, whoLine } from "./integrations";
+import { accountServices, accountsLine, askState, byOffer, canDo, canDoLine, connectionStatus, connectorAction, integrationsOn, requestsCount, whoLine } from "./integrations";
 
 describe("byOffer", () => {
   it("keeps the connectors this Gateway does not offer, for the In preview section", () => {
@@ -95,5 +95,25 @@ describe("Assistant A6 on the phone", () => {
       { connector: "dropbox", count: 1 },
       { connector: "gmail", count: 2, value: "2 accounts" },
     ]);
+  });
+});
+
+describe("askState and requestsCount (AIPDConnectors P11·B, P11·C)", () => {
+  it("offers Ask on a connector that is off for the member, and says Asked while their request waits", () => {
+    expect(askState({ name: "salesforce", usable: false }, [])).toBe("Ask");
+    expect(askState({ name: "salesforce", usable: false }, [{ connector: "salesforce", state: "held" }])).toBe("Asked");
+    expect(askState({ name: "salesforce", usable: false }, [{ connector: "salesforce", state: "declined" }])).toBe("Ask");
+  });
+
+  it("offers nothing on one that is on, not offered, or not known", () => {
+    expect(askState({ name: "github", usable: true }, [])).toBeUndefined();
+    expect(askState({ name: "jira", usable: false, offered: false }, [])).toBeUndefined();
+    expect(askState({ name: "jira", usable: null }, [])).toBeUndefined();
+  });
+
+  it("counts the held requests, and nothing at none", () => {
+    expect(requestsCount(3)).toBe("3");
+    expect(requestsCount(0)).toBeUndefined();
+    expect(requestsCount(undefined)).toBeUndefined();
   });
 });

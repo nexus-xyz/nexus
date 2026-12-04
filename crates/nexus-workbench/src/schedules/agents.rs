@@ -50,6 +50,7 @@ impl Workbench {
                 cross_agent_refusal(summary.agent, "schedules only {agent} sessions"),
             ));
         }
+        self.subsession_agent_allowed(agent)?;
         let mode = request
             .permission_mode
             .unwrap_or(summary.permission_mode)

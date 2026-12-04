@@ -1,4 +1,4 @@
-import type { AgentWriteSetting, ChatWriteSetting, Connection, ConnectorAvailability, ConnectorSummary } from "@nexus/kit";
+import type { AgentWriteSetting, ChatWriteSetting, Connection, ConnectorAvailability, ConnectorRequest, ConnectorSummary } from "@nexus/kit";
 
 // Integrations on the phone (brand v5's P11·C): each connector's line, who may use it, and what it waits on from you.
 
@@ -109,3 +109,18 @@ export function accountServices<C extends Pick<Connection, "connector" | "status
     })
     .sort((a, b) => Number(b.value === "Sign in again") - Number(a.value === "Sign in again") || label(a.connector).localeCompare(label(b.connector)));
 }
+
+/**
+ * A member's way to a connector that is off for them (brand v5 AIPDConnectors P11·B): "Ask" while they have
+ * not asked, "Asked" while their request waits on an admin; nothing for one that is on, not offered, or not known.
+ */
+export function askState(
+  connector: Pick<ConnectorSummary, "name" | "usable" | "offered">,
+  requests: Pick<ConnectorRequest, "connector" | "state">[],
+): "Ask" | "Asked" | undefined {
+  if (connector.offered === false || connector.usable !== false) return undefined;
+  return requests.some((r) => r.connector === connector.name && r.state === "held") ? "Asked" : "Ask";
+}
+
+/** The Requests row's count, as P11·C draws it: the held requests waiting on an admin; nothing at none. */
+export const requestsCount = (held: number | undefined) => (held && held > 0 ? String(held) : undefined);

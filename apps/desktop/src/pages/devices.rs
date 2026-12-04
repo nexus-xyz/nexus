@@ -16,7 +16,8 @@
 //! - A trusted device shows the org's recovery key by the fingerprint it computes, and the person confirms it before
 //!   this computer locks sessions for it (`devices/org_key.rs`).
 //! - Devices that can control this computer lists the person's other trusted devices whose commands the runner opens
-//!   (`Settings::controllers`), with whether each can now, and Revoke.
+//!   (`Settings::controllers`), with whether each can now, and Revoke. A phone that says it is here while its app is
+//!   open (`GET /v1/devices/presence`) reads "Online", else when it was last seen.
 //! - When Gateway vouches for the person's devices (`trust: gateway`), a computer registers itself at sign-in
 //!   (`devices/sign_in.rs`), and the page shows no codes or approvals (`devices/gateway_trust.rs`).
 
@@ -98,6 +99,7 @@ pub fn build(ctx: Ctx, window: &mut Window, cx: &mut App) -> Option<AnyView> {
             auto_registered: false,
             key: Load::Loading,
             devices: Load::Loading,
+            last_seen: Default::default(),
             name,
             code,
             found: None,
@@ -703,6 +705,9 @@ struct DevicesPage {
     auto_registered: bool,
     key: Load<Key>,
     devices: Load<Vec<Device>>,
+    /// When each device last said it is here, on this computer's clock (`nexus_client::devices::last_seen`). Empty
+    /// before a read, and on a Gateway without the route.
+    last_seen: std::collections::HashMap<String, i64>,
     name: Entity<InputState>,
     code: Entity<InputState>,
     /// The pending device found by the code, waiting for Approve.
@@ -1002,6 +1007,8 @@ impl DevicesPage {
                     if !page.control_busy {
                         page.load_control(cx);
                     }
+                    // Which phones are online now changes with the time too.
+                    page.load_last_seen(cx);
                     // Phone connection waits for the approver: a failed read is read again, so it does not wait forever.
                     if matches!(page.approver, Load::Failed(_)) {
                         page.load_approver(cx);
@@ -1099,6 +1106,21 @@ impl DevicesPage {
             this.load_org_key(cx);
             this.settle_trust(cx);
             this.register_if_gateway(cx);
+        });
+        self.load_last_seen(cx);
+    }
+
+    /// When each device last said it is here. Not cached: a saved answer's times would read as recent. An older Gateway
+    /// (404) or any other failed read gives no times, and the rows say nothing of them.
+    fn load_last_seen(&mut self, cx: &mut Context<Self>) {
+        let request = self
+            .ctx
+            .gateway
+            .request(Verb::Get, nexus_client::devices::PRESENCE.into(), None);
+        fetch(cx, request, |this, answer, _| {
+            this.last_seen = answer
+                .map(|value| nexus_client::devices::last_seen(&value, now_ms()))
+                .unwrap_or_default();
         });
     }
 

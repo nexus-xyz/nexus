@@ -14,7 +14,8 @@ use super::sidebar::small_button;
 use super::{Workspace, glyph};
 use crate::palette::Palette;
 
-/// The open "A folder on <server>" field.
+/// The open "A folder on <server>" field, and its clone form. It owns its fields, its requests and its poll; the
+/// window checks the server is ready before it asks ([`ServerFolderEvent`]), and opens what was added.
 pub(super) struct ServerFolder {
     pub(super) machine: String,
     pub(super) input: Entity<InputState>,
@@ -26,6 +27,18 @@ pub(super) struct ServerFolder {
     pub(super) in_menu: bool,
     _subscription: Subscription,
 }
+
+/// What the field asks of its window.
+pub(super) enum ServerFolderEvent {
+    /// Enter in the folder field: add it (`Workspace::add_server_folder`).
+    SubmitFolder,
+    /// Enter in the clone form (`Workspace::start_server_clone`).
+    SubmitClone,
+    /// The folder was added, or the clone made project `0`: the window opens a new session in it.
+    Opened(String),
+}
+
+impl EventEmitter<ServerFolderEvent> for ServerFolder {}
 
 /// "Clone a repository on <server>": its fields, and the clone while it runs.
 pub(super) struct ServerClone {
@@ -48,71 +61,24 @@ impl ServerFolder {
     pub(super) fn cloning(&self) -> bool {
         self.clone.as_ref().is_some_and(|clone| clone.running.is_some())
     }
-}
 
-impl Workspace {
-    /// Open Add a project with this server selected. A running request keeps its existing dialog.
-    pub(super) fn toggle_server_folder(&mut self, machine: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_project_dialog(Some(machine.to_string()), window, cx);
+    /// Whether the field is adding its folder or cloning.
+    pub(super) fn busy(&self) -> bool {
+        self.adding || self.cloning()
     }
 
-    /// Opens server `machine`'s field in New session's project menu, with the clone form when `clone`.
-    pub(super) fn open_server_folder_in_menu(
-        &mut self,
-        machine: &str,
-        clone: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.server_folder.as_ref().is_some_and(ServerFolder::cloning) {
-            return;
-        }
-        self.open_server_folder(machine, true, window, cx);
-        if clone {
-            self.open_server_clone(window, cx);
-        }
-    }
-
-    /// The server whose field is open in New session's project menu.
-    pub(super) fn server_folder_in_menu(&self) -> Option<&str> {
-        self.server_folder
-            .as_ref()
-            .filter(|folder| folder.in_menu)
-            .map(|folder| folder.machine.as_str())
-    }
-
-    /// The project menu opens afresh: a field it left open, with no clone running, goes (the picker's `setCloning`).
-    pub(super) fn drop_idle_menu_server_folder(&mut self) {
-        if self
-            .server_folder
-            .as_ref()
-            .is_some_and(|folder| folder.in_menu && !folder.cloning())
-        {
-            self.server_folder = None;
-        }
-    }
-
-    pub(super) fn open_server_folder(
-        &mut self,
-        machine: &str,
-        in_menu: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let name = self.server_name(machine);
+    fn new(machine: &str, name: &str, in_menu: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(format!("A folder on {name}: ~/code/app")));
         input.update(cx, |state, cx| state.focus(window, cx));
-        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => this.add_server_folder(window, cx),
+        let subscription = cx.subscribe_in(&input, window, |folder, _, event: &InputEvent, _, cx| match event {
+            InputEvent::PressEnter { .. } => cx.emit(ServerFolderEvent::SubmitFolder),
             InputEvent::Change => {
-                if let Some(folder) = &mut this.server_folder {
-                    folder.problem = None;
-                }
+                folder.problem = None;
                 cx.notify();
             }
             _ => {}
         });
-        self.server_folder = Some(ServerFolder {
+        Self {
             machine: machine.to_string(),
             input,
             adding: false,
@@ -120,47 +86,24 @@ impl Workspace {
             clone: None,
             in_menu,
             _subscription: subscription,
-        });
-        cx.notify();
+        }
     }
 
-    fn server_name(&self, machine: &str) -> String {
-        self.servers
-            .iter()
-            .find(|server| server.id == machine)
-            .map_or_else(|| "the server".to_string(), |server| server.name.clone())
-    }
-
-    /// Adds the folder typed as a project on its server, then opens a new session in it.
-    pub(super) fn add_server_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .server_folder
-            .as_ref()
-            .is_some_and(|folder| !self.project_target_ready(Some(&folder.machine), false))
-        {
+    /// Adds the folder typed as a project on its server; [`ServerFolderEvent::Opened`] when the server added it.
+    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.input.read(cx).value().trim().to_string();
+        if path.is_empty() || self.adding {
             return;
         }
-        let Some(folder) = &mut self.server_folder else {
-            return;
-        };
-        let path = folder.input.read(cx).value().trim().to_string();
-        if path.is_empty() || folder.adding {
-            return;
-        }
-        folder.adding = true;
-        folder.problem = None;
-        let machine = folder.machine.clone();
-        let answer = crate::machines::get().call(&machine, "wb_project_add", json!({ "path": path }));
+        self.adding = true;
+        self.problem = None;
+        let answer = crate::machines::get().call(&self.machine, "wb_project_add", json!({ "path": path }));
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer
                 .map(|answer| answer.unwrap_or_else(|_| Err("The server's answer was lost.".into())))
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if !this
-                    .server_folder
-                    .as_ref()
-                    .is_some_and(|folder| folder.machine == machine && folder.adding)
-                {
+            let _ = this.update(cx, |folder, cx| {
+                if !folder.adding {
                     return;
                 }
                 match answer.and_then(|project| {
@@ -169,19 +112,10 @@ impl Workspace {
                         .map(str::to_string)
                         .ok_or_else(|| "The server answered something else.".to_string())
                 }) {
-                    Ok(project) => {
-                        if this.server_folder.as_ref().is_some_and(|folder| !folder.in_menu) {
-                            this.project_dialog = None;
-                        }
-                        this.server_folder = None;
-                        this.refresh_code(cx);
-                        this.open_new_code_in(project, window, cx);
-                    }
+                    Ok(project) => cx.emit(ServerFolderEvent::Opened(project)),
                     Err(error) => {
-                        if let Some(folder) = &mut this.server_folder {
-                            folder.adding = false;
-                            folder.problem = Some(crate::machine_view::plain_error(&error).into());
-                        }
+                        folder.adding = false;
+                        folder.problem = Some(crate::machine_view::plain_error(&error).into());
                     }
                 }
                 cx.notify();
@@ -191,73 +125,63 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows the clone form in the open field: Repository, and Into (the server's home folder to start).
-    pub(super) fn open_server_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(machine) = self.server_folder.as_ref().map(|folder| folder.machine.clone()) else {
-            return;
-        };
-        let name = self.server_name(&machine);
-        let saved = crate::paths::clone_parent(Some(&machine)).unwrap_or_else(|| DEFAULT_PARENT.to_string());
+    /// Shows the clone form: Repository, and Into (the server's home folder to start). `name` is the server's.
+    fn open_clone(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = crate::paths::clone_parent(Some(&self.machine)).unwrap_or_else(|| DEFAULT_PARENT.to_string());
         let source = cx.new(|cx| InputState::new(window, cx).placeholder("https://… or owner/name"));
         let parent = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder(format!("A folder on {name}: ~/code"));
             state.set_value(saved, window, cx);
             state
         });
-        let submit = |this: &mut Workspace,
-                      _: &Entity<InputState>,
-                      event: &InputEvent,
-                      window: &mut Window,
-                      cx: &mut Context<Workspace>| {
+        let on_input = |folder: &mut ServerFolder,
+                        _: &Entity<InputState>,
+                        event: &InputEvent,
+                        _: &mut Window,
+                        cx: &mut Context<Self>| {
             if let InputEvent::PressEnter { .. } = event {
-                this.start_server_clone(window, cx);
+                cx.emit(ServerFolderEvent::SubmitClone);
             } else if let InputEvent::Change = event {
-                if let Some(form) = &mut this.server_folder {
-                    if let Some(clone) = &mut form.clone {
-                        if !clone.uncertain {
-                            clone.problem = None;
-                        }
-                    }
+                if let Some(clone) = &mut folder.clone
+                    && !clone.uncertain
+                {
+                    clone.problem = None;
                 }
                 cx.notify();
             }
         };
         let subscriptions = vec![
-            cx.subscribe_in(&source, window, submit),
-            cx.subscribe_in(&parent, window, submit),
+            cx.subscribe_in(&source, window, on_input),
+            cx.subscribe_in(&parent, window, on_input),
         ];
         source.update(cx, |state, cx| state.focus(window, cx));
-        if let Some(folder) = &mut self.server_folder {
-            folder.problem = None;
-            folder.clone = Some(ServerClone {
-                source,
-                picked: None,
-                parent,
-                running: None,
-                progress: None,
-                problem: None,
-                uncertain: false,
-                _poll: None,
-                _subscriptions: subscriptions,
-            });
-        }
+        self.problem = None;
+        self.clone = Some(ServerClone {
+            source,
+            picked: None,
+            parent,
+            running: None,
+            progress: None,
+            problem: None,
+            uncertain: false,
+            _poll: None,
+            _subscriptions: subscriptions,
+        });
         cx.notify();
     }
 
-    /// Clones on the field's server, reads git's progress there every `POLL`, and opens the clone when it ends.
-    pub(super) fn start_server_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .server_folder
-            .as_ref()
-            .is_some_and(|folder| !self.project_target_ready(Some(&folder.machine), true))
-        {
-            return;
-        }
-        let Some(folder) = &mut self.server_folder else {
-            return;
-        };
-        let machine = folder.machine.clone();
-        let Some(clone) = &mut folder.clone else {
+    /// The repository was picked from GitHub by `name`: Repository shows it. Answers the field to fill with its URL.
+    pub(super) fn pick(&mut self, name: SharedString) -> Option<Entity<InputState>> {
+        let clone = self.clone.as_mut()?;
+        clone.picked = Some(name);
+        Some(clone.source.clone())
+    }
+
+    /// Clones on the field's server and reads git's progress there every `POLL`; [`ServerFolderEvent::Opened`] when
+    /// the clone made its project.
+    fn start_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let machine = self.machine.clone();
+        let Some(clone) = &mut self.clone else {
             return;
         };
         let source = clone.source.read(cx).value().trim().to_string();
@@ -278,8 +202,8 @@ impl Workspace {
                 let progress = crate::machines::get()
                     .clone_progress(&poll_machine, &poll_request)
                     .await;
-                let alive = this.update(cx, |this, cx| {
-                    let Some(clone) = this.server_clone_running(&poll_request) else {
+                let alive = this.update(cx, |folder, cx| {
+                    let Some(clone) = folder.clone_running(&poll_request) else {
                         return false;
                     };
                     if progress.is_some() {
@@ -297,21 +221,14 @@ impl Workspace {
             let cloned = crate::machines::get()
                 .clone_project(&machine, &source, &parent, &request)
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.server_clone_running(&request).is_none() {
+            let _ = this.update(cx, |folder, cx| {
+                if folder.clone_running(&request).is_none() {
                     return;
                 }
                 match cloned {
-                    Ok(project) => {
-                        if this.server_folder.as_ref().is_some_and(|folder| !folder.in_menu) {
-                            this.project_dialog = None;
-                        }
-                        this.server_folder = None;
-                        this.refresh_code(cx);
-                        this.open_new_code_in(project, window, cx);
-                    }
+                    Ok(project) => cx.emit(ServerFolderEvent::Opened(project)),
                     Err(error) => {
-                        if let Some(clone) = this.server_clone_running(&request) {
+                        if let Some(clone) = folder.clone_running(&request) {
                             clone.running = None;
                             clone.progress = None;
                             clone._poll = None;
@@ -332,12 +249,125 @@ impl Workspace {
     }
 
     /// The open clone form while clone `request` runs from it.
-    fn server_clone_running(&mut self, request: &str) -> Option<&mut ServerClone> {
-        self.server_folder
-            .as_mut()?
-            .clone
+    fn clone_running(&mut self, request: &str) -> Option<&mut ServerClone> {
+        self.clone
             .as_mut()
             .filter(|clone| clone.running.as_deref() == Some(request))
+    }
+}
+
+impl Workspace {
+    /// Open Add a project with this server selected. A running request keeps its existing dialog.
+    pub(super) fn toggle_server_folder(&mut self, machine: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_project_dialog(Some(machine.to_string()), window, cx);
+    }
+
+    /// Opens server `machine`'s field in New session's project menu, with the clone form when `clone`.
+    pub(super) fn open_server_folder_in_menu(
+        &mut self,
+        machine: &str,
+        clone: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.clones.server_cloning(cx) {
+            return;
+        }
+        self.open_server_folder(machine, true, window, cx);
+        if clone {
+            self.open_server_clone(window, cx);
+        }
+    }
+
+    /// The server whose field is open in New session's project menu.
+    pub(super) fn server_folder_in_menu<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        self.clones
+            .server()
+            .map(|folder| folder.read(cx))
+            .filter(|folder| folder.in_menu)
+            .map(|folder| folder.machine.as_str())
+    }
+
+    /// The project menu opens afresh: a field it left open, with no clone running, goes (the picker's `setCloning`).
+    pub(super) fn drop_idle_menu_server_folder(&mut self, cx: &App) {
+        if self
+            .clones
+            .server()
+            .is_some_and(|folder| folder.read(cx).in_menu && !folder.read(cx).cloning())
+        {
+            self.clones.close_server();
+        }
+    }
+
+    pub(super) fn open_server_folder(
+        &mut self,
+        machine: &str,
+        in_menu: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.server_name(machine);
+        let folder = cx.new(|cx| ServerFolder::new(machine, &name, in_menu, window, cx));
+        let subscriptions = [
+            cx.subscribe_in(
+                &folder,
+                window,
+                |this, folder, event: &ServerFolderEvent, window, cx| match event {
+                    ServerFolderEvent::SubmitFolder => this.add_server_folder(window, cx),
+                    ServerFolderEvent::SubmitClone => this.start_server_clone(window, cx),
+                    ServerFolderEvent::Opened(project) => {
+                        if !folder.read(cx).in_menu {
+                            this.project_dialog = None;
+                        }
+                        this.clones.close_server();
+                        this.refresh_code(cx);
+                        this.open_new_code_in(project.clone(), window, cx);
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.observe(&folder, |_, _, cx| cx.notify()),
+        ];
+        self.clones.open_server(folder, subscriptions);
+        cx.notify();
+    }
+
+    fn server_name(&self, machine: &str) -> String {
+        self.servers
+            .iter()
+            .find(|server| server.id == machine)
+            .map_or_else(|| "the server".to_string(), |server| server.name.clone())
+    }
+
+    /// The open field, when its server is ready for a request (`clone`: a clone rather than a folder).
+    fn ready_server_folder(&self, clone: bool, cx: &App) -> Option<Entity<ServerFolder>> {
+        self.clones
+            .server()
+            .filter(|folder| self.project_target_ready(Some(&folder.read(cx).machine), clone))
+            .cloned()
+    }
+
+    /// Adds the folder typed as a project on its server, then opens a new session in it.
+    pub(super) fn add_server_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(folder) = self.ready_server_folder(false, cx) {
+            folder.update(cx, |folder, cx| folder.add(window, cx));
+        }
+    }
+
+    /// Shows the clone form in the open field: Repository, and Into (the server's home folder to start).
+    pub(super) fn open_server_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.clones.server().cloned() else {
+            return;
+        };
+        let name = self.server_name(&folder.read(cx).machine);
+        folder.update(cx, |folder, cx| folder.open_clone(&name, window, cx));
+    }
+
+    /// Clones on the field's server, and opens the clone when it ends.
+    pub(super) fn start_server_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(folder) = self.ready_server_folder(true, cx) {
+            folder.update(cx, |folder, cx| folder.start_clone(window, cx));
+        }
     }
 
     /// The field for server `machine`, while it is open there: under its head in the sidebar, or in New session's
@@ -347,19 +377,20 @@ impl Workspace {
         machine: &str,
         in_menu: bool,
         palette: Palette,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let folder = self
-            .server_folder
-            .as_ref()
+            .clones
+            .server()
+            .map(|folder| folder.read(cx))
             .filter(|folder| folder.machine == machine && folder.in_menu == in_menu)?;
         let clones = self
             .servers
             .iter()
             .any(|server| server.id == machine && crate::machines::clones(&server.status));
         let close = small_button("server-folder-close", Lucide::X, palette).on_click(cx.listener(|this, _, _, cx| {
-            if this.server_folder.as_ref().is_some_and(|folder| !folder.cloning()) {
-                this.server_folder = None;
+            if !this.clones.server_cloning(cx) {
+                this.clones.close_server();
                 cx.notify();
             }
         }));
@@ -439,7 +470,7 @@ impl Workspace {
         name: &str,
         close: Stateful<Div>,
         palette: Palette,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let running = clone.running.is_some();
         let can_clone = !running

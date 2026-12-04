@@ -1,5 +1,6 @@
 //! Subsessions of another agent through the public workbench, with the stand-ins: an agent Gateway has no route for
-//! runs on the person's own sign-in, a signed-out agent's failure reaches the parent as its result, the person's
+//! runs on the person's own sign-in, and only once the person turns it on for subsessions (it is off by default), a
+//! signed-out agent's failure reaches the parent as its result, the person's
 //! "Enable cross-agent subsessions" switch, turned off, refuses another agent on both routes, and a mode the agent
 //! does not offer is refused rather than run looser. Each test replays one scenario.
 
@@ -8,7 +9,9 @@ mod support;
 use std::time::Duration;
 
 use nexus_workbench::event::{SessionAgent, Via};
-use nexus_workbench::{Limits, NewThread, OrchCode, ResultStatus, Subsessions, Wait, WaitMode};
+use nexus_workbench::{
+    HandOff, Limits, NewThread, OrchCode, ResultStatus, SubsessionAgents, Subsessions, Wait, WaitMode,
+};
 use support::*;
 
 /// The parent's wait for `child`, answered once it ended.
@@ -32,13 +35,40 @@ async fn result_of(s: &Setup, parent: &str, child: &str) -> nexus_workbench::Ses
         .unwrap_or_else(|| panic!("no result for {child}"))
 }
 
-/// A Claude Code lead on Gateway starts an Antigravity subsession: it runs on the person's Google sign-in, as Gateway
-/// has no route for Antigravity, and its answer reaches the lead.
+/// Antigravity is off for subsessions by default: a lead can neither start one nor hand off to one, and the refusal
+/// names the setting. Turned on, a Claude Code lead on Gateway starts one: it runs on the person's Google sign-in, as
+/// Gateway has no route for Antigravity, and its answer reaches the lead.
 #[tokio::test]
 async fn an_antigravity_subsession_of_a_gateway_lead_runs_on_the_persons_own_sign_in() {
     let s = setup("agents-antigravity", Limits::default());
     let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
     assert_eq!(lead.via, Via::Nexus);
+    let refused = s
+        .workbench
+        .start_child(&lead.id, child(SessionAgent::Antigravity, "Review the changelog"))
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("started Antigravity while it is off"));
+    assert_eq!(refused.code, OrchCode::AgentNotAllowed);
+    assert!(
+        refused.message.contains("turned Antigravity off for subsessions")
+            && refused.message.contains("Settings › Code › Subsessions"),
+        "{}",
+        refused.message
+    );
+    let hand_off = HandOff {
+        agent: SessionAgent::Antigravity,
+        prompt: "Go on with the release".into(),
+        title: None,
+        model: None,
+        effort: None,
+    };
+    let refused = s.workbench.hand_off(&lead.id, hand_off).await.err();
+    assert_eq!(refused.map(|e| e.code), Some(OrchCode::AgentNotAllowed));
+    s.workbench.set_subsessions(Subsessions {
+        agents: SubsessionAgents::all(),
+        ..Subsessions::default()
+    });
     let done = finished_child(&s, &lead.id, child(SessionAgent::Antigravity, "Review the changelog")).await;
     assert_eq!(
         (done.agent, done.via, done.account),
@@ -64,7 +94,7 @@ async fn an_antigravity_subsession_of_a_gateway_lead_runs_on_the_persons_own_sig
 /// own failure is the subsession's result, naming the agent and where to sign in.
 #[tokio::test]
 async fn a_signed_out_agents_failure_reaches_the_parent_as_its_result() {
-    let s = setup("agents-signed-out", Limits::default());
+    let s = setup_all_agents("agents-signed-out", Limits::default());
     s.host
         .extra
         .lock()

@@ -10,8 +10,9 @@ use nexus_client::config::{ManagedConfig, load_managed_config, managed_config_pa
 
 use crate::chat_width::ChatWidth;
 use crate::policy::{self, Policy};
+use nexus_workbench::event::SessionAgent;
 use nexus_workbench::session_choice::Preference;
-use nexus_workbench::{Limits, Subsessions, WatchNoticeLimit};
+use nexus_workbench::{Limits, SubsessionAgents, Subsessions, WatchNoticeLimit};
 use serde::{Deserialize, Serialize};
 
 /// Where a fresh install points before anyone changes it: production Nexus Gateway.
@@ -202,6 +203,10 @@ pub struct Settings {
     /// ([`Settings::cross_project_subsessions_on`]); written only once the person changed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cross_project_subsessions: Option<bool>,
+    /// The person's per-agent switches in Settings › Subsessions, by agent id (`antigravity`): whether an agent may
+    /// start sessions of it. An agent not here keeps its default ([`SubsessionAgents::default`]: all but Antigravity).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub subsession_agents: BTreeMap<String, bool>,
     /// The Gateways signed in to before, other than the current one (`gateway_url`, whose organization and kind are
     /// `org` and `kind`). Settings lists them to switch back without signing in again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -763,8 +768,20 @@ impl Settings {
         self.cross_project_subsessions = Some(on);
     }
 
+    /// The person's choice for `agent` in Settings › Subsessions, as the page saves it.
+    pub fn set_subsession_agent(&mut self, agent: SessionAgent, on: bool) {
+        self.subsession_agents.insert(agent.as_str().to_string(), on);
+    }
+
     /// The workbench settings for subsessions and watched command wake-ups.
     pub fn subsessions(&self) -> Subsessions {
+        let agents = self
+            .subsession_agents
+            .iter()
+            .filter_map(|(id, on)| Some((SessionAgent::parse(id)?, *on)))
+            .fold(SubsessionAgents::default(), |agents, (agent, on)| {
+                agents.with(agent, on)
+            });
         Subsessions {
             on: self.subsessions_on(),
             first_start: self.subsessions_first_start.unwrap_or_default(),
@@ -772,6 +789,7 @@ impl Settings {
             watch_notice_limit: self.watch_notice_limit,
             cross_agent_off: !self.cross_agent_subsessions_on(),
             cross_project_on: self.cross_project_subsessions_on(),
+            agents,
         }
     }
 }
@@ -1259,6 +1277,31 @@ mod tests {
         }
     }
 
+    /// A file written before the per-agent switches keeps Antigravity off for subsessions. Only a switch the person
+    /// changed is written, it reaches the engine, and an agent id this build does not know is kept but ignored.
+    #[test]
+    fn subsession_agents_keep_antigravity_off_until_turned_on() {
+        let older: Settings =
+            serde_json::from_str(r#"{"subsessions":true}"#).expect("a file without the switches reads");
+        assert_eq!(older.subsessions().agents, SubsessionAgents::default());
+        assert!(!older.subsessions().agents.allows(SessionAgent::Antigravity));
+        let mut set = Settings::default();
+        set.set_subsession_agent(SessionAgent::Antigravity, true);
+        set.set_subsession_agent(SessionAgent::Codex, false);
+        let saved = serde_json::to_value(&set).expect("the settings serialize");
+        assert_eq!(
+            saved,
+            serde_json::json!({ "subsessionAgents": { "antigravity": true, "codex": false } })
+        );
+        let mut again: Settings = serde_json::from_value(saved).expect("the setting reads");
+        assert_eq!(again, set, "it round-trips");
+        let agents = again.subsessions().agents;
+        assert!(agents.allows(SessionAgent::Antigravity) && agents.allows(SessionAgent::Claude));
+        assert!(!agents.allows(SessionAgent::Codex));
+        again.subsession_agents.insert("gemini".into(), false);
+        assert_eq!(again.subsessions().agents, agents, "an unknown agent changes nothing");
+    }
+
     #[test]
     fn watch_notice_limit_defaults_and_round_trips() {
         use serde_json::json;
@@ -1325,6 +1368,7 @@ mod tests {
                 watch_notice_limit: WatchNoticeLimit::default(),
                 cross_agent_off: false,
                 cross_project_on: true,
+                agents: SubsessionAgents::default(),
             }
         );
         assert_eq!(
