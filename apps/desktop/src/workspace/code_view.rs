@@ -82,7 +82,8 @@ pub(super) struct Editing {
     /// The message's event.
     pub seq: i64,
     pub input: Entity<TextareaState>,
-    pub images: Vec<nexus_workbench::event::Image>,
+    /// The message's images, then what the person adds or removes while editing.
+    pub attachments: message_editor::EditAttachments,
     pub busy: bool,
     pub error: Option<SharedString>,
     _subscription: Subscription,
@@ -1844,11 +1845,11 @@ impl Workspace {
             .pt(px(10.))
             .map(|column| {
                 let content = match editing {
+                    // The message's images are the editor's chips now.
                     Some(editing) => v_flex()
                         .w_full()
                         .items_end()
                         .gap(px(8.))
-                        .children(images)
                         .child(render_editor(editing, running, palette, cx))
                         .child(message_editor::replaced_line(
                             message_editor::replies_after(&view.blocks, seq),
@@ -2054,11 +2055,15 @@ impl Workspace {
                 _ => None,
             })
             .unwrap_or_default();
+        let attachments = message_editor::EditAttachments::new(
+            crate::attachments::restored_images(&view.id, seq, &images),
+            crate::attachments::Target::Code,
+        );
         view.rewinding = None;
         view.editing = Some(Editing {
             seq,
             input,
-            images,
+            attachments,
             busy: false,
             error: None,
             _subscription: subscription,
@@ -2076,8 +2081,9 @@ impl Workspace {
         }
     }
 
-    /// Send the edited message (`user-message.tsx`'s `rewind(true)`): rewind to before it, then send the new text.
-    /// The later messages stay, dimmed; files stay as they are. A failed rewind keeps the editor open with the error.
+    /// Send the edited message (`user-message.tsx`'s `rewind(true)`): rewind to before it, then send the new text with
+    /// the editor's attachments. The later messages stay, dimmed; files stay as they are. A failed rewind keeps the
+    /// editor open with the error.
     fn send_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.code_running() {
             return;
@@ -2085,13 +2091,17 @@ impl Workspace {
         let View::Code(view) = &mut self.view else {
             return;
         };
-        let Some(editing) = view.editing.as_mut().filter(|editing| !editing.busy) else {
+        let Some(editing) = view
+            .editing
+            .as_mut()
+            .filter(|editing| !editing.busy && editing.attachments.attaching == 0)
+        else {
             return;
         };
         let text = editing.input.read(cx).value().to_string();
-        let images = editing.images.clone();
+        let draft = editing.attachments.draft.clone();
         let Some([EditCall::Rewind { thread, seq }, EditCall::Send { text, .. }]) =
-            edit_calls(&view.id, editing.seq, &text, images.len())
+            edit_calls(&view.id, editing.seq, &text, editing.attachments.count())
         else {
             return;
         };
@@ -2105,13 +2115,7 @@ impl Workspace {
             let rewind = rewind.await.unwrap_or_else(|_| Err("The rewind was cancelled.".into()));
             let rewound = rewind.is_ok();
             let answer = match rewind {
-                Ok(_) => runs
-                    .call(
-                        "wb_send",
-                        serde_json::json!({"threadId": thread, "text": text, "images": images}),
-                    )
-                    .await
-                    .unwrap_or_else(|_| Err("The edited message's answer was lost.".into())),
+                Ok(_) => message_editor::send_edited(runs, thread.clone(), text.clone(), draft.clone()).await,
                 Err(error) => Err(error),
             };
             let _ = this.update_in(cx, |this, window, cx| {
@@ -2129,11 +2133,7 @@ impl Workspace {
                     }
                     Err(error) if rewound => {
                         view.editing = None;
-                        this.put_back(&text, window, cx);
-                        crate::attachments::append_restored(
-                            &mut this.draft,
-                            crate::attachments::restored_images(&thread, seq, &images),
-                        );
+                        this.put_back_prompt(&text, draft, window, cx);
                         this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
                         this.refresh_code(cx);
                     }
@@ -4436,9 +4436,9 @@ pub(super) enum EditCall {
     Send { thread: String, text: String },
 }
 
-/// The calls that send `text` in place of message `seq`; none for an empty edit.
-pub(super) fn edit_calls(thread: &str, seq: i64, text: &str, images: usize) -> Option<[EditCall; 2]> {
-    if text.trim().is_empty() && images == 0 {
+/// The calls that send `text` and its `attachments` (how many) in place of message `seq`; none for an edit with neither.
+pub(super) fn edit_calls(thread: &str, seq: i64, text: &str, attachments: usize) -> Option<[EditCall; 2]> {
+    if text.trim().is_empty() && attachments == 0 {
         return None;
     }
     Some([
@@ -4499,11 +4499,22 @@ pub(super) fn restore_question(files: u32) -> String {
     }
 }
 
-/// The editor in a message's place (`message_editor.rs`): the composer's field, then Esc, Cancel and Send.
+/// Where the open session holds the attachments of the message being edited ([`message_editor::Slot`]).
+pub(super) fn edit_attachments(this: &mut Workspace) -> Option<&mut message_editor::EditAttachments> {
+    match &mut this.view {
+        View::Code(view) => view.editing.as_mut().map(|editing| &mut editing.attachments),
+        _ => None,
+    }
+}
+
+/// The editor in a message's place (`message_editor.rs`): the composer's field with the message's attachments, then
+/// the + that attaches, Esc, Cancel and Send.
 fn render_editor(editing: &Editing, running: bool, palette: Palette, cx: &mut Context<Workspace>) -> impl IntoElement {
     let busy = editing.busy;
-    let empty = editing.input.read(cx).value().trim().is_empty() && editing.images.is_empty();
-    let enabled = !busy && !empty && !running;
+    let held = &editing.attachments;
+    let enabled =
+        !running && message_editor::can_send(&editing.input.read(cx).value(), held.count(), held.attaching, busy);
+    let parts = held.parts(edit_attachments, palette, cx);
     let cancel = super::code_dock::answer_button("edit-cancel", "Cancel", false, !busy, palette)
         .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)));
     let send = super::code_dock::answer_button(
@@ -4515,14 +4526,22 @@ fn render_editor(editing: &Editing, running: bool, palette: Palette, cx: &mut Co
     )
     .when(enabled, |button| button.child(message_editor::enter_hint(palette)))
     .on_click(cx.listener(|this, _, window, cx| this.send_edit(window, cx)));
-    message_editor::render(&editing.input, None, editing.error.clone(), cancel, send, palette)
-        // Esc leaves the editor, as the Nexus app's.
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.key == "escape" {
-                cx.stop_propagation();
-                this.cancel_edit(window, cx);
-            }
-        }))
+    message_editor::render(
+        &editing.input,
+        Some(parts),
+        None,
+        editing.error.clone(),
+        cancel,
+        send,
+        palette,
+    )
+    // Esc leaves the editor, as the Nexus app's.
+    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+        if event.keystroke.key == "escape" {
+            cx.stop_propagation();
+            this.cancel_edit(window, cx);
+        }
+    }))
 }
 
 /// "Restore to here"'s confirmation (`revert-turn.tsx`'s popover): how many files would change, then Cancel and

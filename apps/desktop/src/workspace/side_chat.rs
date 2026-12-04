@@ -440,8 +440,15 @@ impl SideChat {
         }
     }
 
+    /// Files dropped or picked: they attach to the message being edited, which is then the one place to type, or else
+    /// to the composer.
     pub fn attach_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
-        self.attach_files(paths.iter().map(|p| crate::attachments::from_path(p)).collect(), cx);
+        let files = paths.iter().map(|p| crate::attachments::from_path(p)).collect();
+        if self.editing.is_some() {
+            super::message_editor::attach(self, files, edit::edit_attachments, cx);
+        } else {
+            self.attach_files(files, cx);
+        }
     }
 
     fn attach_files(&mut self, files: Vec<crate::attachments::Incoming>, cx: &mut Context<Self>) {

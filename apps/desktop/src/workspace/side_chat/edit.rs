@@ -3,7 +3,9 @@
 //! messages stay, dimmed; files stay as they are. Both ask the engine (`wb_rewind_message`), so a side chat on a
 //! server takes them too.
 use super::*;
+use crate::attachments::Draft;
 use crate::workspace::code_view::{EditCall, edit_calls, restored_draft};
+use crate::workspace::message_editor::{self, EditAttachments};
 use nexus_workbench::event::Image;
 
 /// Rewind's confirmation under message `seq`.
@@ -17,16 +19,24 @@ pub(super) struct Rewinding {
 pub(super) struct Editing {
     pub(super) seq: i64,
     pub(super) input: Entity<TextareaState>,
-    images: Vec<Image>,
+    /// The message's images, then what the person adds or removes while editing.
+    pub(super) attachments: EditAttachments,
     pub(super) busy: bool,
     pub(super) error: Option<String>,
     _subscription: Subscription,
 }
 
 impl Editing {
-    pub(super) fn empty(&self, cx: &App) -> bool {
-        self.input.read(cx).value().trim().is_empty() && self.images.is_empty()
+    /// Whether Send may go: some text or an attachment, every attach read, no send under way.
+    pub(super) fn sendable(&self, cx: &App) -> bool {
+        let held = &self.attachments;
+        message_editor::can_send(&self.input.read(cx).value(), held.count(), held.attaching, self.busy)
     }
+}
+
+/// Where the side chat holds the attachments of the message being edited ([`message_editor::Slot`]).
+pub(super) fn edit_attachments(this: &mut SideChat) -> Option<&mut EditAttachments> {
+    this.editing.as_mut().map(|editing| &mut editing.attachments)
 }
 
 impl SideChat {
@@ -93,7 +103,8 @@ impl SideChat {
                 match answer {
                     Ok(_) => {
                         this.rewinding = None;
-                        this.put_back(&text, &images, seq, window, cx);
+                        let draft = crate::attachments::restored_images(&this.summary.id, seq, &images);
+                        this.put_back(&text, draft, window, cx);
                         this.read_now();
                     }
                     Err(error) => {
@@ -110,15 +121,30 @@ impl SideChat {
         cx.notify();
     }
 
-    /// A rewound message back in the composer, under what is already typed, its images with it.
-    fn put_back(&mut self, text: &str, images: &[Image], seq: i64, window: &mut Window, cx: &mut Context<Self>) {
+    /// A rewound message back in the composer, under what is already typed, its attachments with it.
+    fn put_back(&mut self, text: &str, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.input.read(cx).value().to_string();
         let value = restored_draft(&typed, text);
         self.input.update(cx, |input, cx| input.set_value(value, window, cx));
+        // Images by their stable ids, so a repeated restore adds none twice; files as an attach adds them.
+        let Draft { images, files, .. } = draft;
         crate::attachments::append_restored(
             &mut self.draft,
-            crate::attachments::restored_images(&self.summary.id, seq, images),
+            Draft {
+                images,
+                ..Draft::default()
+            },
         );
+        if !files.is_empty() {
+            let prepared = crate::attachments::Prepared {
+                files,
+                ..Default::default()
+            };
+            if let Some(problem) = crate::attachments::merge(&mut self.draft, prepared) {
+                self.problem = Some(problem);
+            }
+        }
+        self.draft_revision = self.draft_revision.wrapping_add(1);
         self.input.focus_handle(cx).focus(window, cx);
     }
 
@@ -148,11 +174,15 @@ impl SideChat {
                 this.send_edit(window, cx);
             }
         });
+        let attachments = EditAttachments::new(
+            crate::attachments::restored_images(&self.summary.id, seq, &images),
+            crate::attachments::Target::Code,
+        );
         self.rewinding = None;
         self.editing = Some(Editing {
             seq,
             input,
-            images,
+            attachments,
             busy: false,
             error: None,
             _subscription: subscription,
@@ -168,20 +198,25 @@ impl SideChat {
         }
     }
 
-    /// Send the edited message: rewind to before it, then send the new text. A failed rewind keeps the editor open
-    /// with the error; a send that fails after the rewind puts the text back in the composer.
+    /// Send the edited message: rewind to before it, then send the new text with the editor's attachments. A failed
+    /// rewind keeps the editor open with the error; a send that fails after the rewind puts the text and attachments
+    /// back in the composer.
     pub(super) fn send_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.summary.status.busy() {
             return;
         }
         let thread = self.summary.id.clone();
-        let Some(editing) = self.editing.as_mut().filter(|editing| !editing.busy) else {
+        let Some(editing) = self
+            .editing
+            .as_mut()
+            .filter(|editing| !editing.busy && editing.attachments.attaching == 0)
+        else {
             return;
         };
         let text = editing.input.read(cx).value().to_string();
-        let images = editing.images.clone();
+        let draft = editing.attachments.draft.clone();
         let Some([EditCall::Rewind { seq, .. }, EditCall::Send { text, .. }]) =
-            edit_calls(&thread, editing.seq, &text, images.len())
+            edit_calls(&thread, editing.seq, &text, editing.attachments.count())
         else {
             return;
         };
@@ -193,10 +228,7 @@ impl SideChat {
             let rewind = rewind.await.unwrap_or_else(|_| Err("The rewind was cancelled.".into()));
             let rewound = rewind.is_ok();
             let answer = match rewind {
-                Ok(_) => runs
-                    .call("wb_send", json!({"threadId": thread, "text": text, "images": images}))
-                    .await
-                    .unwrap_or_else(|_| Err("The edited message's answer was lost.".into())),
+                Ok(_) => message_editor::send_edited(runs, thread, text.clone(), draft.clone()).await,
                 Err(error) => Err(error),
             };
             let _ = this.update_in(cx, |this, window, cx| {
@@ -211,7 +243,7 @@ impl SideChat {
                     }
                     Err(error) if rewound => {
                         this.editing = None;
-                        this.put_back(&text, &images, seq, window, cx);
+                        this.put_back(&text, draft, window, cx);
                         this.problem = Some(error);
                         this.read_now();
                     }
