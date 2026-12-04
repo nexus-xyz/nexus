@@ -370,8 +370,17 @@ impl GatewayBackend {
         Ok(answer.map(|_| ()))
     }
 
-    /// Reads this computer's inbox: every thread's commands, opened or refused ([`open_listed`]).
+    /// Reads this computer's inbox: every thread's commands, opened or refused ([`open_listed`]). A sender the cached
+    /// directory does not know reads the directory again, and the inbox with it.
     pub(super) async fn read_control(&self) -> Result<Inbox> {
+        let inbox = self.read_control_once().await?;
+        if unknown_sender(&inbox) && self.directory_again().await.is_some() {
+            return self.read_control_once().await;
+        }
+        Ok(inbox)
+    }
+
+    async fn read_control_once(&self) -> Result<Inbox> {
         let (trusted, answer) = self
             .directory_and(|me| format!("/v1/devices/{me}/code-commands"))
             .await?;
@@ -417,6 +426,14 @@ impl GatewayBackend {
     /// One thread's commands for this computer (`GET /v1/threads/{thread}/commands`), opened or refused. Other threads'
     /// commands cannot fill this read. An older Gateway that answers 404 gets the device inbox, kept to `thread`.
     pub(super) async fn read_thread_control(&self, thread: &str) -> Result<Inbox> {
+        let inbox = self.read_thread_control_once(thread).await?;
+        if unknown_sender(&inbox) && self.directory_again().await.is_some() {
+            return self.read_thread_control_once(thread).await;
+        }
+        Ok(inbox)
+    }
+
+    async fn read_thread_control_once(&self, thread: &str) -> Result<Inbox> {
         thread_path(thread)?;
         let (trusted, answer) = self
             .directory_and(|me| format!("/v1/threads/{thread}/commands?runnerDeviceId={}", query_value(me)))
@@ -514,6 +531,14 @@ impl GatewayBackend {
         }
         Ok(())
     }
+}
+
+/// Whether `inbox` refused a command because the cached directory does not know its sender.
+fn unknown_sender(inbox: &Inbox) -> bool {
+    inbox
+        .refused
+        .iter()
+        .any(|refused| refused.reason == Refusal::UnknownSender)
 }
 
 /// Whether a claim answer of `claimed: false` names a command this computer already holds: claimed by `runner` with no

@@ -21,10 +21,12 @@ use super::{
 };
 use crate::Result;
 
+mod cache;
 mod computer;
 mod control;
 #[cfg(test)]
 mod inbox_tests;
+mod link;
 mod org;
 mod team;
 mod team_policy;
@@ -69,6 +71,9 @@ pub struct GatewayBackend {
     hindrance: std::sync::Mutex<Option<super::control::Hindrance>>,
     /// The trusted devices the last verified directory named.
     holders: std::sync::Mutex<Holders>,
+    /// `GET /v1/devices` and `GET /v1/orgs/settings`, as last read: no pass reads them again (LINK.md, What stays on
+    /// Gateway).
+    cache: cache::Cache,
 }
 
 /// The trusted devices a verified directory named.
@@ -258,13 +263,49 @@ impl GatewayBackend {
             clock: control::Clock::default(),
             hindrance: std::sync::Mutex::new(None),
             holders: std::sync::Mutex::new(Holders::default()),
+            cache: cache::Cache::default(),
         };
         // The device list's trust, read now so the Remote control default is right before the first sync. An
         // unanswered read leaves approvals, and the next read of the list sets it.
         if let Ok(answer) = backend.client.get("/v1/devices").await {
+            backend.cache.keep_devices(&answer);
             backend.note_trust(&answer);
         }
         Ok(backend)
+    }
+
+    /// `GET /v1/devices`, from the cache while it stands ([`cache::MAX_AGE`]).
+    async fn devices(&self) -> std::result::Result<Value, String> {
+        if let Some(answer) = self.cache.devices() {
+            return Ok(answer);
+        }
+        let answer = self.client.get("/v1/devices").await.map_err(|error| refusal(&error))?;
+        self.cache.keep_devices(&answer);
+        Ok(answer)
+    }
+
+    /// `GET /v1/orgs/settings`, from the cache while it stands.
+    pub(super) async fn org_settings(&self) -> std::result::Result<Value, String> {
+        if let Some(answer) = self.cache.settings() {
+            return Ok(answer);
+        }
+        let answer = self
+            .client
+            .get("/v1/orgs/settings")
+            .await
+            .map_err(|error| refusal(&error))?;
+        self.cache.keep_settings(&answer);
+        Ok(answer)
+    }
+
+    /// The directory read again from Gateway, when a device the cache does not know signed something. None when it was
+    /// read for that reason a moment ago (`cache::UNKNOWN_EVERY`).
+    async fn directory_again(&self) -> Option<std::result::Result<Trusted, String>> {
+        if !self.cache.may_refresh() {
+            return None;
+        }
+        self.cache.forget_devices();
+        Some(self.directory().await)
     }
 
     /// Keeps the trust this computer follows for a `GET /v1/devices` answer, for [`Backend::device_trust`]. Gateway's
@@ -281,7 +322,7 @@ impl GatewayBackend {
     }
 
     async fn directory(&self) -> std::result::Result<Trusted, String> {
-        let answer = self.client.get("/v1/devices").await.map_err(|error| refusal(&error))?;
+        let answer = self.devices().await?;
         let listed: Vec<Listed> = answer
             .get("devices")
             .cloned()
@@ -711,6 +752,30 @@ impl Backend for GatewayBackend {
         Box::pin(async move { self.watch_control(&wake).await })
     }
 
+    fn link_access(&self) -> Option<super::LinkAccess> {
+        self.access()
+    }
+
+    fn link_sign(&self, message: &[u8]) -> Option<[u8; 64]> {
+        self.sign_link(message)
+    }
+
+    fn link_device(&self) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async move { self.me().await })
+    }
+
+    fn link_phone<'a>(&'a self, device: &'a str) -> BoxFuture<'a, Option<[u8; 32]>> {
+        Box::pin(self.phone_key(device))
+    }
+
+    fn link_peers(&self, linked: bool) {
+        self.cache.linked(linked);
+    }
+
+    fn refresh_directory(&self) {
+        self.cache.forget();
+    }
+
     fn identity(&self) -> &Identity {
         &self.identity
     }
@@ -721,11 +786,7 @@ impl Backend for GatewayBackend {
 
     fn policy(&self) -> BoxFuture<'_, Result<Policy>> {
         Box::pin(async move {
-            let settings = self
-                .client
-                .get("/v1/orgs/settings")
-                .await
-                .map_err(|error| refusal(&error))?;
+            let settings = self.org_settings().await?;
             Ok(Policy {
                 content: content_policy(&settings)?,
             })

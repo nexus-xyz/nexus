@@ -180,6 +180,42 @@ pub trait Backend: Send + Sync {
     fn control_watch(&self, _wake: Arc<tokio::sync::Notify>) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Err(NO_CONTROL_WATCH.to_string()) })
     }
+    /// The device link (LINK.md): who this computer is to Gateway's link routes and to a phone. None, the default: no
+    /// link. No network.
+    fn link_access(&self) -> Option<LinkAccess> {
+        None
+    }
+    /// This device's Ed25519 signature for the link: `auth` bytes over a handshake hash, or a Gateway proof text.
+    fn link_sign(&self, _message: &[u8]) -> Option<[u8; 64]> {
+        None
+    }
+    /// This device's id, from the cached directory.
+    fn link_device(&self) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async { Err("device link: this backend has no link".to_string()) })
+    }
+    /// A phone's Ed25519 signing key when it is one of the person's verified holders, from the cached directory. A device
+    /// the cache does not know refreshes the directory once.
+    fn link_phone<'a>(&'a self, _device: &'a str) -> BoxFuture<'a, Option<[u8; 32]>> {
+        Box::pin(async { None })
+    }
+    /// Says whether a phone is linked now. The directory is then read again at least once a minute, so a phone revoked
+    /// elsewhere is dropped within a minute.
+    fn link_peers(&self, _linked: bool) {}
+    /// Drops the cached directory and organization settings: the next read asks Gateway.
+    fn refresh_directory(&self) {}
+}
+
+/// Who this computer is on the device link, for [`Backend::link_access`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkAccess {
+    /// Gateway's base URL, as the person's client uses it.
+    pub gateway: String,
+    pub tenant_id: String,
+    pub person_id: String,
+    /// The person's token, for the host connection's `Authorization`.
+    pub token: String,
+    /// `x-nexus-client`.
+    pub client: String,
 }
 
 /// [`Backend::control_watch`]'s answer from a backend that has no live stream.

@@ -209,10 +209,10 @@ async fn a_thread_s_commands_come_from_its_own_inbox() {
     );
 }
 
-/// A command reads the directory once. The read verifies the sender, and the claim and the result reuse the id it
-/// verified for this device. Each read of commands verifies the directory again.
+/// Commands read the cached directory: no read of commands reads it again (LINK.md). The read verifies the sender
+/// against it, and the claim and the result reuse the id it verified for this device.
 #[tokio::test]
-async fn a_command_reads_the_directory_once() {
+async fn a_command_reads_the_cached_directory() {
     let fixture = Fixture::new().await;
     let thread = uuid::Uuid::new_v4().to_string();
     let sent = fixture.sent(&thread, "mine");
@@ -227,15 +227,21 @@ async fn a_command_reads_the_directory_once() {
         .control_finish(&thread, &id, true)
         .await
         .expect("result");
-    assert_eq!(fixture.inbox.directory_reads(), before + 1);
     fixture.backend.control_thread_commands(&thread).await.expect("read");
-    assert_eq!(fixture.inbox.directory_reads(), before + 2);
+    assert_eq!(fixture.inbox.directory_reads(), before, "the cache stands");
+    fixture.backend.refresh_directory();
+    fixture.backend.control_thread_commands(&thread).await.expect("read");
+    assert_eq!(
+        fixture.inbox.directory_reads(),
+        before + 1,
+        "a trust change reads it again"
+    );
 }
 
-/// A known id for this device does not delay a revocation: the next read leaves out the revoked phone's command. A
-/// directory that refuses this device forgets its id, so a claim checks again and fails.
+/// A revocation takes effect at the first read after the directory is read again. A directory that refuses this
+/// device forgets its id, so a claim checks again and fails.
 #[tokio::test]
-async fn a_revocation_takes_effect_at_the_next_read() {
+async fn a_revocation_takes_effect_once_the_directory_is_read_again() {
     let fixture = Fixture::new().await;
     let thread = uuid::Uuid::new_v4().to_string();
     let sent = fixture.sent(&thread, "mine");
@@ -245,9 +251,11 @@ async fn a_revocation_takes_effect_at_the_next_read() {
     assert_eq!(texts(&commands), ["mine"]);
     let laptop = fixture.inbox.devices.lock().expect("devices")["devices"][0].clone();
     *fixture.inbox.devices.lock().expect("devices") = json!({ "trust": "gateway", "devices": [laptop] });
+    fixture.backend.refresh_directory();
     let commands = fixture.backend.control_thread_commands(&thread).await.expect("read");
     assert!(commands.is_empty(), "the revoked phone's command does not open");
     *fixture.inbox.devices.lock().expect("devices") = json!({ "trust": "gateway", "devices": [] });
+    fixture.backend.refresh_directory();
     assert!(fixture.backend.control_thread_commands(&thread).await.is_err());
     assert!(fixture.backend.control_claim(&thread, &id).await.is_err());
 }
@@ -267,6 +275,7 @@ async fn a_thread_s_read_returns_the_commands_it_refuses() {
     assert!(opened.refused.is_empty());
     let laptop = fixture.inbox.devices.lock().expect("devices")["devices"][0].clone();
     *fixture.inbox.devices.lock().expect("devices") = json!({ "trust": "gateway", "devices": [laptop] });
+    fixture.backend.refresh_directory();
     let refused = fixture.backend.control_thread_inbox(&mine).await.expect("read");
     assert!(refused.commands.is_empty(), "the revoked phone's command does not open");
     let [one] = refused.refused.as_slice() else {

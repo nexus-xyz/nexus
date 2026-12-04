@@ -155,7 +155,7 @@ struct PairPayload {
 }
 impl GatewayBackend {
     async fn listed(&self) -> Result<Vec<DirectoryDevice>> {
-        let answer = self.client.get("/v1/devices").await.map_err(|e| refusal(&e))?;
+        let answer = self.devices().await?;
         self.note_trust(&answer);
         serde_json::from_value(answer["devices"].clone()).map_err(|_| INVALID.into())
     }
@@ -294,14 +294,25 @@ impl Transport for GatewayBackend {
     fn requests<'a>(&'a self, computer: &'a str) -> BoxFuture<'a, Result<Vec<c::Request>>> {
         Box::pin(async move {
             thread_path(computer)?;
-            let trusted = self.directory().await?;
+            let mut trusted = self.directory().await?;
             let page = self
                 .client
                 .get(&format!("/v1/computers/{computer}/requests/inbox"))
                 .await
                 .map_err(|e| refusal(&e))?;
+            let rows = page["requests"].as_array().ok_or(INVALID)?;
+            let unknown = rows.iter().take(20).any(|row| {
+                row["state"] == "queued"
+                    && row["envelope"]["senderDeviceId"]
+                        .as_str()
+                        .is_some_and(|sender| !trusted.holders.iter().any(|h| h.id == sender))
+            });
+            // A sender the cached directory does not know reads it again.
+            if unknown && let Some(again) = self.directory_again().await {
+                trusted = again?;
+            }
             let mut result = Vec::new();
-            for row in page["requests"].as_array().ok_or(INVALID)?.iter().take(20) {
+            for row in rows.iter().take(20) {
                 if row["state"] != "queued" {
                     continue;
                 }
@@ -514,6 +525,8 @@ impl Transport for GatewayBackend {
                 .post(&format!("/v1/devices/{}/approve", p.sender), body)
                 .await
                 .map_err(|e| refusal(&e))?;
+            // A trust change made here: the next read names the phone.
+            self.cache.forget_devices();
             Ok(())
         })
     }
