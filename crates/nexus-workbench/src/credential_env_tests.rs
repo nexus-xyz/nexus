@@ -119,7 +119,8 @@ async fn no_launch_variable_carries_a_credential_past_the_launcher() {
                 "{route:?}: {name} carries a credential past the launcher"
             );
         }
-        // The servers' own values stay in the app; the remote server's header is Claude Code's to send.
+        // The local servers' values stay in the app. The remote server's header is Claude Code's to send, so its value
+        // is in Claude Code's environment; Settings › MCP servers says so in the remote server's editor.
         assert!(!env.values().any(|value| value == "db-own-value"), "{route:?}");
         assert!(env.values().any(|value| value == "docs-own-value"), "{route:?}");
     }
