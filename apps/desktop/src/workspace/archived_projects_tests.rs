@@ -30,7 +30,7 @@ fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContex
         workspace.sidebar.edit(cx, |sidebar, _| {
             sidebar.archived_fold_motion = folder_motion::Transition::settled(1.)
         });
-        workspace.archived_chats = Some(Ok(Vec::new()));
+        workspace.chat_sessions.set_archived(Ok(Vec::new()));
     });
     (workspace, cx)
 }

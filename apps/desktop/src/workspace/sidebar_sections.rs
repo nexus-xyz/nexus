@@ -407,8 +407,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut chats = Some(chats);
-        let chats_failed =
-            self.sessions_error.is_some() && self.sessions.is_empty() && self.account_gateway().is_some();
+        let chats_failed = self.chat_sessions.error().is_some()
+            && self.chat_sessions.list().is_empty()
+            && self.account_gateway().is_some();
         filed
             .into_iter()
             .filter_map(|filed| {
@@ -520,7 +521,12 @@ impl Workspace {
         let chat_rows = expansion.visible().then_some(chat_rows).unwrap_or_default();
         // The chats that didn't read say so, with the retry, where Recents said it.
         let chats_failed = (section.id == DEFAULT_SECTION && self.account_gateway().is_some())
-            .then(|| self.sessions_error.clone().filter(|_| self.sessions.is_empty()))
+            .then(|| {
+                self.chat_sessions
+                    .error()
+                    .cloned()
+                    .filter(|_| self.chat_sessions.list().is_empty())
+            })
             .flatten()
             .map(|error| {
                 // The Gateway's own words stay on hover; the line says what failed and offers the retry.

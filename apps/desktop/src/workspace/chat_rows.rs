@@ -290,7 +290,7 @@ impl Workspace {
         self.refresh_code(cx);
         let request = account_gateway.request(Verb::Get, nexus_client::chat::ARCHIVED.into(), None);
         fetch(cx, request, |this, answer, _| {
-            this.archived_chats = Some(
+            this.chat_sessions.set_archived(
                 answer
                     .map(|page| {
                         page.get("sessions")
@@ -346,7 +346,7 @@ impl Workspace {
         if expansion.visible() {
             rows.extend(hidden);
             super::sidebar_marks::in_place_while(expansion.moving(), || {
-                match &self.archived_chats {
+                match self.chat_sessions.archived() {
                     None => rows.push(note("Loading…", palette)),
                     Some(Err(error)) => rows.push(note(error, palette)),
                     Some(Ok(chats)) => rows.extend(
@@ -374,7 +374,7 @@ impl Workspace {
                     .iter()
                     .map(|project| self.render_archived_project(project, palette, cx)),
             );
-            if matches!(&self.archived_chats, Some(Ok(chats)) if chats.is_empty())
+            if matches!(self.chat_sessions.archived(), Some(Ok(chats)) if chats.is_empty())
                 && self.archived_code.is_empty()
                 && self.archived_projects.is_empty()
                 && !hidden_any

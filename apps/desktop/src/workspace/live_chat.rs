@@ -253,17 +253,12 @@ impl Workspace {
                 run.queue_key = id.clone();
                 run.id = Some(id.clone());
                 run.title = title.clone().into();
-                if !self.sessions.iter().any(|session| session.id == *id) {
-                    self.sessions.insert(
-                        0,
-                        SessionSummary {
-                            id: id.clone(),
-                            title: title.clone(),
-                            day: Some(crate::model::today()),
-                            at_ms: Some(crate::code::now_ms()),
-                        },
-                    );
-                }
+                self.chat_sessions.add_if_new(SessionSummary {
+                    id: id.clone(),
+                    title: title.clone(),
+                    day: Some(crate::model::today()),
+                    at_ms: Some(crate::code::now_ms()),
+                });
             }
             Event::Asked { .. } => {
                 run.sent = None;

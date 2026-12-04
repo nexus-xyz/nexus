@@ -147,7 +147,7 @@ impl EventEmitter<SidebarEvent> for Sidebar {}
 /// What only the sidebar holds: its folds, hovers, drags, filter and scroll. It is a view of its own, so a change here
 /// draws the sidebar and not the window around it. It draws the rows from the Workspace's data (`render`), which it
 /// reads when the Workspace changes, and it asks for what it cannot do itself with a [`SidebarEvent`]. The session lists
-/// the rows show (`sessions`, `archived_chats`) stay on `Workspace`: the chat uses them too.
+/// the rows show (`chat_sessions`) stay on `Workspace`: the chat uses them too.
 pub(super) struct Sidebar {
     workspace: WeakEntity<Workspace>,
     _workspace_changed: Subscription,
@@ -853,7 +853,8 @@ impl Workspace {
         } else if filtering {
             Vec::new()
         } else {
-            self.sessions
+            self.chat_sessions
+                .list()
                 .iter()
                 .filter(|session| self.chat_project(&session.id).is_none())
                 .collect()

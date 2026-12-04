@@ -256,7 +256,8 @@ impl Workspace {
 
     /// The chats filed in `home`, newest first.
     pub(super) fn chats_in(&self, home: &Home) -> Vec<&SessionSummary> {
-        self.sessions
+        self.chat_sessions
+            .list()
             .iter()
             .filter(|session| self.chat_project(&session.id).as_ref() == Some(home))
             .collect()

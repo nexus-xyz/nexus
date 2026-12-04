@@ -358,11 +358,7 @@ impl Workspace {
                 state
                     .runs
                     .values()
-                    .filter(|run| {
-                        run.id
-                            .as_ref()
-                            .is_some_and(|id| !self.sessions.iter().any(|session| session.id == *id))
-                    })
+                    .filter(|run| run.id.as_ref().is_some_and(|id| self.chat_sessions.find(id).is_none()))
                     .filter_map(|run| {
                         run.id.as_ref().map(|id| crate::model::SessionSummary {
                             id: id.clone(),
@@ -377,7 +373,7 @@ impl Workspace {
         // What the sidebar and the tray show, and the message count, to tell a streamed delta (the main area alone
         // draws again) from a change. A new message, a new or renamed session, or a finished turn draws everything.
         let shown_before = (
-            self.sessions.len(),
+            self.chat_sessions.list().len(),
             self.current.clone(),
             self.chat_turns.asking,
             self.title.clone(),
@@ -388,9 +384,7 @@ impl Workspace {
             .is_some_and(|run| run.finished.is_none() && run.restore_edit.is_none())
             && rewrite.is_none();
         for summary in named {
-            if !self.sessions.iter().any(|session| session.id == summary.id) {
-                self.sessions.insert(0, summary);
-            }
+            self.chat_sessions.add_if_new(summary);
         }
         self.chat_queue.queues = queues;
         self.open_chat.taken_up_to(next_entry);
@@ -474,7 +468,7 @@ impl Workspace {
         if streamed
             && shown_before
                 == (
-                    self.sessions.len(),
+                    self.chat_sessions.list().len(),
                     self.current.clone(),
                     self.chat_turns.asking,
                     self.title.clone(),

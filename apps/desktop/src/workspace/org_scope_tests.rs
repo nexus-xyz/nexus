@@ -10,14 +10,13 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 /// Org A's reads, as a window holds them after a while in it.
 fn read_org_a(workspace: &Entity<super::Workspace>, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.sessions = vec![SessionSummary {
+        workspace.chat_sessions.load_result(Ok(vec![SessionSummary {
             id: "a-chat".into(),
             title: "A's chat".into(),
             day: None,
             at_ms: None,
-        }];
-        workspace.sessions_loaded = true;
-        workspace.archived_chats = Some(Ok(vec![]));
+        }]));
+        workspace.chat_sessions.set_archived(Ok(vec![]));
         workspace.free_start_max = Some(5.0);
         workspace.inbox = 3;
         // A palette over a signed-in account, with a search out.
@@ -57,9 +56,9 @@ fn hold_test_runner(
 
 fn forgot_org_a(workspace: &Entity<super::Workspace>, cx: &mut VisualTestContext) {
     workspace.read_with(cx, |workspace, cx| {
-        assert!(workspace.sessions.is_empty(), "org A's chats");
-        assert!(!workspace.sessions_loaded);
-        assert!(workspace.archived_chats.is_none(), "org A's archived chats");
+        assert!(workspace.chat_sessions.list().is_empty(), "org A's chats");
+        assert!(!workspace.chat_sessions.loaded());
+        assert!(workspace.chat_sessions.archived().is_none(), "org A's archived chats");
         assert_eq!(workspace.free_start_max, None, "org A's spend cap");
         assert_eq!(workspace.inbox, 0, "org A's inbox count");
         let palette = workspace.overlay.palette().expect("the palette stays open");
@@ -138,7 +137,7 @@ fn an_account_of_another_organization_closes_the_old_chat(cx: &mut TestAppContex
     workspace.read_with(cx, |workspace, _| {
         assert_eq!(workspace.current, None, "org A's chat is not open in org B");
         assert_eq!(workspace.free_start_max, None);
-        assert!(workspace.archived_chats.is_none());
+        assert!(workspace.chat_sessions.archived().is_none());
         assert_eq!(
             workspace.org_scope.account.as_ref().map(|account| account.org.as_str()),
             Some("org-b")

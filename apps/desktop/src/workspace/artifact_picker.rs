@@ -234,7 +234,8 @@ impl Workspace {
             .unwrap_or_default();
         let matches = |title: &str| query.is_empty() || title.to_lowercase().contains(&query);
         let mut recent: Vec<(i64, Choice)> = self
-            .sessions
+            .chat_sessions
+            .list()
             .iter()
             .map(|session| {
                 (
@@ -332,7 +333,7 @@ impl Workspace {
         match dest {
             Dest::NewCode => self.start_new_session(window, cx),
             Dest::Chat(id) => {
-                if let Some(session) = self.sessions.iter().find(|session| session.id == id).cloned() {
+                if let Some(session) = self.chat_sessions.find(&id).cloned() {
                     self.open(&session, window, cx);
                 }
             }

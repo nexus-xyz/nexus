@@ -108,9 +108,9 @@ impl Workspace {
             .sum::<usize>()
             + self.archived_code.len();
         if !setup_line::newcomer(
-            self.sessions_loaded,
+            self.chat_sessions.loaded(),
             self.code_overview_loaded,
-            self.sessions.len(),
+            self.chat_sessions.list().len(),
             code_sessions,
         ) {
             return None;

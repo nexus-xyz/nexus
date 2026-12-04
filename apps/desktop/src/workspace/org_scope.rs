@@ -74,16 +74,13 @@ impl Workspace {
         crate::pages::subscriptions::leave_org();
         self.settings.clear_account();
         self.onboarding.forget_plans();
-        self.sessions.clear();
+        self.chat_sessions = Default::default();
         self.chat_open.kept.clear();
         // The runner reads the next organization's when its scope changes (`CodeRunner::set_scope`).
         crate::live_fields::forget();
-        self.sessions_loaded = false;
-        self.sessions_error = None;
         self.projects.clear();
         self.archived_code.clear();
         self.archived_projects.clear();
-        self.archived_chats = None;
         self.inbox = 0;
         self.inbox_state = inbox_view::InboxState::new();
         self.org_scope.team_presence = Default::default();

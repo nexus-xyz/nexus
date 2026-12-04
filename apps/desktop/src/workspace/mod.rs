@@ -27,6 +27,7 @@ mod chat_menu;
 mod chat_queue;
 mod chat_rewind;
 mod chat_rows;
+mod chat_sessions;
 mod chat_share;
 mod chat_skills;
 mod cite_selection;
@@ -622,8 +623,6 @@ pub struct Workspace {
     custom_snooze: Option<session_menu::CustomSnooze>,
     /// The open chat's share sheet.
     chat_share: Option<Entity<chat_share::ChatShare>>,
-    /// What the sidebar's "Archived" group holds.
-    archived_chats: Option<Result<Vec<SessionSummary>, String>>,
     archived_code: Vec<crate::code::CodeSession>,
     /// This computer's archived projects, each with Unarchive in the "Archived" group.
     archived_projects: Vec<crate::code::ArchivedProject>,
@@ -639,10 +638,8 @@ pub struct Workspace {
     backdrop: backdrop::Choice,
     /// The moving background's clock and latest frame (`backdrop.rs`).
     backdrop_motion: backdrop::Motion,
-    sessions: Vec<SessionSummary>,
-    /// Whether the list came back once; until then the sidebar shows placeholders.
-    sessions_loaded: bool,
-    sessions_error: Option<SharedString>,
+    /// The chat list and the archived chats (`chat_sessions.rs`).
+    chat_sessions: chat_sessions::ChatSessions,
     /// The open session; `None` is a new chat, made on its first message.
     current: Option<String>,
     title: SharedString,
@@ -1194,7 +1191,6 @@ impl Workspace {
             session_anchor: None,
             custom_snooze: None,
             chat_share: None,
-            archived_chats: None,
             archived_code: Vec::new(),
             archived_projects: Vec::new(),
             rename: None,
@@ -1203,9 +1199,7 @@ impl Workspace {
             menu_side: Default::default(),
             backdrop: backdrop::Choice::load(),
             backdrop_motion: Default::default(),
-            sessions: Vec::new(),
-            sessions_loaded: false,
-            sessions_error: None,
+            chat_sessions: chat_sessions::ChatSessions::default(),
             current: None,
             title: "New chat".into(),
             open_chat: open_chat::OpenChat::default(),
@@ -1791,16 +1785,13 @@ impl Workspace {
                 }
                 self.finish_sign_in_attempt(Some(error), window, cx);
             }
-            Event::Sessions(Ok(sessions)) => {
-                self.sessions = sessions;
-                self.sessions_loaded = true;
-                self.sessions_error = None;
-                self.measure_ready(cx);
-                self.preload_chats();
-            }
-            Event::Sessions(Err(error)) => {
-                self.sessions_loaded = true;
-                self.sessions_error = Some(error.into());
+            Event::Sessions(answer) => {
+                let read = answer.is_ok();
+                self.chat_sessions.load_result(answer);
+                if read {
+                    self.measure_ready(cx);
+                    self.preload_chats();
+                }
             }
             Event::Models(models) => {
                 // Refresh the selected entry too, so a removed or disabled choice falls back to Auto.
@@ -1859,15 +1850,12 @@ impl Workspace {
                 self.file_new_chat(&id);
                 self.promote_chat_draft(draft_owner, cx);
                 self.title = title.clone().into();
-                self.sessions.insert(
-                    0,
-                    SessionSummary {
-                        id,
-                        title,
-                        day: Some(crate::model::today()),
-                        at_ms: Some(crate::code::now_ms()),
-                    },
-                );
+                self.chat_sessions.add_first(SessionSummary {
+                    id,
+                    title,
+                    day: Some(crate::model::today()),
+                    at_ms: Some(crate::code::now_ms()),
+                });
             }
             Event::Asked { turn, .. } if self.chat_turns.asking == Some(turn) => {
                 self.chat_edits.edit_sent.take_if(|sent| sent.turn == turn);
