@@ -853,7 +853,7 @@ async fn the_reaper_keeps_a_lead_whose_child_runs() {
 /// that is not a direct child; `stop_session` stops a child with no halt, so its parent's next message starts it again.
 #[tokio::test]
 async fn message_child_refuses_a_busy_child_and_a_session_that_is_not_its_own() {
-    let s = setup("message", bounded());
+    let s = setup_all_agents("message", bounded());
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let other = root(&s, new_root(&s.project, "Plan another")).await;
     let c = start(&s, &lead.id, SessionAgent::Antigravity, "Holder", "please run ls").await;

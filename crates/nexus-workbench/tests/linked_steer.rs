@@ -181,7 +181,7 @@ async fn a_parent_steers_a_running_codex_child_at_its_next_step() {
 /// spending no automatic turn budget.
 #[tokio::test]
 async fn non_steering_children_and_running_peers_refuse_with_new_busy_text() {
-    let s = setup(
+    let s = setup_all_agents(
         "steer-busy-targets",
         Limits {
             max_auto_turns: Some(5),

@@ -127,9 +127,10 @@ impl Workspace {
 
     /// An action that needs this window to run the Code sessions was refused. Where the read-only line shows, it
     /// already says why and offers Take over; elsewhere the composer's note says it.
-    pub(super) fn refuse_read_only(&mut self) {
+    pub(super) fn refuse_read_only(&mut self, cx: &mut App) {
         if !self.shows_read_only_line() {
-            self.composer.note = Some(self.read_only_note());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some(self.read_only_note()));
         }
     }
 

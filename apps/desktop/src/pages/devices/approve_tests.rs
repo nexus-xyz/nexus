@@ -40,6 +40,7 @@ fn page_with_a_found_device(
         ctx: support::ctx(window, fixture),
         key: Load::Ready(Key::new(mine)),
         devices: Load::Ready(devices),
+        last_seen: Default::default(),
         name: cx.new(|cx| InputState::new(window, cx)),
         code: cx.new(|cx| InputState::new(window, cx)),
         found,

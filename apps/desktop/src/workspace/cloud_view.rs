@@ -41,11 +41,9 @@ pub(super) struct CloudUi {
     pub on: bool,
     /// The repository picked for the new cloud session.
     pub repo: Option<CloudRepo>,
-    /// A repository picked for this computer that has no copy here: the new session offers to clone it, or to run it
-    /// in the cloud.
-    pub missing: Option<CloudRepo>,
-    /// The server `missing` was picked for; None for this computer.
-    pub missing_on: Option<String>,
+    /// A repository picked to run where it has no copy: the new session offers to clone it there, or to run it in
+    /// the cloud. The dialog's view owns the repository and its place (`missing_dialog.rs`).
+    pub missing: Option<super::missing_dialog::Missing>,
     /// The Gateway project New session is in, for its cloud default (`cloud_default.rs`). Gateway mode only.
     pub project: Option<super::cloud_default::InProject>,
     /// The person picked where this new session runs: the project's default no longer moves it.
@@ -146,7 +144,6 @@ impl CloudUi {
             on: false,
             repo: None,
             missing: None,
-            missing_on: None,
             project: None,
             run_picked: false,
             repos: None,
@@ -229,8 +226,7 @@ impl Workspace {
             .flatten()
             .and_then(|id| self.projects.iter().find(|project| project.id == id))
             .and_then(super::repo_groups::cloud_repo_of);
-        self.cloud_ui.missing_on = None;
-        if let Some(repo) = self.cloud_ui.missing.take().or(here) {
+        if let Some(repo) = self.cloud_ui.take_missing_repo(cx).or(here) {
             self.cloud_ui.repo = Some(repo);
         }
         self.load_cloud_account(window, cx);
@@ -513,20 +509,17 @@ impl Workspace {
         let source = match &server {
             Some(server) => {
                 self.open_server_folder_in_menu(server, true, window, cx);
-                self.server_folder
-                    .as_mut()
-                    .and_then(|folder| folder.clone.as_mut())
-                    .map(|clone| {
-                        clone.picked = Some(name.into());
-                        clone.source.clone()
-                    })
+                self.clones
+                    .server()
+                    .cloned()
+                    .and_then(|folder| folder.update(cx, |folder, _| folder.pick(name.into())))
             }
             None => {
                 self.open_clone_in_menu(window, cx);
-                self.clone_form.as_mut().map(|form| {
-                    form.picked = Some(name.into());
-                    form.source.clone()
-                })
+                self.clones
+                    .form()
+                    .cloned()
+                    .map(|form| form.update(cx, |form, _| form.pick(name.into())))
             }
         };
         if let Some(source) = source {
@@ -539,8 +532,14 @@ impl Workspace {
     pub(super) fn pick_repo(&mut self, repo: CloudRepo, window: &mut Window, cx: &mut Context<Self>) {
         self.cloud_ui.repo = Some(repo);
         self.overlay.close_launch_menu();
-        if self.composer.note.as_ref().is_some_and(|note| note == PICK_FIRST) {
-            self.composer.note = None;
+        if self
+            .composer
+            .state(cx)
+            .note
+            .as_ref()
+            .is_some_and(|note| note == PICK_FIRST)
+        {
+            self.composer.edit(cx, |composer, _| composer.note = None);
         }
         self.focus_composer(window, cx);
         cx.notify();
@@ -558,7 +557,7 @@ impl Workspace {
             {
                 self.toggle_launch_menu(LaunchMenu::Project, window, cx);
             }
-            self.composer.note = Some(blocker);
+            self.composer.edit(cx, |composer, _| composer.note = Some(blocker));
             cx.notify();
             return false;
         }
@@ -600,7 +599,7 @@ impl Workspace {
         };
         self.begin_launch_motion(cx);
         let launch_motion = self.launch_motion.clone();
-        self.reset_chat();
+        self.reset_chat(cx);
         self.launch_motion = launch_motion;
         self.title = words::session_title(&new.text).into();
         let mut view = CodeView::pending(new, window, cx);
@@ -693,7 +692,8 @@ impl Workspace {
         self.composer
             .text
             .update(cx, |state, cx| state.set_value(text.clone(), window, cx));
-        self.composer.empty = text.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = text.trim().is_empty());
     }
 
     /// New session opened in Gateway project `project`: its setup status is read again, and the session runs where
@@ -815,15 +815,20 @@ impl Workspace {
         if matches!(self.view, View::NewCode) {
             // The message follows the session here: drafts are kept per place.
             self.carry_draft(
-                |this, _, _| {
-                    this.cloud_ui
-                        .run_here_after_refusal(&mut this.code_form, &this.projects)
+                |this, window, cx| {
+                    let missing = this
+                        .cloud_ui
+                        .run_here_after_refusal(&mut this.code_form, &this.projects);
+                    if missing.is_some() {
+                        this.set_missing(missing, None, window, cx);
+                    }
                 },
                 window,
                 cx,
             );
         }
-        self.composer.note = Some(format!("{line} It runs here now.").into());
+        self.composer
+            .set_note(Some(format!("{line} It runs here now.").into()), cx);
         cx.notify();
     }
 
@@ -844,7 +849,7 @@ impl Workspace {
 
     /// A message sent in a cloud session that is still starting: it waits behind the first, and goes once the session
     /// is made. Made already (its first events not read yet), it goes now.
-    pub(super) fn send_while_starting(&mut self, prompt: String) {
+    pub(super) fn send_while_starting(&mut self, prompt: String, cx: &mut App) {
         let Some(start) = self.starting_cloud() else {
             return;
         };
@@ -864,7 +869,8 @@ impl Workspace {
             // `submit_code` stops a full queue before the composer is cleared; this is its backstop.
             Push::Full(message) => {
                 self.draft = message.attachments;
-                self.composer.note = Some(waiting_full_note().into());
+                self.composer
+                    .edit(cx, |composer, _| composer.note = Some(waiting_full_note().into()));
             }
             Push::Queued => {}
         }
@@ -874,13 +880,14 @@ impl Workspace {
     pub(super) fn take_back_waiting(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let taken = self.starting_cloud().and_then(|start| start.waiting.take_back(id));
         if let Some(message) = taken
-            && self.composer.empty
+            && self.composer.state(cx).empty
         {
             self.draft = message.attachments;
             self.composer
                 .text
                 .update(cx, |state, cx| state.set_value(message.text.clone(), window, cx));
-            self.composer.empty = message.text.trim().is_empty();
+            self.composer
+                .edit(cx, |composer, _| composer.empty = message.text.trim().is_empty());
         }
         self.focus_composer(window, cx);
         cx.notify();
@@ -925,7 +932,7 @@ impl Workspace {
 
     /// The person typed in the open session's composer: a sleeping cloud machine starts waking now, so it is (nearly)
     /// up by the time they send. Once per sleep; opening the session alone never wakes it.
-    pub(super) fn wake_on_typing(&mut self, typed: bool) {
+    pub(super) fn wake_on_typing(&mut self, typed: bool, cx: &mut App) {
         let View::Code(view) = &self.view else {
             return;
         };
@@ -937,7 +944,7 @@ impl Workspace {
             && let Some(cloud) = crate::cloud::get()
             && let Err(error) = cloud.wake(&id)
         {
-            self.composer.note = Some(error.into());
+            self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
         }
     }
 
@@ -1114,7 +1121,7 @@ impl Workspace {
         if let Some(cloud) = crate::cloud::get()
             && let Err(error) = cloud.retry(machine)
         {
-            self.composer.note = Some(error.into());
+            self.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
         }
         cx.notify();
     }
@@ -1131,7 +1138,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(cloud) = crate::cloud::get() else {
-            self.composer.note = Some(NOT_HERE.into());
+            self.composer
+                .edit(cx, |composer, _| composer.note = Some(NOT_HERE.into()));
             cx.notify();
             return;
         };
@@ -1170,7 +1178,9 @@ impl Workspace {
                     if open.is_some() || matches!(&this.view, View::Code(open) if open.id == session) {
                         this.open_new_code(window, cx);
                     }
-                    this.composer.note = Some(words::ended_text(&title, end).into());
+                    this.composer.edit(cx, |composer, _| {
+                        composer.note = Some(words::ended_text(&title, end).into())
+                    });
                     this.machines_changed(cx);
                 }
                 Ok(crate::cloud::Ended::Unpushed(unpushed)) => {
@@ -1185,7 +1195,9 @@ impl Workspace {
                         End::Archive => "archive",
                         End::Delete => "delete",
                     };
-                    this.composer.note = Some(format!("Couldn\u{2019}t {doing}: {error}").into());
+                    this.composer.edit(cx, |composer, _| {
+                        composer.note = Some(format!("Couldn\u{2019}t {doing}: {error}").into())
+                    });
                 }
             },
         );

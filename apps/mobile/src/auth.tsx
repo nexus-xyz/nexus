@@ -34,9 +34,9 @@ import { tokenWatch } from "./token-watch";
 import { setSignedInUi } from "./web-links";
 
 const uiOf = (saved: Saved) => saved.ui ?? saved.gateway;
-const CLIENT = "mobile/0.1.2";
+const CLIENT = "mobile/0.1.3";
 /**
- * The Assistant's `x-nexus-client`, with the phone's OS as build metadata (`mobile/0.1.2+ios`), the form Gateway
+ * The Assistant's `x-nexus-client`, with the phone's OS as build metadata (`mobile/0.1.3+ios`), the form Gateway
  * already reads (`cli/0.5.0+abc1234`). The agent API can then answer an iPhone with no way to buy (App Review 3.1.1).
  */
 const AGENT_CLIENT = `${CLIENT}+${Platform.OS}`;

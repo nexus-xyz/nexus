@@ -151,6 +151,10 @@ describe("the notification inbox's answers", () => {
     const sources = [{ type: "approval", approvalId: "apr_1" }, { type: "approval" }, { type: "approval", approvalId: 7 }];
     expect(parseNotificationPage({ items: [{ ...ITEM, sources }] }).items[0]?.sources).toEqual([{ type: "approval", approvalId: "apr_1" }]);
   });
+  it("keeps a connector request, and drops one without its id", () => {
+    const sources = [{ type: "connector_request", requestId: "cnr_1" }, { type: "connector_request" }];
+    expect(parseNotificationPage({ items: [{ ...ITEM, sources }] }).items[0]?.sources).toEqual([{ type: "connector_request", requestId: "cnr_1" }]);
+  });
   it("keeps a cloud session's transition, and drops one without its ids or number", () => {
     const session = { type: "session", machineId: "cm_1", threadId: "t_1", seq: 7 };
     const sources = [session, { type: "session", machineId: "cm_1", threadId: "t_1" }, { type: "session", machineId: "cm_1", seq: 7 }, { ...session, seq: "7" }];

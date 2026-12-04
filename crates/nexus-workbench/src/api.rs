@@ -168,6 +168,7 @@ pub struct UpdateArgs {
 /// The commands [`Api::call`] answers, as contract.ts names them.
 pub const COMMANDS: &[&str] = &[
     "wb_computer_list",
+    "wb_computer_remove_from_list",
     "wb_computer_request",
     "wb_computer_request_get",
     "wb_synced_thread_page",
@@ -734,6 +735,15 @@ impl Api {
     pub async fn call(&self, name: &str, args: Value) -> Result<Value> {
         match name {
             "wb_computer_list" => json(self.computer_list().await),
+            "wb_computer_remove_from_list" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct A {
+                    computer_id: String,
+                }
+                let a: A = args_of(name, args)?;
+                json(self.computer_remove_from_list(a.computer_id).await)
+            }
             "wb_computer_request" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]

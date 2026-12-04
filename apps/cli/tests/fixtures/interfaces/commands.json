@@ -3444,8 +3444,8 @@
     },
     {
       "name": "agent",
-      "usage": "nexus agent <ask|chat> [options]",
-      "description": "Nexus, the same one as @nexus in Slack, with its memory and saved model. It never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
+      "usage": "nexus agent <ask|chat|pause|resume> [options]",
+      "description": "Nexus, the same one as @nexus in Slack, with its memory and saved model. An ask never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
       "flags": [],
       "examples": [
         "nexus agent ask \"What did I decide about the launch?\"",
@@ -3488,6 +3488,20 @@
               "description": "A catalog model id for this answer (default: your saved model)"
             }
           ],
+          "examples": []
+        },
+        {
+          "name": "agent pause",
+          "usage": "nexus agent pause",
+          "description": "Pause Nexus for you in this organization: it sends nothing of its own, starts no sessions and holds routines",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "agent resume",
+          "usage": "nexus agent resume",
+          "description": "Resume Nexus for you in this organization",
+          "flags": [],
           "examples": []
         }
       ]
@@ -3976,7 +3990,7 @@
         {
           "name": "devices list",
           "usage": "nexus devices list [--json]",
-          "description": "Your devices for encrypted session sync, oldest first: this computer, each one's state and pairing code, and when each last controlled this computer",
+          "description": "Your devices for encrypted session sync, oldest first: this computer, each one's state and pairing code, when each last controlled this computer, and when each phone was last seen in the Nexus app",
           "flags": [
             {
               "name": "--json",
@@ -4096,7 +4110,7 @@
         {
           "name": "devices phone",
           "usage": "nexus devices phone [list|revoke <device-id>] [--json]",
-          "description": "Connect a phone to this computer, as the desktop's Connect phone does: scan the QR code with the phone's Connect a computer screen, compare its code and approve it here. When your org approves new devices, `nexus devices serve` answers only the phones you connected. `list` shows them and `revoke` disconnects one",
+          "description": "Connect a phone to this computer, as the desktop's Connect phone does: scan the QR code with the phone's Connect a computer screen, compare its code and approve it here. When your org approves new devices, `nexus devices serve` answers only the phones you connected. `list` shows every trusted device that can control this computer: whether you connected it here, when it was last used here and when it was last seen. `revoke` disconnects one you connected",
           "flags": [
             {
               "name": "--json",

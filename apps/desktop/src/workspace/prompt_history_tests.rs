@@ -61,7 +61,7 @@ fn step(down: bool, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -
             stepped,
             composer.value().to_string(),
             composer.selected_range(),
-            workspace.composer.empty,
+            workspace.composer.state(cx).empty,
         )
     })
 }

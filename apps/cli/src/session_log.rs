@@ -82,7 +82,7 @@ pub fn keys_path(ctx: &Context) -> PathBuf {
 }
 
 const KEYS_FILE: &str = "session-sync-keys.sqlite3";
-const LOG_FILE: &str = "session-log.sqlite3";
+const LOG_FILE: &str = nexus_workbench::session_sync::control_records::CLI_LOG_FILE;
 
 /// The log's scope for a Gateway and an organization: whose threads and settings these are.
 pub fn scope(gateway: &str, tenant: &str) -> String {

@@ -333,6 +333,7 @@ fn a_refused_start_comes_back_here_with_the_message(cx: &mut TestAppContext) {
         );
         let note = workspace
             .composer
+            .state(cx)
             .note
             .clone()
             .map(|note| note.to_string())

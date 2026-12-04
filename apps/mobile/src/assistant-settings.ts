@@ -19,7 +19,6 @@ export type AssistantSection = {
 export function assistantSections(uiLink?: (path: string) => string): AssistantSection[] {
   return [
     { label: "Integrations", detail: "Connections · Tools", href: "/integrations" },
-    { label: "Proactivity", detail: "Dial · quiet hours", href: "/proactivity" },
     ...(uiLink ? [{ label: "Approvals", detail: "Three tiers", url: uiLink("/agent?view=approvals") }] : []),
     { label: "Passwords and payments", detail: "Logins · card", href: "/vault" },
     { label: "Memory", detail: "Things it knows · learning", href: "/assistant-memory" },

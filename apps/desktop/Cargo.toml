@@ -71,9 +71,6 @@ file_watch = { package = "notify", version = "8", default-features = false, feat
 bytes = "=1.12.1"
 # Schedules' times in this computer's time zone (`src/pages/schedules.rs`), as nexus-workbench reads them.
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
-# This computer's IANA time zone, for the Assistant's quiet hours (`src/pages/assistant_views/proactivity.rs`). Already in
-# the tree through chrono's clock.
-iana-time-zone = "=0.1.65"
 # Settings › Devices: the pairing QR code a new device shows (Project Nayuki's encoder, no dependencies), the `nexus`
 # CLI's pin.
 qrcodegen = "=1.8.0"

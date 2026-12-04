@@ -2654,6 +2654,47 @@ export interface SetConnectorAvailability {
   teams?: string[];
 }
 
+/** `/v1/connector-requests`: a member asks the admins to allow a connector that is off for them. */
+export type ConnectorRequestState = "held" | "approved" | "declined";
+
+export interface ConnectorRequest {
+  id: string;
+  connector: string;
+  /** The team's slug (a deleted team's id); null for the whole organization. */
+  team: string | null;
+  requestedBy: string;
+  requestedAt: string;
+  note: string | null;
+  state: ConnectorRequestState;
+  decidedBy: string | null;
+  decidedAt: string | null;
+}
+
+export interface ConnectorRequestList {
+  requests: ConnectorRequest[];
+  /** How many requests in this view are held: the Requests tab's count. */
+  held: number;
+}
+
+export interface CreateConnectorRequest {
+  connector: string;
+  /** A team the member is in; leave it out for the whole organization. */
+  team?: string;
+  /** Why, at most 500 characters. */
+  note?: string;
+}
+
+export interface CreatedConnectorRequest {
+  request: ConnectorRequest;
+  /** False: the member's held request for this connector and scope. */
+  created: boolean;
+}
+
+export interface ApprovedConnectorRequest {
+  request: ConnectorRequest;
+  availability: ConnectorAvailability;
+}
+
 /** Where Policy's approval record for a chat write is (PO1): pending, then confirmed and used, or denied. */
 export type ApprovalStatus = "pending" | "confirmed" | "denied" | "used" | "expired";
 

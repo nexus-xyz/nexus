@@ -210,7 +210,7 @@ impl Workspace {
         if !matches!(self.view, View::Inbox) {
             self.visit(Place::Inbox);
         }
-        self.reset_chat();
+        self.reset_chat(cx);
         self.set_view(View::Inbox);
         self.title = "Inbox".into();
         // The list takes the keys at once, so ↑ ↓ and Ctrl+K work without a click.

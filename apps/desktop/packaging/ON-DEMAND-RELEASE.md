@@ -1,6 +1,6 @@
 # Desktop releases on request
 
-This page is the design of releases that a person starts from GitHub, with no tag pushed by hand. It is for the people
+This page is the design of releases that a person starts from GitHub. A tag pushed by hand starts nothing. It is for the people
 who release Nexus for desktop and for the people who set up the repository. The steps of a release are in
 [RELEASE.md](RELEASE.md). The workflow is `.github/workflows/release.yml`.
 
@@ -19,20 +19,22 @@ who release Nexus for desktop and for the people who set up the repository. The 
 | Channel | By request | By tag | Signs in | Publishes from |
 | --- | --- | --- | --- | --- |
 | internal | yes, once it is turned on | no tag exists | `release` | `release-internal` |
-| rehearsal | yes | `v0.0.0-test.<N>` | none for a request, `release` for a tag | nothing; a tag reads its feed from `release` |
-| beta | yes: `<version>-beta.<next N>` | `v<x.y.z>-beta.<N>` | `release` | `release` |
-| stable | yes: the app's version | `v<x.y.z>` | `release` | `release` |
+| rehearsal | yes | no | `release` | nothing; it reads the beta feed from `release` |
+| beta | yes: `<version>-beta.<next N>` | no: the run makes `v<x.y.z>-beta.<N>` | `release` | `release` |
+| stable | yes: the app's version | no: the run makes `v<x.y.z>` | `release` | `release` |
 
-A tag pushed by hand works as before.
+Every environment of a desktop release takes only the branch `main`. A run on a tag or on another branch uses that
+ref's copy of the workflow, which no review checked, so it must not reach a secret or a publisher account. A run of
+`main` uses the workflow that a reviewed pull request merged.
 
 ## Who can do what
 
 | Action | Who | What limits it |
 | --- | --- | --- |
-| Ask for a `dry_run` or a rehearsal | Anyone in `eng` | It reads no secret and publishes nothing |
+| Ask for a `dry_run` or a rehearsal | Anyone in `eng` | It publishes nothing. A rehearsal signs with `release`'s secrets, as a beta would |
 | Ask for an internal build | Anyone in `eng` | The commit is on `main` and green. The files go to Nexus staff only |
 | Run the daily internal build | Nobody: the schedule | The same checks |
-| Start a stable or beta release | Anyone in `eng`, by request or with a tag | The same checks. The tag ruleset stops a change or deletion of a tag |
+| Start a stable or beta release | Anyone in `eng`, by request | The same checks. The tag ruleset stops a change or deletion of a tag |
 | Move a feed back | Anyone in `eng` | See "Rollback" |
 
 No one approves a release. "Run workflow" needs write access to this repository, which every member of `eng` has. A
@@ -58,13 +60,13 @@ request builds nothing.
 6. The builds run, then the `release` job signs in `release`. It hands the files to the `publish` job as a workflow
    artifact kept one day. The `publish` job runs in the channel's publisher environment. For beta and stable it
    first creates the tag `v<version>` on the commit, with the workflow's own token, so the tag starts no second
-   run. Then it uploads, creates the GitHub release and moves the feed, as for a tag.
+   run. Then it uploads, creates the GitHub release and moves the feed.
 7. One internal run builds and publishes at a time. A second one waits, and a third one replaces the one that
    waits. The feed moves only forward.
 8. After the feed moves, the job records the build as a deployment on its commit. The daily build reads that record.
 
-A requested rehearsal does steps 1, 3, 4 and 6 with no environment. It reads no secret and publishes nothing. It signs
-the macOS app ad hoc and uses a throwaway updater key.
+A rehearsal does steps 1, 3, 4 and 6 in `release`, and publishes nothing. It signs with what `release` holds, and a
+missing secret is a notice, not a failure: see [RELEASE.md](RELEASE.md), "Rehearse".
 
 ## What keeps internal and stable apart
 
@@ -143,12 +145,13 @@ options were, shortest first:
 
 | Option | How the tag is made | Settings it needs |
 | --- | --- | --- |
-| A, set | A person with write access pushes the tag. No workflow change. | Remove the rule "restrict creations" from "release tags". Keep the rules on updates and deletions. |
-| B, built and set | The requested run goes on from `main`. After the builds, the `release` job creates the tag with the workflow's own token. | Option A's change, and `release` takes the branch `main`. |
+| A, removed | A person with write access pushes the tag. | Remove the rule "restrict creations" from "release tags", and `release` takes `v*` tags. |
+| B, built and set | The requested run goes on from `main`. After the signing, the `publish` job creates the tag with the workflow's own token. | Remove "restrict creations", and `release` takes only the branch `main`. |
 | C, rejected | A GitHub App pushes or creates the tag. | The App on this repository, a ruleset bypass for it, and its secrets in an environment. |
 
-Option A is safe because a tag only starts a run. The `plan` job refuses a tag that is not on `main`, and a stable tag
-that does not match the app's version. A wrong tag stays, because only an admin deletes one: tag the next number.
+Option A was removed because a tag run uses the workflow at the tagged commit, on any branch. With no reviewer, a
+changed workflow on a pushed tag would read the signing secrets. A check in the workflow cannot stop it: the changed
+copy skips the check. Only the environment's branches can, so `release` takes only `main`.
 
 The ruleset also covers `cli-v*`, and "mobile release tags" covers `mobile-v*`. The `cli-release` and
 `mobile-release` environments have no reviewer: anyone with write access releases the CLI and the mobile app. The
@@ -196,7 +199,7 @@ Each row is what a part needs. The rows on `release` and the ruleset are set.
 | The earlier internal pipeline | Off | Two pipelines write `desktop/internal/` |
 | Repository variable `DESKTOP_INTERNAL_RELEASES` | `true`, set last | Requests for internal are refused, and the daily build does nothing |
 | Ruleset "release tags" | Remove "restrict creations" | Only an admin pushes a tag, and a request stops at "Create the tag" in its `publish` job |
-| `release` deployment branches | Add the branch `main` | A requested run, internal included, stops when its first job enters `release` |
-| The beta and stable publishers | The identity provider lets them sign in from `release` on a run of `main`, not only on a `v*` tag. Check its condition first | A requested beta or stable run, or a move back, stops at "Sign in to the downloads bucket", before it writes |
+| `release` deployment branches | The branch `main` only, no tag | A run on a tag or another branch reads the signing secrets |
+| The beta and stable publishers | The identity provider lets them sign in only from `release.yml` on `main`, in `release` | A beta or stable run, or a move back, is signed and then stops at "Sign in to the downloads bucket", before the tag and before it writes |
 | Secret `RELEASE_SLACK_TOKEN` and variable `RELEASE_SLACK_CHANNEL_ID`, in `release` | A Slack app with `chat:write` only, invited to the release channel only, and that channel's id | A beta or stable run posts no notice, and says so. An internal build posts none |
 | Reviewers of `release` | None | A release waits for a reviewer before its `release` job |
