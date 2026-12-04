@@ -139,6 +139,39 @@ pub fn share_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     Ok(0)
 }
 
+/// `share <device-id> --code C` allows it, `--refuse` refuses it. Allowing needs the code: a script must have compared it.
+fn answer_one(cmd: &Cmd, store: &KeyStore, owner: &str, id: &str) -> Result<i32> {
+    let failed = |error: AnswerError| CliError::new(error.message());
+    let refuse = cmd.has("refuse");
+    let code = cmd.flag_set_str("code");
+    let code = match (refuse, code) {
+        (true, Some(_)) => return usage("Use --code or --refuse, not both.", None),
+        (false, None) => {
+            return usage(
+                "Give the code that device shows for itself: --code <code>. Or refuse it: --refuse.",
+                Some("Run `nexus devices share` to see each waiting device's code."),
+            );
+        }
+        (false, Some(code)) => code,
+        // Refusing gives nothing away, so it needs no code: the recorded one stands for it.
+        (true, None) => {
+            holder_notice::all(store, owner)
+                .map_err(failed)?
+                .into_iter()
+                .find(|notice| notice.id == id)
+                .ok_or_else(|| failed(AnswerError::Unknown))?
+                .code
+        }
+    };
+    let notice = holder_notice::answer(store, owner, id, &code, !refuse).map_err(failed)?;
+    if cmd.json {
+        return Ok(cmd.print(&notice_json(&notice)));
+    }
+    let done = if refuse { copy::REFUSED } else { copy::ALLOWED };
+    cmd.out(format!("{} {done}", cmd.style.ok));
+    Ok(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,37 +215,4 @@ mod tests {
         shown.choice = Choice::Refused;
         assert_eq!(notice_json(&shown)["state"], "refused");
     }
-}
-
-/// `share <device-id> --code C` allows it, `--refuse` refuses it. Allowing needs the code: a script must have compared it.
-fn answer_one(cmd: &Cmd, store: &KeyStore, owner: &str, id: &str) -> Result<i32> {
-    let failed = |error: AnswerError| CliError::new(error.message());
-    let refuse = cmd.has("refuse");
-    let code = cmd.flag_set_str("code");
-    let code = match (refuse, code) {
-        (true, Some(_)) => return usage("Use --code or --refuse, not both.", None),
-        (false, None) => {
-            return usage(
-                "Give the code that device shows for itself: --code <code>. Or refuse it: --refuse.",
-                Some("Run `nexus devices share` to see each waiting device's code."),
-            );
-        }
-        (false, Some(code)) => code,
-        // Refusing gives nothing away, so it needs no code: the recorded one stands for it.
-        (true, None) => {
-            holder_notice::all(store, owner)
-                .map_err(failed)?
-                .into_iter()
-                .find(|notice| notice.id == id)
-                .ok_or_else(|| failed(AnswerError::Unknown))?
-                .code
-        }
-    };
-    let notice = holder_notice::answer(store, owner, id, &code, !refuse).map_err(failed)?;
-    if cmd.json {
-        return Ok(cmd.print(&notice_json(&notice)));
-    }
-    let done = if refuse { copy::REFUSED } else { copy::ALLOWED };
-    cmd.out(format!("{} {done}", cmd.style.ok));
-    Ok(0)
 }

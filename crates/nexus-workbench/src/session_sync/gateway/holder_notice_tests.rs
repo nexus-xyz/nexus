@@ -359,13 +359,14 @@ async fn a_failed_copy_after_the_answer_is_retried_on_the_next_pass_without_a_ne
     let again = fixture.runner().await;
     // After a read of the list, the thread lacks the phone's copy, so the engine queues it: the answer stands.
     again.directory().await.expect("directory");
-    assert_eq!(again.lacking_copies(std::slice::from_ref(&first)), [first.clone()]);
+    let threads = std::slice::from_ref(&first);
+    assert_eq!(again.lacking_copies(threads), threads);
     again
         .prepare(&first, None, ContentPolicy::UserOnly)
         .await
         .expect("retried");
     assert_eq!(fixture.copies_for("dev_phone"), 1);
-    assert_eq!(again.lacking_copies(&[first.clone()]), Vec::<String>::new());
+    assert_eq!(again.lacking_copies(threads), Vec::<String>::new());
     assert!(
         holder_notice::waiting(&again.keys, &again.owner)
             .expect("waiting")
