@@ -11,6 +11,24 @@ fn times_parse_as_unix_ms() {
     assert_eq!(parse_time("yesterday"), None);
 }
 
+/// An app started from the Dock has no Homebrew folder on `PATH`: its `gh` is found in a usual install folder, and
+/// plain `gh` (looked up on `PATH`) is what is left when no folder has one.
+#[cfg(unix)]
+#[test]
+fn local_gh_is_found_in_a_usual_install_folder() {
+    let root = std::env::temp_dir().join(format!("nexus-local-gh-{}", uuid::Uuid::new_v4().simple()));
+    let (empty, brew) = (root.join("empty"), root.join("brew"));
+    for dir in [&empty, &brew] {
+        std::fs::create_dir_all(dir).expect("scratch folder");
+    }
+    // A stand-in `gh` in the second folder only.
+    nexus_workbench::process::write_fake_script(&brew.join("gh"), "#!/bin/sh\necho gho_token\n");
+    assert_eq!(local_gh(&[empty.clone(), brew.clone()]), brew.join("gh"));
+    assert_eq!(local_gh(std::slice::from_ref(&empty)), PathBuf::from("gh"));
+    assert_eq!(local_gh(&[]), PathBuf::from("gh"));
+    std::fs::remove_dir_all(&root).expect("clean up");
+}
+
 #[test]
 fn ports_skip_ssh_boat_and_the_host() {
     let ss = "LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))\n\

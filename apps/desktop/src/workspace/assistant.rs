@@ -663,21 +663,7 @@ impl Workspace {
             .child(back)
             .child(glyph(Lucide::ChevronRight, palette.faint))
             .child(div().text_size(px(13.)).text_color(palette.strong).child(part.title()));
-        // Proactivity is a panel, not a page with its own frame: it scrolls here, in the form's column.
         let body = match view {
-            Some(view) if part == Part::Proactivity => div()
-                .id("settings-assistant-proactivity")
-                .size_full()
-                .overflow_y_scroll()
-                .px(gutter)
-                .pb(px(64.))
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(SettingsSection::AssistantView(part).content_width()))
-                        .child(view),
-                )
-                .into_any_element(),
             Some(view) => div().size_full().child(view).into_any_element(),
             None => div().px(gutter).child(ui::skeleton(3, palette)).into_any_element(),
         };
@@ -745,10 +731,6 @@ mod views_tests;
 #[cfg(test)]
 #[path = "settings_assistant_tests.rs"]
 mod settings_tests;
-
-#[cfg(test)]
-#[path = "assistant_proactivity_tests.rs"]
-mod proactivity_tests;
 
 #[cfg(test)]
 #[path = "assistant_thread_tests.rs"]

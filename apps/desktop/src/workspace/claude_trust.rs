@@ -121,7 +121,7 @@ impl Workspace {
             return;
         };
         let Some(runs) = self.runs(&project) else {
-            self.refuse_read_only();
+            self.refuse_read_only(cx);
             return;
         };
         if !self.claude_trust.saving.contains(&project) {
@@ -196,7 +196,8 @@ impl Workspace {
                                 .replace("{total}", &total.to_string()),
                         );
                     }
-                    this.composer.note = Some(errors.join(" ").into());
+                    this.composer
+                        .edit(cx, |composer, _| composer.note = Some(errors.join(" ").into()));
                 }
                 cx.notify();
             })

@@ -25,7 +25,7 @@ impl Workspace {
             return;
         }
         self.visit(Place::Pull(thread_id.to_string()));
-        self.reset_chat();
+        self.reset_chat(cx);
         let this = cx.entity().downgrade();
         let locate: Locate = Rc::new({
             let this = this.clone();

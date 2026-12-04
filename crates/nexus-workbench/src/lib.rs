@@ -108,6 +108,7 @@ pub mod project_defaults;
 pub mod project_files;
 pub mod project_links;
 pub mod project_lookup;
+mod project_place;
 pub mod prompt_cache;
 pub mod prompt_stash;
 pub mod provider;
@@ -176,12 +177,13 @@ use crate::event::{
     SessionAgent, SetupStatus, StoredEvent, TaskOutput, TaskStatus, ThreadStatus, ThreadSummary, TurnStatus, Usage,
     Via, WbEvent, Worktree,
 };
+pub use crate::linked::cloud::{ChildStart, ChildTransport, CloudChild};
 pub use crate::linked::handoff::HandOff;
 pub use crate::linked::results::{
     BlockReason, Blocked, ChildInfo, Children, LimitsLeft, ResultStatus, Running, SessionResult, Wait, WaitAnswer,
     WaitMode,
 };
-pub use crate::linked::{Halt, Limits, Link, OrchCode, OrchError, StartChild, Subsessions};
+pub use crate::linked::{Halt, Limits, Link, OrchCode, OrchError, StartChild, SubsessionAgents, Subsessions};
 use crate::plans::PlanUsage;
 use crate::process::Spawn;
 use crate::rotate::Accounts;
@@ -334,6 +336,16 @@ pub trait Host: Send + Sync + 'static {
         self.while_saved_provider_allowed(&mut || {})
     }
 
+    /// Gateway's session routes, for a subsession that runs on a cloud machine ([`linked::cloud`]). None, the default:
+    /// this host starts no cloud subsessions.
+    fn cloud_sessions(&self) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
+        None
+    }
+    /// The cloud session (`cs_…`) that session `thread_id` runs as, when Gateway started it on this host. None: a
+    /// session this computer started.
+    fn cloud_session(&self, _thread_id: &str) -> Option<String> {
+        None
+    }
     /// The Sandbox switch (Settings › Agents › Antigravity), read as agy starts.
     fn antigravity_sandbox(&self) -> bool {
         false
@@ -479,6 +491,9 @@ pub struct Config {
     /// "Enable cross-project subsessions" ([`Subsessions::cross_project_on`]): `start_session` may start a subsession
     /// in another project open here ([`linked::cross_project`]). On by default.
     pub cross_project_on: bool,
+    /// The agents `start_session`, `schedule_session` and `handoff_session` may start ([`Subsessions::agents`]): all
+    /// but Antigravity by default.
+    pub subsession_agents: SubsessionAgents,
     /// The deadlines of the agents' MCP server ([`orchestra`]).
     pub orchestra_timing: orchestra::Timing,
     /// How a wake-up an agent sets for itself is timed ([`wake`]): Claude Code's own limits.
@@ -523,6 +538,7 @@ impl Default for Config {
             subsessions_first_start: Subsessions::default().first_start,
             cross_agent_off: Subsessions::default().cross_agent_off,
             cross_project_on: Subsessions::default().cross_project_on,
+            subsession_agents: Subsessions::default().agents,
             orchestra_timing: orchestra::Timing::default(),
             wake_timing: wake::Timing::default(),
             terminal: false,
@@ -4903,7 +4919,7 @@ impl Workbench {
         // line, which `claude.cmd` can't be started with. Inline only when the file can't be written (a full disk).
         let agent_harness = harness::harness(record.summary.agent);
         let config = self.config();
-        let prompt = match (agent_harness.instructions(), &config.memory) {
+        let memory = match (agent_harness.instructions(), &config.memory) {
             (harness::Instructions::All { .. }, Some(store)) => {
                 let guidance = agent_harness.app_tools().offered().then(|| {
                     nexus_agent_memory::tools::launch_guidance(
@@ -4912,7 +4928,7 @@ impl Workbench {
                     )
                 });
                 match store.instructions_for(Path::new(&folder), guidance.as_deref(), memory_sharing) {
-                    Ok(memory) if !memory.is_empty() => Some(format!("{}\n\n{memory}", driver::instructions())),
+                    Ok(memory) if !memory.is_empty() => Some(memory),
                     Ok(_) => None,
                     Err(error) => {
                         eprintln!("nexus-workbench: could not load shared memory: {error}");
@@ -4922,22 +4938,38 @@ impl Workbench {
             }
             _ => None,
         };
-        // The project's own instructions, when Claude Code won't load them itself, go after the shared memory too.
-        let prompt = match (prompt, trust.instructions.as_deref()) {
-            (Some(prompt), Some(project)) => Some(format!("{prompt}\n\n{project}")),
-            (prompt, _) => prompt,
+        // A folder that is no repository but holds the project's repositories: the agent is told what it has
+        // (project_place.rs). Then the project's own instructions, when Claude Code won't load them itself.
+        let place = matches!(agent_harness.instructions(), harness::Instructions::All { .. })
+            .then(|| project_place::note(&project.name, &cwd))
+            .flatten();
+        let after: Vec<&str> = [place.as_deref(), trust.instructions.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let after = (!after.is_empty()).then(|| after.join("\n\n"));
+        let prompt = match (&memory, &after) {
+            (None, None) => None,
+            _ => Some(
+                [Some(driver::instructions()), memory.clone(), after.clone()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ),
         };
         let instructions = if matches!(agent_harness.instructions(), harness::Instructions::All { file: true }) {
             let dir = config
                 .instructions
                 .unwrap_or_else(|| std::env::temp_dir().join("nexus-workbench"));
-            match &prompt {
-                Some(text) => config
+            // Shared memory's prompts are kept with it, so turning memory off deletes them.
+            match (&prompt, &memory) {
+                (Some(text), Some(_)) => config
                     .memory
                     .as_ref()
-                    .expect("prompt has a memory store")
+                    .expect("shared memory came from a memory store")
                     .prompt_file(text),
-                None => driver::instructions_file_with(&dir, trust.instructions.as_deref()),
+                _ => driver::instructions_file_with(&dir, after.as_deref()),
             }
             .inspect_err(|error| {
                 eprintln!(

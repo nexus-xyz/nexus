@@ -632,7 +632,6 @@ fn the_palette_matches_the_assistants_settings(cx: &mut TestAppContext) {
         workspace.open_palette(window, cx);
         for (typed, title, view) in [
             ("approvals", "Assistant › Approvals", PageId::AgentApprovals),
-            ("proactivity", "Assistant › Proactivity", PageId::AgentApprovals),
             ("privacy", "Assistant › Privacy", PageId::AgentPrivacy),
             ("passwords", "Assistant › Passwords and payments", PageId::AgentVault),
             ("memory", "Assistant › Memory", PageId::AgentMemory),

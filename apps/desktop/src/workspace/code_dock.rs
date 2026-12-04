@@ -826,7 +826,7 @@ impl Workspace {
             return;
         };
         runs.approve(thread, request, decision, message, suggestion, answers);
-        self.composer.note = None;
+        self.composer.edit(cx, |composer, _| composer.note = None);
         if let Some(dock) = self.dock_mut() {
             dock.menu = None;
         }
@@ -873,7 +873,7 @@ impl Workspace {
             mode,
             super::code_title::code_meter::permissions(agent, mode),
         );
-        self.composer.note = None;
+        self.composer.edit(cx, |composer, _| composer.note = None);
         cx.notify();
     }
 
@@ -1156,14 +1156,14 @@ impl Workspace {
                         match &answer {
                             Ok(_) => {
                                 let refusal = view.dock.update_refusal.take();
-                                if this.composer.note == refusal {
-                                    this.composer.note = None;
+                                if this.composer.state(cx).note == refusal {
+                                    this.composer.set_note(None, cx);
                                 }
                             }
                             Err(error) => {
                                 let note: SharedString = crate::machine_view::plain_error(error).into();
                                 view.dock.update_refusal = Some(note.clone());
-                                this.composer.note = Some(note);
+                                this.composer.set_note(Some(note), cx);
                             }
                         }
                     }
@@ -1328,7 +1328,7 @@ impl Workspace {
             .children(self.render_continue_bar(view, palette, cx))
             .children(self.render_waiting_messages(palette, cx))
             .children(self.render_usage_warning(palette, cx))
-            .child(self.render_composer(palette, cx))
+            .child(self.composer.element())
             .into_any_element()
     }
 
@@ -1692,7 +1692,7 @@ impl Workspace {
                                 "code-effort-chip",
                                 effort_label.clone(),
                                 open == Some(Menu::Effort),
-                                self.composer.layout.control_icons,
+                                self.composer.state(cx).layout.control_icons,
                                 Lucide::Brain,
                                 palette,
                             )
@@ -1735,7 +1735,7 @@ impl Workspace {
                             session.agent,
                             shown.mode,
                             open == Some(Menu::Mode),
-                            self.composer.layout.control_icons,
+                            self.composer.state(cx).layout.control_icons,
                             shown.waiting_mode,
                             palette,
                         )
@@ -2245,7 +2245,7 @@ impl Workspace {
         if let Some(line) = self.render_card_limit(palette, cx) {
             return line;
         }
-        match &self.composer.note {
+        match &self.composer.state(cx).note {
             Some(note) => div()
                 .text_size(px(13.))
                 .text_color(palette.destructive)

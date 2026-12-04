@@ -222,7 +222,7 @@ fn track_page_event(event: &WebEvent, address: Option<&str>, shown: bool, loaded
 
 impl Workspace {
     /// Keep the shown page loaded, hidden, if it is a version of a page; the oldest past [`KEPT_PAGES`] closes.
-    fn keep_shown_page(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn keep_shown_page(&mut self, cx: &mut Context<Self>) {
         let Some(mut panel) = self.page.take() else {
             return;
         };
@@ -290,6 +290,7 @@ impl Workspace {
             rail.update(cx, |rail, cx| rail.reload(cx));
         }
         self.page = Some(panel);
+        self.note_session_page();
         self.find_page_item();
         self.side.page_replaced();
         crate::measure::page_mark("view");
@@ -364,6 +365,7 @@ impl Workspace {
             card: None,
             _title: Some(title),
         });
+        self.note_session_page();
         self.find_page_item();
         self.side.page_replaced();
         crate::measure::page_mark("view");
@@ -875,6 +877,19 @@ impl Workspace {
         self.page.as_ref().is_some_and(|panel| panel.shared)
     }
 
+    /// A session's card or switcher opened the open page: remember that session for the Library's Open in session.
+    fn note_session_page(&mut self) {
+        let Some(id) = self
+            .page
+            .as_ref()
+            .filter(|panel| panel.block.is_some())
+            .and_then(|panel| panel.page_id.clone())
+        else {
+            return;
+        };
+        self.note_page_origin(&id);
+    }
+
     /// Find the open page's item in the Library's lists. A page the lists do not have yet (one a chat just made, or
     /// none read since sign-in) reads them again, and the item shows when they arrive (`library_loaded`).
     fn find_page_item(&mut self) {
@@ -998,7 +1013,7 @@ impl Workspace {
         };
         self.side.leave_page_full();
         self.visit(Place::Chat(Some(session.clone())));
-        self.reset_chat();
+        self.reset_chat(cx);
         self.moving = None;
         self.current = Some(session.id);
         self.title = session.title.into();

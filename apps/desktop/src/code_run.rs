@@ -773,6 +773,7 @@ impl CodeRunner {
             subsessions_first_start: settings.subsessions().first_start,
             cross_agent_off: settings.subsessions().cross_agent_off,
             cross_project_on: settings.subsessions().cross_project_on,
+            subsession_agents: settings.subsessions().agents,
             worktrees: Some(worktrees),
             reviews: Some(reviews),
             accounts: Some(data.join("accounts")),
@@ -2372,6 +2373,12 @@ impl Host for GpuiHost {
         with_saved_owner(&self.sign_in, &self.scope, action)
     }
 
+    /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
+    /// source is for another Gateway.
+    fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
+        let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
+        Some(Arc::new(sessions))
+    }
     /// Settings › Agents › Antigravity's Sandbox switch, read from the saved settings each time agy starts.
     fn antigravity_sandbox(&self) -> bool {
         crate::desktop_settings::load().antigravity_sandboxed()
@@ -4194,6 +4201,7 @@ mod tests {
             model: Some("gpt-5".into()),
             mode: Some(PermissionMode::Plan),
             workspace: None,
+            runs_on: None,
         };
         assert_eq!(
             answered(projects.set_defaults(project.clone(), defaults.clone())),

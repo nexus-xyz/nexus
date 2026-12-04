@@ -925,8 +925,12 @@ impl DevicesPage {
             } else {
                 ("Can't control now", p.steel())
             };
-            let mut detail = vec![format!("Added {}", ui::day(&device.created_at))];
-            detail.extend(last_used(controller.last_used, now_ms()));
+            let now = now_ms();
+            let mut detail: Vec<String> = seen_text(self.last_seen.get(&device.id).copied(), now)
+                .into_iter()
+                .collect();
+            detail.push(format!("Added {}", ui::day(&device.created_at)));
+            detail.extend(last_used(controller.last_used, now));
             if controller.connected_here {
                 detail.push("Connected here".into());
             }
@@ -1334,6 +1338,17 @@ fn controller_rows<'a>(
         .collect()
 }
 
+/// "Online" for a device seen within the last minute, else "Last seen 5 min ago"; nothing for a device that never
+/// said it is here (a computer, or a Gateway without the route).
+fn seen_text(seen: Option<i64>, now: i64) -> Option<String> {
+    let seen = seen?;
+    Some(if nexus_client::devices::online(seen, now) {
+        "Online".into()
+    } else {
+        format!("Last seen {}", nexus_workbench::session_sync::control::ago(seen, now))
+    })
+}
+
 /// "Last used 2 min ago": when this computer last ran something a controller sent. None before it ever did.
 fn last_used(at: Option<i64>, now: i64) -> Option<String> {
     at.map(|at| format!("Last used {}", nexus_workbench::session_sync::control::ago(at, now)))
@@ -1358,7 +1373,23 @@ fn table_groups(devices: &[Device], now: i64) -> [Vec<&Device>; 3] {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lucide, controller_rows, device_icon, last_used, short_code, table_groups, time_left};
+    use super::{Lucide, controller_rows, device_icon, last_used, seen_text, short_code, table_groups, time_left};
+
+    #[test]
+    fn a_phone_seen_within_a_minute_is_online_else_says_when_it_was_last_seen() {
+        let now = 10_000_000;
+        assert_eq!(seen_text(Some(now - 20_000), now).as_deref(), Some("Online"));
+        assert_eq!(seen_text(Some(now - 59_999), now).as_deref(), Some("Online"));
+        assert_eq!(
+            seen_text(Some(now - 60_000), now).as_deref(),
+            Some("Last seen 1 min ago")
+        );
+        assert_eq!(
+            seen_text(Some(now - 3 * 3_600_000), now).as_deref(),
+            Some("Last seen 3 h ago")
+        );
+        assert_eq!(seen_text(None, now), None, "a device that never said it is here");
+    }
 
     #[test]
     fn a_controller_says_when_it_was_last_used_here() {
