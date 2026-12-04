@@ -103,6 +103,8 @@ enum Line {
     Gone {
         peer: u64,
     },
+    /// The OS is about to sleep (LINK.md, Reliability): the host says `bye{computer_sleeping}` to its phones.
+    Sleep,
 }
 
 /// A message for an attached run's thread, from the phone on link `peer`.
@@ -123,6 +125,7 @@ struct Run {
 pub struct Hub {
     runs: Mutex<HashMap<u64, Run>>,
     next: Mutex<u64>,
+    sleep: tokio::sync::Notify,
 }
 
 impl Hub {
@@ -159,6 +162,11 @@ impl Hub {
                 })
                 .is_ok()
         })
+    }
+
+    /// Waits for a will-sleep notice ([`will_sleep`]).
+    pub async fn sleep_noticed(&self) {
+        self.sleep.notified().await;
     }
 
     /// Tells every run that the phone on link `peer` is gone.
@@ -239,6 +247,7 @@ impl Hub {
                     }
                 }
                 Line::Send { peer, message } => reply(peer, message),
+                Line::Sleep => self.sleep.notify_waiters(),
                 Line::Deliver { .. } | Line::Gone { .. } => {}
             }
         }
@@ -264,6 +273,17 @@ async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Option
             return Some(line);
         }
     }
+}
+
+/// Tells the link host in `dir` that the OS is about to sleep. Fails when no host serves there.
+#[cfg(unix)]
+pub async fn will_sleep(dir: &Path) -> io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut stream = tokio::net::UnixStream::connect(dir.join(SOCKET_FILE)).await?;
+    let mut bytes = serde_json::to_vec(&Line::Sleep).map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    stream.write_all(&bytes).await?;
+    stream.shutdown().await
 }
 
 /// A run's side: what the host hands it, and a way to answer.
@@ -337,7 +357,7 @@ pub async fn attach(dir: &Path, threads: Vec<String>) -> io::Result<Attachment> 
                 Line::Gone { peer } => {
                     let _ = ended.try_send(peer);
                 }
-                Line::Attach { .. } | Line::Send { .. } => {}
+                Line::Attach { .. } | Line::Send { .. } | Line::Sleep => {}
             }
         }
     });
@@ -413,6 +433,16 @@ mod tests {
         assert_eq!(replies.recv().await, Some((7, Message::Pong { t: 1 })));
         hub.gone(7);
         assert_eq!(run.gone.recv().await, Some(7));
+        let noticed = tokio::spawn({
+            let hub = hub.clone();
+            async move { hub.sleep_noticed().await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        will_sleep(&dir).await.expect("the host takes the notice");
+        tokio::time::timeout(std::time::Duration::from_secs(5), noticed)
+            .await
+            .expect("the will-sleep notice reaches the host")
+            .expect("task");
         let _ = stop_tx.send(true);
         let _ = serving.await;
         let _ = std::fs::remove_dir_all(dir);
