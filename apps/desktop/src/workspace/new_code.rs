@@ -2878,13 +2878,11 @@ impl Workspace {
         }
     }
 
-    /// Mod+Enter and the pin button: pin the row, or unpin it. The cursor stays on its model.
+    /// Mod+Enter and the pin button: pin the row, or unpin it. The redraw's row sync keeps the cursor on its model.
     pub(super) fn toggle_pin(&mut self, row: &LaunchRow, cx: &mut Context<Self>) {
         if self.code_form.toggle_favorite(row) {
-            self.sync_model_rows(cx);
-            self.reveal_model_cursor(cx);
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// The pin in a model's details pane: on when the model is pinned. A full Pinned says so instead of pinning.

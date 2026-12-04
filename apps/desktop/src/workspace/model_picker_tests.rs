@@ -569,6 +569,8 @@ fn mod_enter_pins_the_highlighted_model_and_again_unpins_it(cx: &mut TestAppCont
         assert_eq!(workspace.code_form.favorites(), [row.clone()]);
         assert_eq!(workspace.code_form.model, picked);
         assert_eq!(workspace.overlay.launch_menu(), Some(LaunchMenu::Model));
+        // The redraw syncs the rows (`render_sync.rs`).
+        workspace.sync_model_rows(cx);
         assert_eq!(
             workspace.launch_rows(cx)[workspace.composer.state(cx).picker.cursor],
             row
