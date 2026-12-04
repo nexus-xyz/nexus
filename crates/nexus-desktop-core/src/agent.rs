@@ -741,9 +741,12 @@ pub enum Message {
         #[serde(default)]
         notes: Vec<Note>,
     },
+    /// `notes` names what a forget deleted. An older agent API sends none, and a malformed list reads as none.
     Forgotten {
         #[serde(default)]
         count: u32,
+        #[serde(default, deserialize_with = "texts")]
+        notes: Vec<String>,
     },
     Insight {
         #[serde(default)]
@@ -760,6 +763,14 @@ pub enum Message {
     },
     #[serde(other)]
     Unknown,
+}
+
+/// A list of non-empty texts, or none: a bad field must not drop the whole message.
+fn texts<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let texts: Option<Vec<String>> = serde_json::from_value(Value::deserialize(deserializer)?).ok();
+    Ok(texts
+        .filter(|texts| texts.iter().all(|text| !text.trim().is_empty()))
+        .unwrap_or_default())
 }
 
 /// `POST /agent/ask`'s answer, and the `done` event's data.
@@ -1605,6 +1616,28 @@ mod tests {
             assert_eq!(reply.messages.len(), 2);
             assert!(matches!(&reply.messages[0], Message::Answer { sources, .. } if sources[0].title == "Runbook"));
             assert_eq!(reply.messages[1], Message::Unknown);
+        }
+    }
+
+    #[test]
+    fn a_forget_names_its_notes_and_a_bad_list_names_none() {
+        let reply = Reply::from_json(&json!({"messages": [
+            {"kind": "forgotten", "count": 2, "notes": ["I prefer mornings", "Owns the export"]},
+            {"kind": "forgotten", "count": 2},
+            {"kind": "forgotten", "count": 2, "notes": "I prefer mornings"},
+            {"kind": "forgotten", "count": 2, "notes": ["I prefer mornings", 3]},
+            {"kind": "forgotten", "count": 2, "notes": ["I prefer mornings", " "]},
+        ]}));
+        let named = vec!["I prefer mornings".to_string(), "Owns the export".to_string()];
+        assert_eq!(reply.messages[0], Message::Forgotten { count: 2, notes: named });
+        for message in &reply.messages[1..] {
+            assert_eq!(
+                *message,
+                Message::Forgotten {
+                    count: 2,
+                    notes: vec![]
+                }
+            );
         }
     }
 

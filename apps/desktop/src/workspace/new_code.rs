@@ -1339,7 +1339,7 @@ impl Workspace {
     }
 
     /// The plan usage in the composer's toolbar, after the effort and in its faint ink: a donut of the 5-hour limit
-    /// left, and its number. Hover names each shared limit and its reset; a click opens the usage popover in place
+    /// used, and its number. Hover names each shared limit and its reset; a click opens the usage popover in place
     /// (`usage_meter.rs`). A plan it cannot read leaves the donut hollow, and the hover says why.
     pub(super) fn render_usage_donut(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         use nexus_workbench::allowance::{self, LOW_ALLOWANCE, Source};
@@ -1364,12 +1364,12 @@ impl Workspace {
         let mark = if nexus {
             Icon::new(Lucide::Gauge).size(px(14.)).into_any_element()
         } else {
-            usage_donut(shown.map(|shown| shown.left), low, palette).into_any_element()
+            usage_donut(shown.map(|shown| shown.used()), low, palette).into_any_element()
         };
-        // Low, the number says when it comes back: `8% · 41 min`.
+        // Low, the number says when it comes back: `92% · 41 min`.
         let text = shown.map(|shown| match shown.limit.resets_at {
-            Some(at) if low => format!("{}% · {}", shown.left, allowance::resets_in(at, now)),
-            _ => format!("{}%", shown.left),
+            Some(at) if low => format!("{}% · {}", shown.used(), allowance::resets_in(at, now)),
+            _ => format!("{}%", shown.used()),
         });
         let open = self.overlay.usage_meter();
         let gauge = h_flex()
@@ -1658,7 +1658,7 @@ impl Workspace {
         }
         if self.overlay.launch_menu() == Some(LaunchMenu::Project) {
             self.drop_idle_menu_clone(cx);
-            self.drop_idle_menu_server_folder();
+            self.drop_idle_menu_server_folder(cx);
             // A list that failed or had no GitHub sign-in is read again: GitHub may be connected since.
             if !self.is_local() && !matches!(self.github_picks(), Some(Ok(_))) {
                 self.load_cloud_repos(window, cx);
@@ -2118,7 +2118,7 @@ impl Workspace {
             // A server with no project yet: the project menu offers a folder there, or a clone (`ProjectPicker`).
             (None, Some(server)) => {
                 self.drop_idle_menu_clone(cx);
-                self.drop_idle_menu_server_folder();
+                self.drop_idle_menu_server_folder(cx);
                 self.open_overlay(Overlay::LaunchMenu(LaunchMenu::Project));
                 self.open_server_folder_in_menu(server, false, window, cx);
             }
@@ -2228,7 +2228,7 @@ impl Workspace {
             .and_then(|id| self.projects.iter().find(|project| project.id == id))
             .and_then(|project| project.machine.clone());
         let server = self
-            .server_folder_in_menu()
+            .server_folder_in_menu(cx)
             .map(str::to_string)
             .or(picked_machine)
             .and_then(|machine| self.servers.iter().find(|server| server.id == machine));
@@ -3943,7 +3943,7 @@ fn five_hour<'a>(
         .or(Some(tightest))
 }
 
-/// The donut's hover: each shared limit, how much is left and when it resets; or why the plan cannot be read.
+/// The donut's hover: each shared limit, how much is used and when it resets; or why the plan cannot be read.
 fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, now: i64) -> String {
     use nexus_workbench::allowance::{self, Allowance};
     let name = source.name();
@@ -3979,8 +3979,9 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
             let left = allowance::left(limit)?;
             let reset = allowance::reset_text(&Allowance { limit, left }, now, &chrono::Local);
             Some(format!(
-                "{}: {left}% left. {reset}",
-                allowance::limit_label(&limit.label)
+                "{}: {}% used. {reset}",
+                allowance::limit_label(&limit.label),
+                100 - left
             ))
         })
         .collect();
@@ -3997,16 +3998,16 @@ fn usage_hint(source: nexus_workbench::allowance::Source, read: PlanRead<'_>, no
     lines.join("\n")
 }
 
-/// The donut: the share left as an arc over a full track, 2px thick. Low, the arc is the billing amber. Hollow (no
-/// arc) when nothing was read.
-fn usage_donut(left: Option<i64>, low: bool, palette: Palette) -> impl IntoElement {
+/// The donut: the share used as an arc over a full track, 2px thick. Low, the arc is the billing amber. Hollow (no
+/// arc) when nothing was read or nothing is used.
+fn usage_donut(used: Option<i64>, low: bool, palette: Palette) -> impl IntoElement {
     let arc = if low { palette.warning } else { palette.muted };
     gpui_kit::canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let center = bounds.center();
             let radius = 5.5_f32;
-            for (fraction, color) in [(1., palette.border), (left.unwrap_or(0) as f32 / 100., arc)] {
+            for (fraction, color) in [(1., palette.border), (used.unwrap_or(0) as f32 / 100., arc)] {
                 if fraction <= 0. {
                     continue;
                 }
@@ -4559,7 +4560,7 @@ mod tests {
             checked_at: plan.fetched_at.expect("the fixture has a fetch time"),
         };
         let fresh = usage_hint(source, PlanRead::Read(Some(&plan)), 0);
-        assert!(fresh.starts_with("Weekly limit: 94% left. Resets in 10 min"));
+        assert!(fresh.starts_with("Weekly limit: 6% used. Resets in 10 min"));
         assert!(fresh.contains("As of today at "));
         assert!(fresh.ends_with("Run `grok` to refresh."));
         assert_eq!(five_hour(Some(&plan), None, 0).unwrap().left, 94);
@@ -4599,8 +4600,8 @@ mod tests {
             "A Claude limit just reset. Reading it again…"
         );
         let hint = usage_hint(claude, PlanRead::Read(Some(&plan)), 0);
-        assert!(hint.starts_with("5-hour limit: 72% left. Resets in"), "{hint}");
-        assert!(hint.contains("\nWeekly limit: 40% left. Resets in"), "{hint}");
+        assert!(hint.starts_with("5-hour limit: 28% used. Resets in"), "{hint}");
+        assert!(hint.contains("\nWeekly limit: 60% used. Resets in"), "{hint}");
     }
 
     fn project(id: &str) -> crate::code::CodeProject {

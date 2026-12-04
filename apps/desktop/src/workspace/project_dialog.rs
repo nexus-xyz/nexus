@@ -232,10 +232,10 @@ impl Workspace {
             Mode::Clone if self.project_target_ready(machine.as_deref(), true) => match &machine {
                 None if self.clones.form().is_none() => self.open_clone_form(false, window, cx),
                 Some(machine) => {
-                    if self.clones.server.is_none() {
+                    if self.clones.server().is_none() {
                         self.open_server_folder(machine, false, window, cx);
                     }
-                    if self.clones.server.as_ref().is_some_and(|form| form.clone.is_none()) {
+                    if self.clones.server().is_some_and(|form| form.read(cx).clone.is_none()) {
                         self.open_server_clone(window, cx);
                     }
                 }
@@ -267,8 +267,8 @@ impl Workspace {
     fn clone_source(&self, cx: &App) -> Option<Entity<InputState>> {
         self.clones.form().map(|form| form.read(cx).source.clone()).or_else(|| {
             self.clones
-                .server
-                .as_ref()
+                .server()
+                .map(|folder| folder.read(cx))
                 .and_then(|form| form.clone.as_ref())
                 .map(|form| form.source.clone())
         })
@@ -310,8 +310,8 @@ impl Workspace {
                 .unwrap_or_default(),
             (true, Mode::Clone) => self
                 .clones
-                .server
-                .as_ref()
+                .server()
+                .map(|folder| folder.read(cx))
                 .and_then(|form| form.clone.as_ref())
                 .map(|form| vec![form.source.clone(), form.parent.clone()])
                 .unwrap_or_default(),
@@ -362,8 +362,8 @@ impl Workspace {
         if self.project_dialog_busy(cx)
             || self
                 .clones
-                .server
-                .as_ref()
+                .server()
+                .map(|folder| folder.read(cx))
                 .and_then(|form| form.clone.as_ref())
                 .is_some_and(|clone| dialog.mode == Mode::Clone && clone.uncertain)
             || !self.project_target_ready(dialog.machine.as_deref(), dialog.mode == Mode::Clone)

@@ -184,7 +184,7 @@ impl Workspace {
     fn shows_artifact(&self, artifact: &SessionArtifact) -> bool {
         match artifact {
             SessionArtifact::Page { id, .. } => self.page_id().is_some_and(|shown| shown == id),
-            SessionArtifact::Media { .. } => false,
+            SessionArtifact::Media { path } => self.artifact_media().is_some_and(|shown| shown.path() == path),
         }
     }
 
@@ -225,10 +225,10 @@ impl Workspace {
                 })
                 .icon(Icon::new(icon))
                 .checked(checked)
-                .on_click(move |_, _, cx| {
+                .on_click(move |_, window, cx| {
                     // The window may have closed while the menu was open.
                     if let Some(workspace) = workspace.upgrade() {
-                        workspace.update(cx, |this, cx| this.open_session_artifact(&artifact, cx));
+                        workspace.update(cx, |this, cx| this.open_session_artifact(&artifact, window, cx));
                     }
                 }),
             );
@@ -236,16 +236,23 @@ impl Workspace {
         menu
     }
 
-    /// Open a switcher row: a page in the Artifacts tab (again at once when it is the one shown), media as an answer's
-    /// chip opens it.
-    pub(super) fn open_session_artifact(&mut self, artifact: &SessionArtifact, cx: &mut Context<Self>) {
+    /// Open a switcher row in the Artifacts tab: a page (again at once when it is the one shown), or an image or a
+    /// video (`artifact_media.rs`).
+    pub(super) fn open_session_artifact(
+        &mut self,
+        artifact: &SessionArtifact,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shows_artifact(artifact) {
+            return;
+        }
         match artifact {
-            SessionArtifact::Page { id, .. } if self.page_id().is_some_and(|shown| shown == id) => {}
             SessionArtifact::Page { id, version, .. } => match (version, &self.view) {
                 (Some(version), View::Chat) => self.open_page_version(id, *version, cx),
                 _ => self.open_code_page(id, false, cx),
             },
-            SessionArtifact::Media { path } => self.open_answer_media(path, cx),
+            SessionArtifact::Media { path } => self.open_answer_media(path, window, cx),
         }
     }
 

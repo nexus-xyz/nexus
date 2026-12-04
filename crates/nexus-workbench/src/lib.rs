@@ -520,6 +520,10 @@ pub struct Config {
     /// Where Nexus keeps its copy of each Claude Code transcript (`<this>/<session>/<id>.jsonl`,
     /// [`claude_transcripts`]); None: no copies.
     pub transcripts: Option<PathBuf>,
+    /// Other runners' stores on this computer whose record of who controlled it this one reads too, read only
+    /// ([`session_sync::control_records`]): the desktop's are the `nexus` CLI's. "Last used" is the latest across them.
+    /// None by default.
+    pub control_records: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -550,6 +554,7 @@ impl Default for Config {
             schedule_clock: schedules::Clock::default(),
             shell: process::Shell::Login,
             transcripts: None,
+            control_records: Vec::new(),
         }
     }
 }
@@ -1094,6 +1099,8 @@ struct Inner {
     control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
     /// The last presence this computer published, for whom: whether it said Remote control is on, or why it failed.
     computer_presence: Mutex<Option<session_sync::control::Presence>>,
+    /// The last decision on a phone's pairing this computer failed to send, while it retries.
+    pairing_send: Mutex<Option<session_sync::control::PairingFailure>>,
     /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
     /// `control_loop::UNVERIFIED_NOTICE_EVERY`.
     control_notices: Mutex<HashMap<String, tokio::time::Instant>>,
@@ -1847,6 +1854,7 @@ impl Workbench {
                 session_sync_wake: tokio::sync::Notify::new(),
                 control_policy: Mutex::new(None),
                 computer_presence: Mutex::new(None),
+                pairing_send: Mutex::new(None),
                 control_notices: Mutex::new(HashMap::new()),
                 reader,
                 store,

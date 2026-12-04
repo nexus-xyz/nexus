@@ -221,8 +221,6 @@ impl DevicesPage {
         let detail = if self.trust == DeviceTrust::Gateway {
             "Devices signed in to your account connect automatically. Turn off to stop them from starting and \
              continuing sessions on this computer."
-        } else if self.remote_computers().is_some() {
-            "Pairing allows the device you approve. Turning this switch on allows all your trusted devices."
         } else {
             "Turn on to let all your trusted devices start and continue sessions on this computer. Commands stay encrypted."
         };
@@ -240,6 +238,8 @@ impl DevicesPage {
                 // Why the phone can't see this computer, or can't control it now, as the runner last found it. A
                 // presence line that already names the reason stands alone.
                 let presence = settings.presence.clone();
+                // A decision on a phone's pairing that did not reach the phone yet, while it retries.
+                let pairing = settings.pairing.clone();
                 let reason = settings
                     .reason
                     .clone()
@@ -261,6 +261,7 @@ impl DevicesPage {
                             .into_any_element(),
                     ))
                     .when_some(presence, |column, presence| column.child(note(presence)))
+                    .when_some(pairing, |column, pairing| column.child(note(pairing)))
                     .when_some(reason, |column, reason| column.child(note(reason)))
             }
             (PhoneConnection::Ready | PhoneConnection::Unavailable, _) => {

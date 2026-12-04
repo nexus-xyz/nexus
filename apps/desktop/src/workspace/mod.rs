@@ -167,6 +167,7 @@ mod no_key;
 mod notify_allow_tests;
 mod session_picker;
 pub(crate) use new_code::{local_plan_agent, mode_for_agent};
+mod artifact_media;
 mod artifact_switcher;
 mod notice_host;
 mod opencode_rows;
@@ -247,6 +248,7 @@ mod session_peek;
 mod session_peek_background;
 mod session_peek_pull;
 mod session_peek_wake;
+mod session_sections;
 mod session_share;
 mod session_snooze_drops;
 mod session_start;
@@ -276,6 +278,7 @@ mod sidebar_hold;
 mod sidebar_machines;
 mod sidebar_marks;
 mod sidebar_resize;
+mod sidebar_sections;
 mod sidebar_select;
 mod sign_in;
 mod sign_in_parts;
@@ -3741,6 +3744,11 @@ impl Workspace {
         }
         // An image shown full size takes the keys, as a dialog: Esc closes it, ← → step (`image_viewer.rs`).
         if self.image_viewer_key(key, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        // A screenshot or a video in the Artifacts tab, with the keys: ← → step through the session's media.
+        if plain && self.artifact_media_key(key, window, cx) {
             cx.stop_propagation();
             return;
         }

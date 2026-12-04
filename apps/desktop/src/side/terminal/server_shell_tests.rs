@@ -108,9 +108,23 @@ fn typing_reaches_the_server_in_order_and_its_output_comes_back() {
     for n in 1..=20 {
         shell.input(format!("echo \"n-\"\"{n}-\"\n").into_bytes());
     }
+    // The resize goes apart from the typed lines, so the shell can read its size before the resize lands: ask until
+    // the new size shows.
     shell.resize(120, 30);
-    shell.input(b"echo \"size:$(stty size)\"\n".to_vec());
-    wait_for(&seen, |seen| seen.text.contains("size:30 120"));
+    let asked = Instant::now();
+    loop {
+        let sizes = seen.lock().unwrap().text.matches("size:").count();
+        shell.input(b"echo \"si\"\"ze:$(stty size)\"\n".to_vec());
+        wait_for(&seen, |seen| seen.text.matches("size:").count() > sizes);
+        if seen.lock().unwrap().text.contains("size:30 120") {
+            break;
+        }
+        assert!(
+            asked.elapsed() < Duration::from_secs(15),
+            "the resize never reached the server"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let text = seen.lock().unwrap().text.clone();
     let places: Vec<usize> = (1..=20)
         .map(|n| {

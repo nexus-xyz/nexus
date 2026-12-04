@@ -83,7 +83,7 @@ impl Workspace {
         let low = left(current).filter(|left| *left <= LOW_LEFT);
         let vendor = subscriptions::vendor(self.code_form.agent);
         let tip = SharedString::from(match low {
-            Some(left) => format!("New sessions start on {name}'s {vendor} plan, which has {left}% left"),
+            Some(left) => format!("New sessions start on {name}'s {vendor} plan, {}% used", 100 - left),
             None => format!("New sessions start on {name}'s {vendor} plan"),
         });
         let dot = div().flex_none().size(px(6.)).rounded_full().bg(if low.is_some() {
@@ -109,7 +109,7 @@ impl Workspace {
                         div()
                             .flex_none()
                             .text_color(palette.warning)
-                            .child(format!("{left}% left"))
+                            .child(format!("{}% used", 100 - left))
                     }))
                     .child(
                         Icon::new(Lucide::ChevronDown)
@@ -298,9 +298,10 @@ fn account_row(ix: usize, plan: &PlanUsage, palette: Palette) -> Stateful<Div> {
         })
 }
 
-/// A limit in a row: "This week  8% left" over a thin bar of what is left, amber when little is.
+/// A limit in a row: "This week  92% used" over a thin bar of what is used, amber when little is left.
 fn meter(limit: &Limit, palette: Palette) -> Div {
-    let left = 100 - subscriptions::used_pct(limit);
+    let used = subscriptions::used_pct(limit);
+    let left = 100 - used;
     let color = if left <= LOW_LEFT {
         palette.warning
     } else {
@@ -317,14 +318,14 @@ fn meter(limit: &Limit, palette: Palette) -> Div {
                 .text_size(px(11.5))
                 .text_color(palette.faint)
                 .child(subscriptions::window_label(&limit.label))
-                .child(div().text_color(color).child(format!("{left}% left"))),
+                .child(div().text_color(color).child(format!("{used}% used"))),
         )
         .child(
             div().h(px(3.)).w_full().rounded(px(1.5)).bg(palette.menu_hover).child(
                 div()
                     .h_full()
                     .rounded(px(1.5))
-                    .w(relative(left as f32 / 100.))
+                    .w(relative(used as f32 / 100.))
                     .bg(color),
             ),
         )
