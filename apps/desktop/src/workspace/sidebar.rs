@@ -2246,11 +2246,14 @@ pub(super) fn group_head(title: impl Into<SharedString>, palette: Palette) -> Di
     group_head_frame(palette).child(title)
 }
 
+/// The gap over a group head, between it and the list above.
+pub(super) const HEAD_GAP: f32 = 10.;
+
 /// A group head with no title yet: a section's puts its name or name field in it, then its ⋯.
 pub(super) fn group_head_frame(palette: Palette) -> Div {
     h_flex()
         .h(px(ROW))
-        .mt(px(10.))
+        .mt(px(HEAD_GAP))
         .pl(px(8.))
         .pr(px(4.))
         .text_size(px(ROW_TEXT))

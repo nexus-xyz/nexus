@@ -21,7 +21,7 @@ use super::overlay::OverlaySlot as _;
 use super::session_drag::RowSlot;
 use super::session_drop::{Facts, Place, Target};
 use super::session_sections::Filed;
-use super::sidebar::{ROW, ROW_TEXT, SESSION_INDENT, Sidebar, group_head_frame, small_button};
+use super::sidebar::{HEAD_GAP, ROW, ROW_TEXT, SESSION_INDENT, Sidebar, group_head_frame, small_button};
 use gpui_kit::assets::IconName as Lucide;
 
 /// The section head's ⋯, one small button wide (board H3).
@@ -385,7 +385,9 @@ impl Workspace {
             target(),
         );
         let body = v_flex().child(head).children(rows).child(foot).into_any_element();
-        self.drop_lit(sb, body, &place, section.id.clone(), palette, cx)
+        let lit = self.drop_lit(sb, body, &place, section.id.clone(), palette, cx);
+        // The gap over the section sits outside its light, so the lit box starts at the head, not 10px over it.
+        div().mt(px(HEAD_GAP)).child(lit).into_any_element()
     }
 
     /// A section's head: its name, as Pinned's head (canon `head()`), or the field that names it while it is renamed
@@ -460,6 +462,8 @@ impl Workspace {
             },
         );
         let head = group_head_frame(palette)
+            // The section keeps the frame's gap over it, outside its drop light (`render_section`).
+            .mt_0()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .relative()

@@ -209,6 +209,9 @@ fn a_session_dropped_on_a_section_head_lights_the_whole_section_and_the_pin_stil
             "{part} is inside the lit section"
         );
     }
+    // The light starts at the head: the gap over the section stays outside it.
+    let head_top = cx.debug_bounds(head).unwrap().top();
+    assert_eq!(whole.top(), head_top, "no gap between the light's top and the head");
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
     // The rows take their new places when drawn (`sidebar_hold.rs`), then glide there.
