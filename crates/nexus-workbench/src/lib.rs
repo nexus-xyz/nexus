@@ -5572,11 +5572,13 @@ impl Workbench {
                 if !live.saved_provider {
                     faults::agent_failed(agent, faults::io_code(&error));
                 }
-                return fail(
-                    self,
-                    format!("Could not start {}.", launch.spawn.program.display()),
-                    Some(error.to_string()),
-                );
+                let program = launch.spawn.program.display();
+                let title = if launch.spawn.cwd.is_dir() {
+                    format!("Could not start {program}.")
+                } else {
+                    format!("Could not start {program} in {}.", launch.spawn.cwd.display())
+                };
+                return fail(self, title, Some(error.to_string()));
             }
         };
         // A stop that came in since the check above found no process to signal: the agent is killed before it reads
