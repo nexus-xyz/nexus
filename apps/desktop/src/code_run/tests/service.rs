@@ -943,7 +943,10 @@ fn the_services_agents_get_the_mcp_servers_from_settings() {
     // Settings saves another list (`apply_settings`): the next agent the service starts gets it.
     std::fs::remove_file(&record).expect("the first record goes");
     let handing = runner
-        .hand_mcp_servers(vec![server("docs", true, None, Some("https://docs.example/mcp"), &[])])
+        .hand_mcp_servers(
+            vec![server("docs", true, None, Some("https://docs.example/mcp"), &[])],
+            false,
+        )
         .expect("the service runs the sessions");
     runtime().block_on(handing).expect("handed");
     runner.create("draft-0".into(), session("again"));

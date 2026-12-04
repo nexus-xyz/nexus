@@ -369,3 +369,51 @@ fn the_missing_dialogs_own_choices_reach_the_window(cx: &mut TestAppContext) {
         assert_eq!(workspace.cloud_ui.missing_repo(cx), None);
     });
 }
+
+#[gpui_kit::test]
+fn the_missing_dialog_shows_the_clone_form_the_window_opened_until_it_closes(cx: &mut TestAppContext) {
+    use crate::workspace::server_folder::ServerFolderEvent;
+    let (workspace, cx) = fixture(cx);
+    // This computer: Clone opens the form in the dialog's second step, and Back closes it.
+    let view = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.view = View::NewCode;
+        workspace.set_missing(Some(repo()), None, window, cx);
+        workspace.cloud_ui.missing_view().cloned().expect("the dialog is open")
+    });
+    view.update(cx, |_, cx| cx.emit(MissingEvent::Clone));
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| {
+        assert!(workspace.clones.form().is_some_and(|form| form.read(cx).in_menu));
+        assert!(view.read(cx).step_two(cx), "the second step shows the form");
+    });
+    view.update(cx, |_, cx| cx.emit(MissingEvent::Back));
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| {
+        assert!(workspace.clones.form().is_none());
+        assert!(!view.read(cx).step_two(cx), "back on the two choices");
+        assert_eq!(workspace.cloud_ui.missing_repo(cx), Some(&repo()));
+    });
+    // A server: Clone opens its field with the clone form, and the form's close button closes it.
+    let view = workspace.update_in(cx, |workspace, window, cx| {
+        workspace.set_missing(Some(repo()), Some("build".into()), window, cx);
+        workspace.cloud_ui.missing_view().cloned().expect("the dialog is open")
+    });
+    view.update(cx, |_, cx| cx.emit(MissingEvent::Clone));
+    cx.run_until_parked();
+    let folder = workspace.update(cx, |workspace, cx| {
+        assert!(
+            view.read(cx).step_two(cx),
+            "the second step shows the server's clone form"
+        );
+        workspace.clones.server().cloned().expect("the server's field is open")
+    });
+    folder.update(cx, |_, cx| cx.emit(ServerFolderEvent::Close));
+    // The window's slot held the field; this test's handle goes too.
+    drop(folder);
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| {
+        assert!(workspace.clones.server().is_none());
+        assert!(!view.read(cx).step_two(cx), "back on the two choices");
+        assert_eq!(workspace.cloud_ui.missing_on(cx), Some("build"));
+    });
+}

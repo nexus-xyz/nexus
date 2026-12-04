@@ -942,14 +942,18 @@ impl Workbench {
         }
     }
 
-    /// `ThreadSummary::waits_on`, `pending_results`, `start_choices`, `crew_paused`, `crew_tripped`, `in_background`,
-    /// `background`, `background_total`, `wake` and `at_depth_limit`, which are never stored.
+    /// Fills the session fields that only the running workbench knows.
     pub(crate) fn fill_live_fields(&self, summary: &mut ThreadSummary) {
+        summary.started_mode = self.live(&summary.id).and_then(|live| {
+            let state = live.state();
+            (!state.done && state.stop.is_none()).then_some(live.started_mode)
+        });
         summary.start_choices = self.pending_session_choices(&summary.id);
         if !summary.start_choices.is_empty() {
             summary.status = ThreadStatus::Approval;
         }
         summary.at_depth_limit = summary.depth >= self.config().orchestration.depth();
+        summary.opencode_mcp_reads = self.live_opencode_mcp_reads(&summary.id);
         (summary.crew_paused, summary.crew_spend_trip) = self.crew_pause(summary);
         summary.crew_tripped = summary.crew_spend_trip.is_some();
         let running = self.running_work(&summary.id);

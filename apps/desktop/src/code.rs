@@ -165,6 +165,7 @@ pub struct CodeSession {
     /// None: the agent's default model.
     pub model: Option<String>,
     pub mode: PermissionMode,
+    pub started_mode: Option<PermissionMode>,
     /// None: the model's default effort.
     pub effort: Option<Effort>,
     /// Fast mode, as saved.
@@ -318,6 +319,7 @@ impl CodeSession {
             agent: thread.agent,
             model: thread.model.clone(),
             mode: thread.permission_mode,
+            started_mode: thread.started_mode,
             effort: thread.effort,
             fast: thread.fast,
             pinned: thread.pinned,

@@ -97,10 +97,10 @@ fn the_chip_offers_the_accounts_and_a_pick_moves_the_check(cx: &mut gpui_kit::Te
         let two = vec![own.clone(), login(Some("a_9"), "ana@home.dev", 10., 92.)];
 
         // One account: nothing to pick.
-        workspace.plan_usage = Some((std::time::Instant::now(), Ok(vec![own])));
+        workspace.plan_probe.set_reading(Some(Ok(vec![own])));
         assert!(workspace.render_account_chip(palette, cx).is_none());
         // Two: the chip shows.
-        workspace.plan_usage = Some((std::time::Instant::now(), Ok(two)));
+        workspace.plan_probe.set_reading(Some(Ok(two)));
         assert!(workspace.render_account_chip(palette, cx).is_some());
         // Paid through Nexus, the plan's account does not matter.
         workspace.code_form.via = Some(Via::Nexus);
@@ -115,7 +115,7 @@ fn the_chip_offers_the_accounts_and_a_pick_moves_the_check(cx: &mut gpui_kit::Te
         assert_eq!(workspace.overlay.launch_menu(), Some(LaunchMenu::Account));
         workspace.pick_account(Some("a_9".into()), cx);
         assert_eq!(workspace.overlay.launch_menu(), None, "a pick closes the menu");
-        let Some((_, Ok(plans))) = &workspace.plan_usage else {
+        let Some(plans) = workspace.plan_probe.plans() else {
             panic!("the accounts stay while the pick saves");
         };
         let active: Vec<_> = plans.iter().map(|plan| plan.active).collect();
@@ -125,7 +125,7 @@ fn the_chip_offers_the_accounts_and_a_pick_moves_the_check(cx: &mut gpui_kit::Te
     cx.run_until_parked();
     workspace.update(cx, |workspace, cx| {
         assert!(workspace.composer.state(cx).note.is_some());
-        assert!(workspace.plan_usage.is_none());
+        assert!(workspace.plan_probe.reading().is_none());
     });
 }
 

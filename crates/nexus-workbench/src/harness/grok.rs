@@ -78,8 +78,9 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     }),
     tool_presentation: None,
     mcp_tool_name: Some(mcp::tool_name),
-    mcp_tool_output: Some(mcp::tool_output),
+    mcp_tool_output: Some(|raw, _| mcp::tool_output(raw)),
     wait_for_tool_kind: true,
+    mcp_result_wrapper: None,
     own_turn_quiet: Duration::from_secs(30),
 };
 
@@ -205,6 +206,10 @@ impl Harness for Grok {
         )
     }
 
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        None
+    }
+
     fn offered_modes(&self) -> &'static [PermissionMode] {
         &[PermissionMode::Default, PermissionMode::Plan, PermissionMode::Auto]
     }
@@ -213,8 +218,8 @@ impl Harness for Grok {
         PermissionMode::Default
     }
 
-    fn mode_change_requires_restart(&self, current: PermissionMode, next: PermissionMode) -> bool {
-        mode_requires_restart(current, next)
+    fn mode_change_requires_restart(&self, started: PermissionMode, next: PermissionMode) -> bool {
+        mode_requires_restart(started, next)
     }
 
     fn reads_plan_usage(&self) -> bool {

@@ -27,6 +27,7 @@ fn listed(id: &str, name: &str, efforts: &[Effort]) -> Model {
         id: id.into(),
         name: name.into(),
         efforts: efforts.to_vec(),
+        synthetic_default: false,
         resolved_id: None,
         fast: false,
     }

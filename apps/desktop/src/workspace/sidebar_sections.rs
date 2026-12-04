@@ -22,7 +22,7 @@ use super::overlay::OverlaySlot as _;
 use super::session_drag::RowSlot;
 use super::session_drop::{Facts, Place, Target};
 use super::session_sections::Filed;
-use super::sidebar::{ROW, ROW_TEXT, SESSION_INDENT, Sidebar, SidebarEvent, group_head_frame, small_button};
+use super::sidebar::{HEAD_GAP, ROW, ROW_TEXT, SESSION_INDENT, Sidebar, SidebarEvent, group_head_frame, small_button};
 use gpui_kit::assets::IconName as Lucide;
 
 /// The section head's + and ⋯, two small buttons and the gap between them wide, as a project head's (board H3).
@@ -511,18 +511,15 @@ impl Workspace {
         });
         let target = || Target::Section(section.id.clone());
         let head = self.render_section_head(sb, section, hidden_state, palette, cx);
-        // The head takes a dropped session, and so does the foot under the rows, as a project's do. Folded, only the
-        // head is there to take it, and to light.
-        let head = self.drop_zone(sb, head, format!("section-head-{}", section.id), target(), palette, cx);
+        // The head and foot take a drop. Only the head stays a target once the section folds.
+        let head = self.drop_target(sb, head, format!("section-head-{}", section.id), target());
         let foot = expansion.visible().then(|| {
             let foot = v_flex().flex_none().children(show_more).children(empty);
-            self.drop_zone(
+            self.drop_target(
                 sb,
                 foot.into_any_element(),
                 format!("section-foot-{}", section.id),
                 target(),
-                palette,
-                cx,
             )
         });
         // The rows fold from their real height, as a project's (`render_projects`): only the rows the limit shows
@@ -545,7 +542,9 @@ impl Workspace {
                     .opacity(value)
             },
         );
-        v_flex().child(head).child(sessions).into_any_element()
+        let body = v_flex().child(head).child(sessions).into_any_element();
+        let lit = self.drop_lit(sb, body, &place, section.id.clone(), palette, cx);
+        div().mt(px(HEAD_GAP)).child(lit).into_any_element()
     }
 
     /// A section's head: its name, as Pinned's head (canon `head()`), or the field that names it while it is renamed
@@ -645,6 +644,8 @@ impl Workspace {
         );
         let renamed = renaming.is_some();
         let head = group_head_frame(palette)
+            // The section keeps the frame's gap over it, outside its drop light (`render_section`).
+            .mt_0()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .relative()

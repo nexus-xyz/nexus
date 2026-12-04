@@ -74,7 +74,7 @@ impl Workspace {
             self.visit(Place::Models);
         }
         self.reset_chat(cx);
-        self.set_view(View::Models);
+        self.set_view(View::Models, cx);
         self.title = "Models".into();
         // The catalog comes with the model list; the Providers tab also reads the providers.
         account_gateway.list_models();

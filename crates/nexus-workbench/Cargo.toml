@@ -39,7 +39,7 @@ test = false
 [features]
 # Optional parts that GPUI and the Rust CLI opt in to.
 cursor = []
-opencode = []
+opencode = ["nexus-client/mcp"]
 # Grok sessions. Desktop and the CLI enable this feature by default.
 grok = ["nexus-agents/grok"]
 memory-mcp = ["nexus-client/mcp"]

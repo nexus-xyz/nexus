@@ -68,6 +68,9 @@ mod new_project_people_view;
 mod new_project_tests;
 mod new_project_view;
 mod permission_queue;
+mod plan_probe;
+#[cfg(test)]
+mod plan_probe_tests;
 mod project_dialog;
 mod project_drag;
 mod project_import_run;
@@ -183,6 +186,7 @@ mod page_card;
 mod page_card_menu;
 mod page_comment_anchors;
 mod page_comment_card;
+mod page_comment_composer;
 mod page_comment_rules;
 mod page_comments;
 mod page_header;
@@ -237,6 +241,7 @@ mod onboarding;
 mod queue_drag;
 mod queue_hold;
 const REQUIRES_SIGN_IN: &str = "Requires sign-in";
+mod restart_prompt;
 mod revoked_notice;
 mod session_drag;
 mod session_drag_edge;
@@ -283,6 +288,7 @@ mod sidebar_sections;
 mod sidebar_select;
 mod sign_in;
 mod sign_in_parts;
+mod sign_in_view;
 mod slash;
 mod stacked_replies;
 mod start_blockers;
@@ -354,6 +360,7 @@ actions!(workspace, [OpenAssistant, AskAboutNexus]);
 actions!(workspace, [NewErrand]);
 /// ⌃⌘O: the account switcher.
 actions!(workspace, [SwitchAccount]);
+pub use page_panel::TogglePageCommentMode;
 pub use side_pane::{
     NewTerminal, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, ToggleChatBrowser,
     ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
@@ -485,6 +492,7 @@ pub(crate) fn settings_path_is_native(path: &str) -> bool {
     settings_registry::resolve(path).is_some()
 }
 
+#[derive(Clone)]
 pub(super) enum Auth {
     /// The saved sign-in is not read yet (a slow keychain at startup, or another Gateway): the startup shell
     /// (`startup.rs`), never the sign-in card.
@@ -726,9 +734,6 @@ pub struct Workspace {
     navigation_scroll: Option<navigation::ScrollRestore>,
     #[cfg(test)]
     navigation_place_sink: Option<std::rc::Rc<std::cell::RefCell<Vec<crate::paths::LastPlace>>>>,
-    /// The sidebar collapsing onto the sign-in card, by its run (`startup.rs`); None once signed in.
-    sign_in_collapse: Option<usize>,
-    sign_in_collapses: usize,
     /// The entry whose copy button shows its check.
     copied: Option<usize>,
     _copied_reset: Option<Task<()>>,
@@ -753,33 +758,18 @@ pub struct Workspace {
     /// The launch's last place, a Code session of this computer, waiting for the store's first read in its scope
     /// (`last_place.rs`).
     last_place_waiting: Option<last_place::Waiting>,
-    sign_in_form: Option<sign_in::SignInForm>,
+    /// The sign-in page's view: its form and the sidebar's collapse onto it (`sign_in_view.rs`).
+    sign_in: sign_in::SignInSlot,
     /// First-run onboarding: its saved state, the flow on screen and the welcome mark (`onboarding.rs`).
     onboarding: onboarding::Onboarding,
     /// What a prompt link asked for that could not be used, under the New session composer.
     link_note: Option<place_links::LinkNote>,
     /// The prompt stash's menu (`stash.rs`).
     stash_menu: stash::StashMenu,
-    /// The plans on this computer, as the usage line under the New session composer reads them, and when.
-    plan_usage: Option<(
-        std::time::Instant,
-        Result<Vec<nexus_workbench::plans::PlanUsage>, String>,
-    )>,
-    /// The agents whose logins on this computer the running reading has not read yet.
-    plan_waiting: Vec<nexus_workbench::event::SessionAgent>,
-    _plan_probe: Option<Task<()>>,
-    plan_usage_host: Option<String>,
-    /// Whether the last probe permitted live checks for visible usage.
-    live_plan_probe_visible: bool,
-    /// When the selected Antigravity session last changed, by its host's clock, as the last plan reading started; None
-    /// when none was selected or its turn ran then.
-    plan_usage_turn: Option<i64>,
-    /// The plan book's `changes` the composer's plans last showed (`plan_book.rs`).
-    plan_book_seen: u64,
+    /// The selected host's plans as the usage line under the New session composer reads them (`plan_probe.rs`).
+    plan_probe: plan_probe::PlanProbe,
     /// What Auto would run for the new session ([`auto_route_preview`]).
     auto_route: auto_route_preview::AutoRoutePreview,
-    /// A server's plans as known: its readings, newest per limit (`nexus_workbench::plan_book`).
-    remote_plan_book: nexus_workbench::plan_book::PlanBook,
     _code_poll: Task<()>,
     /// Moves the working line's elapsed time while a session starts or works.
     _working_tick: Task<()>,
@@ -927,6 +917,7 @@ impl Workspace {
         let crash_prompt = crash_prompt::CrashPrompt::mount(&mut subscriptions, window, cx);
         let usage_prompt = usage_prompt::UsagePrompt::mount(cx);
         let outside_prompt = outside_prompt::OutsidePrompt::mount(cx);
+        let restart_prompt = restart_prompt::RestartPrompt::mount(&mut subscriptions, window, cx);
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
@@ -1007,10 +998,7 @@ impl Workspace {
                     }
                     if matches!(&this.view, View::Code(view) if view.working_since.is_some())
                         || (matches!(&this.view, View::Code(_) | View::NewCode)
-                            && this.plan_usage.as_ref().is_some_and(|(at, _)| {
-                                at.elapsed() >= Duration::from_secs(60)
-                                    || crate::plan_book::changes() != this.plan_book_seen
-                            }))
+                            && this.plan_probe.stale(crate::plan_book::changes()))
                         || this.crew_clock_shown()
                         || this.cache_clock_ticking()
                         || awake_changed
@@ -1199,6 +1187,7 @@ impl Workspace {
                 crash_prompt,
                 usage_prompt,
                 outside_prompt,
+                restart_prompt,
             ),
             groups: Default::default(),
             session_anchor: None,
@@ -1286,8 +1275,6 @@ impl Workspace {
             navigation_scroll: None,
             #[cfg(test)]
             navigation_place_sink: None,
-            sign_in_collapse: None,
-            sign_in_collapses: 0,
             copied: None,
             _copied_reset: None,
             scroll: ScrollHandle::new(),
@@ -1309,16 +1296,9 @@ impl Workspace {
             last_place_waiting: None,
             link_note: None,
             stash_menu: Default::default(),
-            sign_in_form: Some(sign_in::SignInForm::new(&sign_in_url, window, cx)),
-            plan_usage: None,
-            plan_waiting: Vec::new(),
-            _plan_probe: None,
-            plan_usage_host: None,
-            live_plan_probe_visible: false,
-            plan_usage_turn: None,
-            plan_book_seen: 0,
+            sign_in: sign_in::SignInSlot::new(&sign_in_url, window, cx),
+            plan_probe: Default::default(),
             auto_route: Default::default(),
-            remote_plan_book: Default::default(),
             _code_poll: code_poll,
             _working_tick: working_tick,
             _inbox_polls: [count_poll, list_poll],
@@ -1338,7 +1318,7 @@ impl Workspace {
         }
         // Signed out at launch: the workspace's sidebar collapses onto the sign-in card (`startup.rs`).
         if matches!(workspace.auth, Auth::SignedOut { .. }) {
-            workspace.collapse_to_sign_in();
+            workspace.collapse_to_sign_in(cx);
         }
         // Signed in at launch: a first-run flow left half way resumes (`onboarding.rs`).
         if matches!(workspace.auth, Auth::SignedIn) {
@@ -1478,7 +1458,7 @@ impl Workspace {
                     self.onboarding_after_sign_in();
                 } else {
                     let before = std::mem::replace(&mut self.auth, Auth::SignedIn);
-                    self.auth_moved(&before);
+                    self.auth_moved(&before, cx);
                 }
                 // What waited on a Nexus sign-in goes on once this sign-in's account is read (`nexus_sign_in.rs`).
                 self.setup.signed_in = true;
@@ -1763,7 +1743,7 @@ impl Workspace {
                 let before = std::mem::replace(&mut self.auth, Auth::SignedOut { error: None });
                 self.refresh_local_choice();
                 if !self.local_mode.remembered {
-                    self.auth_moved(&before);
+                    self.auth_moved(&before, cx);
                 }
                 // The next sign-in opens the home, as the Nexus app's does.
                 crate::paths::forget_last_place();
@@ -2115,7 +2095,7 @@ impl Workspace {
         self.code_overview_loaded = false;
         self.code_error = None;
         self.code = None;
-        self.set_view(View::Chat);
+        self.set_view(View::Chat, cx);
         self.models.clear();
         self.model = None;
         self.reset_chat(cx);
@@ -2906,7 +2886,8 @@ impl Workspace {
             .filter(|title| !title.is_empty())
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
-        self.set_view(View::Code(CodeView::new(id.to_string(), window, cx)));
+        let view = View::Code(CodeView::new(id.to_string(), window, cx));
+        self.set_view(view, cx);
         self.load_diff_comments();
         self.sync_draft(window, cx);
         // The session opens ready for typing, as a chat does.
@@ -3115,7 +3096,6 @@ impl Workspace {
                     page.focus_composer(window, cx);
                 });
                 self.show_page(id, page.into(), cx);
-                self.sync_assistant(cx);
             }
             None => self.start_new_session(window, cx),
         }
@@ -3128,7 +3108,7 @@ impl Workspace {
         }
         self.reset_chat(cx);
         self.native_page = Some((id, view));
-        self.set_view(View::Page(id));
+        self.set_view(View::Page(id), cx);
         self.title = id.label().into();
         cx.notify();
     }
@@ -3183,9 +3163,9 @@ impl Workspace {
         cx.notify();
     }
 
-    fn reset_chat(&mut self, cx: &mut App) {
+    fn reset_chat(&mut self, cx: &mut Context<Self>) {
         self.clear_chat(cx);
-        self.set_view(View::Chat);
+        self.set_view(View::Chat, cx);
     }
 
     /// What `reset_chat` leaves behind, without choosing the next view.
@@ -4280,8 +4260,6 @@ impl Render for Workspace {
         // Every window sets it as it draws (the panel sets its own), so a page drawing after this reads this window's.
         cx.set_global(crate::pages::Theme(palette));
         if due {
-            // The Assistant's page stays, and knows whether the person looks at it.
-            self.sync_assistant(cx);
             // What the person looks at, so its session is not notified (`notify.rs`). A server's session goes by its
             // machine too, as a server's notifications name it.
             let on_screen = match &self.view {
@@ -4312,9 +4290,6 @@ impl Render for Workspace {
         }
         // Also follows registries and parked pages outside the Workspace, which change without notifying it.
         self.sync_side(window, cx);
-        if due {
-            self.sync_auto_preview(window, cx);
-        }
         if due {
             // The shared terminals' registry notifies the Workspace when it changes (`SharedTerminalsEvent::Registry`).
             self.sync_workbench_navigation(window, cx);
@@ -4416,6 +4391,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_toggle_maximize_workbench))
             .on_action(cx.listener(Self::on_toggle_page_full_view))
+            .on_action(cx.listener(Self::on_toggle_page_comment_mode))
             .on_action(cx.listener(Self::on_side_tool_1))
             .on_action(cx.listener(Self::on_side_tool_2))
             .on_action(cx.listener(Self::on_side_tool_3))
@@ -4519,6 +4495,7 @@ impl Render for Workspace {
                     .flatten(),
             )
             .children(self.render_update_restart(palette, cx))
+            .child(self.prompts.restart_prompt.clone())
             .child(self.notices.clone())
             .children(self.render_file_picker())
             .child(self.prompts.crash_prompt.clone())

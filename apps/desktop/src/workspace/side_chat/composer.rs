@@ -52,6 +52,7 @@ fn catalog(value: &Value, agent: SessionAgent) -> Vec<Model> {
                 id: row["id"].as_str()?.into(),
                 name: row["name"].as_str()?.into(),
                 efforts: serde_json::from_value(row["efforts"].clone()).unwrap_or_default(),
+                synthetic_default: false,
                 resolved_id: row["resolvedId"].as_str().map(String::from),
                 fast: row["fast"].as_bool().unwrap_or_default(),
             })
@@ -129,6 +130,7 @@ impl SideChat {
                     id: m.id.clone(),
                     name: m.name.clone(),
                     efforts: vec![],
+                    synthetic_default: false,
                     resolved_id: None,
                     fast: false,
                 })
@@ -349,7 +351,8 @@ impl SideChat {
         }
         let agent = self.summary.agent;
         let configured = agent.permission_settings().is_some();
-        let offered = nexus_workbench::harness::harness(agent).offered_modes();
+        let behavior = nexus_workbench::harness::harness(agent);
+        let offered = behavior.offered_modes();
         menu.child(menu_label("Permissions", p))
             .children(
                 MODES
@@ -357,8 +360,13 @@ impl SideChat {
                     .filter(|(mode, ..)| !configured || offered.contains(mode))
                     .map(|&(mode, ..)| {
                         let (label, hint) = code_dock::permission_copy(agent, mode);
+                        let id = SharedString::from(format!("side-mode-{}", mode.as_str()));
+                        if let Some(reason) = code_dock::unavailable_mode_hint(agent, mode) {
+                            return code_dock::menu_row_still(id, label.into(), Some(reason.into()), false, p)
+                                .text_color(p.muted);
+                        }
                         menu_row(
-                            SharedString::from(format!("side-mode-{}", mode.as_str())),
+                            id,
                             label.into(),
                             Some(hint.into()),
                             self.summary.permission_mode == mode,

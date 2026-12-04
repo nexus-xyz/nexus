@@ -161,7 +161,7 @@ impl Workspace {
                 "Try again",
                 Fix::act(move |_, cx| {
                     let read = this.update(cx, |this, cx| {
-                        this.plan_usage = None;
+                        this.plan_probe.forget();
                         this.probe_plans(cx);
                         cx.notify();
                     });

@@ -12,12 +12,12 @@ use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
 /// The pin the canvas placed on L1's Hero.
-fn pin() -> Value {
+pub(super) fn pin() -> Value {
     json!({ "board": "L1", "x": 4, "y": 5, "layer": "Hero" })
 }
 
 /// Thread `pcm_1`, pinned on L1's Hero, as Gateway sends it.
-fn pinned_thread() -> Value {
+pub(super) fn pinned_thread() -> Value {
     json!({
         "id": "pcm_1", "body": "The header is too tall.", "author": "Ana Ruiz", "mine": true,
         "pin": pin(), "version": 1, "createdAt": "2026-12-03T10:00:00Z"
@@ -25,14 +25,14 @@ fn pinned_thread() -> Value {
 }
 
 /// Gateway now answers `verb` on `path` with `answer`.
-fn answer(backend: &BackendProbe, verb: Verb, path: String, answer: Value) {
+pub(super) fn answer(backend: &BackendProbe, verb: Verb, path: String, answer: Value) {
     let mut answers = backend.answers.lock().unwrap();
     answers.retain(|(on, at, _)| !(*on == verb && *at == path));
     answers.push((verb, path, answer));
 }
 
 /// The page sends `message` to the app, as its canvas or doc script does.
-fn page_says(workspace: &Entity<Workspace>, message: Value, cx: &mut VisualTestContext) {
+pub(super) fn page_says(workspace: &Entity<Workspace>, message: Value, cx: &mut VisualTestContext) {
     let view = workspace.read_with(cx, |workspace, _| match &workspace.page.as_ref().unwrap().content {
         Content::Web(view) => view.clone(),
         _ => panic!("the page shows"),
@@ -46,7 +46,7 @@ fn page_says(workspace: &Entity<Workspace>, message: Value, cx: &mut VisualTestC
 }
 
 /// What the open card shows, and whether its field has the keys.
-fn card(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<(CardOn, bool)> {
+pub(super) fn card(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<(CardOn, bool)> {
     workspace.update_in(cx, |workspace, window, cx| {
         let (card, _) = workspace.page.as_ref()?.card.as_ref()?;
         let card = card.read(cx);
@@ -58,7 +58,7 @@ fn comments_shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> 
     workspace.read_with(cx, |workspace, _| workspace.page.as_ref().unwrap().comments_shown)
 }
 
-fn click(selector: &'static str, cx: &mut VisualTestContext) {
+pub(super) fn click(selector: &'static str, cx: &mut VisualTestContext) {
     let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} shows"));
     cx.simulate_click(bounds.center(), Modifiers::none());
     draw(cx);
@@ -66,6 +66,7 @@ fn click(selector: &'static str, cx: &mut VisualTestContext) {
 
 #[gpui_kit::test]
 fn a_pin_opens_the_card_where_it_was_placed_and_the_new_thread_shows_in_it(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
     let backend = gateway(json!([]));
     let (workspace, cx) = workspace(cx, &backend);
     open(&workspace, FRESH, cx);
@@ -115,6 +116,7 @@ fn a_pin_opens_the_card_where_it_was_placed_and_the_new_thread_shows_in_it(cx: &
 
 #[gpui_kit::test]
 fn a_pin_clicked_opens_its_thread_to_reply_and_resolve(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
     let backend = gateway(json!([pinned_thread()]));
     let (workspace, cx) = workspace(cx, &backend);
     open(&workspace, FRESH, cx);
@@ -154,6 +156,7 @@ fn a_pin_clicked_opens_its_thread_to_reply_and_resolve(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn escape_closes_a_new_comment_and_drops_its_pin(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
     let backend = gateway(json!([]));
     let (workspace, cx) = workspace(cx, &backend);
     open(&workspace, FRESH, cx);
@@ -177,6 +180,7 @@ fn escape_closes_a_new_comment_and_drops_its_pin(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_page_that_sends_no_point_opens_the_rail_as_before(cx: &mut TestAppContext) {
+    let _settings = crate::paths::IsolatedAppSettings::new();
     let backend = gateway(json!([pinned_thread()]));
     let (workspace, cx) = workspace(cx, &backend);
     open(&workspace, FRESH, cx);

@@ -61,10 +61,8 @@
 //!   `.codex/config.toml` is not read.
 //! - Antigravity runs on the person's Google plan only, which a cloud machine refuses ([`AgentFiles::launch_refusal`]),
 //!   so it never runs a native session.
-//! - OpenCode gets no MCP server from this host: [`AgentFiles::apply`] passes it nothing of `mcp.json`, its harness
-//!   takes no session or app servers, and the config its Gateway launch injects (`OPENCODE_CONFIG_CONTENT`) names none.
-//!   It still starts with the fence in its environment. A test pins this, so whoever gives OpenCode a server decides
-//!   then how the fence reaches it.
+//! - OpenCode takes its servers through ACP. The app relay puts the fence in the built-in server's launcher
+//!   environment. This host gives OpenCode no servers through `mcp.json`.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
@@ -1053,19 +1051,12 @@ mod tests {
         // Nexus's own agent gets no files: it starts with the host's environment and the fence (src/gateway.rs),
         // and starts its stdio servers with all of it.
         assert!(fenced(&agent_env()));
-        // OpenCode gets no MCP server from the host, so nothing to fence: not `mcp.json`, not the session's or the
-        // app's servers. A server added here must take the fence as Codex's do.
+        // OpenCode takes servers through ACP. The app relay passes the fence to the launcher.
         let (mut args, mut env) = (vec!["acp".to_string()], agent_env());
         files.apply(SessionAgent::Opencode, Via::Nexus, true, &mut args, &mut env);
         assert_eq!(args, vec!["acp".to_string()]);
         assert_eq!(env, agent_env());
-        let opencode = nexus_workbench::harness::harness(SessionAgent::Opencode);
-        assert!(matches!(
-            opencode.mcp_servers(&[], &Default::default()),
-            nexus_workbench::harness::McpDelivery::NotOffered
-        ));
-        assert!(!opencode.app_tools().offered());
-        assert!(!nexus_workbench::mcp_servers::in_session(SessionAgent::Opencode));
+        assert!(nexus_workbench::mcp_servers::in_session(SessionAgent::Opencode));
         // Antigravity never runs a native session: a cloud machine refuses its plan.
         write(&dir, "cloud.json", r#"{"machineId":"bx_1"}"#, 0o600);
         assert!(

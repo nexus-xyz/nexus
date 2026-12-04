@@ -467,6 +467,7 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
     let view = s
         .workbench
         .schedule_for(&lead.id, ask.clone())
+        .await
         .unwrap_or_else(|e| panic!("{e}"));
     // Never above the session that asked, on its project, with its route.
     assert_eq!(view.schedule.permission_mode, PermissionMode::Default);
@@ -480,7 +481,7 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
         ..ask
     };
     assert_eq!(
-        s.workbench.schedule_for(&lead.id, bad).err().map(|e| e.code),
+        s.workbench.schedule_for(&lead.id, bad).await.err().map(|e| e.code),
         Some(OrchCode::BadInput)
     );
 
@@ -495,6 +496,39 @@ async fn an_agent_schedules_within_its_own_sessions_limits() {
     assert_eq!(refused, Some(OrchCode::NotYourSession));
     assert_eq!(s.workbench.unschedule_for(&lead.id, &view.schedule.id), Ok(()));
     assert_eq!(s.workbench.schedules().map(|list| list.len()), Ok(1));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[cfg(feature = "opencode")]
+#[tokio::test]
+async fn scheduling_opencode_in_auto_lists_the_available_modes() {
+    let s = setup("schedule-opencode-no-auto", Limits::default());
+    let mut new = new_root(&s.project, "Lead");
+    new.permission_mode = PermissionMode::BypassPermissions;
+    let lead = root(&s, new).await;
+    let request = AgentSchedule {
+        prompt: "Check the build".into(),
+        title: None,
+        when: When::Interval { minutes: 30 },
+        agent: Some(SessionAgent::Opencode),
+        model: None,
+        permission_mode: Some(PermissionMode::Auto),
+        max_runs_per_day: None,
+        catch_up: None,
+    };
+    let refused = s
+        .workbench
+        .schedule_for(&lead.id, request)
+        .await
+        .expect_err("OpenCode has no Auto mode");
+    assert_eq!(refused.code, OrchCode::BadInput);
+    assert_eq!(
+        refused.message,
+        "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
+         The modes it offers here: permission_mode plan or default or acceptEdits."
+    );
+    assert!(s.workbench.schedules().expect("schedules").is_empty());
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -519,18 +553,19 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
         max_runs_per_day: None,
         catch_up: None,
     };
-    let schedule = |agent| {
+    let schedule = async |agent| {
         s.workbench
             .schedule_for(&lead.id, ask(agent))
+            .await
             .unwrap_or_else(|e| panic!("{e}"))
             .schedule
     };
-    let own = schedule(None);
+    let own = schedule(None).await;
     assert_eq!(
         (own.agent, own.model.as_deref()),
         (SessionAgent::Claude, Some("claude-opus-5-5"))
     );
-    let codex = schedule(Some(SessionAgent::Codex));
+    let codex = schedule(Some(SessionAgent::Codex)).await;
     assert_eq!(
         (codex.agent, codex.model, codex.via),
         (SessionAgent::Codex, None, Via::Nexus)
@@ -539,6 +574,7 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
     let refused = s
         .workbench
         .schedule_for(&lead.id, ask(Some(SessionAgent::Antigravity)))
+        .await
         .err()
         .map(|e| e.code);
     assert_eq!(refused, Some(OrchCode::AgentNotAllowed));
@@ -546,7 +582,7 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
         agents: nexus_workbench::SubsessionAgents::all(),
         ..Default::default()
     });
-    let agy = schedule(Some(SessionAgent::Antigravity));
+    let agy = schedule(Some(SessionAgent::Antigravity)).await;
     assert_eq!(
         (agy.agent, agy.model, agy.via),
         (SessionAgent::Antigravity, None, Via::Subscription)
@@ -566,6 +602,7 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
     let refused = s
         .workbench
         .schedule_for(&lead.id, ask(Some(SessionAgent::Codex)))
+        .await
         .err()
         .unwrap_or_else(|| panic!("scheduled another agent"));
     assert_eq!(refused.code, OrchCode::AgentNotAllowed);
@@ -577,7 +614,7 @@ async fn a_schedule_for_another_agent_never_carries_the_callers_model() {
         refused.message
     );
     assert_eq!(
-        schedule(None).agent,
+        schedule(None).await.agent,
         SessionAgent::Claude,
         "its own agent still schedules"
     );

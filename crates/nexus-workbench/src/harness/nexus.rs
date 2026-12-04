@@ -121,6 +121,10 @@ impl Harness for Nexus {
         ModeSettings(vec![("approvals", approval_level(mode).into())])
     }
 
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        None
+    }
+
     fn offered_modes(&self) -> &'static [PermissionMode] {
         &EVERY_MODE
     }

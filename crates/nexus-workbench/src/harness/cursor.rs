@@ -47,6 +47,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         edit_text,
         output: tool_output,
     }),
+    mcp_result_wrapper: None,
     own_turn_quiet: Duration::from_secs(30),
 };
 
@@ -172,6 +173,10 @@ impl Harness for Cursor {
 
     fn mode_settings(&self, mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
         ModeSettings(mode_id(mode).map(|id| ("modeId", id.to_owned())).into_iter().collect())
+    }
+
+    fn no_auto_reason(&self) -> Option<&'static str> {
+        Some("Cursor has no Auto mode: use Agent or Plan.")
     }
 
     fn offered_modes(&self) -> &'static [PermissionMode] {

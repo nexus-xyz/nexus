@@ -5,7 +5,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::page_comment_rules::Thread;
+use super::page_comment_rules::{self as rules, Thread};
 
 /// The longest passage a comment quotes, and the context kept on each side of it, in characters.
 pub const MAX_QUOTE: usize = 2000;
@@ -170,8 +170,27 @@ pub fn pin_place(pin: &Value) -> String {
     }
 }
 
+/// What a thread's pin shows in a doc: the initials of who wrote in it, first comment first, each once, at most three;
+/// Nexus's replies as `N*`, which the page draws in Nexus's colours. Initials only, never a comment's text.
+pub fn avatars(thread: &Thread) -> Vec<String> {
+    let mut faces: Vec<String> = Vec::new();
+    for comment in std::iter::once(&thread.root).chain(&thread.replies) {
+        let face = if rules::by_nexus(comment) {
+            "N*".to_string()
+        } else {
+            rules::initials(&rules::author(comment))
+        };
+        if !face.is_empty() && !faces.contains(&face) {
+            faces.push(face);
+        }
+    }
+    faces.truncate(3);
+    faces
+}
+
 /// The canvas's `pins` message (`canvas-pins.ts` in pages-host): each open pinned thread, numbered, made on the
-/// version shown or not, and the pin the field is writing (`new`); and the thread shown.
+/// version shown or not, with its avatars (a doc draws them), and the pin the field is writing (`new`); and the
+/// thread shown.
 pub fn pins_message(threads: &[Thread], shown: Option<u32>, draft: Option<&Value>, active: Option<&str>) -> Value {
     let mut pins: Vec<Value> = Vec::new();
     for thread in threads.iter().filter(|thread| thread.open()) {
@@ -182,6 +201,7 @@ pub fn pins_message(threads: &[Thread], shown: Option<u32>, draft: Option<&Value
         placed["id"] = json!(thread.root.id);
         placed["n"] = json!(n);
         placed["exact"] = json!(shown.is_some_and(|shown| i64::from(shown) == thread.root.version));
+        placed["avatars"] = json!(avatars(thread));
         pins.push(placed);
     }
     if let Some(draft) = draft {
@@ -194,7 +214,7 @@ pub fn pins_message(threads: &[Thread], shown: Option<u32>, draft: Option<&Value
     json!({ "nexusDesign": 1, "type": "pins", "pins": pins, "active": active })
 }
 
-/// The passages a doc marks: each open thread's quote, with its context.
+/// The passages a doc marks: each open thread's quote, with its context and its pin's avatars.
 pub fn quote_marks(threads: &[Thread]) -> Value {
     let marks: Vec<Value> = threads
         .iter()
@@ -206,6 +226,7 @@ pub fn quote_marks(threads: &[Thread]) -> Value {
                 "quote": quote,
                 "prefix": thread.root.prefix.clone().unwrap_or_default(),
                 "suffix": thread.root.suffix.clone().unwrap_or_default(),
+                "avatars": avatars(thread),
             }))
         })
         .collect();
