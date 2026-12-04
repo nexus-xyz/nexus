@@ -264,7 +264,6 @@ impl Workspace {
                 self.code_form.plain = form.plain;
                 self.cloud_ui.on = form.cloud;
                 self.code_form.use_project();
-                self.sync_draft(window, cx);
             }
         }
         self.navigation_restoring = false;

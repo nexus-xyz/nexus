@@ -667,12 +667,8 @@ pub struct Workspace {
     /// The images and files attached in the composer (`attachments.rs`), how many attaches are still being read, and
     /// whether files from outside are being dragged over the window.
     draft: crate::attachments::Draft,
-    /// The key of the draft the composer holds (`drafts.rs`), and its text as last stored.
-    draft_at: Option<drafts::DraftOwner>,
-    draft_revision: u64,
-    draft_memory_identity: uuid::Uuid,
-    draft_attachments: Vec<(bool, u64)>,
-    draft_text: SharedString,
+    /// The owner of the draft the composer holds (`drafts.rs`), and its text and files as last stored.
+    draft_slot: drafts::DraftSlot,
     /// Passages of answers and their replies waiting over a Code session's composer (`stacked_replies.rs`).
     replies: stacked_replies::Replies,
     /// A sent message's files while they go up in pieces (`uploads.rs`).
@@ -1215,11 +1211,7 @@ impl Workspace {
             slash: Default::default(),
             mic_note: None,
             draft: Default::default(),
-            draft_at: None,
-            draft_revision: 0,
-            draft_memory_identity: uuid::Uuid::new_v4(),
-            draft_attachments: Vec::new(),
-            draft_text: SharedString::default(),
+            draft_slot: Default::default(),
             replies: stacked_replies::Replies::new(window, cx),
             uploading: None,
             file_drag: false,

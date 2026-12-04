@@ -1101,8 +1101,7 @@ impl Workspace {
             self.code_form.model = Some(model);
         }
         let prompt = link.prompt;
-        // New session's one draft: the link's prompt meets it.
-        self.sync_draft(window, cx);
+        // New session's one draft (`open_new_code` showed it): the link's prompt meets it.
         // A different draft already here goes to the stash first, so nothing typed is lost.
         if self.stash_for_link(&prompt, cx) {
             notes.push(format!(
@@ -1507,7 +1506,6 @@ impl Workspace {
             .then(|| self.gateway_view(cx)?.in_project(Some(&project_id), None))
             .flatten();
         self.enter_project(in_project, window, cx);
-        self.sync_draft(window, cx);
         self.focus_composer(window, cx);
         cx.notify();
     }

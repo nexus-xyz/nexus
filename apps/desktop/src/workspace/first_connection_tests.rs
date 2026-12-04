@@ -648,3 +648,46 @@ fn picking_another_project_keeps_the_typed_prompt(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// Each place keeps its own draft: typed in session A, away to session B and New session, and back. Typing reaches the
+/// store through the composer's own edit event, and opening a place shows its draft, with no other call.
+#[gpui_kit::test]
+fn each_session_keeps_its_own_draft_across_a_switch(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().unwrap();
+    let (runner, _events) = crate::code_run::test_runner(data.path().to_path_buf(), LOCAL_SCOPE);
+    let (workspace, cx) = fixture(cx, "http://127.0.0.1:9", Rc::new(runner));
+    let shown = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| workspace.composer.text.read(cx).value().to_string())
+    };
+    let type_in = |workspace: &Entity<Workspace>, text: &'static str, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace
+                .composer
+                .text
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        });
+        cx.run_until_parked();
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
+        workspace.local_mode.isolated = true;
+        workspace.continue_without_account(window, cx);
+        workspace.runner = None;
+        workspace.open_code("session-a", window, cx);
+        assert!(
+            matches!(&workspace.view, View::Code(view) if view.id == "session-a"),
+            "A is open"
+        );
+        assert!(workspace.draft_owner(cx).is_some(), "the draft store is in play");
+    });
+    type_in(&workspace, "For session A.", cx);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_code("session-b", window, cx));
+    assert_eq!(shown(&workspace, cx), "", "B has no draft yet");
+    type_in(&workspace, "For session B.", cx);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_new_code(window, cx));
+    assert_eq!(shown(&workspace, cx), "", "New session has its own draft");
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_code("session-a", window, cx));
+    assert_eq!(shown(&workspace, cx), "For session A.");
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_code("session-b", window, cx));
+    assert_eq!(shown(&workspace, cx), "For session B.");
+}
