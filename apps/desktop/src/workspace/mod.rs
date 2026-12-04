@@ -4274,8 +4274,9 @@ impl Render for Workspace {
             self.sync_draft(window, cx);
             self.sync_placeholder(window, cx);
         }
-        // Also follows registries and parked pages outside the Workspace, which change without notifying it.
-        self.sync_side(window, cx);
+        // Also follows registries and parked pages outside the Workspace, which change without notifying it: those steps
+        // run on every frame, the ones that follow the screen only when `due` (`follow_side`).
+        self.follow_side(due, window, cx);
         if due {
             // The shared terminals' registry notifies the Workspace when it changes (`SharedTerminalsEvent::Registry`).
             self.sync_workbench_navigation(window, cx);
