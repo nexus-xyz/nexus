@@ -106,6 +106,21 @@ fn refuse(reason: Refusal, verified: bool) -> Unopened {
     Unopened::Refused { reason, verified }
 }
 
+/// A lease's refusal: [`THREAD_GONE`] when Gateway no longer has the thread, so the run stops publishing its lease.
+fn lease_refusal(error: &ClientError) -> String {
+    match error {
+        ClientError::Core(core)
+            if matches!(
+                (core.status, core.code.as_deref()),
+                (410, Some("thread_deleted")) | (404, Some("thread_not_found"))
+            ) =>
+        {
+            THREAD_GONE.to_string()
+        }
+        _ => refusal(error),
+    }
+}
+
 fn receipt_target_gone(error: &ClientError) -> bool {
     matches!(error, ClientError::Core(core) if matches!((core.status, core.code.as_deref()),
         (410, Some("thread_deleted"))
@@ -296,7 +311,7 @@ impl GatewayBackend {
         }
         self.put_lease(thread, enabled, |clock, _| clock.now() + LEASE_MS)
             .await?
-            .map_err(|error| refusal(&error))
+            .map_err(|error| lease_refusal(&error))
     }
 
     /// An ended run's last lease: disabled, and it lapses a second after it reaches Gateway, so the phone reads the
@@ -307,8 +322,8 @@ impl GatewayBackend {
             Err(ClientError::Core(core)) if core.status == 400 => self
                 .put_lease(thread, false, |clock, now| clock.end(now) + END_LEASE_UNSURE_MS)
                 .await?
-                .map_err(|error| refusal(&error)),
-            done => done.map_err(|error| refusal(&error)),
+                .map_err(|error| lease_refusal(&error)),
+            done => done.map_err(|error| lease_refusal(&error)),
         }
     }
 
@@ -627,6 +642,17 @@ mod tests {
         assert!(!receipt_target_gone(&ClientError::Transport(
             nexus_client::Transport::Unreachable("offline".into())
         )));
+        // A lease for a thread Gateway no longer has ends the run's control; anything else is retried later.
+        for (status, code) in [(410, "thread_deleted"), (404, "thread_not_found")] {
+            assert_eq!(lease_refusal(&error(status, code)), THREAD_GONE, "{status} {code}");
+        }
+        for (status, code) in [(404, "not_found"), (429, "rate_limited"), (409, "code_runner_changed")] {
+            assert_ne!(
+                lease_refusal(&error(status, code)),
+                THREAD_GONE,
+                "{status} {code} must retry"
+            );
+        }
     }
 
     /// A v2 command waits up to a day and says when it was sent. A runner that reads only v1 (the v1 message)

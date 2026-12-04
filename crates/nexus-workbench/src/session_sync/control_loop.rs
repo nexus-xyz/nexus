@@ -19,6 +19,12 @@ use crate::{Result, Workbench};
 
 /// How often a thread's lease is published again. Gateway keeps one for 45 seconds.
 const RENEW: Duration = Duration::from_secs(15);
+/// How long a content policy read is used again instead of read. Every run on this computer checks the policy each
+/// pass; they share one read per pass, and a changed policy still applies at the next pass.
+const POLICY_REUSE: Duration = super::CONTROL_INTERVAL;
+/// The longest wait before a failed lease is sent again. The wait doubles from [`super::CONTROL_INTERVAL`] with each
+/// failure in a row, so a refusal (a 429 included) is not answered with another request every pass.
+const LEASE_RETRY_MAX: Duration = Duration::from_secs(32);
 /// At most one notice per thread in this long for commands whose sender did not verify: a hostile Gateway could
 /// otherwise fill a session with them.
 pub(crate) const UNVERIFIED_NOTICE_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -91,8 +97,16 @@ pub struct ThreadControl {
     leased: Mutex<Option<(Instant, bool)>>,
     /// The last lease pass found Phone control on, and Gateway holds an enabled lease. The inbox is read only then.
     open: AtomicBool,
-    /// Gateway took the run's last lease ([`Workbench::control_thread_end`]). No lease follows it.
+    /// Gateway took the run's last lease ([`Workbench::control_thread_end`]), or no longer has its thread. No lease
+    /// follows it.
     ended: AtomicBool,
+    /// The failed leases in a row, and when the last one failed. No lease is sent again before [`lease_retry`] passes.
+    failed: Mutex<Option<(Instant, u32)>>,
+}
+
+/// How long after `failures` failed leases in a row the next one waits.
+fn lease_retry(failures: u32) -> Duration {
+    (super::CONTROL_INTERVAL * (1 << failures.min(5))).min(LEASE_RETRY_MAX)
 }
 
 impl ThreadControl {
@@ -103,6 +117,7 @@ impl ThreadControl {
             leased: Mutex::new(None),
             open: AtomicBool::new(false),
             ended: AtomicBool::new(false),
+            failed: Mutex::new(None),
         }
     }
 
@@ -122,6 +137,26 @@ impl ThreadControl {
 
     fn lease(&self, enabled: bool) {
         *self.leased.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), enabled));
+        *self.failed.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    /// Whether a failed lease still waits before it is sent again.
+    fn waiting(&self) -> bool {
+        self.failed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some_and(|(at, failures)| at.elapsed() < lease_retry(failures))
+    }
+
+    /// Counts a failed lease, or ends the run's control when Gateway no longer has its thread.
+    fn lease_failed(&self, failure: FailureKind) {
+        if failure == FailureKind::ThreadGone {
+            self.ended.store(true, Ordering::SeqCst);
+            return;
+        }
+        let mut failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
+        let failures = failed.map_or(0, |(_, failures)| failures.saturating_add(1));
+        *failed = Some((Instant::now(), failures));
     }
 }
 
@@ -198,11 +233,22 @@ impl Workbench {
         let due = control
             .leased()
             .is_none_or(|(at, was)| was != enabled || at.elapsed() >= RENEW);
-        let leased = !due
-            || (self.sync_current(backend) && remote(backend.control_lease(&target.sync_id, enabled)).await.is_ok());
-        if due && leased {
-            control.lease(enabled);
-        }
+        let leased = if !due {
+            true
+        } else if control.waiting() || !self.sync_current(backend) {
+            false
+        } else {
+            match remote(backend.control_lease(&target.sync_id, enabled)).await {
+                Ok(()) => {
+                    control.lease(enabled);
+                    true
+                }
+                Err(failure) => {
+                    control.lease_failed(failure);
+                    false
+                }
+            }
+        };
         // A lease that failed closes the inbox until a pass publishes it.
         control.open.store(enabled && leased, Ordering::SeqCst);
     }
@@ -224,21 +270,39 @@ impl Workbench {
     /// publishes no other lease. Without this call the last lease lapses in 45 seconds.
     pub async fn control_thread_end(&self, control: &ThreadControl) {
         control.open.store(false, Ordering::SeqCst);
-        if control.leased().is_none() || control.ended() {
+        if control.leased().is_none() || control.ended() || control.waiting() {
             return;
         }
         let Some((backend, target)) = self.control_thread_target(control) else {
             return;
         };
-        if self.sync_current(backend.as_ref()) && remote(backend.control_lease_end(&target.sync_id)).await.is_ok() {
-            control.lease(false);
-            control.ended.store(true, Ordering::SeqCst);
+        if !self.sync_current(backend.as_ref()) {
+            return;
+        }
+        match remote(backend.control_lease_end(&target.sync_id)).await {
+            Ok(()) => {
+                control.lease(false);
+                control.ended.store(true, Ordering::SeqCst);
+            }
+            Err(failure) => control.lease_failed(failure),
         }
     }
 
-    /// Whether the content policy allows Phone control. A failed read uses the last policy read for the same person
-    /// within [`POLICY_GRACE`]. Every error looks the same here, so a lasting one turns Phone control off.
+    /// Whether the content policy allows Phone control. A policy read within [`POLICY_REUSE`] is used again. A failed read uses
+    /// the last policy read for the same person within [`POLICY_GRACE`]. Every error looks the same here, so a lasting
+    /// one turns Phone control off.
     pub(super) async fn control_policy_allows(&self, backend: &dyn Backend) -> bool {
+        let recent = self
+            .inner
+            .control_policy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|(identity, at, _)| identity == backend.identity() && at.elapsed() < POLICY_REUSE)
+            .map(|(_, _, policy)| *policy);
+        if let Some(policy) = recent {
+            return matches!(policy, ContentPolicy::UserOnly | ContentPolicy::UserAndOrgAdmins);
+        }
         let read = self.sync_policy(backend).await;
         let mut last = self.inner.control_policy.lock().unwrap_or_else(|p| p.into_inner());
         let policy = match read {

@@ -65,6 +65,8 @@ pub enum FailureKind {
     /// This device has an approver the person has not confirmed on this computer. Nothing syncs until they confirm it
     /// (Settings › Devices, or `nexus devices pair`).
     ApproverUnconfirmed,
+    /// Gateway no longer has the thread ([`THREAD_GONE`]): its lease is not published again.
+    ThreadGone,
 }
 
 #[derive(Debug, Default)]
@@ -138,6 +140,7 @@ async fn remote<T>(call: BoxFuture<'_, Result<T>>) -> SyncResult<T> {
         .map_err(|error| match error.as_str() {
             KEY_ROTATED => FailureKind::KeyRotated,
             STORE_FULL => FailureKind::StoreFull,
+            THREAD_GONE => FailureKind::ThreadGone,
             trust::APPROVER_UNCONFIRMED => FailureKind::ApproverUnconfirmed,
             _ => FailureKind::Unavailable,
         })
