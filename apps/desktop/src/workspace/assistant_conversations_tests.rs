@@ -11,7 +11,7 @@ use crate::pages::PageId;
 use crate::pages::agent::AgentPage;
 use chrono::{Duration, Utc};
 use gpui_kit::{Context, Entity, Task, TestAppContext, VisualTestContext, Window};
-use nexus_desktop_core::agent_conversations::NEW_TITLE;
+use nexus_desktop_core::agent_conversations::{ARCHIVE_FAILED, NEW_TITLE};
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -523,8 +523,14 @@ fn an_archived_conversation_leaves_the_list_and_the_thread_moves_off_it(cx: &mut
     archive(&workspace, &backend, "c1", 503, cx);
     assert_eq!(row_ids(&workspace, cx), ["c1"], "a failure keeps the row");
     workspace.read_with(cx, |workspace, _| {
-        assert_eq!(workspace.assistant.conversations.state, ListState::Unavailable)
+        let list = &workspace.assistant.conversations;
+        assert!(list.archive_failed, "its own line");
+        assert_eq!(list.state, ListState::Ready, "the list still reads");
     });
+    assert!(
+        cx.debug_bounds("assistant-archive-failed").is_some(),
+        "the line draws: {ARCHIVE_FAILED}"
+    );
     assert_eq!(
         page.read_with(cx, |page, _| page.conversation().map(String::from)),
         Some("c1".into())
@@ -532,6 +538,12 @@ fn an_archived_conversation_leaves_the_list_and_the_thread_moves_off_it(cx: &mut
 
     archive(&workspace, &backend, "c1", 200, cx);
     assert!(row_ids(&workspace, cx).is_empty());
+    workspace.read_with(cx, |workspace, _| {
+        assert!(
+            !workspace.assistant.conversations.archive_failed,
+            "the next archive clears the line"
+        )
+    });
     page.read_with(cx, |page, _| {
         assert_eq!(page.conversation(), None, "the open one moved to a new conversation");
         assert!(page.entries().is_empty());

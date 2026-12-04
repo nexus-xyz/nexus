@@ -49,6 +49,8 @@ pub(super) struct Conversations {
     search: Option<Entity<InputState>>,
     _search_changed: Option<Subscription>,
     _read: Option<Task<()>>,
+    /// The last archive failed: the list says so in one line until the next archive or list read.
+    pub(super) archive_failed: bool,
 }
 
 const ROW_GROUP: &str = "assistant-conversation-row";
@@ -149,6 +151,7 @@ impl Workspace {
                 };
                 state.next = page.next;
                 state.state = ListState::Ready;
+                state.archive_failed = false;
                 let rows = state.rows.clone();
                 let open = self.assistant_conversation(cx);
                 self.keep_seen(cx, |seen| seen.observe(&rows, open.as_deref()));
@@ -283,11 +286,12 @@ impl Workspace {
     }
 
     /// A row's archive. Done, or gone already (404), the row leaves the list, and an open thread on it moves to a new
-    /// conversation as `+` does. A failure keeps the row and shows the list's failure line.
+    /// conversation as `+` does. A failure keeps the row and says so in one line ([`list::ARCHIVE_FAILED`]).
     fn archive_listed_conversation(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(stream) = Call::archive(id).and_then(|call| self.call_agent(call)) else {
             return;
         };
+        self.assistant.conversations.archive_failed = false;
         let scope = self.assistant_scope();
         let id = id.to_string();
         cx.spawn_in(window, async move |this, cx| {
@@ -305,7 +309,7 @@ impl Workspace {
 
     fn conversation_archived(&mut self, id: &str, status: Option<u16>, window: &mut Window, cx: &mut Context<Self>) {
         if !status.is_some_and(list::archive_dropped) {
-            self.assistant.conversations.state = ListState::Unavailable;
+            self.assistant.conversations.archive_failed = true;
             cx.notify();
             return;
         }
@@ -454,6 +458,13 @@ impl Workspace {
             .when(!can_switch, |body| body.child(line("Switch when the answer ends.")))
             .when(state.state == ListState::Unavailable, |body| {
                 body.child(line(list::LIST_UNAVAILABLE).whitespace_normal())
+            })
+            .when(state.archive_failed, |body| {
+                body.child(
+                    line(list::ARCHIVE_FAILED)
+                        .whitespace_normal()
+                        .debug_selector(|| "assistant-archive-failed".into()),
+                )
             })
             .when(empty && state.state == ListState::Unread, |body| {
                 body.child(line("Loading…"))

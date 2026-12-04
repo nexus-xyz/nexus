@@ -168,6 +168,9 @@ pub enum Outcome {
 /// The line the list shows when it cannot be read.
 pub const LIST_UNAVAILABLE: &str = "Your earlier conversations could not be read. The chat still works.";
 
+/// The line the list shows when an archive failed: the row stays.
+pub const ARCHIVE_FAILED: &str = "That conversation could not be archived. Try again.";
+
 /// A read's status and body as the view reads them.
 pub fn outcome(status: u16, body: Option<&Value>) -> Outcome {
     if status == 404 {
