@@ -723,7 +723,17 @@ impl Workspace {
                 "launch-no-project",
                 Lucide::MessageSquare,
                 name("No project".into()),
-                Some("A chat, in Recent".into()),
+                // Recents retired: a session with no project goes to the default section, by the name the person gave it.
+                Some(
+                    format!(
+                        "A chat, in {}",
+                        self.groups.groups.default_section().map_or_else(
+                            || crate::i18n::tr("General").to_string(),
+                            |section| section.name.clone()
+                        )
+                    )
+                    .into(),
+                ),
                 Badge::None,
                 row.picked,
                 palette,
