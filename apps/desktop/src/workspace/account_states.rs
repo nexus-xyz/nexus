@@ -219,8 +219,8 @@ async fn collect(stream: crate::agent::Stream) -> Option<Reply> {
 
 impl Workspace {
     /// The account on screen, by its key.
-    fn account_key(&self) -> Option<String> {
-        self.org_scope.account.as_ref().map(|account| account.org.clone())
+    fn account_key(&self, cx: &App) -> Option<String> {
+        self.org_scope.account(cx).map(|account| account.org.clone())
     }
 
     /// What the account on screen says now, from the row, the errands and the pause.
@@ -240,11 +240,11 @@ impl Workspace {
     }
 
     /// Keep the account on screen's state, so the switcher shows it (aged) once the person is in another account.
-    pub(super) fn note_account_state(&mut self) {
+    pub(super) fn note_account_state(&mut self, cx: &App) {
         if !self.agent {
             return;
         }
-        let Some(key) = self.account_key() else { return };
+        let Some(key) = self.account_key(cx) else { return };
         self.load_account_states();
         let live = self.live_peek();
         let fresh = self
@@ -266,11 +266,11 @@ impl Workspace {
     }
 
     /// The state to show at `org`'s row, and whether it is live (the account on screen).
-    pub(super) fn account_peek(&self, org: &Org) -> Option<(Peek, bool)> {
+    pub(super) fn account_peek(&self, org: &Org, cx: &App) -> Option<(Peek, bool)> {
         if !self.agent {
             return None;
         }
-        if self.account_key().as_deref() == Some(key_of(org)) {
+        if self.account_key(cx).as_deref() == Some(key_of(org)) {
             return Some((self.live_peek(), true));
         }
         let peek = *self.accounts.peeks.get(key_of(org))?;
@@ -278,8 +278,8 @@ impl Workspace {
     }
 
     /// The end of `org`'s switcher row: its Assistant's state, with how old it is when it is not live.
-    pub(super) fn account_badge(&self, org: &Org, palette: Palette) -> Option<AnyElement> {
-        let (peek, live) = self.account_peek(org)?;
+    pub(super) fn account_badge(&self, org: &Org, palette: Palette, cx: &App) -> Option<AnyElement> {
+        let (peek, live) = self.account_peek(org, cx)?;
         let state = state_of(&peek, palette)?;
         let age = crate::code::now_ms() - peek.at;
         let stale = (!live && age > STALE_MS).then(|| age_text(age));
@@ -377,10 +377,10 @@ impl Workspace {
     /// Another account's read came back.
     fn peer_read(&mut self, org: &str, errands: Option<Reply>, pause: Option<Reply>, cx: &mut Context<Self>) {
         // The account was entered since: its state is live now.
-        if self.account_key().as_deref() == Some(org) {
+        if self.account_key(cx).as_deref() == Some(org) {
             return;
         }
-        let unread = self.unread_of(org);
+        let unread = self.unread_of(org, cx);
         let Some(peek) = peek_of(errands.as_ref(), pause.as_ref(), unread, crate::code::now_ms()) else {
             return;
         };
@@ -393,8 +393,8 @@ impl Workspace {
 
     /// The switcher is about to leave this account for `to`: remember where the person is, so the new account opens
     /// on the same view, and who they leave, so ⌘[ goes back.
-    pub(super) fn before_switch(&mut self) {
-        let here = self.account_key();
+    pub(super) fn before_switch(&mut self, cx: &App) {
+        let here = self.account_key(cx);
         self.accounts.land = match self.view {
             View::Page(id) if id == PageId::Agent || id.is_assistant_view() => Some(id),
             _ => None,
@@ -407,7 +407,7 @@ impl Workspace {
         });
         self.accounts.leaving = here;
         self.accounts.back = None;
-        self.note_account_state();
+        self.note_account_state(cx);
     }
 
     /// The switch failed: nothing waits to land.
@@ -420,7 +420,7 @@ impl Workspace {
     /// The new account is on screen: open the view the person had (A24·g). True when it did.
     pub(super) fn land_after_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // An old account's read arriving late is not the new one.
-        if self.account_key() == self.accounts.leaving {
+        if self.account_key(cx) == self.accounts.leaving {
             return false;
         }
         let came_from = self.accounts.came_from.take();

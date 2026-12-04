@@ -3,6 +3,9 @@
 //! never connects to the computer. This computer reads its queue ([`LocalChildren::queue`]), takes each session as its
 //! runner, runs each input in order and confirms it ([`LocalChildren::delivered`]).
 //!
+//! A message is the thread's next turn, and a stop stops its agent. After each pass, each thread's newest finished turn
+//! goes back to Gateway ([`LocalChildren::turn`]), where the parent reads it as the child's result.
+//!
 //! A start runs as a session of its project in a new worktree, with Auto permissions. The project is the one whose
 //! GitHub remote is the session's repository. Its thread id comes from the session id, so a start sent twice makes one
 //! thread. A session that is not this computer's, not local, or whose repository has no project here is refused: its
@@ -16,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::cloud::{CloudRefusal, CloudState};
-use crate::event::{PermissionMode, SessionAgent, Via};
+use crate::event::{PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
 use crate::project_lookup::github_repo;
 use crate::{NewThread, NewWorktree, Workbench};
 
@@ -100,6 +103,21 @@ pub trait LocalChildren: Send + Sync + 'static {
     fn take(&self, session: String, computer: String) -> BoxFuture<'static, Result<i64, CloudRefusal>>;
     /// `POST /v1/sessions/{id}/delivered`.
     fn delivered(&self, session: String, delivered: Delivered) -> BoxFuture<'static, Result<(), CloudRefusal>>;
+    /// `POST /v1/sessions/{id}/turns`.
+    fn turn(&self, session: String, turn: Turn) -> BoxFuture<'static, Result<(), CloudRefusal>>;
+}
+
+/// What `POST /v1/sessions/{id}/turns` takes: a finished turn of the child's thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Turn {
+    pub fencing_token: i64,
+    /// The turn end's event number here. It grows.
+    pub seq: i64,
+    /// `completed`, `interrupted` or `error`.
+    pub status: String,
+    /// The agent's last top-level text in the turn, else the turn's error.
+    pub text: String,
 }
 
 /// [`LocalChildren`] over Gateway's HTTP client.
@@ -152,12 +170,26 @@ impl LocalChildren for GatewayLocalChildren {
             Ok(())
         })
     }
+
+    fn turn(&self, session: String, turn: Turn) -> BoxFuture<'static, Result<(), CloudRefusal>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            let body = serde_json::to_value(&turn).map_err(unknown)?;
+            client.post(&computers::session_turns(&session), body).await?;
+            Ok(())
+        })
+    }
 }
 
 /// Why a local child does not start here, in the words its parent reads.
 pub(crate) const NOT_MINE: &str = "This session is not one this computer runs.";
 pub(crate) const NO_PROJECT: &str = "This computer has no project for the session's repository.";
 pub(crate) const NO_PROMPT: &str = "The start has no prompt.";
+pub(crate) const NO_TEXT: &str = "The message has no text.";
+pub(crate) const NOT_STARTED: &str = "This session did not start on this computer.";
+
+/// The longest turn text Gateway takes.
+const MAX_TURN_TEXT: usize = 100_000;
 
 /// The thread a local child runs as: the same for each start of one session.
 pub fn thread_request_id(session: &str) -> String {
@@ -200,45 +232,147 @@ impl Workbench {
             Ok(queue) => queue,
             Err(refusal) => return log(format_args!("the queue could not be read: {}", refusal.message)),
         };
+        let mut tokens = std::collections::HashMap::new();
         for queued in queue {
-            if let Err(refusal) = self.local_child(gateway.as_ref(), &computer, queued).await {
-                log(format_args!("a local child could not be run: {}", refusal.message));
+            let id = queued.session.id.clone();
+            match self.local_child(gateway.as_ref(), &computer, queued).await {
+                Ok(token) => {
+                    tokens.insert(id, token);
+                }
+                Err(refusal) => log(format_args!("a local child could not be run: {}", refusal.message)),
+            }
+        }
+        self.report_local_turns(gateway.as_ref(), &computer, &mut tokens).await;
+    }
+
+    /// Reports each local child's newest finished turn that Gateway has not taken yet. A child the pass did not take is
+    /// taken here first, which renews its lease. A refusal (the session ended, or another runner holds it) waits for the
+    /// next pass.
+    async fn report_local_turns(
+        &self,
+        gateway: &dyn LocalChildren,
+        computer: &str,
+        tokens: &mut std::collections::HashMap<String, i64>,
+    ) {
+        let children = match self.store().local_children() {
+            Ok(children) => children,
+            Err(error) => return log(format_args!("the local children could not be read: {error}")),
+        };
+        for child in children {
+            let Some(turn) = self.local_turn(&child.thread_id, child.reported_seq) else {
+                continue;
+            };
+            let token = match tokens.get(&child.session_id) {
+                Some(token) => *token,
+                None => match gateway.take(child.session_id.clone(), computer.to_string()).await {
+                    Ok(token) => *tokens.entry(child.session_id.clone()).or_insert(token),
+                    Err(refusal) => {
+                        log(format_args!("a local child's turn waits: {}", refusal.message));
+                        continue;
+                    }
+                },
+            };
+            let seq = turn.seq;
+            let turn = Turn {
+                fencing_token: token,
+                ..turn
+            };
+            match gateway.turn(child.session_id.clone(), turn).await {
+                Ok(()) => {
+                    if let Err(error) = self.store().set_local_child_reported(&child.session_id, seq) {
+                        log(format_args!("a reported turn was not recorded: {error}"));
+                    }
+                }
+                Err(refusal) => log(format_args!(
+                    "a local child's turn was not reported: {}",
+                    refusal.message
+                )),
             }
         }
     }
 
+    /// The newest finished turn of `thread` after event `after`, with no token yet.
+    fn local_turn(&self, thread: &str, after: i64) -> Option<Turn> {
+        let reader = self.reader();
+        let ends = reader.last_turn_ends(thread).ok()?;
+        let end = ends.first().filter(|end| end.seq > after)?;
+        let WbEvent::TurnEnd { status, error, .. } = &end.event else {
+            return None;
+        };
+        let since = ends.get(1).map_or(0, |previous| previous.seq);
+        let text = reader.last_text(thread, since, end.seq).ok().flatten();
+        let status = match status {
+            TurnStatus::Completed => "completed",
+            TurnStatus::Interrupted => "interrupted",
+            TurnStatus::Error => "error",
+        };
+        Some(Turn {
+            fencing_token: 0,
+            seq: end.seq,
+            status: status.into(),
+            text: text
+                .or_else(|| error.clone())
+                .unwrap_or_default()
+                .chars()
+                .take(MAX_TURN_TEXT)
+                .collect(),
+        })
+    }
+
+    /// Takes `queued`'s session and runs its inputs in order. Answers the fencing token.
     async fn local_child(
         &self,
         gateway: &dyn LocalChildren,
         computer: &str,
         queued: Queued,
-    ) -> Result<(), CloudRefusal> {
+    ) -> Result<i64, CloudRefusal> {
         let session = queued.session;
         let token = gateway.take(session.id.clone(), computer.to_string()).await?;
         let mut inputs = queued.inputs;
         inputs.sort_by_key(|input| input.seq);
         for input in inputs {
-            let delivered = match input.kind {
-                InputKind::Start => match self.start_local_child(&session, computer, input.text.as_deref()).await {
-                    Ok(thread) => Delivered {
-                        fencing_token: token,
-                        seq: input.seq,
-                        thread_id: Some(thread),
-                        error: None,
-                    },
-                    Err(error) => Delivered {
-                        fencing_token: token,
-                        seq: input.seq,
-                        thread_id: None,
-                        error: Some(error),
-                    },
-                },
-                // Messages and stops reach a local child in a later change. They stay queued until then.
-                InputKind::Message | InputKind::Stop => break,
+            let text = input.text.as_deref();
+            let outcome = match input.kind {
+                InputKind::Start => self.start_local_child(&session, computer, text).await.map(Some),
+                InputKind::Message => self.message_local_child(&session.id, text).await.map(|()| None),
+                InputKind::Stop => self.stop_local_child(&session.id).map(|()| None),
+            };
+            let (thread_id, error) = match outcome {
+                Ok(thread) => (thread, None),
+                Err(error) => (None, Some(error)),
+            };
+            let delivered = Delivered {
+                fencing_token: token,
+                seq: input.seq,
+                thread_id,
+                error,
             };
             gateway.delivered(session.id.clone(), delivered).await?;
         }
-        Ok(())
+        Ok(token)
+    }
+
+    /// The thread local child `session` runs as here.
+    fn local_child_thread(&self, session: &str) -> Result<String, String> {
+        self.store()
+            .local_children()?
+            .into_iter()
+            .find(|child| child.session_id == session)
+            .map(|child| child.thread_id)
+            .ok_or_else(|| NOT_STARTED.to_string())
+    }
+
+    /// A message from the child's parent: the next turn of its thread.
+    async fn message_local_child(&self, session: &str, text: Option<&str>) -> Result<(), String> {
+        let thread = self.local_child_thread(session)?;
+        let text = text.map(str::trim).filter(|text| !text.is_empty()).ok_or(NO_TEXT)?;
+        self.send(&thread, text).await
+    }
+
+    /// The parent's stop: the child's agent stops, as the person's Stop does.
+    fn stop_local_child(&self, session: &str) -> Result<(), String> {
+        let thread = self.local_child_thread(session)?;
+        self.stop(&thread)
     }
 
     /// Starts `session` on this computer: a new worktree of its repository's project, Auto permissions. Answers the

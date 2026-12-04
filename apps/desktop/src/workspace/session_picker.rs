@@ -142,8 +142,7 @@ impl Workspace {
         };
         let org = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.org_name.clone())
             .filter(|org| !org.is_empty())
             .unwrap_or_else(|| "your organization".into());
@@ -159,7 +158,7 @@ impl Workspace {
         if let Some(price) = choice.and_then(|choice| choice.output_usd) {
             facts = facts.child(fact("Output", format!("${price:.2} per million tokens")));
         }
-        if let Some(cap) = self.free_start_cap()
+        if let Some(cap) = self.free_start_cap(cx)
             && choice.is_some_and(|choice| choice.free_start_pays(cap))
         {
             facts = facts.child(fact("Pays", "Your free start".into()));

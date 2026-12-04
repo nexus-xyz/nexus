@@ -54,6 +54,7 @@ image = { version = "=0.25.10", default-features = false, features = ["png", "jp
 toml = { version = "=1.1.8", default-features = false, features = ["std", "parse", "serde"] }
 
 [dev-dependencies]
+tempfile = "=3.27.0"
 # tests/remote.rs: a file attached in pieces is checked by its SHA-256.
 sha2 = "=0.11.1"
 # Paused time: src/server.rs's write stall tests run their 30 seconds at once.

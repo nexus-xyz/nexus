@@ -88,7 +88,7 @@ pub(super) fn fixture(cx: &mut TestAppContext) -> (Entity<Workspace>, Arc<Backen
 pub(super) fn read(workspace: &Entity<Workspace>, account: Account, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.projects_account_read(&account, cx);
-        workspace.org_scope.account = Some(account);
+        workspace.org_scope.put_account(Some(account), cx);
         cx.notify();
     });
     cx.run_until_parked();

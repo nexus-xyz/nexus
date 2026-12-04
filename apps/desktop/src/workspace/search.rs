@@ -478,8 +478,8 @@ impl Workspace {
                 .collect(),
             inbox: self.inbox,
             assistant: self.assistant_available(),
-            online_preference: self.is_local() || self.online_preference_available(),
-            visibility: self.settings_visibility(),
+            online_preference: self.is_local() || self.online_preference_available(cx),
+            visibility: self.settings_visibility(cx),
             searchable: self.account_gateway().is_some(),
         }
     }
@@ -654,7 +654,7 @@ impl Workspace {
                 rows
             }
             // "This chat": Share, Find and Copy first, the three the default list shows.
-            View::Chat if self.current.is_some() => {
+            View::Chat if self.open_chat.id().is_some() => {
                 let chat_row = |icon: Lucide, title: &str, action: SessionAction, keys: Option<String>| Row {
                     group: "This chat".into(),
                     keys: keys.map(|keys| crate::shortcut_label::keys(&keys).join(" ").into()),
@@ -716,7 +716,7 @@ impl Workspace {
         let sub = if self.projects_offline(cx) {
             "You're offline. New projects wait until Nexus reconnects.".to_string()
         } else {
-            format!("Repos and people, in {}", self.org_shown())
+            format!("Repos and people, in {}", self.org_shown(cx))
         };
         vec![Row {
             group: "Commands".into(),
@@ -914,7 +914,9 @@ impl Workspace {
                 }
             }
             (View::Chat, action) => {
-                let Some(id) = self.current.clone() else { return };
+                let Some(id) = self.open_chat.id().map(String::from) else {
+                    return;
+                };
                 match action {
                     SessionAction::Rename => self.start_chat_rename(window, cx),
                     SessionAction::Archive(archived) => self.set_chat_archived(id, archived, cx),

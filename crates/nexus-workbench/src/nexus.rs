@@ -573,6 +573,7 @@ impl Protocol for Driver {
                 .get("task")
                 .map(|task| self.task(&event["turn"], task))
                 .unwrap_or_default(),
+            // nosemgrep: rust-permissive-default -- an approve event with no ask shows nothing and approves nothing
             "approve" => event.get("ask").map(|ask| self.approve(ask)).unwrap_or_default(),
             "done" => {
                 self.total_cost += event.get("cost_usd").and_then(Value::as_f64).unwrap_or(0.0);

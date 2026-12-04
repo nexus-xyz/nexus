@@ -23,6 +23,7 @@ pub(crate) mod microphones;
 pub(crate) mod outbox;
 pub(crate) mod owner;
 pub(crate) mod redact;
+pub(crate) mod resources;
 pub(crate) mod secret_request;
 pub(crate) mod server_notice;
 #[cfg(unix)]

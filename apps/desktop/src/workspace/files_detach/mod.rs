@@ -25,7 +25,7 @@ pub(crate) use returning::{closed, source_closed};
 
 impl Workspace {
     /// Only a verified concrete local reader can name this resource. A pending/remote session has no fallback.
-    pub(in crate::workspace) fn files_key(&self, session: &str) -> Option<Key> {
+    pub(in crate::workspace) fn files_key(&self, session: &str, cx: &App) -> Option<Key> {
         if !self.navigation_allowed()
             || self
                 .gateway_account_authority
@@ -41,7 +41,7 @@ impl Workspace {
             return None;
         }
         let identity = self.terminal_identity.as_ref()?;
-        let account = self.org_scope.account.as_ref()?;
+        let account = self.org_scope.account(cx)?;
         if self.current_identity(account).as_ref() != Some(identity) {
             return None;
         }
@@ -69,6 +69,7 @@ impl Workspace {
     fn files_source(
         &self,
         session: &str,
+        cx: &App,
     ) -> Result<
         (
             Key,
@@ -80,7 +81,7 @@ impl Workspace {
         String,
     > {
         let key = self
-            .files_key(session)
+            .files_key(session, cx)
             .ok_or("This local session source is not ready.")?;
         #[cfg(test)]
         let runs = self.files_fixture_runs.clone().or_else(|| self.runs(session));
@@ -129,12 +130,18 @@ impl Workspace {
     pub(in crate::workspace) fn files_attached_source(
         &self,
         session: &str,
+        cx: &App,
     ) -> Result<(Key, crate::side::Place, FilesGuard), String> {
-        let (key, folder, guard, _, _) = self.files_source(session)?;
+        let (key, folder, guard, _, _) = self.files_source(session, cx)?;
         Ok((key, crate::side::Place::Here(Ok(folder)), guard))
     }
-    pub(in crate::workspace) fn files_origin(&self, session: &str, window: WindowId) -> Result<Origin, String> {
-        let (key, folder, guard, runs, title) = self.files_source(session)?;
+    pub(in crate::workspace) fn files_origin(
+        &self,
+        session: &str,
+        window: WindowId,
+        cx: &App,
+    ) -> Result<Origin, String> {
+        let (key, folder, guard, runs, title) = self.files_source(session, cx)?;
         let runs = runs.ok_or("This local session's runner is not ready; Files can still read in this window.")?;
         // Observe the same scoped indexed session as the attached Code pane, even after its Workspace closes.
         let Source::Local { data, scope } = &key.source else {

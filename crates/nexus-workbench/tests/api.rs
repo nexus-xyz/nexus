@@ -775,7 +775,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "inline-media", "project-pin-archive", "side-chats", "move-to-worktree"],
+            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })

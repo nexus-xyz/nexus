@@ -89,7 +89,7 @@ impl Render for OverviewPage {
                 .or_else(|| status.map(|status| ui::footnote(status.to_string(), palette).into_any_element()));
             (pause, said, page.dialog(palette, cx))
         });
-        let rows = Part::ALL.map(|part| {
+        let rows = Part::ALL.into_iter().enumerate().map(|(ix, part)| {
             let open = self.open_part.clone();
             Some(
                 ui::nav_row(
@@ -98,6 +98,7 @@ impl Render for OverviewPage {
                     part.title(),
                     part.description(),
                     false,
+                    ui::CardEdge::of(ix, Part::ALL.len()),
                     palette,
                 )
                 .on_click(move |_, window, cx| open(part, window, cx))

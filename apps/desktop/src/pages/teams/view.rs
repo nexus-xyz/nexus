@@ -1,5 +1,8 @@
 use super::*;
 
+/// The corner of a card of teams under a band. Its rows round theirs to this less the card's 1 px ring.
+const CARD_RADIUS: f32 = 12.;
+
 fn create_team_button(palette: Palette, enabled: bool) -> Stateful<Div> {
     if enabled {
         ui::primary_button("teams-create-open", "Create team", palette)
@@ -120,18 +123,16 @@ impl TeamsPage {
                         Block::Card(lines) => v_flex()
                             .mx(px(-ui::ROW_BLEED))
                             .mb(px(10.))
-                            .rounded(px(12.))
+                            .rounded(px(CARD_RADIUS))
                             .bg(palette.raised)
                             .border_1()
                             .border_color(palette.border)
                             .shadow(ui::lift(palette))
                             .overflow_hidden()
-                            .children(
-                                lines
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(at, line)| self.render_line(at > 0, line, &rows[line.row], palette, cx)),
-                            )
+                            .children(lines.iter().enumerate().map(|(at, line)| {
+                                let edge = ui::CardEdge::of(at, lines.len());
+                                self.render_line(edge, line, &rows[line.row], palette, cx)
+                            }))
                             .into_any_element(),
                     }
                 }))
@@ -181,17 +182,19 @@ impl TeamsPage {
             .child(band)
     }
 
-    /// A row on a card. `divided` draws a hairline above a head or an area; leaves hang off their guide instead.
+    /// A row on a card, at `edge` of it. Below the first, a head or an area has a hairline above it; leaves hang off
+    /// their guide instead. The hover fill rounds the corners the row shares with the card.
     fn render_line(
         &self,
-        divided: bool,
+        edge: ui::CardEdge,
         line: &Line,
         row: &TreeRow,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let slug = row.slug.clone();
-        h_flex()
+        let divided = !edge.top;
+        ui::edge_corners(h_flex(), edge, CARD_RADIUS - 1.)
             .id(SharedString::from(format!("teams-row-{}", line.row)))
             .h(px(match line.kind {
                 Kind::Band | Kind::Head => 44.,

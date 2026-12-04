@@ -181,8 +181,8 @@ impl InboxState {
 }
 
 impl Workspace {
-    pub(super) fn session_notice_scope(&self) -> Option<String> {
-        let account = self.org_scope.account.as_ref()?;
+    pub(super) fn session_notice_scope(&self, cx: &App) -> Option<String> {
+        let account = self.org_scope.account(cx)?;
         match &account.person_id {
             Some(person) => Some(serde_json::json!([self.gateway.url(), account.org, person]).to_string()),
             None => Some(format!(
@@ -201,18 +201,18 @@ impl Workspace {
         if let Some(entry) = self.inbox_entries(cx).into_iter().find(|entry| {
             entry.moment == Moment::Finished && !entry.read && entry.target == Some(Target::Code(view.id.clone()))
         }) {
-            super::inbox_marks::mark(self.session_notice_scope().as_deref(), &entry.id, false, cx);
+            super::inbox_marks::mark(self.session_notice_scope(cx).as_deref(), &entry.id, false, cx);
         }
     }
 
     pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        super::inbox_marks::ensure(self.session_notice_scope().as_deref(), cx);
+        super::inbox_marks::ensure(self.session_notice_scope(cx).as_deref(), cx);
         if !matches!(self.view, View::Inbox) {
-            self.visit(Place::Inbox);
+            self.visit(Place::Inbox, cx);
         }
         self.reset_chat(cx);
         self.set_view(View::Inbox, cx);
-        self.title = "Inbox".into();
+        self.open_chat.set_title("Inbox".into());
         // The list takes the keys at once, so ↑ ↓ and Ctrl+K work without a click.
         self.focus_page(window, cx);
         self.inbox_state.note = None;
@@ -290,7 +290,7 @@ impl Workspace {
             .map(|entry| entry.id)
             .collect();
         let local: Vec<&str> = local.iter().map(String::as_str).collect();
-        super::inbox_marks::mark_each(self.session_notice_scope().as_deref(), &local, false, cx);
+        super::inbox_marks::mark_each(self.session_notice_scope(cx).as_deref(), &local, false, cx);
         let known = self.inbox_state.read_all();
         if !self.inbox_state.unavailable
             && let Some(account) = self.account_gateway()
@@ -332,7 +332,7 @@ impl Workspace {
         {
             return;
         }
-        super::inbox_marks::mark(self.session_notice_scope().as_deref(), id, mark == Mark::Done, cx);
+        super::inbox_marks::mark(self.session_notice_scope(cx).as_deref(), id, mark == Mark::Done, cx);
         cx.notify();
     }
 
@@ -367,7 +367,7 @@ impl Workspace {
     }
 
     fn inbox_entries_in(&self, filter: Filter, cx: &App) -> Vec<Entry> {
-        let marks = super::inbox_marks::read(self.session_notice_scope().as_deref(), cx);
+        let marks = super::inbox_marks::read(self.session_notice_scope(cx).as_deref(), cx);
         let now = chrono::Local::now().timestamp_millis();
         let mut recent = Vec::new();
         let mut local = Vec::new();
@@ -455,7 +455,7 @@ impl Workspace {
         }
         match &entry.target {
             Some(Target::Artifact(id)) => {
-                let path = match &self.org_scope.account {
+                let path = match self.org_scope.account(cx) {
                     Some(account) => format!("/app/{}/artifacts/{id}", account.org),
                     None => format!("/app?next=/artifacts/{id}"),
                 };
@@ -473,8 +473,7 @@ impl Workspace {
                 // A Nexus UI page shows in the Workbench's Browser tab, not in the person's own browser.
                 let org = self
                     .org_scope
-                    .account
-                    .as_ref()
+                    .account(cx)
                     .map(|account| account.org.clone())
                     .or_else(|| crate::desktop_settings::load().org);
                 if let Some(url) = target.web_address(&self.gateway.site_url(), org.as_deref()) {

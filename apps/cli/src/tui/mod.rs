@@ -540,6 +540,7 @@ pub fn serve_agent(args: &[String], ctx: &Context) -> i32 {
                 .map_or(std::time::Duration::from_secs(600), std::time::Duration::from_millis);
             let var = |name: &str| ctx.var(name);
             let (mcp, notes) = agent::mcp::Mcp::start(&config, &var, timeout);
+            // nosemgrep: rust-permissive-default -- no --allowedTools pre-approves no tool
             let allowed = option("--allowedTools")
                 .map(|list| list.split(',').map(|name| name.trim().to_string()).collect())
                 .unwrap_or_default();

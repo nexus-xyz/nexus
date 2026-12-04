@@ -175,7 +175,7 @@ impl Workspace {
             self.commands_return = None;
             return;
         }
-        if self.commands_key(&ticket.key.session).as_ref() != Some(&ticket.key) {
+        if self.commands_key(&ticket.key.session, cx).as_ref() != Some(&ticket.key) {
             return;
         }
         self.sync_draft(window, cx);

@@ -114,7 +114,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let guard = self.side_chat_guard();
+        let guard = self.side_chat_guard(cx);
         let workspace = cx.weak_entity();
         chat.update(cx, |chat, _| {
             chat.authority(guard);

@@ -1,0 +1,15 @@
+[package]
+name = "nexus-resources"
+description = "What Nexus Desktop, its agents and their tools use of this computer: a sampler, a log and a report."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license = "MIT"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

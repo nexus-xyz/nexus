@@ -823,10 +823,9 @@ fn project_pick(pick: Option<&str>, projects: &[crate::code::CodeProject]) -> Op
 }
 
 impl Workspace {
-    pub(super) fn session_pick_org(&self) -> Option<String> {
+    pub(super) fn session_pick_org(&self, cx: &App) -> Option<String> {
         self.org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.org.clone())
             .or_else(|| crate::desktop_settings::load().org)
     }
@@ -883,7 +882,7 @@ impl Workspace {
         self.new_session_unsettled = !self.code_overview_loaded;
         self.groups.pending = None;
         self.open_new_code(window, cx);
-        self.code_form.plain = self.new_session_plain();
+        self.code_form.plain = self.new_session_plain(cx);
         self.plain_on_cloud(window, cx);
         cx.notify();
     }
@@ -910,8 +909,8 @@ impl Workspace {
     }
 
     /// Whether New session opens with No project: the person last picked it, or has no project and did not pick Cloud.
-    fn new_session_plain(&self) -> bool {
-        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
+    fn new_session_plain(&self, cx: &App) -> bool {
+        let org = self.org_scope.account(cx).map(|account| account.org.clone());
         let plain = org.is_some_and(|org| crate::paths::new_session_defaults(&org)["plain"] == true);
         plain || (self.projects.iter().all(|project| project.empty_workspace) && !self.cloud_ui.on)
     }
@@ -930,7 +929,7 @@ impl Workspace {
             && self.draft.is_empty()
             && self.composer.state(cx).attaching == 0
             && self.overlay.launch_menu().is_none();
-        let plain = self.new_session_plain();
+        let plain = self.new_session_plain(cx);
         if untouched && self.code_form.plain != plain {
             self.code_form.plain = plain;
             cx.notify();
@@ -960,18 +959,17 @@ impl Workspace {
             cx.notify();
             return;
         }
-        self.visit(Place::NewCode);
+        self.visit(Place::NewCode, cx);
         self.reset_chat(cx);
         self.set_view(View::NewCode, cx);
         // The project's cloud default is set by what opened it (`cloud_default.rs`).
         self.cloud_ui.project = None;
         self.cloud_ui.run_picked = false;
-        self.load_diff_comments();
-        self.title = SharedString::default();
+        self.load_diff_comments(cx);
+        self.open_chat.set_title(SharedString::default());
         let org = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.org.clone())
             .or_else(|| crate::desktop_settings::load().org);
         if !self.is_local()
@@ -1016,7 +1014,7 @@ impl Workspace {
     pub(super) fn arrived(&mut self, arrival: crate::links::Arrival, window: &mut Window, cx: &mut Context<Self>) {
         window.activate_window();
         if let crate::links::Arrival::Link(url) = arrival {
-            if self.is_local() || self.org_scope.account.is_some() {
+            if self.is_local() || self.org_scope.account(cx).is_some() {
                 self.open_launch_link(&url, window, cx);
             } else {
                 self.pending_links.push(url);
@@ -1515,8 +1513,8 @@ impl Workspace {
     }
 
     /// Local has a scope immediately. A signed-in workspace needs its account before it can accept a project.
-    pub(super) fn project_scope_ready(&self) -> bool {
-        self.is_local() || (self.org_scope.account.is_some() && self.account_gateway().is_some())
+    pub(super) fn project_scope_ready(&self, cx: &App) -> bool {
+        self.is_local() || (self.org_scope.account(cx).is_some() && self.account_gateway().is_some())
     }
 
     pub(super) fn show_project_add_failure(&mut self, reason: &str, cx: &mut Context<Self>) {
@@ -1536,7 +1534,7 @@ impl Workspace {
     /// Pick a folder with the system's picker and add it as a project; a new session in it opens once it is added.
     pub(super) fn add_project(&mut self, cx: &mut Context<Self>) {
         self.overlay.close_launch_menu();
-        if !self.project_scope_ready() {
+        if !self.project_scope_ready(cx) {
             self.project_add_refused("Wait for the workspace to open before adding a folder.", cx);
             return;
         }
@@ -1564,7 +1562,7 @@ impl Workspace {
                 .update(cx, |this, cx| {
                     let error = match picked {
                         Err(error) => error.into(),
-                        Ok(_) if !this.project_scope_ready() || this.code_scope != scope || !guard() => {
+                        Ok(_) if !this.project_scope_ready(cx) || this.code_scope != scope || !guard() => {
                             "The active workspace changed while the folder picker was open. Choose the folder again."
                                 .into()
                         }
@@ -2309,8 +2307,7 @@ impl Workspace {
         let effort: SharedString = form.effort.map_or("Default", effort_name).into();
         let org = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.org_name.clone())
             .unwrap_or_default();
         let local_provider = form.selected_provider();

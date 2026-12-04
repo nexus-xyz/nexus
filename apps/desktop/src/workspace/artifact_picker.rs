@@ -122,7 +122,7 @@ impl Workspace {
         search.update(cx, |state, cx| state.focus(window, cx));
         // The rows come from the Library's lists: read them if this is the first look.
         if !matches!(self.library.lists, Some(Ok(_))) {
-            self.reload_library();
+            self.reload_library(cx);
         }
         self.overlay.close_attach_menu();
         self.artifact_picker = Some(ArtifactPicker {
@@ -419,7 +419,7 @@ impl Workspace {
             return;
         };
         use crate::artifact_refs::Target;
-        let org = self.org_scope.account.as_ref().map(|account| account.org.clone());
+        let org = self.org_scope.account(cx).map(|account| account.org.clone());
         let path = |tail: String| match &org {
             Some(org) => format!("/app/{org}{tail}"),
             None => format!("/app?next={tail}"),
@@ -545,7 +545,7 @@ impl Workspace {
                             ui::button("artifact-picker-retry", "Try again", palette).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.library.lists = None;
-                                    this.reload_library();
+                                    this.reload_library(cx);
                                     cx.notify();
                                 },
                             )),

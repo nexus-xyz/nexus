@@ -74,7 +74,7 @@ impl Workspace {
     }
     pub(in crate::workspace) fn render_team_sessions(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         if let Some(why) = off_note(
-            self.team_scope().is_some(),
+            self.team_scope(cx).is_some(),
             self.org_scope.team_presence.disabled,
             self.org_scope.team_presence.sessions,
         ) {
@@ -123,8 +123,7 @@ impl Workspace {
             );
             let self_id = self
                 .org_scope
-                .account
-                .as_ref()
+                .account(cx)
                 .and_then(|account| account.user_id.as_deref())
                 .unwrap_or_default();
             if let Some(session) = &transcript.session {

@@ -37,7 +37,7 @@ impl Workspace {
     pub(crate) fn fixer(&self, cx: &mut Context<Self>) -> Fixer {
         let this = cx.entity().downgrade();
         Fixer::new(
-            self.org_scope.account.as_ref().map(|account| account.org.clone()),
+            self.org_scope.account(cx).map(|account| account.org.clone()),
             move |key, fix, window, cx| match fix {
                 // The call site's own step may update the workspace: it runs outside this window's update.
                 Fix::Do { run, .. } => run(window, cx),
@@ -224,7 +224,7 @@ impl Workspace {
 
     /// The account was read: its permissions now, and once per organization the owners and admins a line names.
     pub(super) fn read_setup_access(&mut self, cx: &mut Context<Self>) {
-        let Some(account) = &self.org_scope.account else {
+        let Some(account) = self.org_scope.account(cx).cloned() else {
             return;
         };
         let org = account.org.clone();

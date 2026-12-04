@@ -34,7 +34,7 @@ fn make(window: &mut Window, cx: &mut Context<Workspace>, backend: &BackendProbe
     workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = account("org-a", "person-a");
     workspace.accept_navigation_identity(&account, cx);
-    workspace.org_scope.account = Some(account);
+    workspace.org_scope.put_account(Some(account), cx);
     workspace
 }
 fn fixture<'a>(cx: &'a mut TestAppContext, backend: &BackendProbe) -> (Entity<Workspace>, &'a mut VisualTestContext) {
@@ -73,16 +73,16 @@ fn primary_journal_restores_middle_cursor_then_real_back_forward_and_branching(c
         assert_eq!(workspace.history_at, 2);
         assert!(matches!(workspace.view, View::Settings(SettingsSection::Appearance)));
         workspace.go(-1, window, cx);
-        assert_eq!(workspace.current.as_deref(), Some("a"));
+        assert_eq!(workspace.open_chat.id(), Some("a"));
         workspace.go(1, window, cx);
         workspace.go(1, window, cx);
-        assert_eq!(workspace.current.as_deref(), Some("b"));
+        assert_eq!(workspace.open_chat.id(), Some("b"));
         workspace.go(-1, window, cx);
         workspace.open(&chat("c"), window, cx);
         assert_eq!(workspace.history.len(), 4);
         assert!(matches!(&workspace.history[3],Place::Chat(Some(chat)) if chat.id=="c"));
         workspace.go(1, window, cx);
-        assert_eq!(workspace.current.as_deref(), Some("c"));
+        assert_eq!(workspace.open_chat.id(), Some("c"));
     });
     assert!(
         backend
@@ -105,7 +105,7 @@ fn explicit_new_chat_and_tray_chat_outrank_parked_route_even_before_first_identi
         workspace.accept_navigation_identity(&account("org-a", "person-a"), cx);
         workspace.restore_navigation(saved, None, window, cx);
         assert!(matches!(workspace.view, View::Chat));
-        assert!(workspace.current.is_none());
+        assert!(workspace.open_chat.id().is_none());
         assert!(matches!(workspace.history.last(), Some(Place::Chat(None))));
     });
     let saved = workspace.update_in(cx, |workspace, window, _| {
@@ -119,7 +119,7 @@ fn explicit_new_chat_and_tray_chat_outrank_parked_route_even_before_first_identi
         workspace.open(&chat("tray-request"), window, cx);
         workspace.accept_navigation_identity(&account("org-a", "person-a"), cx);
         workspace.restore_navigation(saved, None, window, cx);
-        assert_eq!(workspace.current.as_deref(), Some("tray-request"));
+        assert_eq!(workspace.open_chat.id(), Some("tray-request"));
         assert!(matches!(workspace.history.last(),Some(Place::Chat(Some(chat))) if chat.id=="tray-request"));
     });
 }
@@ -242,7 +242,7 @@ fn changed_local_store_binding_and_unknown_code_sources_never_fall_back_on_histo
     let backend = BackendProbe::new();
     let (workspace, cx) = fixture(cx, &backend);
     workspace.update_in(cx, |workspace, window, cx| {
-        workspace.visit(Place::Code("private-code".into()));
+        workspace.visit(Place::Code("private-code".into()), cx);
         let at = workspace.history_at;
         workspace.navigation_sources.insert(
             at,
@@ -286,7 +286,7 @@ fn actual_primary_envelope_rebinds_fresh_views_and_rejects_a_different_identity(
         assert!(workspace.apply_primary_retained(saved, window, cx));
         assert_eq!(workspace.history.len(), 3);
         workspace.go(-1, window, cx);
-        assert_eq!(workspace.current.as_deref(), Some("a"));
+        assert_eq!(workspace.open_chat.id(), Some("a"));
     });
     let saved = workspace.update_in(cx, |workspace, window, cx| {
         let saved = workspace.retain_primary_terminals(cx).expect("retained matching owner");
@@ -563,7 +563,7 @@ fn sign_out_only_returns_to_local_after_the_choice(cx: &mut TestAppContext) {
         workspace.local_mode.remembered = true;
         workspace.handle(Event::SignedOut, window, cx);
         assert!(workspace.is_local());
-        assert!(workspace.org_scope.account.is_none());
+        assert!(workspace.org_scope.account(cx).is_none());
         assert_eq!(workspace.code_scope.as_deref(), Some("|"));
         workspace.handle(Event::SignInFailed("cancelled request".into()), window, cx);
         assert!(workspace.is_local());
@@ -592,7 +592,7 @@ fn sign_out_only_returns_to_local_after_the_choice(cx: &mut TestAppContext) {
 }
 
 fn enter_local_fixture(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    workspace.org_scope.account = None;
+    workspace.org_scope.put_account(None, cx);
     workspace.auth = Auth::SignedOut { error: None };
     workspace.local_mode.opt_in = crate::local_providers_opt_in::enabled_for_test();
     workspace.local_mode.remembered = true;
@@ -710,7 +710,7 @@ fn first_sign_in_from_local_starts_onboarding_without_waiting_for_account_detail
         workspace.handle(Event::SignedIn, window, cx);
         assert!(matches!(workspace.auth, Auth::SignedIn));
         assert!(workspace.onboarding.active());
-        assert!(workspace.org_scope.account.is_none());
+        assert!(workspace.org_scope.account(cx).is_none());
         assert_eq!(workspace.code_scope.as_deref(), Some("|"));
         assert!(backend.calls.lock().unwrap().contains(&"load_account"));
     });

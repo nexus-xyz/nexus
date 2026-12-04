@@ -331,6 +331,7 @@ impl Workbench {
             crate::output_media::FEATURE.to_string(),
             crate::PROJECT_PIN_ARCHIVE.to_string(),
             crate::side_chat::FEATURE.to_string(),
+            crate::side_chat::READ_ONLY_FEATURE.to_string(),
             crate::moving::FEATURE.to_string(),
         ];
         if self.config().terminal {

@@ -200,7 +200,7 @@ impl Workspace {
         let (cost, turn) = self.meter_texts(session);
         let crew = self.crew_pill_words();
         let tags = self.title_has_tags(session);
-        let title = self.title.clone();
+        let title = self.open_chat.title().clone();
         let renaming = self
             .rename
             .as_ref()

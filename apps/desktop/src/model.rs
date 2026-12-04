@@ -105,6 +105,7 @@ impl ModelChoice {
         }
         let id = text(model, "id").filter(|id| !id.is_empty())?;
         let supported = status == Some("supported");
+        // nosemgrep: rust-permissive-default -- display only: the Gateway applies the model policy to each request
         let allowed = model.get("allowed").and_then(Value::as_bool).unwrap_or(true);
         let name = text(model, "name")
             .filter(|name| !name.is_empty())

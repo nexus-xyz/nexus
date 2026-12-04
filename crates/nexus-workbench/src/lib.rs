@@ -1118,6 +1118,9 @@ struct Inner {
     session_sync_wake: tokio::sync::Notify,
     /// The last content policy Phone control read, for whom, and when: a brief read failure keeps it.
     control_policy: Mutex<Option<session_sync::control_loop::ReadPolicy>>,
+    /// The live command streams open here that stayed open [`session_sync::STREAM_SETTLED`]: while any is, the
+    /// command passes poll only every [`session_sync::LIVE_BACKSTOP`].
+    control_streams: std::sync::atomic::AtomicUsize,
     /// The last presence this computer published, for whom: whether it said Remote control is on, or why it failed.
     computer_presence: Mutex<Option<session_sync::control::Presence>>,
     /// The last decision on a phone's pairing this computer failed to send, while it retries.
@@ -1890,6 +1893,7 @@ impl Workbench {
                 session_sync_stop: watch::channel(false).0,
                 session_sync_wake: tokio::sync::Notify::new(),
                 control_policy: Mutex::new(None),
+                control_streams: std::sync::atomic::AtomicUsize::new(0),
                 computer_presence: Mutex::new(None),
                 pairing_send: Mutex::new(None),
                 control_notices: Mutex::new(HashMap::new()),
@@ -4939,7 +4943,8 @@ impl Workbench {
             return Err(linked::NO_WORKTREE.into());
         }
         // Never above an ancestor's mode or effort, whatever was stored when it last ran.
-        let mut record = self.clamp_to_ancestors(record)?;
+        let record = self.clamp_to_ancestors(record)?;
+        let mut record = self.side_chat_read_only(record)?;
         if record.summary.agent.permission_settings().is_some()
             && (record.summary.permission_mode != PermissionMode::Default || record.summary.parent_thread_id.is_some())
         {
@@ -5934,6 +5939,15 @@ impl Workbench {
                     ..
                 } = &event
                 {
+                    // A side chat only reads: every ask is refused at once, and nobody is asked.
+                    if self.record(thread_id).is_ok_and(|record| record.summary.side_chat) {
+                        let say = Say::Deny {
+                            request_id: request_id.clone(),
+                            message: Some(crate::side_chat::ASK_REFUSED.into()),
+                        };
+                        let outs = live.tell(say);
+                        return self.outs(thread_id, live, outs);
+                    }
                     // Only a permission ask of Nexus's own agent, in Auto or Full access, is allowed at once with no
                     // request shown. A coding agent's ask, a question and a plan wait for the person
                     // ([`driver::answers_ask`]).

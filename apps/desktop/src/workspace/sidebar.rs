@@ -487,7 +487,7 @@ impl Workspace {
             return self.render_settings_nav(*section, palette, window, cx);
         }
         let chat_selected =
-            (matches!(self.view, View::Chat) && self.current.is_none()) || matches!(self.view, View::NewCode);
+            (matches!(self.view, View::Chat) && self.open_chat.id().is_none()) || matches!(self.view, View::NewCode);
         let library_selected = matches!(self.view, View::Library);
         let scrolled = sb.filter.scroll.offset().y < px(0.);
         v_flex()
@@ -651,19 +651,14 @@ impl Workspace {
 
     /// The organization's name as the switcher shows it ("Personal" for the person's own account) and its mark: the
     /// logo, the person's icon, or the initials. The sidebar's switcher and the panel's pill both show them.
-    pub(super) fn org_mark(&self, palette: Palette) -> (SharedString, AnyElement) {
+    pub(super) fn org_mark(&self, palette: Palette, cx: &App) -> (SharedString, AnyElement) {
         let name: SharedString = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.org_name.clone().into())
             .unwrap_or_else(|| "Nexus".into());
-        let logo = self
-            .org_scope
-            .account
-            .as_ref()
-            .and_then(|account| account.org_logo.clone());
-        let personal = self.org_scope.account.as_ref().is_some_and(|account| account.personal);
+        let logo = self.org_scope.account(cx).and_then(|account| account.org_logo.clone());
+        let personal = self.org_scope.account(cx).is_some_and(|account| account.personal);
         let name: SharedString = if personal { tr("Personal") } else { name };
         let mark = match logo {
             None if personal => glyph(Lucide::User, palette.icon).size(px(16.)).into_any_element(),
@@ -701,11 +696,10 @@ impl Workspace {
     /// "by NEXUS" under it (`OrgBrand`); without one, the initials. A build without the wordmark (`WORDMARK_HELD`) shows
     /// the name alone.
     fn render_org(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let (name, mark) = self.org_mark(palette);
+        let (name, mark) = self.org_mark(palette, cx);
         let has_logo = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .is_some_and(|account| account.org_logo.is_some());
         let label = if has_logo && !crate::assets::WORDMARK_HELD {
             v_flex()
@@ -861,10 +855,32 @@ impl Workspace {
         };
         let nothing_found =
             listed.is_empty() && chats.is_empty() && filed.iter().all(|filed| filed.sessions.is_empty());
+        // Until the first read lands, the sections wait with the projects under one skeleton (`sidebar_loading`), so
+        // nothing shows empty and then fills, or pushes the rows below it down.
+        if !filtering && self.sidebar_loading(cx) {
+            return v_flex().child(self.render_project_groups(
+                sb,
+                Vec::new(),
+                false,
+                false,
+                now_ms,
+                palette,
+                window,
+                cx,
+            ));
+        }
         let sections = self.render_sections(sb, filed, chats, filtering, now_ms, palette, window, cx);
         let group = self.render_project_groups(sb, listed, filtering, nothing_found, now_ms, palette, window, cx);
         // The sections sit over the projects (board S1).
         v_flex().children(sections).child(group)
+    }
+
+    /// The sidebar's lists wait for their first read: this computer's projects and sessions (`refresh_code_overview`),
+    /// and in Gateway mode the project list (saved or read). Until both are in, the sections and projects show one
+    /// skeleton, and then arrive together, as the folders did. An error ends the wait: the overview read answers it. With
+    /// no store open yet (no organization known, offline) nothing is read, so nothing is waited for.
+    pub(super) fn sidebar_loading(&self, cx: &App) -> bool {
+        (self.code_scope.is_some() && !self.code_overview_loaded) || self.org_scope.projects_mode.read(cx).loading()
     }
 
     /// The projects' group under the sections: its head, then each project with the sessions `listed` left it.
@@ -900,7 +916,7 @@ impl Workspace {
             self.org_scope.projects_mode.read(cx),
             palette,
         ));
-        if self.org_scope.projects_mode.read(cx).loading() && !self.filtering(sb) {
+        if self.sidebar_loading(cx) && !self.filtering(sb) {
             return group.child(super::gateway_rows::loading(palette));
         }
         if let Some(error) = self.code_error.clone() {
@@ -1598,8 +1614,7 @@ impl Workspace {
     fn render_person(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let name: SharedString = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.name.clone().into())
             .unwrap_or_else(|| {
                 if self.is_local() {
@@ -1700,8 +1715,7 @@ impl Workspace {
 
         let email = self
             .org_scope
-            .account
-            .as_ref()
+            .account(cx)
             .map(|account| account.email.clone())
             .unwrap_or_default();
         let theme = |choice: ThemeChoice, id: &'static str, label: SharedString| {

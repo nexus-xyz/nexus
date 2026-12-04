@@ -2,7 +2,7 @@
 //! composer's (`code_dock.rs`).
 use super::*;
 use crate::palette::Palette;
-use crate::workspace::code_dock::{self, MODES, effort, menu_box, menu_label, menu_row};
+use crate::workspace::code_dock::{self, effort, menu_box, menu_label, menu_row};
 use crate::workspace::queue_drag::{QueuedDrag, drop_before, grip};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Textarea;
@@ -322,7 +322,7 @@ impl SideChat {
             .into_any_element()
     }
 
-    /// Reasoning and permissions, as the session's effort menu.
+    /// Reasoning, as the session's effort menu, and the side chat's one permission mode.
     pub(super) fn render_effort_menu(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let efforts = self.efforts();
         let current = self.picker_values().effort;
@@ -349,34 +349,17 @@ impl SideChat {
                 }))
                 .child(div().h(px(8.)));
         }
-        let agent = self.summary.agent;
-        let configured = agent.permission_settings().is_some();
-        let behavior = nexus_workbench::harness::harness(agent);
-        let offered = behavior.offered_modes();
+        // A side chat only reads: its mode is Plan only and can't change (`nexus_workbench::side_chat::MODE`).
+        let (label, _) = code_dock::permission_copy(self.summary.agent, nexus_workbench::side_chat::MODE);
+        let hint = "A side chat only reads.";
         menu.child(menu_label("Permissions", p))
-            .children(
-                MODES
-                    .iter()
-                    .filter(|(mode, ..)| !configured || offered.contains(mode))
-                    .map(|&(mode, ..)| {
-                        let (label, hint) = code_dock::permission_copy(agent, mode);
-                        let id = SharedString::from(format!("side-mode-{}", mode.as_str()));
-                        if let Some(reason) = code_dock::unavailable_mode_hint(agent, mode) {
-                            return code_dock::menu_row_still(id, label.into(), Some(reason.into()), false, p)
-                                .text_color(p.muted);
-                        }
-                        menu_row(
-                            id,
-                            label.into(),
-                            Some(hint.into()),
-                            self.summary.permission_mode == mode,
-                            p,
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.update_thread(json!({"permissionMode":mode.as_str()}), window, cx)
-                        }))
-                    }),
-            )
+            .child(code_dock::menu_row_still(
+                "side-mode",
+                label.into(),
+                Some(hint.into()),
+                true,
+                p,
+            ))
             .into_any_element()
     }
 

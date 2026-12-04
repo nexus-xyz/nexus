@@ -24,7 +24,7 @@ impl Workspace {
         if url.is_none() && matches!(&self.view, View::Pull(page) if page.read(cx).thread_id() == thread_id) {
             return;
         }
-        self.visit(Place::Pull(thread_id.to_string()));
+        self.visit(Place::Pull(thread_id.to_string()), cx);
         self.reset_chat(cx);
         let this = cx.entity().downgrade();
         let locate: Locate = Rc::new({
@@ -58,10 +58,11 @@ impl Workspace {
         let id = thread_id.to_string();
         let fixer = self.fixer(cx);
         let page = cx.new(|cx| PullRequestPage::new(id, locate, on_back, open_other, fixer, cx));
-        self.title = self
+        let title: SharedString = self
             .session_by_id(thread_id)
             .map(|session| session.title.clone().into())
             .unwrap_or_else(|| "Pull request".into());
+        self.open_chat.set_title(title);
         self.set_view(View::Pull(page), cx);
         cx.notify();
     }

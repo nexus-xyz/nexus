@@ -786,9 +786,7 @@ impl Workspace {
     ) -> (Vec<AnyElement>, usize) {
         // Stable: chats keep their own order among equal times.
         chats.sort_by_key(|chat| std::cmp::Reverse(chat.at_ms.unwrap_or(i64::MIN)));
-        let open = |chat: &crate::model::SessionSummary| {
-            matches!(self.view, View::Chat) && self.current.as_deref() == Some(chat.id.as_str())
-        };
+        let open = |chat: &crate::model::SessionSummary| matches!(self.view, View::Chat) && self.open_chat.is(&chat.id);
         let keep: Vec<bool> = chats.iter().map(|chat| open(chat)).collect();
         let (shown, hidden) = super::sessions_list::limited(&keep, all);
         let rows = chats
@@ -796,7 +794,8 @@ impl Workspace {
             .zip(shown)
             .filter(|(_, shown)| *shown)
             .map(|(chat, _)| {
-                let row = self.render_chat_row(sb, chat, false, now_ms, palette, cx);
+                // Set in under the section's head as its sessions are.
+                let row = self.render_chat_row(sb, chat, false, true, now_ms, palette, cx);
                 let open = super::sidebar_filter::Open::Chat(chat.id.clone());
                 self.filter_cursor_mark(sb, row, &open, palette)
             })

@@ -1565,16 +1565,14 @@ impl Api {
         self.setup.folder().map(|folder| (folder, self.setup.kept_clone()))
     }
 
-    /// Gives the repository's `.agents/resume` the agent's environment (`env` answers None while the person's
-    /// credentials are not on the machine). nexus-host sets it before [`Api::begin_cloud_setup`].
+    /// Sets the environment for the repository's `.agents/resume` hook.
+    /// The hook waits while `env` returns `None`.
     pub fn set_cloud_resume_env(&self, env: cloud_setup::ResumeEnv) {
         self.setup.set_resume_env(env);
     }
 
-    /// Runs the repository's `.agents/resume` in the background, when the machine's setup is ready and the person's
-    /// credentials are in place; otherwise nothing runs yet. It stops at 10 seconds, and a failure only shows in the
-    /// status line (`wb_cloud_setup`'s `resume`). Called at each host start, after the setup, and when the app
-    /// provisions the machine.
+    /// Runs `.agents/resume` in the background once setup is ready and `agent.env` contains an allowed pair.
+    /// Stops the hook after 10 seconds and reports failures in the status line (`wb_cloud_setup`'s `resume`).
     pub fn resume_cloud(&self) {
         let (setup, home) = (self.setup.clone(), self.machine.home());
         tokio::spawn(async move {

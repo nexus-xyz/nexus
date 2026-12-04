@@ -113,8 +113,7 @@ pub struct View {
     pub left_out: Vec<LeftOut>,
 }
 
-/// What `.agents/resume` is given: the agent's own environment, once the person's credentials are in place on the
-/// machine; None while they are not (the hook then waits for them).
+/// Supplies the environment for `.agents/resume`. The hook waits while this returns `None`.
 pub type ResumeEnv = Arc<dyn Fn() -> Option<Vec<(String, String)>> + Send + Sync>;
 
 /// The saved state: the step, and where the repository is once its folder was chosen.
@@ -151,7 +150,7 @@ struct Inner {
     cloned: bool,
     file: Option<PathBuf>,
     token: Option<Arc<dyn TokenSource>>,
-    /// The agent's environment for `.agents/resume`; set by the host.
+    /// The environment for `.agents/resume`, set by the host.
     resume_env: Option<ResumeEnv>,
     /// Why the last `.agents/resume` failed.
     resume: Option<String>,
@@ -316,13 +315,12 @@ impl Setup {
         });
     }
 
-    /// Gives `.agents/resume` the agent's environment (the host's, with the person's credentials).
+    /// Sets the environment for `.agents/resume`.
     pub fn set_resume_env(&self, env: ResumeEnv) {
         self.inner().resume_env = Some(env);
     }
 
-    /// Takes the run of `.agents/resume`: the folder it runs in and the environment it gets, or None when it must not
-    /// run now (the setup is not ready, the person's credentials are not in place, or one runs already).
+    /// Takes the hook folder and environment when setup is ready, the host supplies an environment, and no hook runs.
     fn take_resume(&self) -> Option<(PathBuf, Vec<(String, String)>)> {
         let mut inner = self.inner();
         if inner.resuming || !matches!(inner.phase, Some(Phase::Ready { .. })) {
@@ -560,9 +558,9 @@ fn save(inner: &Inner, state: &str) {
     }
 }
 
-/// Runs the repository's `.agents/resume` once the setup is ready and the person's credentials are in place, for at most
-/// `limit`, and records why it failed for the status line ([`View::resume`]). Blocks: run it off the async threads.
-/// Answers whether it ran. Nothing here fails the machine: a failure or a timeout is only reported.
+/// Runs `.agents/resume` for at most `limit` after setup is ready and `agent.env` contains an allowed pair.
+/// Returns whether the hook ran and records failures for the status line ([`View::resume`]).
+/// Run this off the async threads.
 pub fn resume(setup: &Setup, home: &Path, limit: std::time::Duration) -> bool {
     let Some((path, env)) = setup.take_resume() else {
         return false;
@@ -1389,18 +1387,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn resume_runs_with_the_agents_environment_once_credentials_are_in() {
+    fn resume_runs_with_the_hooks_environment_once_credentials_are_in() {
         let home = dir("resume-env");
         let personal = vec![
             ("PATH".to_string(), std::env::var("PATH").unwrap_or_default()),
-            ("CLAUDE_CODE_OAUTH_TOKEN".to_string(), "sk-ant-oat-test".to_string()),
+            ("GH_TOKEN".to_string(), "fake-github".to_string()),
         ];
         let (setup, repo) = ready_with(&home, Some(personal));
-        resume_script(&repo, "#!/bin/sh\nenv > env.txt\n");
+        resume_script(&repo, "#!/bin/sh\ntest \"$GH_TOKEN\" = fake-github && touch ran\n");
         let limit = std::time::Duration::from_secs(10);
         assert!(resume(&setup, &home, limit));
-        let seen = std::fs::read_to_string(repo.join("env.txt")).unwrap_or_default();
-        assert!(seen.contains("CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat-test"), "{seen}");
+        assert!(repo.join("ran").exists());
         assert_eq!(setup.view(|_| None).resume, None);
         let _ = std::fs::remove_dir_all(&home);
     }

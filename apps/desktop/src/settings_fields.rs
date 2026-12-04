@@ -1,5 +1,6 @@
 //! Per-window settings targets. Native controls register their stable registry anchor with the shell's scroll view.
 
+use crate::pages::ui::CardEdge;
 use gpui_kit::{component::v_flex, prelude::*, *};
 use std::{
     cell::RefCell,
@@ -90,6 +91,41 @@ impl SettingsFields {
     }
     /// Register an exact row. Text fields supply their own focus handle; read-only rows use a neutral row focus.
     pub fn field(&self, id: &'static str, body: impl IntoElement, primary: Option<FocusHandle>, cx: &mut App) -> Div {
+        self.shaped_field(id, body, primary, Shape::Row, cx)
+    }
+
+    /// `field` for a full-width row of a `card_frame`, at `edge` of its card (`ui::CardEdge`).
+    pub fn card_field(
+        &self,
+        id: &'static str,
+        body: impl IntoElement,
+        primary: Option<FocusHandle>,
+        edge: CardEdge,
+        cx: &mut App,
+    ) -> Div {
+        self.shaped_field(id, body, primary, Shape::CardRow(edge), cx)
+    }
+
+    /// `field` for a whole card, or a heading over its card, whose corners have `radius`.
+    pub fn card_block_field(
+        &self,
+        id: &'static str,
+        body: impl IntoElement,
+        primary: Option<FocusHandle>,
+        radius: f32,
+        cx: &mut App,
+    ) -> Div {
+        self.shaped_field(id, body, primary, Shape::Card(radius), cx)
+    }
+
+    fn shaped_field(
+        &self,
+        id: &'static str,
+        body: impl IntoElement,
+        primary: Option<FocusHandle>,
+        shape: Shape,
+        cx: &mut App,
+    ) -> Div {
         let (anchor, focus, window, requested, arrival) = {
             let mut state = self.0.borrow_mut();
             let scroll = state.scroll.clone();
@@ -150,13 +186,15 @@ impl SettingsFields {
         let palette = crate::pages::palette(cx);
         // The ring draws outside the row, as a shadow, so the row's text keeps the column's x. A 2 px border would
         // push every setting 2 px right of its section head.
+        // In a card, the card clips to a rectangle: the ring draws inside the row instead (`ui::card_focusable`).
+        let inset = shape.ring_inside();
         let ring = move || {
             vec![BoxShadow {
                 color: palette.muted,
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(0.),
                 spread_radius: px(2.),
-                inset: false,
+                inset,
             }]
         };
         let row = v_flex()
@@ -167,14 +205,15 @@ impl SettingsFields {
             .tab_group()
             .tab_index(0)
             .tab_stop(false)
-            .anchor_scroll(Some(anchor))
-            .rounded(px(crate::tokens::radius::CONTROL))
+            .anchor_scroll(Some(anchor));
+        let row = shape
+            .round(row)
             .focus_visible(move |style| style.shadow(ring()))
             .child(body);
         let row = match arrival {
             None => row.into_any_element(),
             // Less motion keeps the fill and the ring, still, and drops the fade.
-            Some(_) if cx.reduce_motion() => arrived(row, palette, 1.).into_any_element(),
+            Some(_) if cx.reduce_motion() => arrived(row, palette, inset, 1.).into_any_element(),
             Some(at) => {
                 let hold = HOLD.as_secs_f32();
                 let total = ARRIVAL.as_secs_f32();
@@ -188,7 +227,7 @@ impl SettingsFields {
                         } else {
                             1. - crate::motion::ease_out((into - hold) / crate::motion::SLOW.as_secs_f32())
                         };
-                        arrived(row, palette, shown)
+                        arrived(row, palette, inset, shown)
                     },
                 )
                 .into_any_element()
@@ -203,14 +242,40 @@ const HOLD: Duration = Duration::from_millis(450);
 /// A row's whole arrival: the hold, then the fade over `motion::SLOW`.
 const ARRIVAL: Duration = Duration::from_millis(450 + 600);
 
+/// How a field's fill and ring take their shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    /// A row of its own on the page: rounded as a control, the ring outside.
+    Row,
+    /// A full-width row of a `card_frame`: the corners it shares with the card, the ring inside.
+    CardRow(CardEdge),
+    /// A whole card, or a heading over its card: the card's corners, the ring outside.
+    Card(f32),
+}
+
+impl Shape {
+    fn ring_inside(self) -> bool {
+        matches!(self, Shape::CardRow(_))
+    }
+
+    fn round(self, row: Stateful<Div>) -> Stateful<Div> {
+        match self {
+            Shape::Row => row.rounded(px(crate::tokens::radius::CONTROL)),
+            Shape::CardRow(edge) => crate::pages::ui::card_edge(row, edge),
+            Shape::Card(radius) => row.rounded(px(radius)),
+        }
+    }
+}
+
 /// The row a request (or a setup fix) opened on: the `selected` fill and a 1.5 px ring, at `shown` of their strength.
-fn arrived(row: Stateful<Div>, palette: crate::palette::Palette, shown: f32) -> Stateful<Div> {
+/// `inset`: the ring draws inside the row, as in a card.
+fn arrived(row: Stateful<Div>, palette: crate::palette::Palette, inset: bool, shown: f32) -> Stateful<Div> {
     row.bg(palette.selected.opacity(shown)).shadow(vec![BoxShadow {
         color: palette.muted.opacity(shown),
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.),
         spread_radius: px(1.5),
-        inset: false,
+        inset,
     }])
 }
 

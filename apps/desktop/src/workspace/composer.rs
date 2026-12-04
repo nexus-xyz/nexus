@@ -1130,7 +1130,7 @@ impl Workspace {
                 }
             } else if self.chat_turns.asking.is_some() {
                 tr("Queue a follow-up while this answers")
-            } else if self.current.is_some() {
+            } else if self.open_chat.id().is_some() {
                 tr("Reply")
             } else if self.panel {
                 tr("Ask Nexus")
@@ -1250,15 +1250,15 @@ impl Workspace {
             || !self.pending_diff_comments().is_empty()
             || !self.pending_replies().is_empty())
             && self.composer.state(cx).attaching == 0
-            && !self.start_blocked()
-            && self.budget_line().is_none()
+            && !self.start_blocked(cx)
+            && self.budget_line(cx).is_none()
     }
 
     /// Send (`.composer-send`): a 28px filled circle with an arrow, faded while there is nothing to send.
     fn render_send(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = self.composer_send_enabled(cx);
         let title: SharedString = self
-            .budget_line()
+            .budget_line(cx)
             .unwrap_or_else(|| {
                 if self.code_running() {
                     tr("Queue: sent when this turn ends ({keys})").replace("{keys}", "Enter")
@@ -1287,14 +1287,14 @@ impl Workspace {
     fn render_queue(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = (!self.composer.state(cx).empty || !self.draft.is_empty())
             && self.composer.state(cx).attaching == 0
-            && self.budget_line().is_none();
+            && self.budget_line(cx).is_none();
         let now = if cfg!(target_os = "macos") {
             "⌘↩"
         } else {
             "Ctrl+Enter"
         };
         let title: SharedString = self
-            .budget_line()
+            .budget_line(cx)
             .unwrap_or_else(|| tr("Queue: sent when this answer ends (Enter). Send now: {keys}").replace("{keys}", now))
             .into();
         h_flex()

@@ -584,6 +584,7 @@ mod tests {
         );
         let mut org = consent_details();
         org["consent"]["body"]["scope"] = "org".into();
+        // nosemgrep: rust-permissive-default -- a test reads the answer it checks
         let hint = to_cli_error(&consent_refusal(org), url).hint.unwrap_or_default();
         assert!(hint.contains("`nexus connect microsoft-todo --org --write`"), "{hint}");
     }

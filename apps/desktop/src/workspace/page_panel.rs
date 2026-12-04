@@ -502,7 +502,7 @@ impl Workspace {
         }
         self.page = Some(panel);
         self.note_session_page();
-        self.find_page_item();
+        self.find_page_item(cx);
         self.side.page_replaced();
         crate::measure::page_mark("view");
         crate::measure::page_mark("usable");
@@ -582,7 +582,7 @@ impl Workspace {
             _title: Some(title),
         });
         self.note_session_page();
-        self.find_page_item();
+        self.find_page_item(cx);
         self.side.page_replaced();
         crate::measure::page_mark("view");
         cx.notify();
@@ -895,7 +895,7 @@ impl Workspace {
             pin_preview: None,
             _title: None,
         });
-        self.find_page_item();
+        self.find_page_item(cx);
         self.side.page_replaced();
         cx.notify();
     }
@@ -1254,7 +1254,7 @@ impl Workspace {
 
     /// Find the open page's item in the Library's lists. A page the lists do not have yet (one a chat just made, or
     /// none read since sign-in) reads them again, and the item shows when they arrive (`library_loaded`).
-    fn find_page_item(&mut self) {
+    fn find_page_item(&mut self, cx: &App) {
         if self.refresh_page_item() {
             return;
         }
@@ -1263,7 +1263,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|panel| panel.opened_row.is_some() || panel.page_id.is_some())
         {
-            self.reload_library();
+            self.reload_library(cx);
         }
     }
 
@@ -1386,11 +1386,10 @@ impl Workspace {
             return;
         };
         self.side.leave_page_full();
-        self.visit(Place::Chat(Some(session.clone())));
+        self.visit(Place::Chat(Some(session.clone())), cx);
         self.reset_chat(cx);
         self.moving = None;
-        self.current = Some(session.id);
-        self.title = session.title.into();
+        self.open_chat.show(Some(session.id), session.title.into());
         self.ask(instruction, Default::default(), cx);
         account_gateway.list_sessions();
     }

@@ -905,11 +905,10 @@ fn run_setup(
     }
 }
 
-/// Runs the repository's `.agents/resume` from `dest` for at most `limit`, with exactly `env` as its environment: the
-/// agent's own (the host's, with the person's credentials from `agent.env`), so it can do what a session could. Ok when
-/// it finished well or there is none to run. A failure (a non-zero exit, a stop at the limit, a run that could not
-/// start) answers a short why for the status line; it never blocks anything. What it printed is in
-/// [`AGENTS_RESUME_LOG`], and what it left running ends with it.
+/// Runs `.agents/resume` as the host user from `dest` for at most `limit`.
+/// Uses the supplied host environment and GitHub keys from `agent.env`, with agent plan sign-ins excluded.
+/// Returns `Ok` if the hook succeeds or is absent, and reports failures in the status line.
+/// Writes hook output to [`AGENTS_RESUME_LOG`] and stops its remaining processes when it ends.
 pub fn run_agents_resume(dest: &Path, home: &Path, env: &[(String, String)], limit: Duration) -> Result<(), String> {
     let script = dest.join(AGENTS_RESUME);
     if !executable(&script) {

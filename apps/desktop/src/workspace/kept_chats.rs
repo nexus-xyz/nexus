@@ -124,7 +124,7 @@ impl Workspace {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
-        if self.current.as_deref() == Some(id) {
+        if self.open_chat.is(id) {
             return;
         }
         account_gateway.preload_session(id.into());

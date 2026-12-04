@@ -365,6 +365,7 @@ impl Workbench {
     fn controllers(&self, backend: &dyn super::Backend, enabled: bool) -> Vec<Controller> {
         let identity = backend.identity();
         let trust = backend.device_trust();
+        // nosemgrep: rust-permissive-default -- an unreadable store lists no grants, so it grants nothing
         let granted = self.store().control_grants(identity).unwrap_or_default();
         let used = self.control_last_used(identity);
         let linked = self.store().link_phones(identity).unwrap_or_default();
@@ -392,6 +393,7 @@ impl Workbench {
     /// When each device last had something run on this computer for `identity`: the latest across this store and the
     /// other runners' records ([`crate::Config::control_records`]), which are read only.
     fn control_last_used(&self, identity: &super::Identity) -> HashMap<String, i64> {
+        // nosemgrep: rust-permissive-default -- display only: when each device last ran something
         let mut used = self.store().control_last_used(identity).unwrap_or_default();
         let others = self
             .inner
@@ -547,6 +549,7 @@ impl Workbench {
         };
         // New bindings are registered a few at a time. Renewing any bound thread refreshes this device's shared
         // lease, so old sessions remain reachable without polling or renewing the entire history.
+        // nosemgrep: rust-permissive-default -- renewal checks `control_on` first
         let mut renew = self.store().control_heartbeat_due(backend.identity()).unwrap_or(true);
         // Asked only when a lease is due, so this pass adds no policy request between renewals.
         let mut enabled = None;
@@ -555,6 +558,7 @@ impl Workbench {
                 return;
             }
             let _ = self.store().control_touch(&target);
+            // nosemgrep: rust-permissive-default -- binding checks `control_on` first
             if !renew && !self.store().control_unbound(&target).unwrap_or(true) {
                 continue;
             }
