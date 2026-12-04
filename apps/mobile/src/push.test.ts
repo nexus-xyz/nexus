@@ -1,7 +1,7 @@
 import type { NotificationItem } from "@nexus/kit";
 import { describe, expect, it, vi } from "vitest";
 import { itemTarget, kindLook, shownGroup, shownItem } from "./inbox";
-import { itemLanding, pushData, pushLanding } from "./push";
+import { itemLanding, onScreen, pushData, pushLanding } from "./push";
 import { registerPushDevice, revokePushDevice } from "./push-device";
 
 const item = (fields: Partial<NotificationItem>): NotificationItem => ({
@@ -47,6 +47,18 @@ describe("where a tap on a push lands", () => {
     expect(itemLanding([item({})], "ntf_1", false)).toBe("/inbox");
     expect(itemLanding([item({})], "ntf_gone")).toBe("/inbox");
     expect(itemLanding([item({ sources: [{ type: "approval", approvalId: "apr_1" }] })], "ntf_1")).toBe("/inbox");
+  });
+});
+
+describe("the screen in front", () => {
+  it("is the push's screen when its path and thread match", () => {
+    const target = { pathname: "/cloud-sessions/[id]" as const, params: { id: "cm_1", thread: "t_1", ask: "1" } };
+    expect(onScreen(target, "/cloud-sessions/cm_1", { id: "cm_1", thread: "t_1" })).toBe(true);
+    expect(onScreen(target, "/cloud-sessions/cm_1", { id: "cm_1", thread: "t_2" })).toBe(false);
+    expect(onScreen(target, "/cloud-sessions/cm_2", { id: "cm_2", thread: "t_1" })).toBe(false);
+    expect(onScreen({ pathname: "/artifact/[id]", params: { id: "a_1" } }, "/artifact/a_1", { id: "a_1" })).toBe(true);
+    expect(onScreen("/inbox", "/inbox", {})).toBe(true);
+    expect(onScreen("/inbox", "/spend", {})).toBe(false);
   });
 });
 

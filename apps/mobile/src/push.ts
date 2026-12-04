@@ -58,6 +58,17 @@ export function pushLanding(data: PushData, cloud: boolean = CLOUD_ON): PushLand
   return { kind: "inbox" };
 }
 
+/**
+ * Whether `target` is the screen in front (`pathname` and its search `params`, as the router says), so a tap on a push
+ * for it opens no second copy.
+ */
+export function onScreen(target: Screen | "/inbox", pathname: string, params: Record<string, string | string[] | undefined>): boolean {
+  if (typeof target === "string") return pathname === target;
+  const wanted = target.params as Record<string, string | undefined>;
+  if (pathname !== target.pathname.replace("[id]", wanted.id ?? "")) return false;
+  return wanted.thread === undefined || params.thread === wanted.thread;
+}
+
 /** The screen an inbox item opens, read for a push that named only its item; the Inbox when the item is gone. */
 export function itemLanding(items: readonly NotificationItem[], eventId: string, cloud: boolean = CLOUD_ON): Screen | "/inbox" {
   const item = items.find((candidate) => candidate.id === eventId);
