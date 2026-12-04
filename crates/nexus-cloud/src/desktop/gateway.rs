@@ -219,6 +219,10 @@ impl GatewayCloud {
         client.signed_in().then_some(GatewayCloud { client })
     }
 
+    pub(super) fn client(&self) -> &Client {
+        &self.client
+    }
+
     /// The person's machines in the current organization.
     pub async fn list(&self) -> Result<Vec<GatewayMachine>> {
         let answer = self.client.get("/v1/cloud/machines").await.map_err(error)?;

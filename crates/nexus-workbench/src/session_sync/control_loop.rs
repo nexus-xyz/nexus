@@ -79,6 +79,12 @@ pub fn device_grants(store: &crate::store::Store, identity: &super::Identity) ->
     store.control_grants(identity)
 }
 
+/// When each device last had something run on this computer, from the store file at `path`, read only. For a listing
+/// that names only the person's own devices; empty when the file has no record.
+pub fn devices_last_used(path: &std::path::Path) -> std::collections::HashMap<String, i64> {
+    crate::store::code_control::devices_last_used(path)
+}
+
 /// Takes a device's grant back. Answers whether it had one.
 pub fn revoke_device_grant(store: &crate::store::Store, identity: &super::Identity, device_id: &str) -> Result<bool> {
     store.control_revoke(identity, device_id)
@@ -466,6 +472,8 @@ impl Workbench {
         let now = backend.control_now();
         let completed = match run {
             Ok(target) => {
+                // Before it runs, so the session names its sender while a long send works. The sender verified.
+                self.note_control_use(identity, &command.sender_device_id, Some(&target.local));
                 // The error's words can come from the agent: they stay out of the log and the session.
                 let done = performer
                     .perform(&target.local, command.waited(now), command.action)

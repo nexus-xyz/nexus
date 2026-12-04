@@ -72,7 +72,7 @@ impl Workspace {
         if targets.len() == answered.len() {
             self.save_project_trust(targets, trusted, true, cx);
         } else {
-            self.refuse_read_only();
+            self.refuse_read_only(cx);
             cx.notify();
         }
     }
@@ -193,7 +193,7 @@ impl Workspace {
             .filter_map(|id| self.runs(id).map(|runs| ((*id).clone(), runs)))
             .collect();
         if targets.len() != changed.len() {
-            self.refuse_read_only();
+            self.refuse_read_only(cx);
             cx.notify();
             return;
         }
@@ -217,12 +217,14 @@ impl Workspace {
                         Ok(saved) => {
                             this.claude_trust.memory.read.insert(id, saved);
                             // Notes never move on their own: say so, and where to move them.
-                            this.composer.note =
-                                Some(tr("Move existing notes in Settings › This computer › Shared memory."));
+                            this.composer.set_note(
+                                Some(tr("Move existing notes in Settings › This computer › Shared memory.")),
+                                cx,
+                            );
                         }
                         Err(error) => {
                             let note = tr("Memory did not change: {error}").replace("{error}", &error);
-                            this.composer.note = Some(note.into());
+                            this.composer.edit(cx, |composer, _| composer.note = Some(note.into()));
                         }
                     }
                 }

@@ -120,7 +120,10 @@ impl SkillsPage {
         let epoch = self.lists_epoch;
         self.own = Load::Loading;
         self.library = Load::Loading;
-        let own = self.ctx.gateway.request_typed(Verb::Get, "/v1/skills".into(), None);
+        let own = self
+            .ctx
+            .gateway
+            .request_typed(Verb::Get, nexus_client::skills::SKILLS.into(), None);
         fetch(cx, own, move |this, result, _| {
             if !this.current() || this.lists_epoch != epoch {
                 return;
@@ -133,7 +136,7 @@ impl SkillsPage {
         let library = self
             .ctx
             .gateway
-            .request_typed(Verb::Get, "/v1/skill-library".into(), None);
+            .request_typed(Verb::Get, nexus_client::skills::LIBRARY.into(), None);
         fetch(cx, library, move |this, result, _| {
             if !this.current() || this.lists_epoch != epoch {
                 return;
@@ -337,7 +340,7 @@ impl SkillsPage {
                 format!("{}/versions", model::path(&id)),
                 json!({"content":content,"baseVersion":base}),
             ),
-            None => ("/v1/skills".into(), json!({"content":content})),
+            None => (nexus_client::skills::SKILLS.into(), json!({"content":content})),
         };
         self.busy = true;
         self.epoch += 1;

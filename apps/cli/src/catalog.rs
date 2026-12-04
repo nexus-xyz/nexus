@@ -1041,6 +1041,10 @@ pub fn help_groups() -> Vec<HelpGroup> {
                 "Your inbox: what needs your attention in this organization; mark an item read or done",
             ),
             (
+                "runner <dispatch-script>",
+                "Run your company's own machines from your cloud account: a script you write starts, sleeps and deletes them",
+            ),
+            (
                 "search \"<query>\" [--type T]",
                 "Your chats, people, teams and models: what your role may read (⌘K in Nexus UI)",
             ),
@@ -1169,6 +1173,10 @@ const ENVIRONMENT: &[(&str, &str)] = &[
     ),
     #[cfg(feature = "grok")]
     ("NEXUS_GROK_AUTH", "subscription: run nexus grok on your Grok plan"),
+    (
+        "NEXUS_RUNNER_TOKEN",
+        "nexus runner: the runner token from your organization's settings (starts with nxr_; required)",
+    ),
     (
         "NEXUS_RECORDINGS_DIR",
         "Where nexus recordings reads screen recordings (default: Nexus for Mac's folder)",
@@ -1783,6 +1791,15 @@ const FLAG_TEXT: &[(&str, &str)] = &[
     (
         "codex --recording",
         "Start on a screen recording from Nexus for Mac (⌥⇧S): its id, or latest (the default); Codex gets its contact sheet",
+    ),
+    (
+        "runner --name",
+        "The name your organization's settings show for this runner (default: this computer's name)",
+    ),
+    ("runner --concurrency", "Jobs at once (1 to 256, default 8)"),
+    (
+        "runner --url",
+        "Nexus's address (default: NEXUS_GATEWAY, else the one you logged in to)",
     ),
     (
         "recordings frames --from",
@@ -2948,8 +2965,8 @@ pub fn command_catalog(version: &str) -> Value {
         )],
         ..lit(
             "agent",
-            "nexus agent <ask|chat> [options]",
-            "Nexus, the same one as @nexus in Slack, with its memory and saved model. It never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
+            "nexus agent <ask|chat|pause|resume> [options]",
+            "Nexus, the same one as @nexus in Slack, with its memory and saved model. An ask never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
             &[
                 "nexus agent ask \"What did I decide about the launch?\"",
                 "nexus agent ask --conversation <id> \"And the date?\"",
@@ -2975,6 +2992,16 @@ pub fn command_catalog(version: &str) -> Value {
             ],
         )
     }));
+    commands.push(command(lit(
+        "runner",
+        "nexus runner <dispatch-script> [--name N] [--concurrency N] [--url U] [--json]",
+        "Run your company's own machines from your cloud account. The runner dials Nexus with NEXUS_RUNNER_TOKEN and waits; for each job (start, sleep or delete a machine) it runs your dispatch script once, with the job in environment variables",
+        &[
+            "NEXUS_RUNNER_TOKEN=nxr_… nexus runner /opt/nexus/dispatch.sh",
+            "NEXUS_RUNNER_TOKEN=nxr_… nexus runner ./dispatch.sh --name aws-production --concurrency 4",
+            "nexus runner help",
+        ],
+    )));
     commands.push(command(Literal {
         after: vec![(
             "subcommands",

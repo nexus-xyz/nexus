@@ -22,6 +22,8 @@
 //!   coding agent, organization team, policy, model provider and notification routes, each path named once.
 //! - [`account`], [`spend`], [`audit`], [`models`], [`github`], [`design_systems`]: Gateway's account and organization,
 //!   spend and usage, audit log, model catalogue, GitHub and design system routes, each path named once.
+//! - [`chat`], [`library`], [`skills`], [`diagnostics`], [`guest`]: Gateway's chat, Library (artifacts and pages), skill,
+//!   diagnostics and guest chat routes, each path named once.
 //! - [`staff`]: whether the person signed in is one of Nexus's own people.
 //! - [`auto_route`]: Gateway's auto pick for a coding agent's session before it starts.
 //! - [`base`]: client-safe copies of Gateway's shared helpers (the CLI's version order, chat image limits).
@@ -49,18 +51,22 @@ pub mod audit;
 pub mod auto_route;
 pub mod base;
 pub mod billing;
+pub mod chat;
 pub mod commit_trailer;
 pub mod config;
 pub mod connectors;
 pub mod design_systems;
 pub mod device;
 pub mod devices;
+pub mod diagnostics;
 pub mod e2e;
 pub mod error;
 mod etag;
 pub mod fence;
 pub mod github;
+pub mod guest;
 mod lenient;
+pub mod library;
 pub use nexus_local_agents as local_agents;
 pub mod local_sessions;
 pub mod machine_key;
@@ -74,6 +80,7 @@ pub mod providers;
 pub mod qr;
 pub mod runner;
 pub mod session_share;
+pub mod skills;
 pub mod spend;
 pub mod sse;
 pub mod staff;

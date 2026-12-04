@@ -252,7 +252,7 @@ fn changed_local_store_binding_and_unknown_code_sources_never_fall_back_on_histo
         );
         workspace.open_navigation_place(window, cx);
         assert!(matches!(workspace.view, View::Chat));
-        assert!(workspace.composer.note.is_some());
+        assert!(workspace.composer.state(cx).note.is_some());
         workspace
             .navigation_sources
             .insert(at, Source::Machine("old-machine".into()));

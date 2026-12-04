@@ -250,7 +250,7 @@ impl RetainedPrivateTerminals {
         {
             return false;
         }
-        match crate::code::CodeStore::open_reading_in(&origin.data, origin.scope.clone()) {
+        match crate::code::CodeStore::open_in(&origin.data, origin.scope.clone()) {
             Ok(Some(code)) => code.summary(&key.session).map_or(true, |summary| summary.is_some()),
             _ => true,
         }
@@ -1258,7 +1258,8 @@ impl Workspace {
             state.set_value(value.clone(), window, cx);
             state.focus(window, cx);
         });
-        self.composer.empty = value.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = value.trim().is_empty());
         cx.notify();
     }
 
@@ -1435,7 +1436,8 @@ impl Workspace {
         }
         // The top bar's chip and the Agents tab both show the session's pull requests: read them once per session.
         self.read_pull(cx);
-        let has_page = self.page.is_some();
+        // The Library's reader shows the page in the main view: the Workbench leaves it alone.
+        let has_page = self.page.is_some() && !self.library_reading();
         let auto_held = self.page_opening_auto
             && (!self.side.open
                 || match &self.view {
@@ -1587,16 +1589,16 @@ impl Workspace {
         };
         match event {
             ChangesEvent::Fix(key, fix) => self.run_setup_fix(key.clone(), fix.clone(), window, cx),
-            ChangesEvent::Commit(message) => {
+            ChangesEvent::Commit { message, repo } => {
                 let Some((thread, runs)) = thread.and_then(|thread| Some((thread.clone(), self.runs(&thread)?))) else {
                     return;
                 };
-                let answer = runs.commit(thread, message.clone());
+                let answer = runs.commit(thread, repo.clone(), message.clone());
                 changes.update(cx, |changes, cx| changes.committed(answer, window, cx));
             }
-            ChangesEvent::WriteIt => {
-                let work =
-                    thread.and_then(|thread| self.write_draft(&thread, None, nexus_workbench::draft::Kind::Commit));
+            ChangesEvent::WriteIt { repo } => {
+                let work = thread
+                    .and_then(|thread| self.write_draft(&thread, repo.clone(), nexus_workbench::draft::Kind::Commit));
                 changes.update(cx, |changes, cx| changes.drafted(work, window, cx));
             }
             ChangesEvent::Comment(comment) => {
@@ -1711,6 +1713,11 @@ impl Workspace {
                 // The tray above the composer mounts only while it has something to show: draw again to add it or
                 // drop it.
                 SharedTerminalsEvent::Activity => {
+                    cx.notify();
+                    return;
+                }
+                // The Workbench's navigation follows the list (`navigation.rs`): its render reads it again.
+                SharedTerminalsEvent::Registry => {
                     cx.notify();
                     return;
                 }
@@ -1945,7 +1952,9 @@ impl Workspace {
                 };
                 let key = self.side.browser_key();
                 if self.side.parked_browsers.iter().any(|saved| saved.session == key) {
-                    self.composer.note = Some("This browser is waiting for its original local source.".into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some("This browser is waiting for its original local source.".into())
+                    });
                 } else {
                     let _ = self.make_browser(key, url, window, cx);
                 }
@@ -2364,7 +2373,7 @@ impl Workspace {
                             .browser_detach_key(&self.side.browser_key())
                             .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
                 }
-                Tool::Artifacts => self.account_gateway().is_some() && self.page.is_some(),
+                Tool::Artifacts => self.account_gateway().is_some() && self.page.is_some() && !self.library_reading(),
                 Tool::Agents => matches!(self.view, View::Code(_)),
             })
             .collect();
@@ -2407,8 +2416,9 @@ impl Workspace {
         // Keep the close button at the Workbench's far right, including when its head sits in the title bar.
         // The session head shows the open button only while the Workbench is closed.
         let close = true;
-        let window_controls = if in_title && !cfg!(target_os = "macos") {
-            102.
+        // The window's buttons sit at the bar's right end, over the Workbench's column: its head leaves them their room.
+        let window_controls = if in_title {
+            crate::title_bar::window_controls_width(window)
         } else {
             0.
         };
@@ -2627,6 +2637,7 @@ impl Workspace {
             .on_drag(Resize, |_, _, _, cx| cx.new(|_| Resize));
         let pane = v_flex()
             .id("side-pane")
+            .debug_selector(|| "side-pane".into())
             .relative()
             .when(drawer_layout, |pane| {
                 pane.absolute()
@@ -2679,13 +2690,17 @@ impl Workspace {
         let title_head = title_head.map(|head| {
             let slot = h_flex()
                 .id("side-head")
+                .debug_selector(|| "side-head".into())
                 .relative()
                 .h_full()
                 // Maximized, the head takes the room the Workbench's toggle leaves, not the content area's width: a
                 // fixed `full` ran past the bar by the toggle's width and clipped the restore button off its end.
                 .when(settled_full || growing, |slot| slot.flex_1().min_w(px(0.)))
+                // Docked, the head ends where the window's buttons start, so its left edge, and the divider's hairline
+                // in it, stay over the pane's.
                 .when(!settled_full && !growing, |slot| {
-                    slot.w(px(frame.slide_width(width, full).unwrap_or(width))).flex_none()
+                    let slot_width = frame.slide_width(width, full).unwrap_or(width) - window_controls;
+                    slot.w(px(slot_width.max(0.))).flex_none()
                 })
                 .child(head)
                 .when(!settled_full, |slot| slot.child(super::hairline(palette).left_0()))
@@ -3094,6 +3109,8 @@ mod home_tests;
 #[cfg(test)]
 mod install_terminal_tests;
 
+#[cfg(test)]
+mod head_rule_tests;
 #[cfg(test)]
 mod maximized_head_tests;
 

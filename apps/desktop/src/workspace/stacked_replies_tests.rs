@@ -174,7 +174,7 @@ fn replies_stack_per_session_and_the_box_closes_without_adding(cx: &mut TestAppC
                 ("About ten other docs.".into(), String::new()),
             ]
         );
-        assert!(workspace.composer_send_enabled(), "a stack alone can be sent");
+        assert!(workspace.composer_send_enabled(cx), "a stack alone can be sent");
 
         // Another session has its own stack; this one's waits for it.
         workspace.view = View::Code(CodeView::new("session-b".into(), window, cx));

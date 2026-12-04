@@ -52,6 +52,9 @@ pub const COMPOSER_PADDING: f32 = 10.;
 /// The height of the heads that use it: the sidebar's and the main pane's top bar. Icons center on 22.
 pub const HEAD: f32 = 44.;
 
+/// A hairline's weight: the dividers between panes and the rule under the window's head. Colour is `Palette::border`.
+pub const HAIRLINE: f32 = 1.;
+
 /// The sidebar pane's width.
 pub const SIDEBAR: f32 = 256.;
 

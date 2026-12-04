@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::{code_title, fork_points, session_share, working_times};
+use super::{code_title, controlled_from, fork_points, session_share, working_times};
 
 pub(super) struct CodeSessionState {
     /// The open session's transcript, a view of its own (`code_view/transcript_view.rs`).
@@ -26,6 +26,8 @@ pub(super) struct CodeSessionState {
     pub(super) code_page_seen: Option<(String, i64)>,
     /// How much the open Code session's top bar sheds to fit (`title_fit.rs`).
     pub(super) title_fit: code_title::title_fit::TitleFit,
+    /// Which device controlled the open session lately, beside its title (`controlled_from.rs`).
+    pub(super) controlled_from: controlled_from::ControlledFromState,
     /// Each session's or project's commands in tests, in place of the runner (`runs.rs`).
     #[cfg(test)]
     pub(super) run_fixtures: HashMap<String, super::runs::Runs>,
@@ -43,6 +45,7 @@ impl CodeSessionState {
             diff_comments: HashMap::new(),
             code_page_seen: None,
             title_fit: Default::default(),
+            controlled_from: Default::default(),
             #[cfg(test)]
             run_fixtures: HashMap::new(),
         }

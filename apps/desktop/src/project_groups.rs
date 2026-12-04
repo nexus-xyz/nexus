@@ -75,6 +75,14 @@ pub struct Groups {
     /// project's group even when its repository is in two projects.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     gateway_links: BTreeMap<String, String>,
+    /// Gateway projects whose new sessions the person set to run on this computer (or a server) instead of their
+    /// cloud default, by id (`workspace/cloud_default.rs`). Only a pick the person made is kept.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    gateway_run_here: std::collections::BTreeSet<String>,
+    /// A cloud machine Gateway started from a project here (`cloud/project_start.rs`), by the machine's id: its
+    /// sessions show in that project's group. Gateway's lists do not name the project yet.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    gateway_machines: BTreeMap<String, String>,
     /// The accounts (`projects_mode::scope`) that dismissed the offer to import this computer's projects.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     import_dismissed: std::collections::BTreeSet<String>,
@@ -162,6 +170,33 @@ impl Groups {
 
     pub fn set_gateway_pin(&mut self, id: &str, pinned: bool) {
         self.gateway_pins.insert(id.to_string(), pinned);
+    }
+
+    /// Whether the person set Gateway project `id`'s new sessions to run here, not in the cloud.
+    pub fn runs_here(&self, id: &str) -> bool {
+        self.gateway_run_here.contains(id)
+    }
+
+    /// The Gateway project cloud machine `machine` was started from here, if any.
+    pub fn gateway_machine(&self, machine: &str) -> Option<&str> {
+        self.gateway_machines.get(machine).map(String::as_str)
+    }
+
+    /// Answers whether it changed.
+    pub fn set_gateway_machine(&mut self, machine: &str, project: &str) -> bool {
+        self.gateway_machines
+            .insert(machine.to_string(), project.to_string())
+            .as_deref()
+            != Some(project)
+    }
+
+    /// Answers whether it changed.
+    pub fn set_runs_here(&mut self, id: &str, here: bool) -> bool {
+        if here {
+            self.gateway_run_here.insert(id.to_string())
+        } else {
+            self.gateway_run_here.remove(id)
+        }
     }
 
     /// Whether Gateway project `id` is hidden on this computer.

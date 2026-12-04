@@ -736,6 +736,7 @@ impl CodeRunner {
         };
         std::fs::create_dir_all(&data).map_err(|error| format!("Could not open {}: {error}", data.display()))?;
         // On disk, or in memory when the organization keeps nothing here.
+        // The one writing open in this build: the runner owns the store.
         let store = nexus_workbench::app_store::open(&data, loops.local_cache)?;
         let kept = crate::local_store::keep(&data, &store)?;
         let runtime = runtime();
@@ -772,6 +773,7 @@ impl CodeRunner {
             subsessions_first_start: settings.subsessions().first_start,
             cross_agent_off: settings.subsessions().cross_agent_off,
             cross_project_on: settings.subsessions().cross_project_on,
+            subsession_agents: settings.subsessions().agents,
             worktrees: Some(worktrees),
             reviews: Some(reviews),
             accounts: Some(data.join("accounts")),
@@ -977,7 +979,10 @@ impl CodeRunner {
         // The service passes its agents' `request_secret` calls here (`ServiceSink`): their cards open in this build.
         let sessions: crate::secret_request::Threads = {
             let (data, scope) = (data.clone(), scope_now.clone());
-            Arc::new(move || nexus_workbench::reader::summaries_in(&data, &scope()))
+            Arc::new(move || {
+                let store = crate::local_store::open_in(&data)?.ok_or("No Code sessions on this computer yet.")?;
+                nexus_workbench::reader::summaries(&store, &scope())
+            })
         };
         let secrets = GpuiSecrets::reading(
             workbench,
@@ -1485,13 +1490,15 @@ impl CodeRunner {
         });
     }
 
-    /// Commit everything that changed in the session's folder as `message`, with the person's own git identity.
+    /// Commit everything that changed in the session's folder (or `repo`, a repository directly inside it) as
+    /// `message`, with the person's own git identity.
     pub fn commit(
         &self,
         thread_id: String,
+        repo: Option<String>,
         message: String,
     ) -> futures::channel::oneshot::Receiver<Result<GitState, String>> {
-        self.ask(move |api| async move { api.commit(&thread_id, None, &message, false).await })
+        self.ask(move |api| async move { api.commit(&thread_id, repo.as_deref(), &message, false).await })
     }
 
     /// A git question or action for the top bar's git panel and pull request form (`workspace/git_panel.rs`).
@@ -2366,6 +2373,12 @@ impl Host for GpuiHost {
         with_saved_owner(&self.sign_in, &self.scope, action)
     }
 
+    /// Gateway's session routes with the app's active sign-in, read at each call: none while signed out, or while the
+    /// source is for another Gateway.
+    fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
+        let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
+        Some(Arc::new(sessions))
+    }
     /// Settings › Agents › Antigravity's Sandbox switch, read from the saved settings each time agy starts.
     fn antigravity_sandbox(&self) -> bool {
         crate::desktop_settings::load().antigravity_sandboxed()
@@ -4188,6 +4201,7 @@ mod tests {
             model: Some("gpt-5".into()),
             mode: Some(PermissionMode::Plan),
             workspace: None,
+            runs_on: None,
         };
         assert_eq!(
             answered(projects.set_defaults(project.clone(), defaults.clone())),

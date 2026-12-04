@@ -503,7 +503,7 @@ impl Side {
 
 /// Where dictation and voice mode stream speech: a short-lived token's socket, or why there is none.
 async fn voice_socket(client: Client) -> Result<Socket, Problem> {
-    match client.post("/v1/chat/voice-token", json!({})).await {
+    match client.post(nexus_client::chat::VOICE_SOCKET, json!({})).await {
         Ok(token) => Socket::from_json(&token).ok_or(Problem::Failed),
         Err(nexus_client::Error::Core(error)) if error.status == 503 => Err(Problem::Unavailable),
         Err(_) => Err(Problem::Failed),
@@ -919,7 +919,10 @@ impl Gateway {
             let client = self.inner.client.lock().expect("client lock");
             (client.clone(), self.inner.cache_epoch.load(Ordering::SeqCst))
         };
-        let reads = self.request_batch(vec!["/v1/skills".into(), "/v1/skill-library".into()]);
+        let reads = self.request_batch(vec![
+            nexus_client::skills::SKILLS.into(),
+            nexus_client::skills::LIBRARY.into(),
+        ]);
         let gateway = self.clone();
         async move {
             let replies = reads.await?;
@@ -928,7 +931,7 @@ impl Gateway {
             };
             let own = own.answer.clone().map_err(|error| error.to_string())?;
             let value = optional_skill_library(library.answer.clone())?;
-            if let Some(key) = crate::warm_cache::key(&client, "/v1/skill-library") {
+            if let Some(key) = crate::warm_cache::key(&client, nexus_client::skills::LIBRARY) {
                 gateway.inner.cache.put_guarded(&key, &value, || {
                     gateway.inner.cache_epoch.load(Ordering::SeqCst) == expected
                         && gateway.inner.cache_revision.load(Ordering::SeqCst) == library.cache_version
@@ -943,7 +946,8 @@ impl Gateway {
             let client = self.inner.client.lock().expect("client lock");
             (client.clone(), self.inner.cache_epoch.load(Ordering::SeqCst))
         };
-        let keys = ["/v1/skills", "/v1/skill-library"].map(|path| crate::warm_cache::key(&client, path));
+        let keys = [nexus_client::skills::SKILLS, nexus_client::skills::LIBRARY]
+            .map(|path| crate::warm_cache::key(&client, path));
         let (values, stamp) = self.inner.cache.snapshot(&keys, &self.inner.cache_revision);
         let cached = match (&values[0], &values[1]) {
             (Some(own), Some(library)) => Some(json!({"own":own,"library":library})),
@@ -1295,10 +1299,7 @@ impl Gateway {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
         self.inner.runtime.spawn(async move {
-            let path = format!(
-                "/v1/search?q={}&types=chats,artifacts,people,teams,models&limit=6",
-                nexus_client::url::enc(&query)
-            );
+            let path = nexus_client::library::search(&query);
             let results = client
                 .get(&path)
                 .await
@@ -1313,7 +1314,7 @@ impl Gateway {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
         self.inner.runtime.spawn(async move {
-            let mint = format!("/v1/artifacts/{}/frame", nexus_client::url::enc(&id));
+            let mint = nexus_client::library::artifact_frame(&id);
             let frame = client
                 .get(&mint)
                 .await
@@ -1341,7 +1342,7 @@ impl Gateway {
             .lock()
             .ok()
             .and_then(|mut frames| frames.take(&(id.clone(), version), std::time::Instant::now()));
-        let mint = format!("/v1/pages/{}/versions/{version}/frame", nexus_client::url::enc(&id));
+        let mint = nexus_client::library::page_frame(&id, version);
         if let Some((url, title, version_key)) = asked {
             self.send_signed(
                 self.signed_client().1,
@@ -1394,10 +1395,7 @@ impl Gateway {
         let client = self.client();
         self.inner.runtime.spawn(async move {
             let answer = client
-                .get(&format!(
-                    "/v1/pages/{}/versions/{version}/frame",
-                    nexus_client::url::enc(&id)
-                ))
+                .get(&nexus_client::library::page_frame(&id, version))
                 .await
                 .ok()
                 .and_then(|response| {
@@ -1415,10 +1413,7 @@ impl Gateway {
         let (client, signed) = self.signed_client();
         self.inner.runtime.spawn(async move {
             let frame = client
-                .get(&format!(
-                    "/v1/pages/{}/versions/latest/frame",
-                    nexus_client::url::enc(&id)
-                ))
+                .get(&nexus_client::library::page_frame(&id, "latest"))
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|response| {
@@ -1426,7 +1421,7 @@ impl Gateway {
                     // The version it showed, not the latest: a page tried again is the one that failed.
                     let version = (response.get("version").and_then(Value::as_i64))
                         .map_or_else(|| "latest".to_string(), |version| version.to_string());
-                    let mint = format!("/v1/pages/{}/versions/{version}/frame", nexus_client::url::enc(&id));
+                    let mint = nexus_client::library::page_frame(&id, version);
                     Ok(PageFrame {
                         url,
                         title: text(&response, "title"),
@@ -1443,9 +1438,9 @@ impl Gateway {
     /// (`library.tsx`). A Gateway without Pages answers 404 there: an empty Pages list, not an error.
     pub fn load_library(&self, org: Option<String>) {
         const PATHS: [&str; 3] = [
-            "/v1/artifacts?scope=shared_with_me&limit=50",
-            "/v1/artifacts?scope=shared_by_me&status=all&limit=50",
-            "/v1/pages?limit=100",
+            nexus_client::library::SHARED_WITH_ME,
+            nexus_client::library::SHARED_BY_ME,
+            nexus_client::library::PAGES_LIST,
         ];
         let (client, expected) = {
             let client = self.inner.client.lock().expect("client lock");
@@ -1524,7 +1519,7 @@ impl Gateway {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
         self.inner.runtime.spawn(async move {
-            let path_md = format!("/v1/artifacts/{}.md", nexus_client::url::enc(&id));
+            let path_md = nexus_client::library::artifact_markdown(&id);
             let read = client
                 .exchange(nexus_client::Method::GET, &path_md, &[], None)
                 .await
@@ -2095,7 +2090,7 @@ impl Gateway {
 
     /// The 50 most recent chat sessions, archived ones left out.
     pub fn list_sessions(&self) {
-        self.read_event("/v1/chat/sessions?limit=50&archived=exclude", |answer, _| {
+        self.read_event(nexus_client::chat::RECENT, |answer, _| {
             vec![Event::Sessions(answer.map(|page| {
                 page.get("sessions")
                     .and_then(Value::as_array)
@@ -2107,18 +2102,15 @@ impl Gateway {
 
     pub fn open_session(&self, id: String) -> u64 {
         let read = self.inner.chat_read_sequence.fetch_add(1, Ordering::SeqCst);
-        self.read_event(
-            &format!("/v1/chat/sessions/{}", nexus_client::url::enc(&id)),
-            move |answer, cached| {
-                let chat = answer.map(|detail| OpenedChat::from_detail(id.clone(), &detail));
-                vec![Event::ChatRead {
-                    read,
-                    id: id.clone(),
-                    cached,
-                    chat,
-                }]
-            },
-        );
+        self.read_event(&nexus_client::chat::session(&id), move |answer, cached| {
+            let chat = answer.map(|detail| OpenedChat::from_detail(id.clone(), &detail));
+            vec![Event::ChatRead {
+                read,
+                id: id.clone(),
+                cached,
+                chat,
+            }]
+        });
         read
     }
 
@@ -2128,15 +2120,11 @@ impl Gateway {
     /// attachments). `ask` numbers the rewind; a late answer restores the prompt instead of sending it.
     pub fn rewind(&self, ask: u64, session: String, message: String, text: String, attachments: Vec<String>) {
         let gateway = self.clone();
-        let mut write = self.begin_write(&format!("/v1/chat/sessions/{}", nexus_client::url::enc(&session)));
+        let mut write = self.begin_write(&nexus_client::chat::session(&session));
         let client = write.client();
         self.inner.runtime.spawn(async move {
-            let at = nexus_client::url::enc(&session);
             let reads = attachments.iter().map(|attachment| {
-                let path = format!(
-                    "/v1/chat/sessions/{at}/attachments/{}",
-                    nexus_client::url::enc(attachment)
-                );
+                let path = nexus_client::chat::attachment(&session, attachment);
                 let client = &client;
                 async move { client.get(&path).await.map_err(|error| error.to_string()) }
             });
@@ -2144,10 +2132,7 @@ impl Gateway {
             let outcome = async {
                 let prompt = nexus_desktop_core::chat_rewind::restored_prompt(&text, read)?;
                 let detail = client
-                    .post(
-                        &format!("/v1/chat/sessions/{at}/rewind"),
-                        json!({ "messageId": message }),
-                    )
+                    .post(&nexus_client::chat::rewind(&session), json!({ "messageId": message }))
                     .await
                     .map_err(|error| error.to_string())?;
                 Ok((OpenedChat::from_detail(session, &detail), prompt))
@@ -2316,7 +2301,7 @@ impl Gateway {
         let gateway = self.clone();
         let (client, signed) = self.signed_client();
         self.inner.runtime.spawn(async move {
-            let path = format!("/v1/chat/sessions/{}/suggest", nexus_client::url::enc(&session));
+            let path = nexus_client::chat::suggest(&session);
             let Ok(suggested) = client.post(&path, json!({})).await else {
                 return;
             };
@@ -2348,8 +2333,8 @@ impl Gateway {
         let new_session = session.is_none();
         let write_path = session
             .as_ref()
-            .map(|id| format!("/v1/chat/sessions/{}", nexus_client::url::enc(id)))
-            .unwrap_or_else(|| "/v1/chat/sessions".into());
+            .map(|id| nexus_client::chat::session(id))
+            .unwrap_or_else(|| nexus_client::chat::SESSIONS.into());
         let mut write = self.begin_write(&write_path);
         let client = write.client();
         let (epoch, expected) = {
@@ -2375,7 +2360,7 @@ impl Gateway {
                     Some(id) => {
                         // Web search is the session's: the choice changed it since the last question.
                         if choices.patch_web_search {
-                            let path = format!("/v1/chat/sessions/{}", nexus_client::url::enc(&id));
+                            let path = nexus_client::chat::session(&id);
                             client.patch(&path, json!({ "webSearch": choices.web_search })).await?;
                             chat_authority(&auth, expected)?;
                         }
@@ -2389,7 +2374,7 @@ impl Gateway {
                             &prompt
                         });
                         let create = new_chat_body(&title, &choices);
-                        let made = client.post("/v1/chat/sessions", create).await?;
+                        let made = client.post(nexus_client::chat::SESSIONS, create).await?;
                         chat_authority(&auth, expected)?;
                         let id = text(&made, "id").unwrap_or_default();
                         gateway.send_read(
@@ -2405,8 +2390,7 @@ impl Gateway {
                     }
                 };
                 chat_authority(&auth, expected)?;
-                let _created_write = new_session
-                    .then(|| gateway.begin_write(&format!("/v1/chat/sessions/{}", nexus_client::url::enc(&id))));
+                let _created_write = new_session.then(|| gateway.begin_write(&nexus_client::chat::session(&id)));
                 let mut streamed = String::new();
                 // `npm run measure`'s view from the core: the request starts, and its first token comes off the wire.
                 let sent = nexus_desktop_core::metrics::now_ms();

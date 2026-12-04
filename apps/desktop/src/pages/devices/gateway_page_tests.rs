@@ -59,6 +59,7 @@ fn open(cx: &mut TestAppContext) -> Page<'_> {
         auto_registered: false,
         key: Load::Ready(Key::new(key)),
         devices: Load::Loading,
+        last_seen: Default::default(),
         name: cx.new(|cx| InputState::new(window, cx)),
         code: cx.new(|cx| InputState::new(window, cx)),
         found: None,

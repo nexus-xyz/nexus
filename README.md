@@ -182,8 +182,8 @@ npm run typecheck:kit
 (cd apps/mobile && npm run typecheck)
 ```
 
-Nexus's store builds come from `mobile-v*` tags (`.github/workflows/mobile-release.yml`). An admin pushes the tag, or
-a person with write access asks for the release (`apps/mobile/README.md`, "Releases").
+Nexus's store builds come from a run by hand on `main` (`.github/workflows/mobile-release.yml`), which makes the
+`mobile-v*` tag. Anyone with write access starts one (`apps/mobile/README.md`, "Releases").
 
 ### The kit as a dependency
 

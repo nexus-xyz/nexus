@@ -37,13 +37,14 @@ impl Workspace {
         }
     }
 
-    fn missing_cloning(&self) -> bool {
+    fn missing_cloning(&self, cx: &App) -> bool {
         match &self.cloud_ui.missing_on {
             Some(_) => self
-                .server_folder
+                .clones
+                .server
                 .as_ref()
                 .is_some_and(|folder| folder.in_menu && folder.clone.is_some()),
-            None => self.clone_form.as_ref().is_some_and(|form| form.in_menu),
+            None => self.clones.form().is_some_and(|form| form.read(cx).in_menu),
         }
     }
 
@@ -63,14 +64,14 @@ impl Workspace {
         if self.cloud_ui.missing_on.is_some() {
             self.drop_idle_menu_server_folder();
         } else {
-            self.drop_idle_menu_clone();
+            self.drop_idle_menu_clone(cx);
         }
         cx.notify();
     }
 
     /// Cancel: no repository picked, and the session stays where it was asked to run.
     fn missing_cancel(&mut self, cx: &mut Context<Self>) {
-        if self.cloning() || self.server_folder.as_ref().is_some_and(|folder| folder.cloning()) {
+        if self.clones.window_cloning(cx) || self.clones.server_cloning() {
             return;
         }
         self.missing_back(cx);
@@ -85,7 +86,7 @@ impl Workspace {
         if !self.missing_open() {
             return false;
         }
-        let step_two = self.missing_cloning();
+        let step_two = self.missing_cloning(cx);
         match key.key.as_str() {
             "escape" if step_two => self.missing_back(cx),
             "escape" => self.missing_cancel(cx),
@@ -104,7 +105,7 @@ impl Workspace {
         }
         let repo = self.cloud_ui.missing.as_ref()?;
         let place = self.missing_place();
-        let step_two = self.missing_cloning();
+        let step_two = self.missing_cloning(cx);
         let body = if step_two {
             v_flex()
                 .gap(px(8.))
