@@ -19,7 +19,10 @@ use crate::Workbench;
 mod host;
 mod peer;
 mod run;
+mod state;
 mod watch;
+
+pub use state::{LinkState, read as read_state, reason_text as link_reason_text};
 
 /// The folder beside a store that holds its link host's lock and socket.
 pub const LINK_DIR: &str = "link";
@@ -37,6 +40,20 @@ pub fn host_running(store: &std::path::Path) -> bool {
     store
         .parent()
         .is_some_and(|dir| nexus_link::local::held(&dir.join(LINK_DIR)))
+}
+
+/// Tells the link host of the store in `data` (its `link/` folder) that the OS is about to sleep: it says
+/// `bye{computer_sleeping}` to its linked phones (LINK.md, Reliability). False when no host serves there.
+pub async fn will_sleep(data: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        nexus_link::local::will_sleep(&data.join(LINK_DIR)).await.is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = data;
+        false
+    }
 }
 
 impl Workbench {
