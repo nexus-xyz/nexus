@@ -814,8 +814,8 @@ impl Workspace {
     fn open_comment_card(&mut self, on: CardOn, at: CardAt, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.page else { return };
         let Some((rail, _)) = &panel.comments else { return };
-        let rail = rail.clone();
-        let card = cx.new(|cx| PageCommentCard::new(rail, on, at, window, cx));
+        let (rail, title) = (rail.clone(), panel.title.clone());
+        let card = cx.new(|cx| PageCommentCard::new(rail, on, at, title, window, cx));
         let closed = cx.subscribe(&card, |this, card, event: &CardEvent, cx| match event {
             CardEvent::Close => {
                 if let Some(panel) = &mut this.page
@@ -1370,3 +1370,7 @@ mod comments_e2e_tests;
 #[cfg(test)]
 #[path = "page_comment_card_e2e_tests.rs"]
 mod card_e2e_tests;
+
+#[cfg(test)]
+#[path = "page_comment_composer_e2e_tests.rs"]
+mod composer_e2e_tests;

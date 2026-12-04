@@ -17,7 +17,38 @@ fn comment(id: &str, thread: Option<&str>) -> Comment {
         version: 7,
         resolved_at: None,
         created_at: "2026-12-02T10:00:00Z".into(),
+        chat_session_id: None,
     }
+}
+
+#[test]
+fn nexus_replies_name_who_asked() {
+    let mut reply = comment("pcm_2", Some("pcm_1"));
+    assert!(!by_nexus(&reply));
+    assert_eq!(byline(&reply), "Ana Ruiz");
+    reply = serde_json::from_value(json!({
+        "id": "pcm_2", "threadId": "pcm_1", "author": "Ruy", "body": "Asked Nexus to make this change.",
+        "chatSessionId": "ses_1", "createdAt": "2026-12-02T10:05:00Z"
+    }))
+    .expect("reads");
+    assert!(by_nexus(&reply));
+    assert_eq!(byline(&reply), "Nexus · via Ruy");
+}
+
+#[test]
+fn a_typed_mention_is_taken_out() {
+    assert_eq!(take_mention("@Nexus fix the title"), Some("fix the title".into()));
+    assert_eq!(
+        take_mention("fix it @nexus"),
+        None,
+        "not ended yet: it may become @nexusbot"
+    );
+    assert_eq!(take_mention("fix it @nexus "), Some("fix it ".into()));
+    assert_eq!(take_mention("ask @NEXUS, please"), Some("ask , please".into()));
+    assert_eq!(take_mention("mail me@nexus.example"), None, "inside a word");
+    assert_eq!(take_mention("@Nexusbot"), None);
+    assert_eq!(take_mention("café @Nexus ok"), Some("café ok".into()));
+    assert_eq!(take_mention("no mention"), None);
 }
 
 #[test]

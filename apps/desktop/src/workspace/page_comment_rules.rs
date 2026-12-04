@@ -40,6 +40,9 @@ pub struct Comment {
     #[serde(default)]
     pub resolved_at: Option<String>,
     pub created_at: String,
+    /// The chat Ask Nexus opened, on the reply it posted for the person who asked.
+    #[serde(default)]
+    pub chat_session_id: Option<String>,
 }
 
 /// A page's comments, oldest first, and whether you own the page: then you may resolve and delete any.
@@ -156,6 +159,48 @@ pub fn author(comment: &Comment) -> String {
         _ if comment.mine => "You".into(),
         _ => "Someone outside your organization".into(),
     }
+}
+
+/// Whether Nexus posted `comment`: the reply Ask Nexus leaves in the thread, under the name of the person who asked.
+pub fn by_nexus(comment: &Comment) -> bool {
+    comment.chat_session_id.is_some()
+}
+
+/// The name a comment shows under in a thread: Nexus's reply is "Nexus · via" the person who asked.
+pub fn byline(comment: &Comment) -> String {
+    if by_nexus(comment) {
+        format!("Nexus · via {}", author(comment))
+    } else {
+        author(comment)
+    }
+}
+
+/// The mention that sends a comment to Nexus.
+pub const MENTION: &str = "@Nexus";
+
+/// `text` without the `@Nexus` typed in it, when it holds one: a word of its own, in any case, ended by the space or
+/// mark typed after it (so `@Nexusbot` is not taken halfway through). The space goes with it. The composer takes it
+/// out and checks Send to Nexus, whose chip stands for it.
+pub fn take_mention(text: &str) -> Option<String> {
+    // ASCII case only, so the indices in `lower` are the same in `text`.
+    let lower = text.to_ascii_lowercase();
+    let mention = MENTION.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(found) = lower[from..].find(&mention) {
+        let start = from + found;
+        let end = start + mention.len();
+        let starts_word = text[..start].chars().next_back().is_none_or(char::is_whitespace);
+        let ends_word = text[end..]
+            .chars()
+            .next()
+            .is_some_and(|next| !next.is_alphanumeric() && next != '_');
+        if starts_word && ends_word {
+            let rest = text[end..].strip_prefix(' ').unwrap_or(&text[end..]);
+            return Some(format!("{}{rest}", &text[..start]));
+        }
+        from = end;
+    }
+    None
 }
 
 /// Up to two initials for an avatar: "Ana Ruiz" is "AR", "ana@acme.com" is "A".

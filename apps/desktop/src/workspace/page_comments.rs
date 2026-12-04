@@ -12,7 +12,6 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Side, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -23,6 +22,7 @@ use super::gateway_access::AccountGateway;
 use super::glyph;
 use super::page_canvas;
 use super::page_comment_anchors::{self as anchors, Anchor};
+use super::page_comment_composer::{ComposerEvent, PageCommentComposer};
 use super::page_comment_rules::{self as rules, Comments, Draft, Filter, Thread};
 use crate::gateway::Verb;
 use crate::model::SessionSummary;
@@ -74,7 +74,8 @@ pub(crate) struct PageCommentsRail {
     anchor: Option<Anchor>,
     /// The thread the page marks and the list raises: the one whose row, pin or passage the person clicked.
     active: Option<String>,
-    field: Entity<TextareaState>,
+    /// The field at the foot, for a new thread on the whole page.
+    composer: Entity<PageCommentComposer>,
     sending: bool,
     /// The thread Ask Nexus is running on.
     asking: Option<String>,
@@ -94,17 +95,11 @@ impl PageCommentsRail {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let field = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("Comment on this page…")
-                .submit_on_enter(true)
-                .auto_grow(1, 6)
-        });
-        let subscription = cx.subscribe_in(&field, window, |this, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
-            // Comment shows once there is text.
-            InputEvent::Change => cx.notify(),
-            _ => {}
+        let composer =
+            cx.new(|cx| PageCommentComposer::new("page-comments", "Comment on this page…", false, window, cx));
+        let subscription = cx.subscribe_in(&composer, window, |this, _, event: &ComposerEvent, window, cx| {
+            let ComposerEvent::Send = event;
+            this.send(window, cx);
         });
         let mut rail = Self {
             gateway,
@@ -115,7 +110,7 @@ impl PageCommentsRail {
             filter: Filter::default(),
             anchor: None,
             active: None,
-            field,
+            composer,
             sending: false,
             asking: None,
             error: None,
@@ -137,7 +132,7 @@ impl PageCommentsRail {
     /// Whether the list's field has the keys.
     #[cfg(test)]
     pub(crate) fn field_focused(&self, window: &Window, cx: &App) -> bool {
-        self.field.focus_handle(cx).is_focused(window)
+        self.composer.read(cx).field_focused(window, cx)
     }
 
     /// Whether the list shows resolved threads.
@@ -171,7 +166,7 @@ impl PageCommentsRail {
     /// The next new thread is on `anchor`, and the list's field takes the keys to write it.
     pub(crate) fn anchor_on(&mut self, anchor: Anchor, window: &mut Window, cx: &mut Context<Self>) {
         self.pick_anchor(anchor, cx);
-        self.field.update(cx, |field, cx| field.focus(window, cx));
+        self.composer.update(cx, |composer, cx| composer.focus(window, cx));
     }
 
     /// The next new thread is on `anchor`: a passage selected in a doc, or a pin placed on a canvas. The page draws a
@@ -212,14 +207,6 @@ impl PageCommentsRail {
         }
     }
 
-    /// Thread `id`'s pin number, when it is pinned.
-    pub(crate) fn pin_number(&self, id: &str) -> Option<usize> {
-        match &self.load {
-            Load::Ready { threads, .. } => anchors::pin_number(threads, id),
-            _ => None,
-        }
-    }
-
     /// `POST` a comment's `body` (`rules::new_comment`): the caller reads the answer, then `reload`s.
     pub(crate) fn post(&self, body: Value) -> impl std::future::Future<Output = nexus_client::Result<Value>> + 'static {
         self.gateway
@@ -255,11 +242,6 @@ impl PageCommentsRail {
         })
         .detach();
         cx.notify();
-    }
-
-    /// Whether Ask Nexus is running on thread `id`.
-    pub(crate) fn asking_thread(&self, id: &str) -> bool {
-        self.asking.as_deref() == Some(id)
     }
 
     /// The page marks thread `id`, or none.
@@ -341,16 +323,22 @@ impl PageCommentsRail {
                 Load::Failed("Comments did not load.".into())
             }
         };
+        let owner = self.owner();
+        self.composer.update(cx, |composer, cx| composer.set_owner(owner, cx));
         cx.emit(RailEvent::Changed);
         cx.notify();
     }
 
-    /// Send what the field holds: a new thread on the whole page, or on the anchor an older canvas picked.
+    /// Send what the field holds: a new thread on the whole page, or on the anchor an older canvas picked. With Send to
+    /// Nexus checked, Nexus is asked on it once it is posted.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sending {
             return;
         }
-        let text = self.field.read(cx).value().to_string();
+        let (text, ask) = {
+            let composer = self.composer.read(cx);
+            (composer.text(cx), composer.asks())
+        };
         let body = match rules::new_comment(&text, None, self.anchor.as_ref(), self.version) {
             Ok(body) => body,
             Err(Draft::Empty) => return,
@@ -362,18 +350,22 @@ impl PageCommentsRail {
                 return cx.notify();
             }
         };
-        self.sending = true;
+        self.set_sending(true, cx);
         self.error = None;
         let request = self.post(body);
         cx.spawn_in(window, async move |this, cx| {
             let answer = request.await;
             // Fails only when the list closed meanwhile.
             this.update_in(cx, |this, window, cx| {
-                this.sending = false;
+                this.set_sending(false, cx);
                 match answer {
-                    Ok(_) => {
-                        this.field.update(cx, |field, cx| field.set_value("", window, cx));
+                    Ok(answer) => {
+                        this.composer.update(cx, |composer, cx| composer.clear(window, cx));
                         this.anchor = None;
+                        // Posted first, then asked: Nexus reads the thread as it is now.
+                        if ask && let Some(id) = answer["id"].as_str().filter(|id| anchors::thread_id(id)) {
+                            this.ask_thread(id.to_string(), cx);
+                        }
                     }
                     Err(error) => this.error = Some(failure(&error, "Your comment was not sent.")),
                 }
@@ -384,6 +376,12 @@ impl PageCommentsRail {
         })
         .detach();
         cx.notify();
+    }
+
+    fn set_sending(&mut self, sending: bool, cx: &mut Context<Self>) {
+        self.sending = sending;
+        self.composer
+            .update(cx, |composer, cx| composer.set_sending(sending, cx));
     }
 
     /// Resolve the thread `id` or open it again.
@@ -452,6 +450,13 @@ impl Render for PageCommentsRail {
             .w_full()
             .max_h_full()
             .min_h(px(0.))
+            // Esc closes the list when nothing over it took the key first (a card, the filter's menu).
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    cx.emit(RailEvent::Close);
+                }
+            }))
             .child(self.render_head(palette, cx))
             .child(self.render_body(palette, cx))
             .children(
@@ -607,7 +612,8 @@ impl PageCommentsRail {
                     })),
                 );
             }
-            if let Some(menu) = self.thread_menu(thread, owner, palette, cx) {
+            let more = SharedString::from(format!("page-comment-more-{id}"));
+            if let Some(menu) = thread_menu(more, thread, owner, cx.entity().downgrade(), palette, None) {
                 actions = actions.child(menu);
             }
         }
@@ -666,67 +672,6 @@ impl PageCommentsRail {
             .into_any_element()
     }
 
-    /// The selected row's … menu: Reopen on a resolved thread, and Delete thread in red. None when it holds nothing.
-    fn thread_menu(
-        &self,
-        thread: &Thread,
-        owner: bool,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let reopen = !thread.open() && rules::can_resolve(thread, owner);
-        let delete = rules::can_delete(&thread.root, owner);
-        if !reopen && !delete {
-            return None;
-        }
-        let id = thread.root.id.clone();
-        let list = cx.entity().downgrade();
-        Some(
-            Button::new(SharedString::from(format!("page-comment-more-{id}")))
-                .ghost()
-                .compact()
-                .size(px(24.))
-                .rounded(px(crate::tokens::ROW_RADIUS))
-                .icon(Icon::new(Lucide::Ellipsis).size(px(14.)).text_color(palette.icon))
-                .accessibility_label("More")
-                .tooltip("More")
-                .dropdown_menu(move |mut menu, _, _| {
-                    menu = menu.min_w(px(176.));
-                    if reopen {
-                        let (list, id) = (list.clone(), id.clone());
-                        menu = menu.item(
-                            PopupMenuItem::new("Reopen")
-                                .icon(Icon::new(Lucide::RotateCcw))
-                                .on_click(move |_, _, cx| {
-                                    if let Some(list) = list.upgrade() {
-                                        list.update(cx, |list, cx| list.resolve(id.clone(), false, cx));
-                                    }
-                                }),
-                        );
-                    }
-                    if delete {
-                        let (list, id) = (list.clone(), id.clone());
-                        menu = menu.item(
-                            PopupMenuItem::element(move |_, _| {
-                                h_flex()
-                                    .gap(px(8.))
-                                    .text_color(palette.destructive)
-                                    .child(glyph(Lucide::Trash, palette.destructive).size(px(14.)))
-                                    .child("Delete thread")
-                            })
-                            .on_click(move |_, _, cx| {
-                                if let Some(list) = list.upgrade() {
-                                    list.update(cx, |list, cx| list.delete(id.clone(), cx));
-                                }
-                            }),
-                        );
-                    }
-                    menu
-                })
-                .into_any_element(),
-        )
-    }
-
     /// The whole page's field at the foot, or an older canvas's pin while it waits for its first comment.
     fn render_field(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let anchor = self.anchor.as_ref().map(|anchor| {
@@ -754,46 +699,91 @@ impl PageCommentsRail {
                     .on_click(cx.listener(|this, _, _, cx| this.clear_anchor(cx))),
                 )
         });
-        let typed = !self.field.read(cx).value().trim().is_empty();
         v_flex()
             .flex_none()
             .mx(px(8.))
             .mb(px(8.))
-            .px(px(12.))
-            .py(px(8.))
-            .gap(px(8.))
-            .rounded(px(crate::tokens::radius::CARD))
-            .border_1()
-            .border_color(palette.border)
-            .children(anchor)
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .items_end()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .debug_selector(|| "page-comments-field".into())
-                            .child(Textarea::new(&self.field).appearance(false)),
-                    )
-                    .when(typed || self.sending, |row| {
-                        row.child(
-                            ui::primary_button(
-                                "page-comment-send",
-                                if self.sending { "Sending…" } else { "Comment" },
-                                palette,
-                            )
-                            .debug_selector(|| "page-comment-send".into())
-                            .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-                        )
-                    }),
-            )
+            .gap(px(6.))
+            .children(anchor.map(|anchor| anchor.px(px(4.))))
+            .child(self.composer.clone())
     }
 }
 
-/// A square icon button with its tooltip, as the list's head and rows use.
-fn icon_button(id: impl Into<ElementId>, icon: Lucide, tooltip: &'static str, palette: Palette) -> Stateful<Div> {
+/// A thread's … menu, on the list's selected row and in the thread's card: Reopen on a resolved thread, and Delete
+/// thread in red. None when it would hold nothing. `on_open` hears the menu open and close.
+pub(super) fn thread_menu(
+    id: SharedString,
+    thread: &Thread,
+    owner: bool,
+    rail: WeakEntity<PageCommentsRail>,
+    palette: Palette,
+    on_open: Option<std::rc::Rc<dyn Fn(bool)>>,
+) -> Option<AnyElement> {
+    let reopen = !thread.open() && rules::can_resolve(thread, owner);
+    let delete = rules::can_delete(&thread.root, owner);
+    if !reopen && !delete {
+        return None;
+    }
+    let thread = thread.root.id.clone();
+    let selector = id.clone();
+    Some(
+        Button::new(id)
+            .ghost()
+            .compact()
+            .size(px(24.))
+            .rounded(px(crate::tokens::ROW_RADIUS))
+            .icon(Icon::new(Lucide::Ellipsis).size(px(14.)).text_color(palette.icon))
+            .accessibility_label("More")
+            .tooltip("More")
+            .debug_selector(move || selector.to_string())
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.min_w(px(176.));
+                if reopen {
+                    let (rail, id) = (rail.clone(), thread.clone());
+                    menu = menu.item(
+                        PopupMenuItem::new("Reopen")
+                            .icon(Icon::new(Lucide::RotateCcw))
+                            .on_click(move |_, _, cx| {
+                                // The list may have closed while the menu was open.
+                                if let Some(rail) = rail.upgrade() {
+                                    rail.update(cx, |rail, cx| rail.resolve(id.clone(), false, cx));
+                                }
+                            }),
+                    );
+                }
+                if delete {
+                    let (rail, id) = (rail.clone(), thread.clone());
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            h_flex()
+                                .gap(px(8.))
+                                .text_color(palette.destructive)
+                                .child(glyph(Lucide::Trash, palette.destructive).size(px(14.)))
+                                .child("Delete thread")
+                        })
+                        .on_click(move |_, _, cx| {
+                            if let Some(rail) = rail.upgrade() {
+                                rail.update(cx, |rail, cx| rail.delete(id.clone(), cx));
+                            }
+                        }),
+                    );
+                }
+                menu
+            })
+            .when_some(on_open, |menu, on_open| {
+                menu.on_open_change(move |open, _, _| on_open(*open))
+            })
+            .into_any_element(),
+    )
+}
+
+/// A square icon button with its tooltip, as the list's head and rows and the card's author row use.
+pub(super) fn icon_button(
+    id: impl Into<ElementId>,
+    icon: Lucide,
+    tooltip: &'static str,
+    palette: Palette,
+) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(24.))
@@ -824,19 +814,9 @@ pub(super) fn avatar(name: &str, palette: Palette) -> Div {
         .child(rules::initials(name))
 }
 
-/// A pin's numbered dot, as the canvas draws it: `+` for the one being placed.
-pub(super) fn pin_dot(text: String, palette: Palette) -> Div {
-    div()
-        .size(px(18.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(9.))
-        .rounded_bl(px(2.))
-        .bg(palette.status_waiting)
-        .text_size(px(10.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(palette.background)
-        .child(text)
+/// Nexus's badge on the replies it posts.
+pub(super) fn nexus_avatar(palette: Palette) -> Div {
+    avatar("Nexus", palette)
+        .bg(palette.primary)
+        .text_color(palette.primary_foreground)
 }

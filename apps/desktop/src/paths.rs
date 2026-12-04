@@ -374,6 +374,20 @@ pub fn save_recent_folded(folded: bool) {
     });
 }
 
+/// Whether a page comment of the page's owner goes to Nexus too (`sendCommentsToNexus`): the comment composer's Send to
+/// Nexus check, as the person last left it. Checked until they uncheck it.
+pub fn send_comments_to_nexus() -> bool {
+    stored_setting("sendCommentsToNexus")
+        .and_then(|send| send.as_bool())
+        .unwrap_or(true)
+}
+
+pub fn save_send_comments_to_nexus(send: bool) {
+    update_app_settings(|stored| {
+        stored.insert("sendCommentsToNexus".into(), Value::Bool(send));
+    });
+}
+
 /// The Code session side pane's width, as the person last left it (`sidePaneWidth`).
 pub fn side_pane_width() -> Option<f32> {
     app_settings_file()
