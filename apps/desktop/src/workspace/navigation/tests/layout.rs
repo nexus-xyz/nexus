@@ -378,6 +378,35 @@ fn automatic_account_rebind_preserves_only_unfulfilled_explicit_field_intent(cx:
     });
 }
 
+/// The arrival fill ends after about a second. The focus the request gave the field's own control must stay.
+#[gpui_kit::test]
+fn requested_field_keeps_its_focus_after_the_arrival_ends(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(vec![]);
+    let backend = BackendProbe::new();
+    let (workspace, cx) = fixture(cx, &backend);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_settings_field(SettingsSection::Appearance, "text-size", window, cx)
+    });
+    cx.run_until_parked();
+    draw(cx);
+    let focused = |workspace: &mut Workspace, window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Workspace>| {
+        workspace
+            .settings
+            .shell
+            .fields
+            .focus("text-size", cx)
+            .contains_focused(window, cx)
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        assert_eq!(workspace.settings.shell.fields.highlighted_target(), Some("text-size"));
+        assert!(focused(workspace, window, cx));
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    draw(cx);
+    workspace.update_in(cx, |workspace, window, cx| assert!(focused(workspace, window, cx)));
+}
+
 #[gpui_kit::test]
 fn first_account_preserves_fresh_explicit_field_before_registration(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);

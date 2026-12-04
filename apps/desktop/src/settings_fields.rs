@@ -126,6 +126,8 @@ impl SettingsFields {
         shape: Shape,
         cx: &mut App,
     ) -> Div {
+        // The executor's clock: the real one in the app, the fake one a test advances.
+        let now = cx.background_executor().now();
         let (anchor, focus, window, requested, arrival) = {
             let mut state = self.0.borrow_mut();
             let scroll = state.scroll.clone();
@@ -137,11 +139,11 @@ impl SettingsFields {
             let requested = state.pending == Some(id);
             if requested {
                 state.pending = None;
-                state.highlighted = Some((id, Instant::now()));
+                state.highlighted = Some((id, now));
             }
             let arrival = state
                 .highlighted
-                .filter(|(key, at)| *key == id && at.elapsed() < ARRIVAL)
+                .filter(|(key, at)| *key == id && now.saturating_duration_since(*at) < ARRIVAL)
                 .map(|(_, at)| at);
             (anchor, focus, state.window, requested, arrival)
         };
@@ -210,30 +212,44 @@ impl SettingsFields {
             .round(row)
             .focus_visible(move |style| style.shadow(ring()))
             .child(body);
-        let row = match arrival {
-            None => row.into_any_element(),
+        // The arrival draws on a layer behind the row, not around it: the row and its controls keep one element path
+        // when the arrival starts and ends. A control's own focus handle lives in that path's element state, so a
+        // wrapper that comes and goes would drop the handle and take the focus the request just gave it.
+        let fill = || {
+            shape.round(
+                div()
+                    .id(SharedString::from(format!("settings-arrival-{id}")))
+                    .absolute()
+                    .inset_0(),
+            )
+        };
+        let fill = match arrival {
+            None => None,
             // Less motion keeps the fill and the ring, still, and drops the fade.
-            Some(_) if cx.reduce_motion() => arrived(row, palette, inset, 1.).into_any_element(),
+            Some(_) if cx.reduce_motion() => Some(arrived(fill(), palette, inset, 1.).into_any_element()),
             Some(at) => {
                 let hold = HOLD.as_secs_f32();
                 let total = ARRIVAL.as_secs_f32();
-                row.with_animation(
-                    ElementId::NamedInteger(format!("settings-arrival-{id}").into(), arrival_id(at)),
-                    Animation::new(ARRIVAL),
-                    move |row, t| {
-                        let into = t * total;
-                        let shown = if into < hold {
-                            1.
-                        } else {
-                            1. - crate::motion::ease_out((into - hold) / crate::motion::SLOW.as_secs_f32())
-                        };
-                        arrived(row, palette, inset, shown)
-                    },
+                Some(
+                    fill()
+                        .with_animation(
+                            ElementId::NamedInteger(format!("settings-arrival-{id}").into(), arrival_id(at)),
+                            Animation::new(ARRIVAL),
+                            move |fill, t| {
+                                let into = t * total;
+                                let shown = if into < hold {
+                                    1.
+                                } else {
+                                    1. - crate::motion::ease_out((into - hold) / crate::motion::SLOW.as_secs_f32())
+                                };
+                                arrived(fill, palette, inset, shown)
+                            },
+                        )
+                        .into_any_element(),
                 )
-                .into_any_element()
             }
         };
-        div().w_full().min_w(px(0.)).child(row)
+        div().relative().w_full().min_w(px(0.)).children(fill).child(row)
     }
 }
 
@@ -267,8 +283,8 @@ impl Shape {
     }
 }
 
-/// The row a request (or a setup fix) opened on: the `selected` fill and a 1.5 px ring, at `shown` of their strength.
-/// `inset`: the ring draws inside the row, as in a card.
+/// The layer behind the row a request (or a setup fix) opened on: the `selected` fill and a 1.5 px ring, at `shown` of
+/// their strength. `inset`: the ring draws inside the row, as in a card.
 fn arrived(row: Stateful<Div>, palette: crate::palette::Palette, inset: bool, shown: f32) -> Stateful<Div> {
     row.bg(palette.selected.opacity(shown)).shadow(vec![BoxShadow {
         color: palette.muted.opacity(shown),
