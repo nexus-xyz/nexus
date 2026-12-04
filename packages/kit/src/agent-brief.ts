@@ -7,8 +7,6 @@
  * The API answers 503 `brief_off` while the brief is off for it, and an older API answers 404: both read as `off`, and
  * the app shows no brief.
  */
-import { whyOf, type AgentWhy } from "./agent-proactivity";
-
 export const BRIEF_PATH = "/agent/brief/today";
 /** The most lines a brief has (A1: "three lines, then the errands in one line"). */
 export const BRIEF_LINES = 3;
@@ -27,8 +25,6 @@ export interface AgentBrief {
   lines: string[];
   /** The errands that need the person, in one line. */
   errands?: string;
-  /** "Why am I seeing this?" (A10). An older API, or one without proactivity, gives none. */
-  why?: AgentWhy;
 }
 
 /** How a read of the brief ended. `none`: no brief today. `off`: the API has none to give. */
@@ -45,7 +41,7 @@ export function briefOf(body: unknown): AgentBrief | null | undefined {
   const brief = (body as { brief: unknown }).brief;
   if (brief === null) return null;
   if (!brief || typeof brief !== "object") return undefined;
-  const { day, at, head, lines, errands, why } = brief as Record<string, unknown>;
+  const { day, at, head, lines, errands } = brief as Record<string, unknown>;
   if (typeof day !== "string" || !DAY.test(day) || typeof at !== "string" || Number.isNaN(Date.parse(at))) return undefined;
   const greeting = text(head);
   if (!greeting || !Array.isArray(lines) || lines.length > BRIEF_LINES) return undefined;
@@ -53,9 +49,7 @@ export function briefOf(body: unknown): AgentBrief | null | undefined {
   if (read.some((line) => line === undefined)) return undefined;
   if (errands !== undefined && text(errands) === undefined) return undefined;
   const line = text(errands);
-  // A reason that is not one is left out: the brief still shows.
-  const reason = whyOf(why);
-  return { day, at, head: greeting, lines: read as string[], ...(line ? { errands: line } : {}), ...(reason ? { why: reason } : {}) };
+  return { day, at, head: greeting, lines: read as string[], ...(line ? { errands: line } : {}) };
 }
 
 /** A read of the brief, from its status and body: a 404 or 503 `brief_off` is `off`, a body that is no brief failed. */

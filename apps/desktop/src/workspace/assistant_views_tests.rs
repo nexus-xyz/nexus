@@ -119,7 +119,7 @@ fn approvals_reads_the_tiers_and_resets_a_learned_rule(cx: &mut TestAppContext) 
     let page = open(&workspace, PageId::AgentApprovals, cx)
         .downcast::<ApprovalsPage>()
         .expect("Approvals");
-    assert_eq!(calls(&backend), [Call::Approvals, Call::Proactivity]);
+    assert_eq!(calls(&backend), [Call::Approvals]);
     let rule = json!([{ "id": RULE, "kind": "send", "to": "Dana K.", "since": "2026-11-03T09:00:00Z" }]);
     answer(&backend, |call| *call == Call::Approvals, 200, approvals_body(rule), cx);
     page.read_with(cx, |page, _| {

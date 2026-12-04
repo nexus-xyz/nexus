@@ -42,29 +42,32 @@ impl ModelPicker {
 impl Workspace {
     /// Empty the search and show the list from the top.
     pub(super) fn reset_model_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        super::picker_navigation::clear_search(
-            &mut self.composer.picker.query,
-            &self.composer.picker.search,
-            window,
-            cx,
-        );
-        self.composer.picker.cursor = 0;
-        self.composer.picker.cursor_on_open = false;
-        self.composer.picker.visible_rows.clear();
-        self.composer.picker.scroll.set_offset(point(px(0.), px(0.)));
-        self.reveal_model_cursor();
+        let search = self.composer.state(cx).picker.search.clone();
+        let mut query = self
+            .composer
+            .edit(cx, |composer, _| std::mem::take(&mut composer.picker.query));
+        super::picker_navigation::clear_search(&mut query, &search, window, cx);
+        self.composer.edit(cx, |composer, _| {
+            composer.picker.query = query;
+            composer.picker.cursor = 0;
+            composer.picker.cursor_on_open = false;
+            composer.picker.visible_rows.clear();
+            composer.picker.scroll.set_offset(point(px(0.), px(0.)));
+        });
+        self.reveal_model_cursor(cx);
     }
 
-    pub(super) fn reveal_model_cursor(&self) {
-        self.composer.picker.scroll.scroll_to_item(self.composer.picker.cursor);
+    pub(super) fn reveal_model_cursor(&self, cx: &App) {
+        let picker = &self.composer.state(cx).picker;
+        picker.scroll.scroll_to_item(picker.cursor);
     }
 
     /// Keep the active identity through asynchronous catalog changes and Favorites edits.
-    pub(super) fn sync_model_rows(&mut self) {
+    pub(super) fn sync_model_rows(&mut self, cx: &mut App) {
         let keys: Vec<String> = if self.overlay.launch_menu() == Some(super::new_code::LaunchMenu::Model)
             || self.dock_menu_is(super::code_dock::Menu::Model)
         {
-            self.launch_rows()
+            self.launch_rows(cx)
                 .iter()
                 .map(|row| {
                     format!(
@@ -73,29 +76,32 @@ impl Workspace {
                         row.model.as_deref().unwrap_or("<default>")
                     )
                 })
-                .chain(self.launch_panel().calm.then(|| "all-models".to_string()))
-                .chain(self.missing_panel_rows().into_iter().map(|row| row.key()))
+                .chain(self.launch_panel(cx).calm.then(|| "all-models".to_string()))
+                .chain(self.missing_panel_rows(cx).into_iter().map(|row| row.key()))
                 .collect()
         } else {
-            self.composer.picker.visible_rows.clear();
+            self.composer
+                .edit(cx, |composer, _| composer.picker.visible_rows.clear());
             return;
         };
-        if keys != self.composer.picker.visible_rows {
-            self.composer.picker.cursor = super::picker_navigation::reconcile(
-                self.composer.picker.cursor,
-                &self.composer.picker.visible_rows,
-                &keys,
-            );
-            if self.composer.picker.cursor_on_open && !keys.is_empty() {
-                let (agent, model) = self.picked_pair();
-                let model = self.listed_pick(agent, model.as_deref());
-                let picked = format!("code:{}:{}", agent.as_str(), model.as_deref().unwrap_or("<default>"));
-                self.composer.picker.cursor = keys.iter().position(|key| key == &picked).unwrap_or(0);
-                self.composer.picker.cursor_on_open = false;
-            }
-            self.composer.picker.visible_rows = keys;
-            self.reveal_model_cursor();
+        if keys == self.composer.state(cx).picker.visible_rows {
+            return;
         }
+        let picked = self.composer.state(cx).picker.cursor_on_open.then(|| {
+            let (agent, model) = self.picked_pair();
+            let model = self.listed_pick(agent, model.as_deref());
+            format!("code:{}:{}", agent.as_str(), model.as_deref().unwrap_or("<default>"))
+        });
+        self.composer.edit(cx, |composer, _| {
+            let picker = &mut composer.picker;
+            picker.cursor = super::picker_navigation::reconcile(picker.cursor, &picker.visible_rows, &keys);
+            if let Some(picked) = picked.filter(|_| !keys.is_empty()) {
+                picker.cursor = keys.iter().position(|key| key == &picked).unwrap_or(0);
+                picker.cursor_on_open = false;
+            }
+            picker.visible_rows = keys;
+        });
+        self.reveal_model_cursor(cx);
     }
 }
 

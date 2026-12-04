@@ -40,6 +40,7 @@ describe("the inbox", () => {
     expect(itemTarget(item({ sources: [{ type: "skill_promotion", promotionId: "p" }] }))).toBeUndefined();
     expect(itemTarget(item({}))).toBeUndefined();
     expect(itemTarget(item({ sources: [{ type: "approval", approvalId: "apr_1" }] }))).toEqual({ web: "/app/approvals/apr_1" });
+    expect(itemTarget(item({ sources: [{ type: "connector_request", requestId: "cnr_1" }] }))).toBe("/integrations");
   });
 
   it("shows a referral reward as the referral on iOS, where the phone shows no reward", () => {

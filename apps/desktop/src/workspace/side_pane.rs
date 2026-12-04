@@ -1258,7 +1258,8 @@ impl Workspace {
             state.set_value(value.clone(), window, cx);
             state.focus(window, cx);
         });
-        self.composer.empty = value.trim().is_empty();
+        self.composer
+            .edit(cx, |composer, _| composer.empty = value.trim().is_empty());
         cx.notify();
     }
 
@@ -1435,7 +1436,8 @@ impl Workspace {
         }
         // The top bar's chip and the Agents tab both show the session's pull requests: read them once per session.
         self.read_pull(cx);
-        let has_page = self.page.is_some();
+        // The Library's reader shows the page in the main view: the Workbench leaves it alone.
+        let has_page = self.page.is_some() && !self.library_reading();
         let auto_held = self.page_opening_auto
             && (!self.side.open
                 || match &self.view {
@@ -1714,6 +1716,11 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
+                // The Workbench's navigation follows the list (`navigation.rs`): its render reads it again.
+                SharedTerminalsEvent::Registry => {
+                    cx.notify();
+                    return;
+                }
                 // A setup fix's command ended (`setup_fix.rs`).
                 SharedTerminalsEvent::FixEnded {
                     token,
@@ -1945,7 +1952,9 @@ impl Workspace {
                 };
                 let key = self.side.browser_key();
                 if self.side.parked_browsers.iter().any(|saved| saved.session == key) {
-                    self.composer.note = Some("This browser is waiting for its original local source.".into());
+                    self.composer.edit(cx, |composer, _| {
+                        composer.note = Some("This browser is waiting for its original local source.".into())
+                    });
                 } else {
                     let _ = self.make_browser(key, url, window, cx);
                 }
@@ -2364,7 +2373,7 @@ impl Workspace {
                             .browser_detach_key(&self.side.browser_key())
                             .is_some_and(|key| super::browser_detach::is_detached(&key, cx))
                 }
-                Tool::Artifacts => self.account_gateway().is_some() && self.page.is_some(),
+                Tool::Artifacts => self.account_gateway().is_some() && self.page.is_some() && !self.library_reading(),
                 Tool::Agents => matches!(self.view, View::Code(_)),
             })
             .collect();

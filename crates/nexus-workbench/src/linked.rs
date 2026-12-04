@@ -5,6 +5,7 @@
 //! spend cap ([`spend`]). The tests in tests/linked.rs,
 //! tests/linked_results.rs and tests/linked_halts.rs cover each scenario.
 
+pub mod cloud;
 pub mod cross_project;
 pub mod halts;
 pub mod handoff;
@@ -118,6 +119,9 @@ pub struct Subsessions {
     /// "Enable cross-project subsessions": `start_session` may start a subsession in another project open here
     /// ([`Config::cross_project_on`](crate::Config::cross_project_on), [`cross_project`]). On by default.
     pub cross_project_on: bool,
+    /// The agents an agent may start, schedule or hand off to
+    /// ([`Config::subsession_agents`](crate::Config::subsession_agents)).
+    pub agents: SubsessionAgents,
 }
 
 impl Default for Subsessions {
@@ -129,7 +133,43 @@ impl Default for Subsessions {
             watch_notice_limit: crate::WatchNoticeLimit::default(),
             cross_agent_off: false,
             cross_project_on: true,
+            agents: SubsessionAgents::default(),
         }
+    }
+}
+
+/// One switch per agent in [`SessionAgent::ALL`]: whether an agent may start, schedule or hand off to a session of it.
+/// Every agent is on by default except Antigravity, because of Google's terms on third-party orchestration. An array,
+/// so [`Subsessions`] stays `Copy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubsessionAgents([bool; SessionAgent::ALL.len()]);
+
+impl Default for SubsessionAgents {
+    fn default() -> SubsessionAgents {
+        SubsessionAgents(SessionAgent::ALL.map(|agent| agent != SessionAgent::Antigravity))
+    }
+}
+
+impl SubsessionAgents {
+    /// Every agent on.
+    pub fn all() -> SubsessionAgents {
+        SubsessionAgents([true; SessionAgent::ALL.len()])
+    }
+
+    pub fn allows(self, agent: SessionAgent) -> bool {
+        Self::index(agent).is_some_and(|ix| self.0[ix])
+    }
+
+    /// The same switches with `agent` turned `on`.
+    pub fn with(mut self, agent: SessionAgent, on: bool) -> SubsessionAgents {
+        if let Some(ix) = Self::index(agent) {
+            self.0[ix] = on;
+        }
+        self
+    }
+
+    fn index(agent: SessionAgent) -> Option<usize> {
+        SessionAgent::ALL.iter().position(|each| *each == agent)
     }
 }
 
@@ -153,7 +193,8 @@ pub enum OrchCode {
     OrgMismatch,
     /// The host has no list prices at all, so the tree's spend can't be counted.
     UnpricedModel,
-    /// The person turned off "Enable cross-agent subsessions": a subsession runs only its parent's agent.
+    /// The person turned off "Enable cross-agent subsessions", so a subsession runs only its parent's agent, or turned
+    /// the agent off for subsessions ([`SubsessionAgents`]).
     AgentNotAllowed,
     /// The project a start names is not open in Nexus, or is archived.
     ProjectNotOpen,
@@ -180,6 +221,9 @@ pub enum OrchCode {
 pub struct OrchError {
     pub code: OrchCode,
     pub message: String,
+    /// Gateway's own code when Gateway refused (`depth_limit`, `fan_out_limit`, `invalid_started_by`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_code: Option<String>,
 }
 
 impl OrchError {
@@ -187,6 +231,7 @@ impl OrchError {
         OrchError {
             code,
             message: message.into(),
+            gateway_code: None,
         }
     }
 }
@@ -332,17 +377,33 @@ pub(crate) fn cross_agent_refusal(caller: SessionAgent, what: &str) -> String {
     )
 }
 
-/// The agents Gateway has no route for, as people name them: a subsession of one runs on the person's own sign-in
-/// ([`child_via`]).
-pub(crate) fn plan_only_labels() -> Vec<&'static str> {
+/// The agents Gateway has no route for, as people name them, among `agents`: a subsession of one runs on the person's
+/// own sign-in ([`child_via`]).
+pub(crate) fn plan_only_labels(agents: SubsessionAgents) -> Vec<&'static str> {
     SessionAgent::ALL
         .into_iter()
-        .filter(|agent| child_via(*agent, Via::Nexus) == Via::Subscription)
+        .filter(|agent| agents.allows(*agent) && child_via(*agent, Via::Nexus) == Via::Subscription)
         .map(|agent| harness(agent).label())
         .collect()
 }
 
 impl Workbench {
+    /// Refuses `agent` when the person turned it off for subsessions ([`SubsessionAgents`]): `start_session`,
+    /// `schedule_session` and `handoff_session` check it.
+    pub(crate) fn subsession_agent_allowed(&self, agent: SessionAgent) -> Result<(), OrchError> {
+        if self.config().subsession_agents.allows(agent) {
+            return Ok(());
+        }
+        let label = harness(agent).label();
+        refuse(
+            OrchCode::AgentNotAllowed,
+            format!(
+                "The person turned {label} off for subsessions, so agents can't start {label} sessions. Use another \
+                 agent, or do the work in this session. The person can turn it on in Settings › Code › Subsessions."
+            ),
+        )
+    }
+
     /// Applies this computer's subsession settings and watched command wake-up limit.
     /// Existing sessions keep their own subsession switch.
     pub fn set_subsessions(&self, subsessions: Subsessions) {
@@ -350,6 +411,7 @@ impl Workbench {
             let mut config = self.inner.config.lock().unwrap_or_else(|p| p.into_inner());
             config.cross_agent_off = subsessions.cross_agent_off;
             config.cross_project_on = subsessions.cross_project_on;
+            config.subsession_agents = subsessions.agents;
             config.subsessions = subsessions.on;
             config.subsessions_first_start = subsessions.first_start;
             config.watch_notice_limit = subsessions.watch_notice_limit;
@@ -438,8 +500,8 @@ impl Workbench {
     /// Refused, in this order: a parent not in this workbench's organization (`org_mismatch`), with orchestration off
     /// (`off`), or in Plan only (`plan_mode`); a bad prompt, title or key (`bad_input`); past the depth (`depth_limit`), the parent's active children or every
     /// active linked session (`children_limit`), the parent's worktrees (`worktrees_limit`); a paused tree (`paused`)
-    /// or past the tree's starts (`starts_limit`); another agent than the parent's with cross-agent subsessions off
-    /// (`agent_not_allowed`); a `project` other than the parent's own with cross-project subsessions off
+    /// or past the tree's starts (`starts_limit`); another agent than the parent's with cross-agent subsessions off,
+    /// or an agent the person turned off for subsessions (`agent_not_allowed`); a `project` other than the parent's own with cross-project subsessions off
     /// (`cross_project_off`), one that is not open or is archived (`project_not_open`) or one not trusted
     /// (`project_untrusted`), at every hop, and the same three for a child in its parent's own project when that is
     /// not the root's; a mode the agent does not offer (`bad_input`); no list prices at all (`unpriced_model`); no worktrees here
@@ -668,6 +730,7 @@ impl Workbench {
                 cross_agent_refusal(p.agent, "starts only {agent} subsessions"),
             );
         }
+        self.subsession_agent_allowed(child.agent)?;
         // The tree's root is the chain's last session (the parent itself for a root).
         let root_project = chain
             .last()
@@ -1516,14 +1579,29 @@ mod tests {
     /// own sign-in, even under a parent on Gateway.
     #[test]
     fn an_agent_without_a_gateway_route_runs_on_the_persons_own_sign_in() {
-        let plan_only = plan_only_labels();
+        let plan_only = plan_only_labels(SubsessionAgents::all());
         assert!(plan_only.contains(&"Antigravity"), "{plan_only:?}");
         assert!(!plan_only.contains(&"Claude Code") && !plan_only.contains(&"Nexus"));
+        assert!(!plan_only_labels(SubsessionAgents::default()).contains(&"Antigravity"));
         for parent in [Via::Nexus, Via::Subscription] {
             assert_eq!(child_via(SessionAgent::Antigravity, parent), Via::Subscription);
             for agent in [SessionAgent::Claude, SessionAgent::Codex, SessionAgent::Nexus] {
                 assert_eq!(child_via(agent, parent), parent, "{agent:?}");
             }
         }
+    }
+
+    /// Every agent but Antigravity is on by default, and each switch turns one agent only.
+    #[test]
+    fn subsession_agents_are_on_but_antigravity_until_switched() {
+        let default = SubsessionAgents::default();
+        for agent in SessionAgent::ALL {
+            assert_eq!(default.allows(agent), agent != SessionAgent::Antigravity, "{agent:?}");
+            assert!(SubsessionAgents::all().allows(agent));
+        }
+        let agy_on = default.with(SessionAgent::Antigravity, true);
+        assert_eq!(agy_on, SubsessionAgents::all());
+        let codex_off = default.with(SessionAgent::Codex, false);
+        assert!(!codex_off.allows(SessionAgent::Codex) && codex_off.allows(SessionAgent::Claude));
     }
 }

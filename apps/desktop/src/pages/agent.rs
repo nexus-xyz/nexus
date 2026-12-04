@@ -1904,9 +1904,9 @@ impl AgentPage {
                 };
                 self.nexus_bubble(key, bubble, palette, cx)
             }
-            Message::Forgotten { count } => {
-                let text = nexus_desktop_core::agent_memory::thread_forgotten_text(u64::from(*count));
-                self.nexus_bubble(key, bubble(palette, tail).child(text), palette, cx)
+            Message::Forgotten { count, notes } => {
+                let lines = nexus_desktop_core::agent_memory::thread_forgotten_lines(u64::from(*count), notes);
+                self.nexus_bubble(key, bubble(palette, tail).child(v_flex().children(lines)), palette, cx)
             }
             Message::Error { request_id, cut } => {
                 let what = if *cut {

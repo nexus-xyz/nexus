@@ -592,7 +592,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
           {/* Errands on top (A12), behind EXPO_PUBLIC_NEXUS_AGENT_ERRANDS: read again as each answer lands. */}
           <ErrandsStrip agent={agent} revision={entries.length} />
           {/* Today's brief (A1·A): the thread's first message, unless another conversation is open. */}
-          {brief ? <BriefTurn brief={brief} agent={agent} theme={theme} /> : null}
+          {brief ? <BriefTurn brief={brief} theme={theme} /> : null}
           {loading ? <ActivityIndicator style={styles.loading} color={theme.muted} accessibilityLabel="Loading the conversation" /> : null}
           {firstOpen ? (
             <AgentFirstOpen
