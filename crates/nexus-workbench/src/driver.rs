@@ -627,6 +627,22 @@ mod tests {
         assert!(!session_tool_instructions().contains("terminal_run"));
     }
 
+    /// Every session with the shared terminal is told to stop what it no longer needs before its turn ends, with the
+    /// tool that ends a whole process group, and to mark what must outlive the turn.
+    #[test]
+    fn sessions_are_told_to_stop_commands_they_leave_running() {
+        let text = instructions();
+        let cleanup = TERMINAL_GUIDANCE
+            .lines()
+            .find(|line| line.starts_with("Leave nothing running that nobody needs."))
+            .expect("the cleanup guidance");
+        assert!(text.contains(cleanup));
+        assert!(cleanup.contains("Before you end your turn"));
+        assert!(cleanup.contains("terminal_stop"));
+        assert!(cleanup.contains("keep_running set to true"));
+        assert!(!session_tool_instructions().contains("terminal_stop"));
+    }
+
     #[test]
     fn qualified_session_guidance_names_only_the_expected_tools() {
         use std::collections::BTreeSet;
