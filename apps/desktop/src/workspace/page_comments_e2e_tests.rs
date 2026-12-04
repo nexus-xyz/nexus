@@ -53,11 +53,12 @@ fn keys(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (bool, boo
 }
 
 // Quarantine owner: GitHub goerll. Expires 2026-12-11.
-// Failed: https://github.com/nexus-xyz/nexus/actions/runs/47237533350
+// Failed: https://github.com/nexus-xyz/nexus/actions/runs/47237533350 (Windows),
+// https://github.com/nexus-xyz/nexus/actions/runs/47250466816 (macOS)
 #[gpui_kit::test]
 #[cfg_attr(
-    windows,
-    ignore = "Flaky: Comment posted nothing once on Windows CI; 65 runs pass on Linux"
+    any(windows, target_os = "macos"),
+    ignore = "Flaky: Comment posted nothing on Windows and macOS CI; 65 runs pass on Linux"
 )]
 fn the_drawer_over_the_page_takes_the_click_and_posts_the_comment(cx: &mut TestAppContext) {
     let backend = gateway(json!([]));
