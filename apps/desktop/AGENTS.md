@@ -26,6 +26,9 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
   `CrashPrompt`, `UsagePrompt` and `OutsidePrompt`. A dialog in `Overlay` holds its view and subscription together.
   The sidebar's folds, hovers, drags and filter live in `Sidebar`. Read them with `sidebar.state(cx)`, change them with
   `sidebar.edit(cx, ..)` and `cx.notify()` on the context it gives. While the sidebar draws, its helpers get `sb: &Sidebar`.
+  The plan usage probe is `PlanProbe` (`workspace/plan_probe.rs`, field `plan_probe`). It owns the selected host's
+  plans as read, the agents still waiting and the running reading. Read them with `plan_probe.reading()`, `plans()`
+  and `waiting()`, read again with `forget()`; `probe_plans` (`new_code.rs`) asks it whether a reading is `due`.
 - `src/workspace/overlay.rs`: the one `Option<Overlay>` for menus and dialogs.
 - `src/workspace/org_scope.rs`: what resets when the organization changes.
 - `src/pages/`: native Settings and account pages.
