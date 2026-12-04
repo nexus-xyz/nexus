@@ -120,7 +120,7 @@ impl Workspace {
             scope: self.team_scope(),
             ..Default::default()
         };
-        self.set_view(View::TeamSessions);
+        self.set_view(View::TeamSessions, cx);
         self.sync_team_sessions(window, cx);
         cx.notify();
     }
@@ -145,7 +145,7 @@ impl Workspace {
         viewer.retry_cursor = None;
         viewer.watchers = Default::default();
         viewer.transcript.open(thread);
-        self.set_view(View::TeamSessions);
+        self.set_view(View::TeamSessions, cx);
         self.sync_team_sessions(window, cx);
         cx.notify();
     }

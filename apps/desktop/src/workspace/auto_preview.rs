@@ -11,8 +11,6 @@ pub(super) struct AutoBrowser {
     tracker: AutoPreview,
     /// The check of the offered server; dropped (and stopped) with a newer offer or the view.
     check: Option<(Task<()>, tokio::task::AbortHandle, Offer)>,
-    /// A server that answered while its offer was current, to show at the next draw.
-    ready: Option<(Offer, u64)>,
 }
 
 impl AutoBrowser {
@@ -21,7 +19,6 @@ impl AutoBrowser {
         AutoBrowser {
             tracker: AutoPreview::new(fresh),
             check: None,
-            ready: None,
         }
     }
 
@@ -29,7 +26,6 @@ impl AutoBrowser {
         if let Some((_, job, _)) = self.check.take() {
             job.abort();
         }
-        self.ready = None;
     }
 
     /// The transcript read again: an offer to check, if it makes one. A newer offer or a new turn stops the check.
@@ -93,44 +89,42 @@ impl Workspace {
         let abort = job.abort_handle();
         let task = cx.spawn(async move |this, cx| {
             let ready = job.await.unwrap_or(false);
-            this.update(cx, |this, cx| {
-                let View::Code(view) = &mut this.view else {
-                    return;
-                };
-                if view.id != thread {
-                    return;
-                }
-                // The finished check stays until the next one: dropping it here would cancel this very task.
-                let auto = &mut view.auto_browser;
-                if ready {
-                    auto.ready = Some((offer, revision));
-                    cx.notify();
-                } else {
-                    auto.tracker.release(&offer);
-                }
-            })
-            .ok();
+            this.update(cx, |this, cx| this.preview_checked(&thread, offer, revision, ready, cx))
+                .ok();
         });
         view.auto_browser.cancel();
         view.auto_browser.check = Some((task, abort, checked));
     }
 
-    /// Offer a ready server without changing Manual or reopening a hidden pane.
-    pub(super) fn sync_auto_preview(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    /// The check of `offer` on `thread` ended. A server that answered while its offer was current is offered to the
+    /// Workbench now, without changing Manual or reopening a hidden pane. One that did not answer in time lets a later
+    /// result offer it again. A draft offers nothing. The finished check stays until the next one: dropping it here
+    /// would cancel this very task.
+    pub(super) fn preview_checked(
+        &mut self,
+        thread: &str,
+        offer: Offer,
+        revision: u64,
+        ready: bool,
+        cx: &mut Context<Self>,
+    ) {
         let View::Code(view) = &mut self.view else {
             return;
         };
-        let draft = view.is_draft();
-        let auto = &mut view.auto_browser;
-        if draft {
-            auto.tracker.dismiss();
-            auto.cancel();
+        if view.id != thread {
             return;
         }
-        let Some((offer, revision)) = auto.ready.take() else {
+        let draft = view.is_draft();
+        let tracker = &mut view.auto_browser.tracker;
+        if !ready {
+            tracker.release(&offer);
             return;
-        };
-        if !auto.tracker.accept(&offer) {
+        }
+        if draft {
+            tracker.dismiss();
+            return;
+        }
+        if !tracker.accept(&offer) {
             return;
         }
         self.offer_workbench_at(
@@ -139,5 +133,65 @@ impl Workspace {
             revision,
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::side_pane::navigation::Target;
+    use super::super::{Auth, View, Workspace};
+    use super::AutoBrowser;
+    use crate::side::browser::auto_preview::Signal;
+    use gpui_kit::{Task, TestAppContext};
+
+    const URL: &str = "http://localhost:5173/";
+
+    /// The server's check lands: the Workbench has its address at once, with no frame drawn in between.
+    #[gpui_kit::test]
+    fn a_server_that_answers_is_offered_when_its_check_ends(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (gateway, _gateway_events) = crate::gateway::Gateway::start();
+        let (_send, events) = futures::channel::mpsc::unbounded();
+        let (_arrive, arrivals) = futures::channel::mpsc::unbounded();
+        let (workspace, cx) = cx.add_window_view(|window, cx| {
+            let mut workspace = Workspace::with_machine_source(
+                std::sync::Arc::new(gateway),
+                events,
+                arrivals,
+                false,
+                crate::workspace::machine_source::MachineSource::isolated(),
+                window,
+                cx,
+            );
+            workspace._code_poll = Task::ready(());
+            workspace.auth = Auth::SignedIn;
+            workspace
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.fixture_select_code_browser("s1", window, cx);
+            let View::Code(view) = &mut workspace.view else {
+                panic!("a Code session");
+            };
+            view.auto_browser = AutoBrowser::new(true);
+            let signals = [
+                Signal::Turn(1),
+                Signal::Server {
+                    seq: 2,
+                    url: URL.into(),
+                },
+            ];
+            let offer = view.auto_browser.observe(&signals, 2).expect("a server offer");
+            let revision = workspace.navigation("s1").revision;
+            workspace.preview_checked("s1", offer.clone(), revision, true, cx);
+            assert_eq!(
+                workspace.navigation("s1").latest,
+                Some(Target::Preview(URL.into())),
+                "offered as the check ends"
+            );
+            // Once per turn: the same offer again opens nothing more.
+            workspace.navigation("s1").latest = None;
+            workspace.preview_checked("s1", offer, revision, true, cx);
+            assert_eq!(workspace.navigation("s1").latest, None);
+        });
     }
 }

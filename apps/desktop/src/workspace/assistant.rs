@@ -338,12 +338,25 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Tell the kept page whether the person looks at it, at each frame of the window: looking reads its replies.
-    pub(super) fn sync_assistant(&mut self, cx: &mut Context<Self>) {
-        let viewing = matches!(self.view, View::Page(PageId::Agent));
-        if let Some(kept) = &self.assistant.kept {
-            kept.page.update(cx, |page, cx| page.set_viewing(viewing, cx));
+    /// Tell the kept page whether the person looks at it, when the main view changed (`set_view`): looking reads its
+    /// replies, and leaving ends a call. It is told once the current update ends, from the view as it is then: a page's
+    /// own link changes the view while the page is updated, and a move through the blank chat to the Assistant again
+    /// never tells it the person left.
+    pub(super) fn tell_assistant_viewing(&self, cx: &mut Context<Self>) {
+        if self.assistant.kept.is_none() {
+            return;
         }
+        let this = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            // A window closed meanwhile has no page to tell.
+            this.update(cx, |this, cx| {
+                let viewing = matches!(this.view, View::Page(PageId::Agent));
+                if let Some(kept) = &this.assistant.kept {
+                    kept.page.update(cx, |page, cx| page.set_viewing(viewing, cx));
+                }
+            })
+            .ok();
+        });
     }
 
     /// The palette's Delegate (A21·e), or Cmd+J over typed text: the Assistant opens and sends `text`.

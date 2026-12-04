@@ -2097,7 +2097,7 @@ impl Workspace {
         self.code_overview_loaded = false;
         self.code_error = None;
         self.code = None;
-        self.set_view(View::Chat);
+        self.set_view(View::Chat, cx);
         self.models.clear();
         self.model = None;
         self.reset_chat(cx);
@@ -2886,7 +2886,8 @@ impl Workspace {
             .filter(|title| !title.is_empty())
             .map(Into::into)
             .unwrap_or_else(|| "Code session".into());
-        self.set_view(View::Code(CodeView::new(id.to_string(), window, cx)));
+        let view = View::Code(CodeView::new(id.to_string(), window, cx));
+        self.set_view(view, cx);
         self.load_diff_comments();
         self.sync_draft(window, cx);
         // The session opens ready for typing, as a chat does.
@@ -3095,7 +3096,6 @@ impl Workspace {
                     page.focus_composer(window, cx);
                 });
                 self.show_page(id, page.into(), cx);
-                self.sync_assistant(cx);
             }
             None => self.start_new_session(window, cx),
         }
@@ -3108,7 +3108,7 @@ impl Workspace {
         }
         self.reset_chat(cx);
         self.native_page = Some((id, view));
-        self.set_view(View::Page(id));
+        self.set_view(View::Page(id), cx);
         self.title = id.label().into();
         cx.notify();
     }
@@ -3163,9 +3163,9 @@ impl Workspace {
         cx.notify();
     }
 
-    fn reset_chat(&mut self, cx: &mut App) {
+    fn reset_chat(&mut self, cx: &mut Context<Self>) {
         self.clear_chat(cx);
-        self.set_view(View::Chat);
+        self.set_view(View::Chat, cx);
     }
 
     /// What `reset_chat` leaves behind, without choosing the next view.
@@ -4260,8 +4260,6 @@ impl Render for Workspace {
         // Every window sets it as it draws (the panel sets its own), so a page drawing after this reads this window's.
         cx.set_global(crate::pages::Theme(palette));
         if due {
-            // The Assistant's page stays, and knows whether the person looks at it.
-            self.sync_assistant(cx);
             // What the person looks at, so its session is not notified (`notify.rs`). A server's session goes by its
             // machine too, as a server's notifications name it.
             let on_screen = match &self.view {
@@ -4292,9 +4290,6 @@ impl Render for Workspace {
         }
         // Also follows registries and parked pages outside the Workspace, which change without notifying it.
         self.sync_side(window, cx);
-        if due {
-            self.sync_auto_preview(window, cx);
-        }
         if due {
             // The shared terminals' registry notifies the Workspace when it changes (`SharedTerminalsEvent::Registry`).
             self.sync_workbench_navigation(window, cx);
