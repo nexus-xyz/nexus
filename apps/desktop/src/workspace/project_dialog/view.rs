@@ -32,7 +32,7 @@ impl Workspace {
                 crate::code::THIS_COMPUTER
             });
         let connected = self.project_target_ready(remote, false);
-        let busy = self.project_dialog_busy();
+        let busy = self.project_dialog_busy(cx);
         let body = if !connected {
             self.render_project_unreachable(name, palette, cx)
         } else {
@@ -126,7 +126,7 @@ impl Workspace {
     /// Folder | Clone, and "on <computer>" as a chip that opens the computer menu.
     fn render_project_toolbar(&self, name: &str, palette: Palette, cx: &mut Context<Self>) -> Div {
         let dialog = self.project_dialog.as_ref().unwrap();
-        let busy = self.project_dialog_busy();
+        let busy = self.project_dialog_busy(cx);
         let tab = |control: usize, mode: Mode, icon: Lucide, label: &'static str, cx: &mut Context<Self>| {
             let on = dialog.mode == mode;
             h_flex()
@@ -406,7 +406,7 @@ impl Workspace {
             return div().into_any_element();
         };
         let local = dialog.machine.is_none();
-        let busy = self.project_dialog_busy();
+        let busy = self.project_dialog_busy(cx);
         v_flex()
             .gap(px(8.))
             .child(
@@ -446,7 +446,7 @@ impl Workspace {
     fn render_project_clone(&self, name: &str, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let dialog = self.project_dialog.as_ref().unwrap();
         let remote = dialog.machine.as_deref();
-        let busy = self.project_dialog_busy();
+        let busy = self.project_dialog_busy(cx);
         let clones = self.project_target_ready(remote, true);
         if !clones {
             return empty_state(
@@ -466,11 +466,13 @@ impl Workspace {
             .into_any_element();
         }
         let form = self
-            .clone_form
-            .as_ref()
+            .clones
+            .form()
+            .map(|form| form.read(cx))
             .map(|form| (&form.source, &form.parent, &form.progress, &form.problem))
             .or_else(|| {
-                self.server_folder
+                self.clones
+                    .server
                     .as_ref()
                     .and_then(|form| form.clone.as_ref())
                     .map(|form| (&form.source, &form.parent, &form.progress, &form.problem))
@@ -499,7 +501,7 @@ impl Workspace {
                             project_button("project-choose-folder", "Choose…", false, !busy, palette)
                                 .track_focus(&dialog.controls[CHOOSE])
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    if !this.project_dialog_busy() {
+                                    if !this.project_dialog_busy(cx) {
                                         this.choose_clone_parent(window, cx);
                                     }
                                 })),
@@ -525,10 +527,11 @@ impl Workspace {
     fn render_project_footer(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let dialog = self.project_dialog.as_ref().unwrap();
         let remote = dialog.machine.as_deref();
-        let busy = self.project_dialog_busy();
+        let busy = self.project_dialog_busy(cx);
         let clone = dialog.mode == Mode::Clone;
         let uncertain = self
-            .server_folder
+            .clones
+            .server
             .as_ref()
             .and_then(|form| form.clone.as_ref())
             .is_some_and(|clone_form| clone && clone_form.uncertain);

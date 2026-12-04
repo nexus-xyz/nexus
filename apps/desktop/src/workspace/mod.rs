@@ -32,6 +32,7 @@ mod chat_skills;
 mod cite_selection;
 mod claude_trust;
 mod clone_form;
+mod clones;
 mod cloud_default;
 #[cfg(test)]
 #[path = "cloud_default_view_tests.rs"]
@@ -108,6 +109,8 @@ mod cross_project;
 mod diff_comments;
 mod drafts;
 pub(crate) mod files_detach;
+#[cfg(test)]
+mod frame_cost_tests;
 mod send_now;
 /// Write every window's composer drafts now (`drafts.rs`): the app is quitting.
 pub(crate) use drafts::flush as flush_composer_drafts;
@@ -581,8 +584,8 @@ pub struct Workspace {
     code_scope: Option<String>,
     /// Tries the store's lock while the person takes over from the Nexus app.
     _take_over: Option<Task<()>>,
-    /// The "A folder on <server>" field under a server's head (`server_folder.rs`).
-    server_folder: Option<server_folder::ServerFolder>,
+    /// The clone form and the "A folder on <server>" field, one owner (`clones.rs`).
+    clones: clones::Clones,
     /// The agents on this computer, with their models, for the new-session form.
     code_agents: Vec<nexus_workbench::api::AgentInfo>,
     code_form: new_code::CodeForm,
@@ -613,8 +616,6 @@ pub struct Workspace {
     /// This computer's archived projects, each with Unarchive in the "Archived" group.
     archived_projects: Vec<crate::code::ArchivedProject>,
     renaming: Option<session_menu::Renaming>,
-    /// The sidebar's Add a project popover (Open a folder, Clone a repository), when open.
-    clone_form: Option<clone_form::CloneForm>,
     project_dialog: Option<project_dialog::ProjectDialog>,
     /// Add artifacts, or Add to a session (`artifact_picker.rs`), while open or leaving.
     artifact_picker: Option<artifact_picker::ArtifactPicker>,
@@ -912,6 +913,9 @@ impl Workspace {
         stash::init(cx);
         drafts::init(cx);
         subscriptions.push(cx.observe_global::<drafts::ComposerDrafts>(|_, cx| cx.notify()));
+        // A caret moved onto a `/skill` token, with no list read yet, reads it. Typing reads it as it types
+        // (`chat_skills_typed`); a blink or any other change finds the list read, or no token, and does nothing.
+        subscriptions.push(cx.observe(&composer.text, |this, _, cx| this.chat_skills_caret(cx)));
         subscriptions.push(cx.observe_global::<stash::PromptStash>(|_, cx| cx.notify()));
         // A notify on the Workspace is what makes `render` bring its derived state up to date (`render_sync.rs`).
         let render_sync_observer = cx.observe_self(|this, _| this.render_sync.changed());
@@ -1175,7 +1179,7 @@ impl Workspace {
             owner: Owner::Unknown,
             code_scope: None,
             _take_over: None,
-            server_folder: None,
+            clones: Default::default(),
             code_agents: Vec::new(),
             code_form: new_code::CodeForm::default(),
             launch_motion: Default::default(),
@@ -1202,7 +1206,6 @@ impl Workspace {
             archived_code: Vec::new(),
             archived_projects: Vec::new(),
             renaming: None,
-            clone_form: None,
             project_dialog: None,
             artifact_picker: None,
             menu_side: Default::default(),
@@ -1338,8 +1341,7 @@ impl Workspace {
             workspace.onboarding_at_launch();
         }
         // For trying the Artifacts tab on any address: `NEXUS_WEB_URL=https://... nexus-desktop-gpui`.
-        if let Ok(url) = std::env::var("NEXUS_WEB_URL")
-            && !url.is_empty()
+        if let Some(url) = crate::services::config::web_url()
             && !panel
             && workspace.account_gateway().is_some()
         {
@@ -1634,7 +1636,7 @@ impl Workspace {
                 // `setup[/plan|/project]` for Set up Nexus at a step, or `agent?c=<id>` for the Assistant on a
                 // conversation. Read once.
                 let restored_primary = self.restore_primary_terminals(window, cx);
-                let page = launch.then(|| std::env::var("NEXUS_OPEN_PAGE").ok()).flatten();
+                let page = launch.then(crate::services::config::open_page).flatten();
                 match page {
                     Some(path) if path == "code/new" => self.open_new_code(window, cx),
                     // `code/<session id>`: a Code session's transcript.
@@ -1957,7 +1959,9 @@ impl Workspace {
                 self.page_opening_auto = false;
                 let note: SharedString = format!("The artifact did not open: {error}").into();
                 if self.library_opening.take().is_some() {
-                    self.library.note = Some(note);
+                    if !self.library_open_failed(note.clone()) {
+                        self.library.note = Some(note);
+                    }
                 } else {
                     self.composer.edit(cx, |composer, _| composer.note = Some(note));
                 }
@@ -1969,7 +1973,10 @@ impl Workspace {
             Event::ChatText(Ok(chat)) => self.open_chat_text(chat, cx),
             Event::ChatText(Err(error)) => {
                 self.library_opening = None;
-                self.library.note = Some(format!("The chat did not open: {error}").into());
+                let note: SharedString = format!("The chat did not open: {error}").into();
+                if !self.library_open_failed(note.clone()) {
+                    self.library.note = Some(note);
+                }
             }
             Event::Catalog(models) => self.models_page.models = Some(models),
             Event::Spend(spend) => {
@@ -2361,7 +2368,7 @@ impl Workspace {
 
     /// Whether this window waits for `event`, a reply to what it asked (`windows::Reach::Waiting`): a session it is
     /// starting, or a clone it runs.
-    pub(crate) fn waits_for(&self, event: &CodeEvent) -> bool {
+    pub(crate) fn waits_for(&self, event: &CodeEvent, cx: &App) -> bool {
         match event {
             // The window that started it, by its draft view: not every window that waits on a start.
             CodeEvent::Created { draft, .. } | CodeEvent::StartFailed { draft, .. } => {
@@ -2369,7 +2376,7 @@ impl Workspace {
                     || self.local_mode.starts.contains_key(draft)
                     || matches!(&self.view, View::Code(view) if view.is_draft() && view.id == *draft)
             }
-            CodeEvent::Cloned(_) => self.cloning(),
+            CodeEvent::Cloned(_) => self.cloning(cx),
             _ => false,
         }
     }
@@ -3049,7 +3056,7 @@ impl Workspace {
             runner.shutdown();
         }
         std::process::Command::new(exe)
-            .env("NEXUS_RESTARTED", "1")
+            .env(crate::services::config::RESTARTED, "1")
             .spawn()
             .map_err(|error| format!("Couldn't start Nexus again: {error}."))?;
         cx.quit();
@@ -3499,6 +3506,11 @@ impl Workspace {
     /// Go back (`-1`) or forward (`1`) in the history.
     fn go(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.navigation_allowed() {
+            return;
+        }
+        // A row read from the Library is a step inside it: back is the list as it was.
+        if step < 0 && self.library_reading() {
+            self.library_back(window, cx);
             return;
         }
         let Some(at) = history_step(self.history_at, self.history.len(), step) else {
@@ -4221,16 +4233,16 @@ impl Render for Workspace {
         if due {
             self.sync_team_presence(window, cx);
         }
-        // Also follows the composer's caret, which moves without notifying the Workspace.
-        self.sync_chat_skills(cx);
         if due {
+            self.read_chat_skills(cx);
             self.cite_window_changed(window);
             self.prepare_question_fields(window, cx);
             self.focus_approval(window, cx);
             self.settle_last_place(window, cx);
         }
-        // Also follows the plan book and its freshness, which change without notifying the Workspace.
-        if matches!(self.view, View::Code(_) | View::NewCode) {
+        // The working tick notifies the Workspace when the plans go stale or the plan book learns something, and
+        // `controlled_from` wakes it when its next ask is due, so both read only on a frame that may have changed.
+        if due && matches!(self.view, View::Code(_) | View::NewCode) {
             self.probe_plans(cx);
             self.probe_controlled_from(cx);
         }
@@ -4287,9 +4299,9 @@ impl Render for Workspace {
         if due {
             self.sync_auto_preview(window, cx);
         }
-        // Also follows the shared terminals' registry, which changes without notifying the Workspace.
-        self.sync_workbench_navigation(window, cx);
         if due {
+            // The shared terminals' registry notifies the Workspace when it changes (`SharedTerminalsEvent::Registry`).
+            self.sync_workbench_navigation(window, cx);
             self.sync_chat_column(window, cx);
             self.sync_title_fit(window);
         }
@@ -4551,7 +4563,12 @@ impl Workspace {
                 // The Workbench beside it takes its own width; as a drawer it floats over the library instead.
                 let side = self.side_room(window);
                 let width = f32::from(window.viewport_size().width) - sidebar - side;
-                self.render_library(width, palette, cx).into_any_element()
+                if self.library_reading() {
+                    // A row opened from the list fills the main view, in place of the list.
+                    self.render_library_reader(width, palette, cx)
+                } else {
+                    self.render_library(width, palette, cx).into_any_element()
+                }
             }
             View::Settings(section) => {
                 let section = *section;

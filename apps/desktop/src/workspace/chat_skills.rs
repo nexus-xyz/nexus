@@ -39,9 +39,21 @@ impl Workspace {
         self.chat_skills.key.clear();
         // The skills menu is the composer's: typing draws the composer, not the window.
         self.composer.edit(cx, |_, cx| cx.notify());
+        // A `/` typed reads the list now: the Workspace was not notified, so its render does not.
+        self.read_chat_skills(cx);
     }
 
-    pub(super) fn sync_chat_skills(&mut self, cx: &mut Context<Self>) {
+    /// The composer's text changed without an edit (its caret moved, or it blinked): a caret on a token reads the list
+    /// if no read has started. Cheap when there is nothing to read, as it runs at each blink.
+    pub(super) fn chat_skills_caret(&mut self, cx: &mut Context<Self>) {
+        let skills = &self.chat_skills;
+        if skills.rows.is_some() || skills.loading || skills.error.is_some() || !matches!(self.view, View::Chat) {
+            return;
+        }
+        self.read_chat_skills(cx);
+    }
+
+    pub(super) fn read_chat_skills(&mut self, cx: &mut Context<Self>) {
         let Some(account_gateway) = self.account_gateway() else {
             return;
         };
@@ -286,7 +298,7 @@ impl Workspace {
                         .child("Try again")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.chat_skills.error = None;
-                            this.sync_chat_skills(cx);
+                            this.read_chat_skills(cx);
                             cx.notify();
                         })),
                 );

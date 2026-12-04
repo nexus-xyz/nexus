@@ -1226,16 +1226,11 @@ pub(super) fn shortcut_rows() -> Vec<Row> {
 }
 
 /// The Assistant's own settings, each a native view (A24·e: ⌘K matches settings too, "Assistant › Approvals").
-/// Proactivity is a panel of the Approvals view and Projects are the Errands view's, so each opens that view.
+/// Projects are the Errands view's, so they open that view.
 const ASSISTANT_SETTINGS: &[(&str, &str, PageId)] = &[
     (
         "Approvals",
         "assistant nexus asks first ask before always allow spend limit rules revoke autonomy",
-        PageId::AgentApprovals,
-    ),
-    (
-        "Proactivity",
-        "assistant nexus how often writes first quiet hours do not disturb dial",
         PageId::AgentApprovals,
     ),
     (

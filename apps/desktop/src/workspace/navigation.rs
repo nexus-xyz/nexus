@@ -121,6 +121,10 @@ impl Workspace {
             self.settings.shell.account_ctx = None;
             self.settings.shell.views.clear();
         }
+        // The Library's reader ends with the Library; a page it showed goes on in the Workbench there.
+        if !matches!(self.view, View::Library) {
+            self.library.reader = None;
+        }
     }
 
     pub(super) fn cancel_navigation_restore(&mut self) {

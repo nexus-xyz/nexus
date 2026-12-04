@@ -86,7 +86,7 @@ fn a_start_answer_for_another_draft_leaves_this_one(cx: &mut TestAppContext) {
             draft: "draft-elsewhere".into(),
             id: "their-session".into(),
         };
-        assert!(!workspace.waits_for(&theirs), "another window's start goes there");
+        assert!(!workspace.waits_for(&theirs, cx), "another window's start goes there");
         workspace.on_code_events(vec![theirs], window, cx);
         assert_eq!(
             open_id(workspace).0,
@@ -109,7 +109,7 @@ fn a_start_answer_for_another_draft_leaves_this_one(cx: &mut TestAppContext) {
             draft: draft.clone(),
             id: "my-session".into(),
         };
-        assert!(workspace.waits_for(&ours));
+        assert!(workspace.waits_for(&ours, cx));
         workspace.on_code_events(vec![ours], window, cx);
         assert_eq!(open_id(workspace).0, "my-session");
         assert_eq!(workspace.code_form.starting, None);

@@ -32,6 +32,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let full = self.side.page_full();
+        // Read from the Library, the page fills the main view: ‹ Artifacts leads, Open in session joins Share, and Full
+        // view has nothing to add.
+        let reading = self.library_reading();
         h_flex()
             .h(px(height))
             .flex_none()
@@ -40,6 +43,7 @@ impl Workspace {
             .gap(px(4.))
             .border_b_1()
             .border_color(palette.border)
+            .when(reading, |header| header.child(self.render_library_back(narrow, cx)))
             .child(
                 div()
                     .flex_1()
@@ -50,21 +54,41 @@ impl Workspace {
                     .child(self.render_page_title(title, palette, cx))
                     .children(self.render_version_stepper(narrow, palette, cx)),
             )
+            .children(self.render_open_in_session(reading && !narrow, cx))
             .children(self.render_page_share(narrow, cx))
             .children(self.render_page_comments_button(palette, cx))
-            .child(self.render_page_actions(cx))
-            .child(
-                bar_button(
-                    "page-full-view",
-                    if full { Lucide::Minimize2 } else { Lucide::Maximize2 },
-                    palette,
+            .child(self.render_page_actions(reading && narrow, cx))
+            .when(!reading, |header| {
+                header.child(
+                    bar_button(
+                        "page-full-view",
+                        if full { Lucide::Minimize2 } else { Lucide::Maximize2 },
+                        palette,
+                    )
+                    .debug_selector(|| "page-full-view".into())
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(if full { "Leave full view (Esc)" } else { "Full view" }).build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_page_full_view(window, cx))),
                 )
-                .debug_selector(|| "page-full-view".into())
-                .tooltip(move |window, cx| {
-                    Tooltip::new(if full { "Leave full view (Esc)" } else { "Full view" }).build(window, cx)
-                })
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_page_full_view(window, cx))),
-            )
+            })
+    }
+
+    /// Open in session, when `shown` and the app knows the session the page came from.
+    fn render_open_in_session(&self, shown: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !shown || self.page_origin().is_none() {
+            return None;
+        }
+        Some(
+            Button::new("page-open-in-session")
+                .label("Open in session")
+                .ghost()
+                .flex_none()
+                .tooltip("Go to the session that made this page")
+                .debug_selector(|| "page-open-in-session".into())
+                .on_click(cx.listener(|this, _, window, cx| this.open_page_in_session(window, cx)))
+                .into_any_element(),
+        )
     }
 
     /// The title, with a caret that opens the session's artifacts (`artifact_switcher.rs`): in a chat or a Code session.
@@ -150,8 +174,9 @@ impl Workspace {
         )
     }
 
-    /// ⋯: the open page's actions. Reload first, then the Library's actions for its item (`page_menu`).
-    fn render_page_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// ⋯: the open page's actions. Reload first, then the Library's actions for its item (`page_menu`). `session_first`:
+    /// the header had no room for Open in session, so it leads the menu.
+    fn render_page_actions(&self, session_first: bool, cx: &mut Context<Self>) -> AnyElement {
         let workspace = cx.entity().downgrade();
         Button::new("page-actions")
             .icon(Lucide::Ellipsis)
@@ -166,6 +191,16 @@ impl Workspace {
                 let Some(workspace) = workspace.upgrade() else {
                     return menu;
                 };
+                if session_first && workspace.read(cx).page_origin().is_some() {
+                    let open = workspace.downgrade();
+                    menu = menu
+                        .item(PopupMenuItem::new("Open in session").on_click(move |_, window, cx| {
+                            if let Some(workspace) = open.upgrade() {
+                                workspace.update(cx, |this, cx| this.open_page_in_session(window, cx));
+                            }
+                        }))
+                        .separator();
+                }
                 let (reloads, more) = {
                     let this = workspace.read(cx);
                     (

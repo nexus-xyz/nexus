@@ -3444,8 +3444,8 @@
     },
     {
       "name": "agent",
-      "usage": "nexus agent <ask|chat> [options]",
-      "description": "Nexus, the same one as @nexus in Slack, with its memory and saved model. It never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
+      "usage": "nexus agent <ask|chat|pause|resume> [options]",
+      "description": "Nexus, the same one as @nexus in Slack, with its memory and saved model. An ask never runs a write: it prints the Nexus UI page where you approve one. Needs NEXUS_AGENTS_API_URL, the agent API's address. Any other nexus agent command is nexus agents",
       "flags": [],
       "examples": [
         "nexus agent ask \"What did I decide about the launch?\"",
@@ -3488,6 +3488,20 @@
               "description": "A catalog model id for this answer (default: your saved model)"
             }
           ],
+          "examples": []
+        },
+        {
+          "name": "agent pause",
+          "usage": "nexus agent pause",
+          "description": "Pause Nexus for you in this organization: it sends nothing of its own, starts no sessions and holds routines",
+          "flags": [],
+          "examples": []
+        },
+        {
+          "name": "agent resume",
+          "usage": "nexus agent resume",
+          "description": "Resume Nexus for you in this organization",
+          "flags": [],
           "examples": []
         }
       ]

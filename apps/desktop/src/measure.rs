@@ -313,6 +313,13 @@ pub mod renders {
         }
     }
 
+    /// Stop counting the reply and give its tally's line, for a test that measures frames headless.
+    #[cfg(test)]
+    pub fn reply_summary() -> String {
+        REPLY_COUNTING.store(false, Ordering::Relaxed);
+        REPLY.lock().map(|mut tally| tally.summary()).unwrap_or_default()
+    }
+
     /// The reply is drawn: log the counts and stop counting.
     pub fn reply_ended() {
         if REPLY_COUNTING.swap(false, Ordering::Relaxed)

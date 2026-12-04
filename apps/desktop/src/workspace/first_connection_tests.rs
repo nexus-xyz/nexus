@@ -147,7 +147,7 @@ pub(crate) fn start_first_turn_from_added_projects(
     workspace.update_in(&mut cx, |workspace, window, cx| {
         assert!(Progress::load().is_none());
         workspace.open_new_code(window, cx);
-        assert!(workspace.waits_for(&created));
+        assert!(workspace.waits_for(&created, cx));
         workspace.on_code_events(vec![created], window, cx);
         assert_local_relaunch_skips_chooser(workspace, window, cx);
     });
@@ -610,7 +610,7 @@ fn first_connection_keeps_a_rejected_start_in_its_original_project(cx: &mut Test
             draft: "draft-one".into(),
             error: "The server no longer exists.".into(),
         };
-        assert!(workspace.waits_for(&failed));
+        assert!(workspace.waits_for(&failed, cx));
         workspace.on_code_events(vec![failed], window, cx);
         // New session has one draft: the failed prompt comes back under what is typed, and its note stays with its
         // project.
