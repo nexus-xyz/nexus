@@ -81,16 +81,78 @@ fn thought_level(effort: Effort) -> Option<&'static str> {
 /// said. Auto without agy's `auto` also passes `--sandbox`, so `proceed-in-sandbox` has a sandbox to run in. agy reads
 /// them as it starts, for that run. The conversation's id goes in `session/load`, not on the command line.
 pub fn args(mode: PermissionMode, sandbox: bool, auto: Option<bool>) -> Vec<String> {
+    let launch = LaunchSettings::new(mode, sandbox, auto);
     let mut args = Vec::new();
-    if sandboxed(mode, sandbox, auto) {
+    if launch.sandbox {
         args.push(SANDBOX_FLAG.to_string());
     }
-    if let Some(permission) = tool_permission(mode, auto) {
+    if let Some(permission) = launch.permission {
         args.push("--settings".to_string());
         args.push(json!({ "toolPermission": permission }).to_string());
     }
     args.push("acp".to_string());
     args
+}
+
+/// Settings agy reads once, before ACP opens the conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LaunchSettings {
+    sandbox: bool,
+    permission: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminalStatus {
+    Available,
+    Sandboxed,
+    RestartRequired,
+}
+
+impl LaunchSettings {
+    pub(crate) fn new(mode: PermissionMode, sandbox: bool, auto: Option<bool>) -> Self {
+        Self {
+            sandbox: sandboxed(mode, sandbox, auto),
+            permission: tool_permission(mode, auto),
+        }
+    }
+
+    pub(crate) fn terminal_status(self, expected: Self) -> TerminalStatus {
+        if self.sandbox {
+            TerminalStatus::Sandboxed
+        } else if self != expected {
+            TerminalStatus::RestartRequired
+        } else {
+            TerminalStatus::Available
+        }
+    }
+
+    pub(crate) fn mode_settings(
+        self,
+        mode: PermissionMode,
+        auto: Option<bool>,
+        tools: Option<Toolsets>,
+        expected: Self,
+    ) -> ModeSettings {
+        let mode_id = acp_mode_id(mode, auto);
+        let mut settings = vec![("modeId", mode_id.into())];
+        if let Some(permission) = self.permission {
+            settings.push(("toolPermission", permission.into()));
+        }
+        if self.sandbox {
+            settings.push((SANDBOX_FLAG, "on".into()));
+        }
+        if let Some(tools) = tools {
+            settings.push(("nexus_app tools", self.permission.unwrap_or(mode_id).into()));
+            let terminal = match self.terminal_status(expected) {
+                TerminalStatus::Sandboxed => "unavailable in the sandbox",
+                TerminalStatus::RestartRequired => "unavailable until Antigravity restarts",
+                TerminalStatus::Available if tools.terminal => "offered",
+                TerminalStatus::Available => "unavailable",
+            };
+            settings.push(("Terminal tools", terminal.into()));
+        }
+        ModeSettings(settings)
+    }
 }
 
 /// The page guidance's line for agents whose tool answers reach the app, which then shows a published page as a card;
@@ -321,30 +383,9 @@ impl Harness for Antigravity {
         false
     }
 
-    /// The flags follow what agy's last run said of `auto` ([`RunFacts`]); the ACP mode follows the running session's
-    /// answer. Both read `run.auto_offered` here.
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
-        let mut settings = vec![("modeId", acp_mode_id(mode, run.auto_offered).to_string())];
-        if let Some(permission) = tool_permission(mode, run.auto_offered) {
-            settings.push(("toolPermission", permission.to_string()));
-        }
-        let sandbox = sandboxed(mode, run.sandbox, run.auto_offered);
-        if sandbox {
-            settings.push((SANDBOX_FLAG, "on".into()));
-        }
-        if let Some(tools) = run.app_tools {
-            let policy = tool_permission(mode, run.auto_offered).unwrap_or(acp_mode_id(mode, run.auto_offered));
-            settings.push(("nexus_app tools", policy.into()));
-            let terminal = if sandbox {
-                "unavailable in the sandbox"
-            } else if tools.terminal {
-                "offered"
-            } else {
-                "unavailable"
-            };
-            settings.push(("Terminal tools", terminal.into()));
-        }
-        ModeSettings(settings)
+        let launch = LaunchSettings::new(mode, run.sandbox, run.auto_offered);
+        launch.mode_settings(mode, run.auto_offered, run.app_tools, launch)
     }
 
     fn no_auto_reason(&self) -> Option<&'static str> {

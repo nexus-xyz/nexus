@@ -79,7 +79,21 @@ impl Workbench {
                 .remove(&(thread.into(), command.into()))
                 .unwrap_or_else(|| "native_execution_unintercepted".into())
         };
+        let mode = self.record(thread)?.summary.permission_mode;
+        let status = self.antigravity_terminal_status(live, mode);
         let reason = match code.as_str() {
+            "agent_own_shell" if status == Some(crate::harness::antigravity::TerminalStatus::Sandboxed) => {
+                format!(
+                    "{} launched with its sandbox. Nexus withholds Terminal tools.",
+                    harness.label()
+                )
+            }
+            "agent_own_shell" if status == Some(crate::harness::antigravity::TerminalStatus::RestartRequired) => {
+                format!(
+                    "{} runs this command in its own shell. Terminal tools need a restart.",
+                    harness.label()
+                )
+            }
             "agent_own_shell" if injected => format!("{} ran this command in its own shell.", harness.label()),
             "agent_own_shell" => format!(
                 "{} has no shared terminal yet, so it runs commands in its own shell.",
@@ -93,7 +107,6 @@ impl Workbench {
             "terminal_spawn_failed" => "The shared executor confirmed that its process failed to start.".into(),
             _ => "The provider bypassed shared terminal routing; the cause is unknown.".into(),
         };
-        let mode = self.record(thread)?.summary.permission_mode;
         let now = crate::now_ms();
         let info = Info {
             id: uuid::Uuid::new_v4().to_string(),

@@ -180,11 +180,14 @@ fn main() {
                 }
             }
             // agy 1.5.24 takes HTTP MCP servers without advertising mcpCapabilities.
-            Some("initialize") if let Some(version) = &agy_version => say(answer(json!({
-                "protocolVersion": 1,
-                "agentInfo": { "name": "fake agy", "version": version },
-                "agentCapabilities": { "loadSession": true },
-            }))),
+            Some("initialize") if let Some(version) = &agy_version => {
+                let running = std::env::var_os("NEXUS_SESSION_ID").is_some();
+                let mut initialized = json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}});
+                if !running || std::env::var_os("FAKE_AGY_NO_LIVE_VERSION").is_none() {
+                    initialized["agentInfo"] = json!({"name":"fake agy","version":version});
+                }
+                say(answer(initialized));
+            }
             Some("initialize") => say(answer(json!({
                 "protocolVersion": 1,
                 "agentInfo": { "name": "fake agy", "version": "0.0.0-fake" },
@@ -329,7 +332,14 @@ fn main() {
                     .and_then(|text| text.lines().next())
                     .unwrap_or_default()
                     .to_string();
-                if let Some(app) = &app_tools
+                if !grok
+                    && std::env::var_os("FAKE_AGY_LIST_ON_PROMPT").is_some()
+                    && let Some(app) = &app_tools
+                {
+                    append("prompt-tools", &app.request("tools/list", json!({})).to_string());
+                }
+                if grok
+                    && let Some(app) = &app_tools
                     && let Some((tool, args)) = app_http::call(&text)
                 {
                     let name = format!("nexus_app__{tool}");
@@ -416,7 +426,8 @@ fn main() {
                     }
                     assert_eq!(selected, Some("allow-once"));
                 }
-                if let Some(app) = &app_tools
+                if grok
+                    && let Some(app) = &app_tools
                     && let Some((tool, args)) = app_http::call(&text)
                 {
                     say(update(app_http::run(app, tool, args, &append)));
@@ -442,6 +453,16 @@ fn main() {
                     continue;
                 }
                 let allowed = matches!(selected, Some("allow" | "allow-once"));
+                if allowed
+                    && !grok
+                    && std::env::var_os("FAKE_AGY_TRY_TERMINAL").is_some()
+                    && let Some(app) = &app_tools
+                {
+                    let result = app.request("tools/call", json!({
+                        "name":"terminal_run", "arguments":{"command":"printf review-fixture", "request_id":"live-mode"}
+                    }));
+                    append("terminal-attempt", &result.to_string());
+                }
                 let status = if allowed { "completed" } else { "failed" };
                 say(update(
                     json!({ "sessionUpdate": "tool_call_update", "toolCallId": "call-ls", "status": status, "rawOutput": "notes.txt" }),

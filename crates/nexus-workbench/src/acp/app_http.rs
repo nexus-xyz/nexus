@@ -56,7 +56,7 @@ impl Driver {
     pub(super) fn initialize_app_http(&mut self, result: &Value) -> Vec<Out> {
         let http = advertises_http(result);
         if let Some(probe) = &self.app_http_capability
-            && (probe.supported != http || self.version.is_some() && probe.version != self.version)
+            && (probe.supported != http || probe.version != self.version)
         {
             probe.stale.store(true, Ordering::Relaxed);
         }
@@ -66,7 +66,9 @@ impl Driver {
         if !(app.supports)(http, self.version.as_deref()) {
             let text = app_http_unavailable(&self.profile.name);
             if app.shell_disabled_at_launch {
-                return Self::fail(text);
+                let mut out = vec![Out::AppToolsUnavailable];
+                out.extend(Self::fail(text));
+                return out;
             }
             self.mcp.app_servers.session_tools = None;
             self.mcp.servers.retain(|server| server["name"] != orchestra::SERVER);

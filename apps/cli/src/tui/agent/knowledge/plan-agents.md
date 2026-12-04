@@ -21,7 +21,7 @@ nexus agy -p "hello"    # arguments go to agy unchanged
 Nexus Desktop sessions with Antigravity 1.5.24 or later can use subsession and Terminal tools.
 Antigravity applies its own permission mode to these calls. Nexus passes its approval requests to you.
 Antigravity keeps its own shell and prefers the Terminal tab when the tools are available.
-Sandboxed runs can use subsession tools. Nexus withholds Terminal tools, so commands run in Antigravity's sandbox.
+Nexus withholds Terminal tools when Antigravity launches with its Sandbox switch or Auto fallback.
 
 ## Cursor
 

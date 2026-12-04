@@ -44,6 +44,20 @@ impl Workbench {
         result
     }
 
+    fn check_terminal_launch(&self, thread: &str, mode: PermissionMode) -> Result<(), String> {
+        use crate::harness::antigravity::TerminalStatus;
+
+        match self.live(thread).and_then(|live| self.antigravity_terminal_status(&live, mode)) {
+            Some(TerminalStatus::Sandboxed) => {
+                Err("terminal_sandboxed: This run uses the agent's sandboxed shell.".into())
+            }
+            Some(TerminalStatus::RestartRequired) => {
+                Err("terminal_restart_required: Send a message after this turn to restart the agent with its current settings.".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Whether a command started here carries the commit trailer hook ([`crate::Host::marks_commits`]). Agents run
     /// `git commit` in these terminals, not in their own process, so the hook their launch set must be here too.
     async fn terminal_marks_commits(&self, scope: &str) -> bool {
@@ -79,6 +93,9 @@ impl Workbench {
             return Err("terminal_not_found".into());
         }
         let mode = record.summary.permission_mode;
+        if !human {
+            self.check_terminal_launch(thread, mode)?;
+        }
         let terminals = &self.inner.terminals;
         if op == "list" {
             let entries = terminals.history(&scope, thread)?;
@@ -171,6 +188,9 @@ impl Workbench {
                 let marked = self.terminal_marks_commits(&scope).await;
                 if !valid() {
                     return Err("terminal_not_found".into());
+                }
+                if !human {
+                    self.check_terminal_launch(thread, self.record(thread)?.summary.permission_mode)?;
                 }
                 process::start(&entry, human, &self.config().shell, None, marked)?;
             }

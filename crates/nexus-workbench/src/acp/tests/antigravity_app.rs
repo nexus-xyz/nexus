@@ -33,7 +33,7 @@ fn antigravity_checks_the_live_version_without_an_http_advertisement() {
             .as_str()
             .expect("Antigravity system prompt");
         assert!(append.contains("viewer link"));
-        for hint in ["Prefer terminal_run", "wait_sessions", "report_to_parent"] {
+        for hint in ["Prefer terminal_run", "Call list_projects", "report_to_parent"] {
             assert_eq!(append.contains(hint), offered, "{version}: {hint}");
         }
         assert!(!append.contains("nexus_app__terminal_run"));
