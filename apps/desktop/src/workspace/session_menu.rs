@@ -318,16 +318,18 @@ impl Workspace {
             .gateway_view(cx)
             .and_then(|gateway| gateway.session_here(&session.id));
         let picked = sb.filter.picked.has(&session.id);
-        let mark_slot = if picked {
-            super::sidebar::picked_mark(palette)
+        let state_mark = if picked {
+            Some(super::sidebar::picked_mark(palette))
         } else {
-            super::sidebar::state_slot(match cloud {
+            match cloud {
                 Some(_) if mark == crate::code::Status::Idle && gateway_here.is_none() => {
                     Some(super::sidebar_machines::cloud_glyph(palette))
                 }
                 _ => super::sidebar::row_mark(mark).map(|mark| super::sidebar::status_mark(&session.id, mark, palette)),
-            })
+            }
         };
+        let marked = state_mark.is_some();
+        let mark_slot = super::sidebar::state_slot(state_mark);
         let state = if actions_open {
             actions.into_any_element()
         } else {
@@ -345,25 +347,43 @@ impl Workspace {
                 ))
                 .into_any_element()
         };
-        let tail = h_flex()
+        let agent_name = crew || session.handoff_from.is_some();
+        let pull = pull_icon_of(&session.id, palette);
+        let local = gateway_here == Some(true);
+        let meta_shown = agent_name || pull.is_some() || local || machine_state.is_some();
+        let meta = h_flex()
             .flex_none()
             .h_full()
             .items_center()
             .gap(px(6.))
-            .when(crew || session.handoff_from.is_some(), |tail| {
-                tail.child(
+            .when(agent_name, |meta| {
+                meta.child(
                     div()
                         .text_size(px(11.))
                         .text_color(palette.faint)
                         .child(crate::agents::ui(session.agent).short_name()),
                 )
             })
-            .children(pull_icon_of(&session.id, palette))
-            .when(gateway_here == Some(true), |tail| {
-                tail.child(super::gateway_rows::local_tag(palette))
-            })
-            .children(machine_state)
-            .child(state);
+            .children(pull)
+            .when(local, |meta| meta.child(super::gateway_rows::local_tag(palette)))
+            .children(machine_state);
+        // Beside the pull request icon or a tag, an empty state slot and its gap would leave a blank at the row's end:
+        // the slot folds away there and opens, at the hover pace, when a mark or the hover actions take it. A row with nothing else
+        // in its tail keeps the empty slot, so idle titles still end in one column. A snoozed or settled row keeps it
+        // too: its return button stays in the tab order. Folded, the slot still paints, so "…" stays a tab stop.
+        let folds = meta_shown && aside.is_none();
+        let state = motion::collapse_width(
+            SharedString::from(format!("session-state-{}", session.id)),
+            folds && !marked && !actions_open,
+            0.,
+            super::sidebar::ROW,
+            h_flex()
+                .h_full()
+                .items_center()
+                .when(meta_shown, |slot| slot.pl(px(6.)))
+                .child(state),
+        );
+        let tail = h_flex().flex_none().h_full().items_center().child(meta).child(state);
         let row = thread_row_marked(
             SharedString::from(format!("code-{}", session.id)),
             session.title.clone().into(),
