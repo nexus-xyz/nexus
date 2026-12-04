@@ -129,6 +129,7 @@ fn theme(cx: &mut App) {
     )));
 }
 fn install_source(workspace: &mut Workspace, source: &Source, rpc: &Rpc) {
+    workspace.side.ide_beta = true;
     workspace.fixture_terminal_views();
     let Source::Local { data, scope } = source else {
         panic!("local fixture source")

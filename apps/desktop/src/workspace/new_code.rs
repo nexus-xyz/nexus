@@ -3769,6 +3769,35 @@ impl Workspace {
     }
 
     pub(super) fn render_new_code(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let link_note = self.link_note.as_ref().map(|note| {
+            home_note(
+                note.text.clone(),
+                self.render_link_note_actions(note, palette, cx),
+                palette,
+            )
+        });
+        if self.ide_active() {
+            return div()
+                .id("ide-project-chat")
+                .debug_selector(|| "ide-project-chat".into())
+                .size_full()
+                .overflow_y_scroll()
+                .child(
+                    v_flex()
+                        .min_h_full()
+                        .w_full()
+                        .justify_end()
+                        .p(px(crate::side::INSET))
+                        .gap(px(8.))
+                        .children(self.render_usage_warning(palette, cx))
+                        .children(self.render_setup_line(palette, cx))
+                        .children(link_note)
+                        .children(self.render_home_read_only(palette, cx))
+                        .child(self.composer.element())
+                        .child(self.render_where_line(false, palette, cx)),
+                )
+                .into_any_element();
+        }
         // The art behind the window marks this screen, and its "Background" button is last, over the scrolling column,
         // so it takes its clicks.
         let (art, background) = self.render_backdrop(palette, cx);
@@ -3810,13 +3839,7 @@ impl Workspace {
                         self.render_setup_line(palette, cx)
                             .map(|line| div().mt(px(12.)).child(line)),
                     )
-                    .children(self.link_note.as_ref().map(|note| {
-                        home_note(
-                            note.text.clone(),
-                            self.render_link_note_actions(note, palette, cx),
-                            palette,
-                        )
-                    }))
+                    .children(link_note)
                     .children(
                         self.render_home_read_only(palette, cx)
                             .map(|line| div().mt(px(12.)).child(line)),
@@ -3833,7 +3856,7 @@ impl Workspace {
                     })),
             ),
         );
-        root.child(background)
+        root.child(background).into_any_element()
     }
 }
 

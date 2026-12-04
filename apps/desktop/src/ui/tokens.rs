@@ -50,6 +50,9 @@ pub const FOCUS_RING: f32 = 2.;
 pub const COMPOSER_PADDING: f32 = 10.;
 
 /// The height of the heads that use it: the sidebar's and the main pane's top bar. Icons center on 22.
+/// Monospace face for source buffers and their gutters.
+pub const CODE_FONT: &str = "Geist Mono";
+
 pub const HEAD: f32 = 44.;
 
 /// A hairline's weight: the dividers between panes and the rule under the window's head. Colour is `Palette::border`.

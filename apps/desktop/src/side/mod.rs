@@ -8,6 +8,7 @@ pub(crate) mod file_lifetime;
 pub mod file_view;
 pub mod files;
 mod git_identity;
+mod language_server;
 pub mod pdf;
 pub mod server;
 pub mod shared_terminals;
