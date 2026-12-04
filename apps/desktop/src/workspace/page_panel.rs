@@ -221,6 +221,9 @@ impl PagePanel {
             comments_shown: false,
             selection: None,
             card: None,
+            comment_mode: false,
+            comments_seen: None,
+            pin_preview: None,
             _title: None,
         }
     }
