@@ -524,10 +524,10 @@ impl Workspace {
             }
             None => {
                 self.open_clone_in_menu(window, cx);
-                self.clones.form.as_mut().map(|form| {
-                    form.picked = Some(name.into());
-                    form.source.clone()
-                })
+                self.clones
+                    .form()
+                    .cloned()
+                    .map(|form| form.update(cx, |form, _| form.pick(name.into())))
             }
         };
         if let Some(source) = source {

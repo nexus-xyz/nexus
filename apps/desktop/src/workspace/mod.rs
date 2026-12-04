@@ -2358,7 +2358,7 @@ impl Workspace {
 
     /// Whether this window waits for `event`, a reply to what it asked (`windows::Reach::Waiting`): a session it is
     /// starting, or a clone it runs.
-    pub(crate) fn waits_for(&self, event: &CodeEvent) -> bool {
+    pub(crate) fn waits_for(&self, event: &CodeEvent, cx: &App) -> bool {
         match event {
             // The window that started it, by its draft view: not every window that waits on a start.
             CodeEvent::Created { draft, .. } | CodeEvent::StartFailed { draft, .. } => {
@@ -2366,7 +2366,7 @@ impl Workspace {
                     || self.local_mode.starts.contains_key(draft)
                     || matches!(&self.view, View::Code(view) if view.is_draft() && view.id == *draft)
             }
-            CodeEvent::Cloned(_) => self.cloning(),
+            CodeEvent::Cloned(_) => self.cloning(cx),
             _ => false,
         }
     }

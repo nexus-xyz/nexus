@@ -69,7 +69,7 @@ fn the_dialog_opens_on_the_folder_field_switches_modes_and_locks_a_running_clone
         assert_eq!(clone.source.read(cx).value().as_ref(), "owner/repo");
         assert_eq!(clone.parent.read(cx).value().as_ref(), "~");
         assert!(
-            workspace.clones.form.is_none(),
+            workspace.clones.form().is_none(),
             "remote selection never opens a local clone"
         );
         workspace

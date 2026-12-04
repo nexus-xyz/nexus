@@ -9,19 +9,35 @@
 
 use super::clone_form::CloneForm;
 use super::server_folder::ServerFolder;
+use gpui_kit::{App, Entity, Subscription};
 
 #[derive(Default)]
 pub(super) struct Clones {
-    /// This computer's clone form, in the Add a project popover or the missing-repository dialog.
-    pub(super) form: Option<CloneForm>,
+    /// This computer's clone form, in the Add a project popover or the missing-repository dialog, with the window's
+    /// subscriptions to it.
+    form: Option<(Entity<CloneForm>, [Subscription; 2])>,
     /// The "A folder on <server>" field under a server's head, in the sidebar or in the new session's menu.
     pub(super) server: Option<ServerFolder>,
 }
 
 impl Clones {
+    /// This computer's clone form, while it is open.
+    pub(super) fn form(&self) -> Option<&Entity<CloneForm>> {
+        self.form.as_ref().map(|(form, _)| form)
+    }
+
+    /// Open `form`, replacing the one open, with the window's subscriptions to it.
+    pub(super) fn open_form(&mut self, form: Entity<CloneForm>, subscriptions: [Subscription; 2]) {
+        self.form = Some((form, subscriptions));
+    }
+
+    pub(super) fn close_form(&mut self) {
+        self.form = None;
+    }
+
     /// Whether a clone from this computer's form is running: its result comes back to the window (`windows.rs`).
-    pub(super) fn window_cloning(&self) -> bool {
-        self.form.as_ref().is_some_and(|form| form.running.is_some())
+    pub(super) fn window_cloning(&self, cx: &App) -> bool {
+        self.form().is_some_and(|form| form.read(cx).running.is_some())
     }
 
     /// Whether a clone from the server field is running.
@@ -43,7 +59,7 @@ impl Clones {
     }
 
     /// Whether anything is being added or cloned, here or on a server.
-    pub(super) fn busy(&self) -> bool {
-        self.window_cloning() || self.server_busy()
+    pub(super) fn busy(&self, cx: &App) -> bool {
+        self.window_cloning(cx) || self.server_busy()
     }
 }

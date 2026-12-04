@@ -1657,7 +1657,7 @@ impl Workspace {
             self.choose_worktree(window, cx);
         }
         if self.overlay.launch_menu() == Some(LaunchMenu::Project) {
-            self.drop_idle_menu_clone();
+            self.drop_idle_menu_clone(cx);
             self.drop_idle_menu_server_folder();
             // A list that failed or had no GitHub sign-in is read again: GitHub may be connected since.
             if !self.is_local() && !matches!(self.github_picks(), Some(Ok(_))) {
@@ -2117,7 +2117,7 @@ impl Workspace {
             (Some(project), _) => self.open_new_code_in(project, window, cx),
             // A server with no project yet: the project menu offers a folder there, or a clone (`ProjectPicker`).
             (None, Some(server)) => {
-                self.drop_idle_menu_clone();
+                self.drop_idle_menu_clone(cx);
                 self.drop_idle_menu_server_folder();
                 self.open_overlay(Overlay::LaunchMenu(LaunchMenu::Project));
                 self.open_server_folder_in_menu(server, false, window, cx);
