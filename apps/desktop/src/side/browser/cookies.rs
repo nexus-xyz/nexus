@@ -1,5 +1,6 @@
 //! "Import sign-ins", as the Nexus app's (`cookie-import.tsx` and `cookie-import-model.ts`): the
-//! chosen sites' cookies, copied from a browser profile on this computer into this session's browser only. Finding the
+//! chosen sites' cookies, copied from a browser profile on this computer into the website profile of the Nexus sign-in
+//! (`nexus_browser::profile`), which every browser of that sign-in on this computer shares. Finding the
 //! profiles and reading their cookies is `nexus_browser::cookies`, shared with the Nexus app. This writes them into
 //! the engine's cookie store through the page's DevTools Protocol (`Network.setCookie`), and holds the form.
 
@@ -13,8 +14,9 @@ use serde_json::{Value, json};
 use crate::palette::Palette;
 
 /// What the form says above its fields.
-pub const INTRO: &str = "Copy the sign-in cookies of these sites from your browser into this session's browser only. \
-                         Nothing leaves this computer.";
+pub const INTRO: &str = "Copy the sign-in cookies of these sites from your browser into Nexus's browser for this \
+                         Nexus sign-in. Every session on this computer with this sign-in can use them, and so can each \
+                         agent you let use one of those browsers. Nothing leaves this computer.";
 /// What the import says when no tab has a page to write through.
 pub const NO_PAGE: &str = "Open a page in this session's Browser first.";
 
@@ -470,5 +472,16 @@ mod tests {
             Some((8, false))
         );
         assert_eq!(set_answer(r#"{"method":"Page.loadEventFired"}"#), None);
+    }
+
+    #[test]
+    fn the_intro_names_who_shares_the_imported_sign_ins() {
+        // The website profile is the sign-in's (`nexus_browser::profile::scope`), not the session's.
+        assert!(!INTRO.contains("only"), "{INTRO}");
+        assert!(
+            INTRO.contains("Every session on this computer with this sign-in"),
+            "{INTRO}"
+        );
+        assert!(INTRO.contains("agent"), "{INTRO}");
     }
 }
