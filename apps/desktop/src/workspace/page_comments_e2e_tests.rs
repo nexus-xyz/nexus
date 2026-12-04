@@ -5,7 +5,7 @@ use super::super::Workspace;
 use super::super::navigation::test_backend::BackendProbe;
 use super::retry_tests::{FRESH, draw, open, workspace};
 use crate::gateway::Verb;
-use gpui_kit::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 /// The page's comments path, as the list calls it.
@@ -119,6 +119,44 @@ fn the_list_is_the_same_popover_narrow_and_in_full_view(cx: &mut TestAppContext)
             json!({ "body": "Ship it", "version": 1 }),
         ]
     );
+}
+
+#[gpui_kit::test]
+fn a_comment_click_survives_the_workbench_slide(cx: &mut TestAppContext) {
+    let backend = gateway(json!([]));
+    let (workspace, cx) = workspace(cx, &backend);
+    cx.simulate_resize(size(px(1000.), px(760.)));
+    workspace.update_in(cx, |workspace, window, cx| workspace.close_side_drawer(window, cx));
+    draw(cx);
+    cx.executor().advance_clock(crate::motion::PANEL);
+    draw(cx);
+    assert!(cx.debug_bounds("side-pane").is_none());
+
+    open(&workspace, FRESH, cx);
+    workspace.update(cx, |workspace, cx| workspace.toggle_page_comments(cx));
+    let before_press = crate::motion::PANEL / 3;
+    cx.executor().advance_clock(before_press);
+    draw(cx);
+    let field = cx.debug_bounds("page-comments-field").expect("the list has its field");
+    cx.simulate_click(field.center(), Modifiers::none());
+    draw(cx);
+    cx.simulate_input("Looks good");
+    draw(cx);
+
+    let slide_end = cx.debug_bounds("side-pane").expect("the pane is sliding").right();
+    let send = cx.debug_bounds("page-comment-send").expect("the field has Comment");
+    cx.simulate_mouse_down(send.center(), MouseButton::Left, Modifiers::none());
+    assert!(posted(&backend).is_empty());
+
+    cx.executor().advance_clock(crate::motion::PANEL - before_press);
+    draw(cx);
+    let settled = cx.debug_bounds("side-pane").expect("the pane settled");
+    assert!(settled.right() < slide_end, "the drawer slides left as it settles");
+    let send_at_rest = cx.debug_bounds("page-comment-send").expect("Comment stays visible");
+    assert!(send_at_rest.contains(&send.center()));
+    cx.simulate_mouse_up(send.center(), MouseButton::Left, Modifiers::none());
+    draw(cx);
+    assert_eq!(posted(&backend), vec![json!({ "body": "Looks good", "version": 1 })]);
 }
 
 #[gpui_kit::test]

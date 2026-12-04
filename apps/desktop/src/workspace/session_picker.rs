@@ -48,6 +48,7 @@ impl Workspace {
                 id: model.id.clone(),
                 name: model.name.clone(),
                 efforts: Vec::new(),
+                synthetic_default: false,
                 resolved_id: None,
                 fast: false,
             })

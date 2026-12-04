@@ -790,10 +790,15 @@ impl CodeRunner {
             ..Config::default()
         };
         // `new` recovers the sessions the last owner left: it may start tasks, so it runs inside the runtime.
-        let workbench = {
+        let machine = Arc::new(GpuiMachine {
+            host: host.clone(),
+            home,
+        });
+        let api = {
             let _entered = runtime.enter();
-            Workbench::new(store, host.clone(), config)?
+            Arc::new(Api::open(store, host.clone(), config, machine)?)
         };
+        let workbench = api.workbench().clone();
         // This app owns the store: its hooks run here, and a failed one shows a notification. Tests never read the
         // person's own hooks.
         #[cfg(not(test))]
@@ -809,11 +814,6 @@ impl CodeRunner {
             log::warn!("branch prefix {prefix}: {error}");
         }
         apply_accounts(&workbench, &settings);
-        let machine = Arc::new(GpuiMachine {
-            host: host.clone(),
-            home,
-        });
-        let api = Arc::new(Api::new(workbench.clone(), machine));
         // The pull request watch runs with the store, as the sessions do.
         if loops.pull_watch {
             crate::pr_watch::start(workbench.clone(), &runtime);

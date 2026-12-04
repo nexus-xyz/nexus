@@ -37,6 +37,11 @@ impl LocalAgentT for Grok {
         Box::pin(async { None })
     }
 
+    /// The profile cache omits hidden models and can lag the models Grok accepts.
+    fn models_are_complete(&self, _version: Option<&str>) -> bool {
+        false
+    }
+
     fn models<'a>(
         &self,
         _program: &'a Path,
