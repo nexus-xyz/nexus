@@ -32,6 +32,14 @@ pub(crate) enum CardOn {
     Thread(String),
 }
 
+/// Where the card opens: at a point in the page's pixels (a click, a pin, a selection), or beside the comments list,
+/// for a thread opened from its row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum CardAt {
+    Point(f32, f32),
+    List,
+}
+
 /// What the Workspace hears: the card closed.
 pub(crate) enum CardEvent {
     Close,
@@ -40,8 +48,7 @@ pub(crate) enum CardEvent {
 pub(crate) struct PageCommentCard {
     rail: Entity<PageCommentsRail>,
     on: CardOn,
-    /// Where it opened, in the page's pixels.
-    at: (f32, f32),
+    at: CardAt,
     field: Entity<TextareaState>,
     sending: bool,
     /// The rail's reads when the card took its thread: a thread missing from a later read is gone.
@@ -66,7 +73,7 @@ impl PageCommentCard {
     pub(crate) fn new(
         rail: Entity<PageCommentsRail>,
         on: CardOn,
-        at: (f32, f32),
+        at: CardAt,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -113,8 +120,8 @@ impl PageCommentCard {
         (field, subscription)
     }
 
-    /// Where it opened, in the page's pixels.
-    pub(crate) fn at(&self) -> (f32, f32) {
+    /// Where it opened.
+    pub(crate) fn at(&self) -> CardAt {
         self.at
     }
 

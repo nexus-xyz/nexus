@@ -89,41 +89,48 @@ pub fn open_count(threads: &[Thread]) -> usize {
     threads.iter().filter(|thread| thread.open()).count()
 }
 
-/// Which threads the rail lists.
+/// Which threads the list shows: the open ones, or all of them while the filter menu's Show resolved is checked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Filter {
     #[default]
     Open,
-    Resolved,
     All,
 }
 
 impl Filter {
-    pub const ALL: [Filter; 3] = [Filter::Open, Filter::Resolved, Filter::All];
+    /// The filter for the Show resolved check.
+    pub fn showing_resolved(show: bool) -> Self {
+        if show { Filter::All } else { Filter::Open }
+    }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Filter::Open => "Open",
-            Filter::Resolved => "Resolved",
-            Filter::All => "All",
-        }
+    /// Whether Show resolved is checked.
+    pub fn shows_resolved(self) -> bool {
+        self == Filter::All
     }
 
     pub fn shows(self, thread: &Thread) -> bool {
         match self {
             Filter::Open => thread.open(),
-            Filter::Resolved => !thread.open(),
             Filter::All => true,
         }
     }
+}
 
-    /// What the rail says when this filter lists nothing.
-    pub fn empty(self) -> &'static str {
-        match self {
-            Filter::Open => "No open comments.",
-            Filter::Resolved => "No resolved comments.",
-            Filter::All => "No comments yet.",
-        }
+/// What the list says when it has no thread to show: none at all, or only resolved ones it hides.
+pub fn empty_list(threads: &[Thread]) -> &'static str {
+    if threads.is_empty() {
+        "No comments yet."
+    } else {
+        "No open comments."
+    }
+}
+
+/// A thread's reply count as the list row says it: none says nothing.
+pub fn replies_label(thread: &Thread) -> Option<String> {
+    match thread.replies.len() {
+        0 => None,
+        1 => Some("1 reply".into()),
+        n => Some(format!("{n} replies")),
     }
 }
 
@@ -140,11 +147,6 @@ pub fn can_delete(comment: &Comment, owner: bool) -> bool {
 /// Whether Ask Nexus shows on `thread`: only the page's owner may ask, and only on an open thread.
 pub fn can_ask(thread: &Thread, owner: bool) -> bool {
     owner && thread.open()
-}
-
-/// Whether the head shows Ask Nexus on every open thread: the page is yours and more than one thread is open.
-pub fn can_ask_all(threads: &[Thread], owner: bool) -> bool {
-    owner && open_count(threads) > 1
 }
 
 /// The name a comment shows under.
