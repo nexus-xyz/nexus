@@ -475,6 +475,16 @@ pub fn thread_forgotten_text(count: u64) -> String {
     format!("Forgot {count} memory {}.", if count == 1 { "item" } else { "items" })
 }
 
+/// A forget's reply, line by line: the deleted items by name when the agent API sends them, else their count.
+pub fn thread_forgotten_lines(count: u64, notes: &[String]) -> Vec<String> {
+    if notes.is_empty() {
+        return vec![thread_forgotten_text(count)];
+    }
+    std::iter::once("Forgot:".to_string())
+        .chain(notes.iter().map(|note| format!("• {note}")))
+        .collect()
+}
+
 /// What the view says when a read or a forget fails.
 pub fn memory_problem(status: u16, body: Option<&Value>) -> Problem {
     view_problem(status, body, |detail| {
@@ -854,5 +864,15 @@ mod tests {
         ] {
             assert!(!line.contains("note"), "{line}");
         }
+    }
+
+    #[test]
+    fn a_forget_lists_what_it_deleted_or_counts_it() {
+        assert_eq!(thread_forgotten_lines(2, &[]), ["Forgot 2 memory items."]);
+        let notes = ["I prefer mornings".to_string(), "Owns the export".to_string()];
+        assert_eq!(
+            thread_forgotten_lines(2, &notes),
+            ["Forgot:", "• I prefer mornings", "• Owns the export"]
+        );
     }
 }
