@@ -346,6 +346,14 @@ fn started_line(serving: &Serving, id: &str) -> Option<String> {
     ))
 }
 
+/// How often the service reads its device link host's state.
+const LINK_CHECK: Duration = Duration::from_secs(2);
+
+/// The line for the device link host's state.
+pub fn link_line(state: &nexus_workbench::device_link::LinkState) -> String {
+    format!("Remote control link: {}.", state.describe())
+}
+
 /// Runs the service until `stop` turns true, then stops its agents the way quitting the desktop app does.
 pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<bool>, say: &dyn Fn(&str)) {
     let (wb, host) = (&serving.workbench, &serving.host);
@@ -398,6 +406,18 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
             wb.reap_idle();
         }
     };
+    // Where the device link host stands (LINK.md, Reliability), each time it changes.
+    let linked = async {
+        let mut shown = None;
+        loop {
+            tokio::time::sleep(LINK_CHECK).await;
+            let now = wb.link_state();
+            if shown.as_ref() != Some(&now) {
+                say(&link_line(&now));
+                shown = Some(now);
+            }
+        }
+    };
     let loops = async {
         tokio::join!(
             wb.run_session_sync_until_shutdown(),
@@ -405,7 +425,8 @@ pub async fn run(serving: &Serving, places: &Places, mut stop: watch::Receiver<b
             switch,
             desktop,
             started,
-            upkeep
+            upkeep,
+            linked
         )
     };
     tokio::select! {
