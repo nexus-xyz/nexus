@@ -1,6 +1,6 @@
 {
   "schema": "nexus-cli-commands/1",
-  "version": "0.45.0",
+  "version": "0.45.1-beta.1",
   "usage": "nexus <command> [options]",
   "globalFlags": [
     {
