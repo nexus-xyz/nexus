@@ -1872,6 +1872,7 @@ mod tests {
             Some(&Map::from_iter([("Q?".into(), json!("Yes"))])),
             Some(&json!({"type": "setMode"})),
         );
+        // nosemgrep: rust-permissive-default -- a test reads the answer it checks
         let allow: Value = serde_json::from_str(&allow).unwrap_or_default();
         assert_eq!(
             allow.pointer("/response/response/updatedInput/answers/Q?"),

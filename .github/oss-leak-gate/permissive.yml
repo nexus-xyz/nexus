@@ -1,0 +1,82 @@
+# Semgrep rules for defaults that relax a permission, a policy, device trust or Remote control. semgrep 1.186.
+# They run on every tracked file (`.github/scripts/leak_gate.py tree`), tested against `permissive.rs` and
+# `permissive.ts`.
+# A deliberate case keeps its line with a reason: `// nosemgrep: <rule id> -- <why this default is safe>`, on the line
+# or the line before. `nosemgrep-without-reason` fails a marker with no reason.
+
+rules:
+  - id: rust-permissive-default
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      A permission, policy, trust or control value falls back to a default that allows (`unwrap_or(true)`, or
+      `unwrap_or_default()` on a value whose default turns a check off). A missing or unreadable value then grants
+      access. Take the restrictive value, or mark the line `// nosemgrep: rust-permissive-default -- <reason>`.
+    patterns:
+      - pattern-either:
+          - pattern: $E.unwrap_or(true)
+          - pattern: $E.unwrap_or_default()
+          - pattern: "$E.map(|$V| $V.unwrap_or(true))"
+      - metavariable-regex:
+          metavariable: $E
+          # Anchored at the start, as every metavariable-regex is. Not "shallow".
+          regex: (?i).*(?:permi|polic|trust|control|(?<!sh)allow|approv|consent)
+    paths:
+      exclude:
+        - "**/tests/**"
+        - "*_tests.rs"
+        # Temporary: a separate change replaces Remote control's default under Gateway trust
+        # (`control_enabled_in`). Remove this entry with it.
+        - "**/crates/nexus-workbench/src/session_sync/control_storage.rs"
+
+  - id: rust-permissive-mode-arm
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      A missing value shares a match arm with a permissive mode (`None | Some("off") =>`). A config that names no mode
+      then gets the permissive one. Give `None` the restrictive arm, or mark the line
+      `// nosemgrep: rust-permissive-mode-arm -- <reason>`.
+    pattern-regex: >-
+      None\s*\|\s*Some\(\s*"(?i:off|none|disabled?|false|0|no|allow|allowed|allow_all|all|any|open|public|permissive|trust|trusted|trust_all|auto|auto_approve|bypass\w*|yolo|never|full|full_access|danger[\w-]*)"\s*\)|Some\(\s*"(?i:off|none|disabled?|false|0|no|allow|allowed|allow_all|all|any|open|public|permissive|trust|trusted|trust_all|auto|auto_approve|bypass\w*|yolo|never|full|full_access|danger[\w-]*)"\s*\)\s*\|\s*None
+
+  - id: rust-relaxation-test-name
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      This test's name says it pins a relaxation (no opt-in, no consent, auto-approval, trust in every device). Such a
+      test keeps a weaker check in place. Get a review, then add the name to this rule's allowlist with the reason.
+    patterns:
+      - pattern-regex: fn\s+(?P<NAME>\w*(?:no_opt_in|without_consent|auto_approve|trust_all)\w*)
+      - metavariable-regex:
+          metavariable: $NAME
+          # The allowlist, one name per line, each with its reason.
+          regex: >-
+            (?x)^(?!(?:
+            a_runner_that_only_waited_under_approvals_follows_gateway_s_list_with_no_opt_in
+            | a_computer_that_only_read_approvals_follows_gateway_trust_with_no_opt_in
+            )$)
+    # Temporary: a separate change replaces how a computer follows Gateway trust without an opt-in. Both allowlisted
+    # names above pin that behaviour. Remove them with it.
+
+  - id: ts-relaxation-test-name
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This test's title says it pins a relaxation (no opt-in, no consent, auto-approval, trust in every device). Such a
+      test keeps a weaker check in place. Get a review, then add the title to this rule's allowlist with the reason.
+    patterns:
+      - pattern-regex: \b(?:it|test)\(\s*["'`](?P<TITLE>[^"'`]*(?i:no.opt.in|without.consent|auto.approve|trust.all)[^"'`]*)["'`]
+      - metavariable-regex:
+          metavariable: $TITLE
+          # The allowlist, one title per line, each with its reason.
+          regex: ^(?!(?:a refusal without consent shows no prompt)$)
+    # "a refusal without consent shows no prompt" (apps/mobile): it checks that a refused write asks nothing, a
+    # restriction, not a relaxation.
+
+  - id: nosemgrep-without-reason
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      A `nosemgrep` marker for one of these rules, or one that names no rule, gives no reason. Write
+      `nosemgrep: <rule id> -- <why this default is safe>`.
+    pattern-regex: \bnosemgrep(?::(?=[^\n]*(?:permissive|relaxation))\s*[\w-]+(?:\s*,\s*[\w-]+)*)?\s*$

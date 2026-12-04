@@ -175,9 +175,11 @@ impl ChatShare {
                                 "people"
                             },
                         );
+                        // nosemgrep: rust-permissive-default -- a prefill; the Gateway enforces the share policy
                         this.allow_continue = current["allowContinue"].as_bool().unwrap_or(true);
                         let expiry = word(current, "expiresAt");
                         let expiry = if expiry.is_empty() {
+                            // nosemgrep: rust-permissive-default -- a prefill; the Gateway enforces expiry
                             this.policy["artifacts.external.expiry"]["maxDays"]
                                 .as_u64()
                                 .map(|days| format!("{days}d"))
@@ -304,6 +306,7 @@ impl ChatShare {
             return;
         }
         let allow_continue = self.allow_continue
+            // nosemgrep: rust-permissive-default -- the Gateway enforces the share policy
             && (!kind.outside() || self.policy["artifacts.external.continue"].as_bool().unwrap_or(true));
         let body = sharing::body(kind, &picks, &expiry, allow_continue, !latest);
         self.change(Verb::Post, format!("{}/share", path(&self.session)), Some(body), cx);
