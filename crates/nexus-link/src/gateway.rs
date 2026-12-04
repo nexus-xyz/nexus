@@ -131,7 +131,7 @@ fn jitter(wait: Duration) -> Duration {
 async fn rest(wait: Duration, stop: &mut watch::Receiver<bool>) -> bool {
     tokio::select! {
         _ = tokio::time::sleep(wait) => {},
-        () = crate::stopped(&stop) => {},
+        () = crate::stopped(stop) => {},
     }
     *stop.borrow()
 }
@@ -227,7 +227,7 @@ async fn control_loop(
     tokio::pin!(quiet);
     loop {
         tokio::select! {
-            () = crate::stopped(&stop) => {
+            () = crate::stopped(stop) => {
                 let _ = sink.send(Frame::Close(None)).await;
                 return Ended::Stopped;
             }

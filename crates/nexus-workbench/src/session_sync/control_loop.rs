@@ -592,15 +592,14 @@ impl Workbench {
         &self,
         backend: &dyn Backend,
         phone: &str,
-        id: &str,
-        thread: &str,
-        action: serde_json::Value,
+        command: nexus_link::message::Command,
         performer: &dyn Performer,
         state: &(dyn Fn(&str, Option<&str>) + Send + Sync),
     ) {
+        let (id, thread) = (command.id.as_str(), command.thread_id.as_str());
         let uuid =
             |value: &str| uuid::Uuid::try_parse(value).is_ok_and(|parsed| parsed.hyphenated().to_string() == value);
-        let Ok(action) = serde_json::from_value::<Action>(action) else {
+        let Ok(action) = serde_json::from_value::<Action>(command.action.clone()) else {
             return state("rejected", Some("invalid_action"));
         };
         if !uuid(id) || !uuid(thread) || !action.valid() {

@@ -149,16 +149,8 @@ impl Host {
                             reason: reason.map(String::from),
                         }));
                     };
-                    wb.control_direct(
-                        backend.as_ref(),
-                        &device,
-                        &command.id,
-                        &command.thread_id,
-                        command.action,
-                        performer.as_ref(),
-                        &send,
-                    )
-                    .await;
+                    wb.control_direct(backend.as_ref(), &device, command, performer.as_ref(), &send)
+                        .await;
                 });
             }
             Message::Watch(watch) => {

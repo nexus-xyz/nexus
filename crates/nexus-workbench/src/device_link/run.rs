@@ -247,7 +247,7 @@ impl Workbench {
                     }
                     continue;
                 }
-                () = nexus_link::stopped(&stop) => break,
+                () = nexus_link::stopped(stop) => break,
             };
             let (peer, device) = (delivery.peer, delivery.device);
             match delivery.message {
@@ -266,16 +266,8 @@ impl Workbench {
                                 }),
                             );
                         };
-                        wb.control_direct(
-                            backend.as_ref(),
-                            &device,
-                            &command.id,
-                            &command.thread_id,
-                            command.action,
-                            performer.as_ref(),
-                            &state,
-                        )
-                        .await;
+                        wb.control_direct(backend.as_ref(), &device, command, performer.as_ref(), &state)
+                            .await;
                     });
                 }
                 Message::Watch(watch) if watch.thread_id == thread => {
