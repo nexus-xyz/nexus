@@ -40,7 +40,8 @@ fn modes(mode: Option<&str>) -> Mode {
 fn a_tool_runs_with_no_opt_in() {}
 // ruleid: rust-relaxation-test-name
 fn every_device_is_trusted_with_trust_all() {}
-// ok: rust-relaxation-test-name
+// The behaviour this name pinned is gone, so it is no longer allowlisted.
+// ruleid: rust-relaxation-test-name
 fn a_computer_that_only_read_approvals_follows_gateway_trust_with_no_opt_in() {}
 // ok: rust-relaxation-test-name
 fn a_tool_waits_for_consent() {}

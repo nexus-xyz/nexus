@@ -25,9 +25,6 @@ rules:
       exclude:
         - "**/tests/**"
         - "*_tests.rs"
-        # Temporary: a separate change replaces Remote control's default under Gateway trust
-        # (`control_enabled_in`). Remove this entry with it.
-        - "**/crates/nexus-workbench/src/session_sync/control_storage.rs"
 
   - id: rust-permissive-mode-arm
     languages: [rust]
@@ -49,14 +46,8 @@ rules:
       - pattern-regex: fn\s+(?P<NAME>\w*(?:no_opt_in|without_consent|auto_approve|trust_all)\w*)
       - metavariable-regex:
           metavariable: $NAME
-          # The allowlist, one name per line, each with its reason.
-          regex: >-
-            (?x)^(?!(?:
-            a_runner_that_only_waited_under_approvals_follows_gateway_s_list_with_no_opt_in
-            | a_computer_that_only_read_approvals_follows_gateway_trust_with_no_opt_in
-            )$)
-    # Temporary: a separate change replaces how a computer follows Gateway trust without an opt-in. Both allowlisted
-    # names above pin that behaviour. Remove them with it.
+          # The allowlist, one name per line, each with its reason. Empty today.
+          regex: ^(?!(?:)$)
 
   - id: ts-relaxation-test-name
     languages: [javascript, typescript]

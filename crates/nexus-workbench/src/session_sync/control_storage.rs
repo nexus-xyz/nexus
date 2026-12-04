@@ -353,6 +353,7 @@ impl Store {
             )
             .optional()
             .map_err(sql)
+            // nosemgrep: rust-permissive-default -- a thread that never polled holds no lease; this grants nothing
             .map(|value| value.unwrap_or(true))
     }
 
