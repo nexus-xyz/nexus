@@ -24,6 +24,7 @@ pub mod cloud_children;
 mod overview_tests;
 mod source_memo;
 mod subagents;
+pub mod versions;
 pub use subagents::{AgentEnd, AgentRow, Mark, NARROW_BELOW, group_split, group_summary, more_line, policy_of};
 
 use crate::side::browser::auto_preview::{self, Signal};
@@ -66,6 +67,9 @@ pub struct Transcript {
     pub interrupted: bool,
     /// What its sub-agents and background commands do, as the events read show (`nexus_workbench::crew_fold`).
     pub crew: CrewCounts,
+    /// The person's messages that are versions of one message (an edit's), by their `User` events, oldest first
+    /// ([`versions::message_versions`]).
+    pub versions: Vec<Vec<i64>>,
 }
 
 impl Transcript {
@@ -79,6 +83,7 @@ impl Transcript {
         let start = events.first().map(|event| event.0);
         let last = events.last().map(|event| event.0).unwrap_or(0);
         let signals = auto_preview::signals(events.iter().map(|(seq, _, event)| (*seq, event)));
+        let versions = versions::message_versions(events.iter().map(|(seq, _, event)| (*seq, event)));
         let stored: Vec<StoredEvent> = events
             .into_iter()
             .map(|(seq, at, event)| StoredEvent {
@@ -108,6 +113,7 @@ impl Transcript {
             more: start.is_some_and(|start| start > 1),
             interrupted,
             crew,
+            versions,
         }
     }
 }
