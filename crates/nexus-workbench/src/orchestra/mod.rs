@@ -78,8 +78,12 @@ pub fn allowed_tools() -> Vec<String> {
 }
 
 /// The tools available under this run's grant, as listed by the server.
-pub(crate) fn definitions(toolsets: Toolsets, steers_mid_turn: bool) -> Vec<Value> {
-    let mut listed = if toolsets.crew { tools::list() } else { Vec::new() };
+pub(crate) fn definitions(
+    toolsets: Toolsets,
+    steers_mid_turn: bool,
+    agents: crate::linked::SubsessionAgents,
+) -> Vec<Value> {
+    let mut listed = if toolsets.crew { tools::list(agents) } else { Vec::new() };
     if toolsets.report {
         listed.push(tools::report_definition());
     }

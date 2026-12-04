@@ -22,13 +22,22 @@ static NEXUS_READS: LazyLock<std::collections::BTreeSet<String>> = LazyLock::new
 /// The tool actions the OpenCode opt-in permits when Nexus adds the server.
 #[cfg(feature = "opencode")]
 pub fn opencode_read_actions() -> impl Iterator<Item = String> {
-    NEXUS_READS.iter().map(|tool| format!("{BUILTIN}_{}", sanitize(tool)))
+    let all = Toolsets {
+        crew: true,
+        report: true,
+        terminal: true,
+        ..Default::default()
+    };
+    NEXUS_READS
+        .iter()
+        .map(|tool| format!("{BUILTIN}_{}", sanitize(tool)))
+        .chain(app_allows(all, PermissionMode::Plan, true).map(|tool| format!("{SERVER}_{}", sanitize(&tool))))
 }
 
 /// OpenCode matches the last rule and keeps case and hyphens in MCP actions.
 /// See https://opencode.ai/docs/permissions/#actions.
 #[cfg(feature = "opencode")]
-pub(super) fn permissions(mcp: &SessionMcp, mode: PermissionMode) -> Map<String, Value> {
+pub(super) fn permissions(mcp: &SessionMcp, mode: PermissionMode, allow_reads: bool) -> Map<String, Value> {
     let effect = super::opencode::mcp_effect(mode);
     let names = mcp.names();
     let mut rules = Map::new();
@@ -54,8 +63,11 @@ pub(super) fn permissions(mcp: &SessionMcp, mode: PermissionMode) -> Map<String,
         }
     }
     if let Some(toolsets) = app_tools {
-        for tool in app_allows(toolsets, mode) {
-            allow(SERVER, &tool);
+        for tool in app_allows(toolsets, mode, allow_reads) {
+            let action = format!("{SERVER}_{}", sanitize(&tool));
+            if !custom_prefixes.iter().any(|prefix| action.starts_with(prefix)) {
+                rules.insert(action, Value::String("allow".into()));
+            }
         }
     }
     if app_tools.is_some_and(|tools| tools.terminal) && !mode.allows_unasked() {
@@ -67,13 +79,12 @@ pub(super) fn permissions(mcp: &SessionMcp, mode: PermissionMode) -> Map<String,
 }
 
 #[cfg(feature = "opencode")]
-pub(super) fn app_allows(toolsets: Toolsets, mode: PermissionMode) -> impl Iterator<Item = String> {
-    orchestra::definitions(toolsets, false)
+pub(super) fn app_allows(toolsets: Toolsets, mode: PermissionMode, allow_reads: bool) -> impl Iterator<Item = String> {
+    orchestra::definitions(toolsets, false, crate::linked::SubsessionAgents::all())
         .into_iter()
         .filter_map(move |tool| {
             let name = tool["name"].as_str()?;
-            (tool["annotations"]["readOnlyHint"] == true
-                || orchestra::tools::delivers_result(name)
+            (allow_reads && (tool["annotations"]["readOnlyHint"] == true || orchestra::tools::delivers_result(name))
                 || mode != PermissionMode::Plan && terminal::stages_command_tool(name))
             .then(|| name.to_owned())
         })

@@ -899,6 +899,7 @@ struct LiveState {
     /// This run's grant on the agents' MCP server ([`orchestra`]): made with the run, and cleared first when it stops,
     /// when its agent exits, and when it ends, so a call from an older run is refused.
     grant: Option<orchestra::Grant>,
+    opencode_allow_mcp_reads: Option<bool>,
     /// The person's plan refused this run's last call at its usage limit, which resets then (epoch milliseconds, when
     /// the agent said); None once a call goes through or the turn ends. A turn that fails meanwhile stopped at the
     /// limit.
@@ -5139,6 +5140,7 @@ impl Workbench {
                 owed_since: Instant::now(),
                 notice_due: None,
                 grant: Some(orchestra::Grant::new()),
+                opencode_allow_mcp_reads: None,
                 refused: None,
                 account_dir: None,
                 browser: Default::default(),
@@ -5363,10 +5365,26 @@ impl Workbench {
         // OpenCode reads a mode's permission rules only as it starts (harness/opencode.rs).
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode {
+            let allow_reads = self.inner.host.opencode_allow_mcp_reads();
+            live.state().opencode_allow_mcp_reads = Some(allow_reads);
+            if !allow_reads
+                && launch
+                    .session_mcp
+                    .app_servers
+                    .session_tools
+                    .is_some_and(|tools| tools.report)
+                && !record.summary.permission_mode.allows_unasked()
+            {
+                let text = harness::opencode::CHILD_READS_NOTICE;
+                if let Err(error) = self.append(&thread_id, WbEvent::Notice { text: text.into() }) {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
+            }
             harness::opencode::with_mode(
                 &mut launch.spawn.env,
                 record.summary.permission_mode,
                 &launch.session_mcp,
+                allow_reads,
             );
         }
         // The conversation opens only once the agent answers `initialize`, which it cannot do before it spawns below.

@@ -398,9 +398,14 @@ async fn answer(checked: Checked) -> Response<Body> {
                 .iter()
                 .find(|version| Some(**version) == asked)
                 .unwrap_or(&PROTOCOL_VERSIONS[0]);
+            let read_hint = grant.toolsets.report
+                && workbench
+                    .live(&caller)
+                    .is_some_and(|live| live.state().opencode_allow_mcp_reads == Some(false));
             let instructions = [
                 grant.toolsets.crew.then_some(CREW_INSTRUCTIONS),
                 grant.toolsets.report.then_some(REPORT_INSTRUCTIONS),
+                read_hint.then_some(crate::harness::opencode::CHILD_READS_NOTICE),
                 grant.toolsets.terminal.then_some(TERMINAL_INSTRUCTIONS),
             ]
             .into_iter()
@@ -426,7 +431,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                         .session_features()
                         .steers_mid_turn
                 });
-            let listed = super::definitions(grant.toolsets, steers_mid_turn);
+            let listed = super::definitions(grant.toolsets, steers_mid_turn, workbench.config().subsession_agents);
             json_response(&rpc_result(&id, json!({ "tools": listed })))
         }
         "tools/call" => {

@@ -30,6 +30,8 @@ use super::opencode_mcp;
 /// The variable OpenCode reads extra config from, over the person's own files.
 pub(super) const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
 
+pub(crate) const CHILD_READS_NOTICE: &str = "Reports and waits in this OpenCode subsession follow its permission mode. To run them without asking in new sessions, turn on Allow OpenCode to run read-only Nexus MCP tools without asking in Settings > Agents > OpenCode.";
+
 const MODES: [PermissionMode; 4] = [
     PermissionMode::Default,
     PermissionMode::AcceptEdits,
@@ -120,7 +122,7 @@ fn mode_config(mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) -> Map
         .map(|(tool, effect)| (tool.to_owned(), Value::String(effect.to_owned())))
         .collect();
     let toolsets_permission = |mode| {
-        let mut rules = opencode_mcp::permissions(mcp, mode);
+        let mut rules = opencode_mcp::permissions(mcp, mode, allow_reads);
         if mcp.app_servers.session_tools.is_some_and(|tools| tools.terminal) {
             rules.insert("bash".into(), json!("deny"));
         }
@@ -150,7 +152,7 @@ fn mode_config(mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) -> Map
 /// provider). A narrower rule in the person's or project's config can override a wildcard here if their config lists
 /// the same wildcard first, for example `db_*` followed by `db_query`.
 #[cfg(feature = "opencode")]
-pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &SessionMcp) {
+pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) {
     let mut config = env
         .get(CONFIG_VAR)
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -159,7 +161,7 @@ pub fn with_mode(env: &mut HashMap<String, String>, mode: PermissionMode, mcp: &
             _ => None,
         })
         .unwrap_or_default();
-    config.extend(mode_config(mode, mcp));
+    config.extend(mode_config(mode, mcp, allow_reads));
     env.insert(CONFIG_VAR.into(), Value::Object(config).to_string());
 }
 
@@ -268,9 +270,12 @@ impl Harness for Opencode {
         }
         #[cfg(feature = "opencode")]
         if let Some(tools) = run.app_tools {
-            let allowed: Vec<_> = opencode_mcp::app_allows(tools, mode)
-                .filter(|name| !crate::terminal::stages_command_tool(name))
-                .collect();
+            settings.push(("nexus_app read and result tools", reads.into()));
+            let allowed: Vec<_> = if reads == "allow" {
+                opencode_mcp::app_allows(tools, PermissionMode::Plan, true).collect()
+            } else {
+                Vec::new()
+            };
             if !allowed.is_empty() {
                 settings.push(("nexus_app tools allowed unasked", allowed.join(", ")));
             }

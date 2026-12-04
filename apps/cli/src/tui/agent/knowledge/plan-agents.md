@@ -66,9 +66,10 @@ Saved-provider sessions start without `nexus_app`.
 When shared terminal tools are available, OpenCode stages commands or opens shells through the Terminal tab.
 Ask first and Accept edits ask in the Terminal tab before running commands or opening shells.
 Ask first and Accept edits ask before Settings tools, unless your OpenCode config allows them.
-They ask before browser tools that do more than read and before Nexus tools that change data or spend model budget.
-They also ask before managing subsessions. Waiting, subscribing and reporting results need no approval.
-Plan only allows read-only Nexus, browser and `nexus_app` tools unasked. It also allows waiting, subscribing and reporting.
+They ask before Nexus, browser, and subsession tools, including reads, by default.
+Plan only blocks those tools by default. Full access allows them.
+To allow reads, waits, subscriptions, and reports without asking, turn on the OpenCode read-only option in Settings > Agents > OpenCode.
+The setting applies to new OpenCode sessions.
 Nexus's OpenCode rules ask before edits in Plan only. With shared terminal tools on, Plan only runs no commands.
 In Full access, commands run directly in the Terminal tab.
 Your own or a trusted project's config can allow `nexus_app` tools with a later wildcard or more specific rule.

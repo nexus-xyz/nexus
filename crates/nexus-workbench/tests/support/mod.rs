@@ -34,7 +34,6 @@ pub const TOP_PRICE: f64 = 0.001;
 pub struct TestHost {
     pub sync: Mutex<Option<Arc<dyn nexus_workbench::session_sync::Backend>>>,
     pub launches: Mutex<Vec<LaunchRequest>>,
-    pub session_mcp: Mutex<nexus_workbench::mcp_servers::SessionMcp>,
     pub choice_identity: Mutex<Option<String>>,
     pub memory: PathBuf,
     /// More switches for the stand-ins, set before a launch.

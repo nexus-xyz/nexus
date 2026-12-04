@@ -134,7 +134,7 @@ async fn opencode_gets_the_app_server_only_on_a_host_with_app_tools() {
                 "{notices:?}"
             );
             assert_eq!(config["permission"]["nexus_app_*"], "ask");
-            assert_eq!(config["permission"]["nexus_app_terminal_list"], "allow");
+            assert!(config["permission"].get("nexus_app_terminal_list").is_none());
             assert_eq!(config["permission"]["bash"], "deny");
         }
         s.workbench.shutdown().await;
@@ -301,8 +301,11 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
     assert_eq!(modes_taken(&s), ["plan", "build"]);
     let shown = s.workbench.runs_as(&switched);
     assert_eq!(shown["bash"], "deny");
-    assert_eq!(shown["nexus_app tools allowed unasked"], "terminal_read, terminal_list");
+    assert_eq!(shown["nexus_app read and result tools"], "ask");
     assert_eq!(shown["Terminal commands"], "the Terminal tab asks");
+    s.host
+        .opencode_allow_mcp_reads
+        .store(true, std::sync::atomic::Ordering::SeqCst);
 
     s.workbench
         .update(&session.id, patch(PermissionMode::Plan))
@@ -312,7 +315,8 @@ async fn opencode_starts_in_its_modes_rules_and_switches_plan_live() {
     assert_eq!(modes_taken(&s), ["plan", "build", "plan"]);
     let shown = s.workbench.runs_as(&switched_back);
     assert_eq!(shown["bash"], "deny");
-    assert_eq!(shown["nexus_app tools allowed unasked"], "terminal_read, terminal_list");
+    assert_eq!(shown["nexus_app read and result tools"], "deny");
+    assert_eq!(shown["Built-in read-only MCP tools"], "deny");
 
     // Stopped, the session takes any mode, and its next start sends that mode's rules.
     s.workbench.stop(&session.id).unwrap_or_else(|e| panic!("{e}"));
@@ -348,6 +352,7 @@ async fn opencode_reads_the_opt_in_when_it_starts_and_only_allows_reads_for_app_
             app_servers: AppServers {
                 nexus: app_added,
                 browser: false,
+                ..Default::default()
             },
             ..SessionMcp::default()
         };
@@ -392,6 +397,37 @@ async fn opencode_reads_the_opt_in_when_it_starts_and_only_allows_reads_for_app_
             assert_eq!(thread(&s.workbench, &session.id).opencode_mcp_reads, Some(false));
         }
         s.workbench.stop(&session.id).unwrap_or_else(|e| panic!("{e}"));
+        until_stopped(&s.workbench, &session.id).await;
+    }
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn opencode_subsessions_explain_the_read_only_opt_in() {
+    use std::sync::atomic::Ordering;
+
+    let s = setup("opencode-child-read-opt-in", Default::default());
+    let lead = root(&s, new_root(&s.project, "lead")).await;
+    for allow_reads in [false, true] {
+        s.host.opencode_allow_mcp_reads.store(allow_reads, Ordering::SeqCst);
+        let session = finished_child(&s, &lead.id, child(SessionAgent::Opencode, "hello")).await;
+        let events = s.workbench.events(&session.id, 0).expect("child events");
+        assert_eq!(
+            events
+                .iter()
+                .any(|event| matches!(&event.event, WbEvent::Notice { text }
+            if text.contains("Reports and waits in this OpenCode subsession")
+                && text.contains("Settings > Agents > OpenCode"))),
+            !allow_reads
+        );
+        let configs = opencode_configs(&s);
+        let config = configs.last().expect("child configuration");
+        assert_eq!(
+            config["permission"]["nexus_app_report_to_parent"].as_str(),
+            allow_reads.then_some("allow"),
+        );
+        s.workbench.stop(&session.id).expect("stop child");
         until_stopped(&s.workbench, &session.id).await;
     }
     s.workbench.shutdown().await;

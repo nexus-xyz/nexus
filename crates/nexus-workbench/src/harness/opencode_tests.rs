@@ -36,19 +36,21 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
             },
         );
         let builtin_reads = include_str!("../../tests/fixtures/opencode-mcp-read-allows.txt");
-        let check_rules = |rules: &Map<String, Value>, effect, native: &[(&str, &str)]| {
+        let check_rules = |rules: &Map<String, Value>, effect, native: &[(&str, &str)], allow_reads| {
             let mut expected = native.to_vec();
             expected.extend(["nexus_*", "nexus_browser_*", "db_*", "nexus_app_*"].map(|key| (key, effect)));
-            expected.extend(builtin_reads.lines().map(|key| (key, "allow")));
-            for key in [
-                "nexus_app_wait_sessions",
-                "nexus_app_list_sessions",
-                "nexus_app_list_projects",
-                "nexus_app_subscribe_session",
-                "nexus_app_list_schedules",
-                "nexus_app_report_to_parent",
-            ] {
-                expected.push((key, "allow"));
+            if allow_reads {
+                expected.extend(builtin_reads.lines().map(|key| (key, "allow")));
+                for key in [
+                    "nexus_app_wait_sessions",
+                    "nexus_app_list_sessions",
+                    "nexus_app_list_projects",
+                    "nexus_app_subscribe_session",
+                    "nexus_app_list_schedules",
+                    "nexus_app_report_to_parent",
+                ] {
+                    expected.push((key, "allow"));
+                }
             }
             if terminal {
                 if effect != "deny" {
@@ -61,7 +63,9 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                         .map(|key| (key, "allow")),
                     );
                 }
-                expected.extend(["nexus_app_terminal_read", "nexus_app_terminal_list"].map(|key| (key, "allow")));
+                if allow_reads {
+                    expected.extend(["nexus_app_terminal_read", "nexus_app_terminal_list"].map(|key| (key, "allow")));
+                }
                 if effect != "allow" {
                     expected
                         .extend(["nexus_app_terminal_input", "nexus_app_terminal_interrupt"].map(|key| (key, "deny")));
@@ -82,42 +86,65 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
             (PermissionMode::Plan, "plan", "ask", "ask", "deny"),
             (PermissionMode::BypassPermissions, "build", "allow", "allow", "allow"),
         ] {
-            let mut env = HashMap::new();
-            with_mode(&mut env, mode, &mcp);
-            let config = config(&env);
-            assert_eq!(config["default_agent"], agent);
-            check_rules(
-                config["permission"].as_object().expect("permission map"),
-                effect,
-                &[
-                    ("edit", edit),
-                    ("bash", if terminal { "deny" } else { rest }),
-                    ("webfetch", rest),
-                    ("external_directory", rest),
-                ],
-            );
-            check_rules(
-                config["agent"]["plan"]["permission"]
-                    .as_object()
-                    .expect("permission map"),
-                "deny",
-                &[],
-            );
-            let build_effect = if mode == PermissionMode::Plan { "ask" } else { effect };
-            check_rules(
-                config["agent"]["build"]["permission"]
-                    .as_object()
-                    .expect("permission map"),
-                build_effect,
-                &[],
-            );
+            for allow_reads in [false, true] {
+                let mut env = HashMap::new();
+                with_mode(&mut env, mode, &mcp, allow_reads);
+                let config = config(&env);
+                assert_eq!(config["default_agent"], agent);
+                check_rules(
+                    config["permission"].as_object().expect("permission map"),
+                    effect,
+                    &[
+                        ("edit", edit),
+                        ("bash", if terminal { "deny" } else { rest }),
+                        ("webfetch", rest),
+                        ("external_directory", rest),
+                    ],
+                    allow_reads,
+                );
+                check_rules(
+                    config["agent"]["plan"]["permission"]
+                        .as_object()
+                        .expect("permission map"),
+                    "deny",
+                    &[],
+                    allow_reads,
+                );
+                let build_effect = if mode == PermissionMode::Plan { "ask" } else { effect };
+                check_rules(
+                    config["agent"]["build"]["permission"]
+                        .as_object()
+                        .expect("permission map"),
+                    build_effect,
+                    &[],
+                    allow_reads,
+                );
+            }
         }
     }
 }
 
 #[cfg(feature = "opencode")]
 #[test]
-fn settings_replacements_get_no_read_exceptions() {
+fn settings_preview_lists_all_opt_in_actions() {
+    let expected = include_str!("../../tests/fixtures/opencode-mcp-read-allows.txt")
+        .lines()
+        .chain([
+            "nexus_app_wait_sessions",
+            "nexus_app_list_sessions",
+            "nexus_app_list_projects",
+            "nexus_app_subscribe_session",
+            "nexus_app_list_schedules",
+            "nexus_app_report_to_parent",
+            "nexus_app_terminal_read",
+            "nexus_app_terminal_list",
+        ]);
+    assert!(crate::harness::opencode_read_actions().eq(expected));
+}
+
+#[cfg(feature = "opencode")]
+#[test]
+fn settings_replacements_and_overlapping_names_get_no_read_exceptions() {
     let mut env = HashMap::new();
     for replacement in ["nexus", "Nexus", "NEXUS"] {
         let mcp = delivered(
@@ -237,7 +264,7 @@ fn the_app_server_uses_a_run_grant_without_embedding_its_token() {
         },
         ..Default::default()
     };
-    with_mode(&mut spawn.env, PermissionMode::Default, &mcp);
+    with_mode(&mut spawn.env, PermissionMode::Default, &mcp, false);
 
     assert_eq!(spawn.args, ["acp"]);
     assert!(!spawn.env[CONFIG_VAR].contains(&grant.token));
