@@ -359,6 +359,7 @@ actions!(workspace, [OpenAssistant, AskAboutNexus]);
 actions!(workspace, [NewErrand]);
 /// ⌃⌘O: the account switcher.
 actions!(workspace, [SwitchAccount]);
+pub use page_panel::TogglePageCommentMode;
 pub use side_pane::{
     NewTerminal, SideTool1, SideTool2, SideTool3, SideTool4, SideTool5, SideTool6, ToggleChatBrowser,
     ToggleMaximizeWorkbench, ToggleSidePane, ToggleTerminal,
@@ -4395,6 +4396,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_toggle_maximize_workbench))
             .on_action(cx.listener(Self::on_toggle_page_full_view))
+            .on_action(cx.listener(Self::on_toggle_page_comment_mode))
             .on_action(cx.listener(Self::on_side_tool_1))
             .on_action(cx.listener(Self::on_side_tool_2))
             .on_action(cx.listener(Self::on_side_tool_3))

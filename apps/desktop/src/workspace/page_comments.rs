@@ -129,6 +129,20 @@ impl PageCommentsRail {
         }
     }
 
+    /// The newest comment someone else wrote, by its `createdAt`: what the header's unread dot weighs against when the
+    /// person last saw the comments. Nexus's replies count: they are news to the person who asked.
+    pub(crate) fn newest_from_others(&self) -> Option<String> {
+        let Load::Ready { threads, .. } = &self.load else {
+            return None;
+        };
+        threads
+            .iter()
+            .flat_map(|thread| std::iter::once(&thread.root).chain(&thread.replies))
+            .filter(|comment| !comment.mine || rules::by_nexus(comment))
+            .map(|comment| comment.created_at.clone())
+            .max()
+    }
+
     /// Whether the list's field has the keys.
     #[cfg(test)]
     pub(crate) fn field_focused(&self, window: &Window, cx: &App) -> bool {
@@ -582,7 +596,6 @@ impl PageCommentsRail {
         let id = thread.root.id.clone();
         let open = thread.open();
         let selected = self.active.as_deref() == Some(id.as_str());
-        let name = rules::author(&thread.root);
         let mut actions = h_flex().ml_auto().gap(px(2.)).flex_none();
         if !open {
             actions = actions.child(
@@ -631,43 +644,7 @@ impl PageCommentsRail {
             .when(selected, |row| row.bg(palette.selected))
             .when(!selected, |row| row.hover(|style| style.bg(palette.hover)))
             .when(!open, |row| row.opacity(0.6))
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .text_size(px(13.))
-                    .child(avatar(&name, palette))
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.strong)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(palette.faint)
-                            .whitespace_nowrap()
-                            .child(crate::pull_page::comment_time(&thread.root.created_at)),
-                    )
-                    .child(actions),
-            )
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .line_height(px(19.5))
-                    .text_color(palette.foreground)
-                    .line_clamp(2)
-                    .child(thread.root.body.clone()),
-            )
-            .children(
-                rules::replies_label(thread)
-                    .map(|replies| div().text_size(px(12.)).text_color(palette.faint).child(replies)),
-            )
+            .children(row_parts(thread, actions, palette))
             .on_click(cx.listener(move |this, _, _, cx| this.pick_row(row_id.clone(), cx)))
             .into_any_element()
     }
@@ -707,6 +684,46 @@ impl PageCommentsRail {
             .children(anchor.map(|anchor| anchor.px(px(4.))))
             .child(self.composer.clone())
     }
+}
+
+/// What a thread's row shows, in the list and in its pin's preview: avatar, name, age and `actions`; the comment in two
+/// lines; and its replies.
+pub(super) fn row_parts(thread: &Thread, actions: impl IntoElement, palette: Palette) -> Vec<AnyElement> {
+    let name = rules::author(&thread.root);
+    let head = h_flex()
+        .gap(px(8.))
+        .text_size(px(13.))
+        .child(avatar(&name, palette))
+        .child(
+            div()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.strong)
+                .child(name),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(palette.faint)
+                .whitespace_nowrap()
+                .child(crate::pull_page::comment_time(&thread.root.created_at)),
+        )
+        .child(actions);
+    let body = div()
+        .text_size(px(13.))
+        .line_height(px(19.5))
+        .text_color(palette.foreground)
+        .line_clamp(2)
+        .child(thread.root.body.clone());
+    let replies =
+        rules::replies_label(thread).map(|replies| div().text_size(px(12.)).text_color(palette.faint).child(replies));
+    let mut parts = vec![head.into_any_element(), body.into_any_element()];
+    parts.extend(replies.map(IntoElement::into_any_element));
+    parts
 }
 
 /// A thread's … menu, on the list's selected row and in the thread's card: Reopen on a resolved thread, and Delete

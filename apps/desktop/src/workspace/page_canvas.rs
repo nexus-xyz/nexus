@@ -110,6 +110,12 @@ pub(super) enum Message {
     OpenThread(String, Option<(f32, f32)>),
     /// A doc's selection: its passage and the point under its end, in the page's pixels; `None` when it cleared.
     Selection(Option<(Anchor, (f32, f32))>),
+    /// In comment mode, a drag over a doc's text: a new thread on that passage, its card under the selection's end.
+    QuotePick(Anchor, (f32, f32)),
+    /// The pointer went over a thread's pin, whose top right is at `point`: its preview opens there.
+    PinHover(String, (f32, f32)),
+    /// The pointer left thread `id`'s pin.
+    PinLeave(String),
 }
 
 /// What a board's ⋯ asks for: Gateway's `PageBoardAsk` (`@nexus/kit`).
@@ -219,9 +225,19 @@ pub(super) fn parse(cdp: &str) -> Option<Message> {
         "quote" if message.get("quote").is_none() => Some(Message::Selection(None)),
         "quote" => {
             let anchor = anchors::quote_of(&message)?;
-            let at = &message["at"];
-            let point = (at[0].as_f64()? as f32, at[1].as_f64()? as f32);
-            Some(Message::Selection(Some((anchor, point))))
+            Some(Message::Selection(Some((anchor, point_of(&message["at"])?))))
+        }
+        "quote-pick" => Some(Message::QuotePick(
+            anchors::quote_of(&message)?,
+            point_of(&message["at"])?,
+        )),
+        "pin-hover" => {
+            let id = message["id"].as_str().filter(|id| anchors::thread_id(id))?;
+            Some(Message::PinHover(id.to_string(), point_of(&message["point"])?))
+        }
+        "pin-leave" => {
+            let id = message["id"].as_str().filter(|id| anchors::thread_id(id))?;
+            Some(Message::PinLeave(id.to_string()))
         }
         _ => None,
     }
@@ -247,6 +263,11 @@ pub(super) fn to_page(message: &serde_json::Value) -> String {
 /// The script that marks a doc's open passages (`page_comment_anchors::quote_marks`).
 pub(super) fn mark_quotes(marks: &serde_json::Value) -> String {
     call("__nexusMarkQuotes", &marks.to_string())
+}
+
+/// The script that turns a doc's comment mode on or off.
+pub(super) fn comment_mode(on: bool) -> String {
+    call("__nexusCommentMode", if on { "true" } else { "false" })
 }
 
 /// The script that brings thread `id`'s passage into view in a doc.
@@ -388,8 +409,8 @@ mod tests {
     fn a_pin_placed_or_opened_carries_the_clicks_point() {
         assert!(SCRIPT.contains(r#"window.addEventListener("pointerdown""#));
         assert!(SCRIPT.contains(r#"(data.type === "pin" || data.type === "pin-open") && pressed"#));
-        // A doc's marked passage says where it was clicked.
-        assert!(SCRIPT.contains(r#"type: "quote-open", id: marks[i].id, point:"#));
+        // A doc's pin says where it was clicked.
+        assert!(SCRIPT.contains(r#"send({ type: "pin-open", id: spot.id, point:"#));
     }
 
     #[test]
@@ -487,6 +508,44 @@ mod tests {
             message(serde_json::json!({ "nexusDesign": 1, "type": "quote" })),
             Some(Message::Selection(None))
         );
+        // Comment mode: a drag picks a passage, and a pin's hover asks for its preview.
+        let pick = serde_json::json!({ "nexusDesign": 1, "type": "quote-pick", "quote": "p99", "at": [120, 48] });
+        assert_eq!(
+            message(pick),
+            Some(Message::QuotePick(
+                Anchor::Quote {
+                    quote: "p99".into(),
+                    prefix: "".into(),
+                    suffix: "".into()
+                },
+                (120., 48.)
+            ))
+        );
+        assert_eq!(
+            message(serde_json::json!({ "nexusDesign": 1, "type": "quote-pick", "quote": " ", "at": [1, 2] })),
+            None
+        );
+        assert_eq!(
+            message(serde_json::json!({ "nexusDesign": 1, "type": "pin-hover", "id": "pcm_a", "point": [30, 40] })),
+            Some(Message::PinHover("pcm_a".into(), (30., 40.)))
+        );
+        assert_eq!(
+            message(serde_json::json!({ "nexusDesign": 1, "type": "pin-hover", "id": "pcm_a" })),
+            None
+        );
+        assert_eq!(
+            message(serde_json::json!({ "nexusDesign": 1, "type": "pin-leave", "id": "pcm_a" })),
+            Some(Message::PinLeave("pcm_a".into()))
+        );
+    }
+
+    #[test]
+    fn comment_mode_keeps_the_page_from_its_clicks() {
+        assert!(SCRIPT.contains("window.__nexusCommentMode = function"));
+        assert!(SCRIPT.contains(r#"document.addEventListener(name, swallow, true)"#));
+        // A point comment is on board "page", named by what was clicked.
+        assert!(SCRIPT.contains(r#"var BOARD = "page";"#));
+        assert!(SCRIPT.contains(r#"send({ type: "pin", pin: pin, name: pin.layer"#));
     }
 
     #[test]
