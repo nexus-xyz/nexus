@@ -123,7 +123,6 @@ fn producer() -> Arc<Live> {
             owed_since: Instant::now(),
             notice_due: None,
             grant: Some(orchestra::Grant::new()),
-            opencode_allow_mcp_reads: None,
             refused: None,
             account_dir: None,
             browser: Default::default(),

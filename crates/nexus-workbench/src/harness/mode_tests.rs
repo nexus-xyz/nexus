@@ -123,15 +123,21 @@ fn every_agents_mode_settings() {
             (M::BypassPermissions, ["allow", "allow", "allow"], "build"),
         ] {
             for terminal in [false, true] {
-                let reads = if run.opencode_allow_mcp_reads { "allow" } else { mcp };
+                let reads = if run.opencode_mcp_reads == Some(true) {
+                    "allow"
+                } else {
+                    mcp
+                };
                 let mut fields = vec![
                     ("edit", edit),
                     ("bash", if terminal { "deny" } else { rest }),
                     ("webfetch", rest),
                     ("external_directory", rest),
                     ("MCP tools", mcp),
-                    ("Built-in read-only MCP tools", reads),
                 ];
+                if run.opencode_mcp_reads.is_some() {
+                    fields.push(("Built-in read-only MCP tools", reads));
+                }
                 if terminal {
                     fields.push(("nexus_app read and result tools", reads));
                     if reads == "allow" {

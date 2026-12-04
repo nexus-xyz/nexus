@@ -401,7 +401,7 @@ async fn answer(checked: Checked) -> Response<Body> {
             let read_hint = grant.toolsets.report
                 && workbench
                     .live(&caller)
-                    .is_some_and(|live| live.state().opencode_allow_mcp_reads == Some(false));
+                    .is_some_and(|live| live.state().opencode_mcp_reads == Some(false));
             let instructions = [
                 grant.toolsets.crew.then_some(CREW_INSTRUCTIONS),
                 grant.toolsets.report.then_some(REPORT_INSTRUCTIONS),

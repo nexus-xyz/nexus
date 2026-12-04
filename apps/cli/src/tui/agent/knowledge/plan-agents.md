@@ -68,8 +68,10 @@ Ask first and Accept edits ask in the Terminal tab before running commands or op
 Ask first and Accept edits ask before Settings tools, unless your OpenCode config allows them.
 They ask before Nexus, browser, and subsession tools, including reads, by default.
 Plan only blocks those tools by default. Full access allows them.
-To allow reads, waits, subscriptions, and reports without asking, turn on the OpenCode read-only option in Settings > Agents > OpenCode.
-The setting applies to new OpenCode sessions.
+On Linux, use Settings > Agents > OpenCode to allow read-only Nexus and `nexus_app` tools without asking.
+The option also allows subsession waits, subscriptions, and reports.
+Browser tools follow the mode.
+Send a message between turns to apply the change to a running OpenCode session.
 Nexus's OpenCode rules ask before edits in Plan only. With shared terminal tools on, Plan only runs no commands.
 In Full access, commands run directly in the Terminal tab.
 Your own or a trusted project's config can allow `nexus_app` tools with a later wildcard or more specific rule.

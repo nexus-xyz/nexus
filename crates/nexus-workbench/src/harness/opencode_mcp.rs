@@ -28,10 +28,13 @@ pub fn opencode_read_actions() -> impl Iterator<Item = String> {
         terminal: true,
         ..Default::default()
     };
-    NEXUS_READS
-        .iter()
-        .map(|tool| format!("{BUILTIN}_{}", sanitize(tool)))
+    nexus_read_actions()
         .chain(app_allows(all, PermissionMode::Plan, true).map(|tool| format!("{SERVER}_{}", sanitize(&tool))))
+}
+
+#[cfg(feature = "opencode")]
+fn nexus_read_actions() -> impl Iterator<Item = String> {
+    NEXUS_READS.iter().map(|tool| format!("{BUILTIN}_{}", sanitize(tool)))
 }
 
 /// OpenCode matches the last rule and keeps case and hyphens in MCP actions.
@@ -48,14 +51,12 @@ pub(super) fn permissions(mcp: &SessionMcp, mode: PermissionMode, allow_reads: b
     for name in &names {
         let prefix = prefix(name);
         rules.insert(format!("{prefix}*"), Value::String(effect.into()));
-        if !(name == BUILTIN && builtin
-            || name == SERVER && app_tools.is_some())
-        {
+        if !(name == BUILTIN && builtin || name == SERVER && app_tools.is_some()) {
             custom_prefixes.push(prefix);
         }
     }
     if allow_reads && builtin {
-        for action in opencode_read_actions() {
+        for action in nexus_read_actions() {
             // A configured server may share an action namespace with the built-in one.
             if !custom_prefixes.iter().any(|prefix| action.starts_with(prefix)) {
                 rules.insert(action, Value::String("allow".into()));
@@ -70,7 +71,7 @@ pub(super) fn permissions(mcp: &SessionMcp, mode: PermissionMode, allow_reads: b
             }
         }
     }
-    if app_tools.is_some_and(|tools| tools.terminal) && !mode.allows_unasked() {
+    if app_tools.is_some_and(|tools| tools.terminal) && mode != PermissionMode::BypassPermissions {
         for tool in terminal::lease_write_tools() {
             rules.insert(format!("{SERVER}_{tool}"), Value::String("deny".into()));
         }

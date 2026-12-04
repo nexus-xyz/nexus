@@ -899,7 +899,6 @@ struct LiveState {
     /// This run's grant on the agents' MCP server ([`orchestra`]): made with the run, and cleared first when it stops,
     /// when its agent exits, and when it ends, so a call from an older run is refused.
     grant: Option<orchestra::Grant>,
-    opencode_allow_mcp_reads: Option<bool>,
     /// The person's plan refused this run's last call at its usage limit, which resets then (epoch milliseconds, when
     /// the agent said); None once a call goes through or the turn ends. A turn that fails meanwhile stopped at the
     /// limit.
@@ -5140,7 +5139,6 @@ impl Workbench {
                 owed_since: Instant::now(),
                 notice_due: None,
                 grant: Some(orchestra::Grant::new()),
-                opencode_allow_mcp_reads: None,
                 refused: None,
                 account_dir: None,
                 browser: Default::default(),
@@ -5366,13 +5364,11 @@ impl Workbench {
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode {
             let allow_reads = self.inner.host.opencode_allow_mcp_reads();
-            live.state().opencode_allow_mcp_reads = Some(allow_reads);
+            let app_tools = launch.session_mcp.app_servers.session_tools;
+            live.state().opencode_mcp_reads =
+                (launch.session_mcp.has_builtin_nexus() || app_tools.is_some()).then_some(allow_reads);
             if !allow_reads
-                && launch
-                    .session_mcp
-                    .app_servers
-                    .session_tools
-                    .is_some_and(|tools| tools.report)
+                && app_tools.is_some_and(|tools| tools.report)
                 && !record.summary.permission_mode.allows_unasked()
             {
                 let text = harness::opencode::CHILD_READS_NOTICE;

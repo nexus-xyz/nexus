@@ -404,6 +404,53 @@ async fn opencode_reads_the_opt_in_when_it_starts_and_only_allows_reads_for_app_
 }
 
 #[tokio::test]
+async fn opencode_restarts_between_turns_when_app_reads_change() {
+    use std::sync::atomic::Ordering;
+
+    let s = setup_with("opencode-app-reads-restart", Default::default(), true, |mut config| {
+        config.terminal = true;
+        config
+    });
+    let session = root(
+        &s,
+        NewThread {
+            agent: SessionAgent::Opencode,
+            permission_mode: PermissionMode::Default,
+            orchestration: false,
+            ..new_root(&s.project, "hello")
+        },
+    )
+    .await;
+    let settings = || s.workbench.runs_as(&session);
+    let configs = opencode_configs(&s);
+    let permission = &configs.last().expect("first process")["permission"];
+    assert!(permission.get("nexus_app_terminal_read").is_none());
+    assert_eq!(permission["nexus_app_terminal_run"], "allow");
+    assert_eq!(settings()["nexus_app read and result tools"], "ask");
+
+    for (allow_reads, previous, next, turns) in [(true, "ask", "allow", 2), (false, "allow", "ask", 3)] {
+        s.host.opencode_allow_mcp_reads.store(allow_reads, Ordering::SeqCst);
+        assert_eq!(settings()["nexus_app read and result tools"], previous);
+        s.workbench.send(&session.id, "again").await.expect("next turn");
+        wait_for(&s.workbench, &session.id, |events| turn_ends(events).len() == turns).await;
+
+        let configs = opencode_configs(&s);
+        assert_eq!(configs.len(), turns);
+        let permission = &configs.last().expect("restarted process")["permission"];
+        assert_eq!(
+            permission["nexus_app_terminal_read"].as_str(),
+            allow_reads.then_some("allow")
+        );
+        assert_eq!(permission["nexus_app_terminal_run"], "allow");
+        assert_eq!(permission["nexus_app_terminal_input"], "deny");
+        assert_eq!(settings()["nexus_app read and result tools"], next);
+        assert_eq!(thread(&s.workbench, &session.id).opencode_mcp_reads, Some(allow_reads));
+    }
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
 async fn opencode_subsessions_explain_the_read_only_opt_in() {
     use std::sync::atomic::Ordering;
 

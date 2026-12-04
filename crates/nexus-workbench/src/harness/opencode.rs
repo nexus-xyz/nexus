@@ -30,7 +30,7 @@ use super::opencode_mcp;
 /// The variable OpenCode reads extra config from, over the person's own files.
 pub(super) const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
 
-pub(crate) const CHILD_READS_NOTICE: &str = "Reports and waits in this OpenCode subsession follow its permission mode. To run them without asking in new sessions, turn on Allow OpenCode to run read-only Nexus MCP tools without asking in Settings > Agents > OpenCode.";
+pub(crate) const CHILD_READS_NOTICE: &str = "Reports and waits in this OpenCode subsession follow its permission mode. To run them without asking, turn on Allow OpenCode to run read-only Nexus MCP tools without asking in Settings > Agents > OpenCode. Send a message between turns to apply the change.";
 
 const MODES: [PermissionMode; 4] = [
     PermissionMode::Default,
@@ -264,8 +264,12 @@ impl Harness for Opencode {
             .collect();
         let mcp = mcp_effect(mode);
         settings.push(("MCP tools", mcp.into()));
-        if let Some(allow_reads) = run.opencode_mcp_reads {
-            let reads = if allow_reads { "allow" } else { mcp };
+        let reads = if run.opencode_mcp_reads == Some(true) {
+            "allow"
+        } else {
+            mcp
+        };
+        if run.opencode_mcp_reads.is_some() {
             settings.push(("Built-in read-only MCP tools", reads.into()));
         }
         #[cfg(feature = "opencode")]
