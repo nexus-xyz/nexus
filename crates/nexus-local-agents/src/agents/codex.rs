@@ -56,6 +56,11 @@ impl LocalAgentT for Codex {
         Box::pin(codex_catalog(program, env, dir))
     }
 
+    /// The picker omits hidden models, which Codex can still select by ID.
+    fn models_are_complete(&self, _version: Option<&str>) -> bool {
+        false
+    }
+
     fn models<'a>(
         &self,
         program: &'a std::path::Path,

@@ -124,7 +124,7 @@ impl Workspace {
             .text_size(px(13.))
             .child(title)
             .child(div().flex_1())
-            .when(saved && !self.entries.is_empty(), |row| {
+            .when(saved && !self.open_chat.entries().is_empty(), |row| {
                 row.child(
                     div()
                         .id("chat-share-button")
@@ -182,7 +182,7 @@ impl Workspace {
                 .child(glyph(icon, if danger { palette.destructive } else { palette.icon }).size(px(16.)))
                 .child(div().flex_1().child(label))
         };
-        let has_messages = !self.entries.is_empty();
+        let has_messages = !self.open_chat.entries().is_empty();
         let mut body = menu_box("chat-menu", 240., palette)
             .rounded(px(10.))
             .text_size(px(13.))
@@ -272,12 +272,12 @@ impl Workspace {
                 .child(
                     item(
                         "chat-archive",
-                        if self.chat_archived {
+                        if self.open_chat.archived() {
                             Lucide::ArchiveRestore
                         } else {
                             Lucide::Archive
                         },
-                        if self.chat_archived {
+                        if self.open_chat.archived() {
                             "Restore from the archive"
                         } else {
                             "Archive"
@@ -286,7 +286,7 @@ impl Workspace {
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(id) = this.current.clone() {
-                            this.set_chat_archived(id, !this.chat_archived, cx);
+                            this.set_chat_archived(id, !this.open_chat.archived(), cx);
                         }
                     })),
                 )
@@ -423,7 +423,7 @@ impl Workspace {
         self.overlay.close_row_menu();
         let open = self.current.as_deref() == Some(id.as_str());
         if open {
-            self.chat_archived = archived;
+            self.open_chat.set_archived(archived);
         }
         if archived {
             self.sessions.retain(|session| session.id != id);
@@ -432,7 +432,7 @@ impl Workspace {
         fetch(cx, request, move |this, answer, cx| {
             if let Err(error) = answer {
                 if open {
-                    this.chat_archived = !archived;
+                    this.open_chat.set_archived(!archived);
                 }
                 this.notice = Some(format!("Couldn't change it: {error}").into());
             }

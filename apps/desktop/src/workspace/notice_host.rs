@@ -364,7 +364,10 @@ pub(super) struct Prompts {
     pub(super) revoked_notice: super::revoked_notice::RevokedNotice,
     /// The one offline strip under the title bar (`offline_strip.rs`).
     pub(super) offline_strip: super::offline_strip::OfflineStrip,
+    /// The review of agents an update stopped (`update_restart.rs`).
     pub(super) update_restart: super::update_restart::UpdateRestart,
+    /// "Restart with N agents running?" before an update, its own view (`restart_prompt.rs`).
+    pub(super) restart_prompt: Entity<super::restart_prompt::RestartPrompt>,
     /// The prompt after a crash, its own view (`crash_prompt.rs`), and the send or the read of the crash in flight.
     pub(super) crash_prompt: Entity<super::crash_prompt::CrashPrompt>,
     pub(super) crash_task: Option<Task<()>>,
@@ -384,12 +387,14 @@ impl Prompts {
         crash_prompt: Entity<super::crash_prompt::CrashPrompt>,
         usage_prompt: Entity<super::usage_prompt::UsagePrompt>,
         outside_prompt: Entity<super::outside_prompt::OutsidePrompt>,
+        restart_prompt: Entity<super::restart_prompt::RestartPrompt>,
     ) -> Self {
         Self {
             update_toast,
             revoked_notice,
             offline_strip,
             update_restart: Default::default(),
+            restart_prompt,
             crash_prompt,
             crash_task: None,
             usage_prompt,

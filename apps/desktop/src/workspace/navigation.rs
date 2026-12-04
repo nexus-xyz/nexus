@@ -111,13 +111,15 @@ impl Workspace {
 
     /// Every change of the main view goes through here. A native page left behind stops with it, and so do
     /// Settings' views: their refresh timers end with the view. The checks run on every change, so a move
-    /// between two pages or two Settings sections keeps what the caller just built.
-    pub(super) fn set_view(&mut self, next: View) {
+    /// between two pages or two Settings sections keeps what the caller just built. The kept Assistant page learns
+    /// whether the person looks at it (`assistant.rs`).
+    pub(super) fn set_view(&mut self, next: View, cx: &mut Context<Self>) {
         self.view = next;
         // Leaving New session forgets the section its "+" named: a session started later goes to its project.
         if !matches!(self.view, View::NewCode) {
             self.groups.section_pending = None;
         }
+        self.tell_assistant_viewing(cx);
         if !matches!(self.view, View::Page(_)) {
             self.native_page = None;
         }

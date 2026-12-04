@@ -1,13 +1,13 @@
-//! What `Workspace::render` costs on frames where only a view inside it changed. Ignored by default: run it with
-//! `cargo test -p nexus-desktop-gpui frame_cost -- --ignored --nocapture` and compare the lines before and after a
-//! change. Timing in a debug build on a shared machine is rough; the synced count is exact.
+//! What `Workspace::render` costs on frames where only a view inside it changed (`frame_cost_while_typing`), and on
+//! frames where the Workspace itself changed (`frame_cost_when_the_workspace_changes`). Ignored by default: run them
+//! with `cargo test -p nexus-desktop-gpui frame_cost -- --ignored --nocapture` and compare the lines before and after
+//! a change. Timing in a debug build on a shared machine is rough; the synced count is exact.
 
 use crate::workspace::{Auth, View, Workspace};
-use gpui_kit::{Task, TestAppContext};
+use gpui_kit::{Entity, Task, TestAppContext, VisualTestContext};
 
-#[gpui_kit::test]
-#[ignore = "a measurement, not a check"]
-fn frame_cost_while_typing(cx: &mut TestAppContext) {
+/// A signed-in window on a chat, its composer focused.
+fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let (gateway, _gateway_events) = crate::gateway::Gateway::start();
     let (_send, events) = futures::channel::mpsc::unbounded();
@@ -32,6 +32,13 @@ fn frame_cost_while_typing(cx: &mut TestAppContext) {
         cx.notify();
     });
     cx.run_until_parked();
+    (workspace, cx)
+}
+
+#[gpui_kit::test]
+#[ignore = "a measurement, not a check"]
+fn frame_cost_while_typing(cx: &mut TestAppContext) {
+    let (_workspace, cx) = window(cx);
     cx.simulate_input("h");
     cx.run_until_parked();
     crate::measure::renders::reply_started();
@@ -42,6 +49,23 @@ fn frame_cost_while_typing(cx: &mut TestAppContext) {
     }
     println!(
         "frame_cost typing 200 characters: {}",
+        crate::measure::renders::reply_summary()
+    );
+}
+
+/// Frames where the Workspace itself was notified, so `render` brings its derived state up to date on each.
+#[gpui_kit::test]
+#[ignore = "a measurement, not a check"]
+fn frame_cost_when_the_workspace_changes(cx: &mut TestAppContext) {
+    let (workspace, cx) = window(cx);
+    crate::measure::renders::reply_started();
+    for _ in 0..200 {
+        workspace.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    println!(
+        "frame_cost 200 Workspace changes: {}",
         crate::measure::renders::reply_summary()
     );
 }

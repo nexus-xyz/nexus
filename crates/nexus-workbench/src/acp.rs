@@ -6,6 +6,8 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -17,8 +19,22 @@ use crate::mcp_servers::SessionMcp;
 mod levels;
 use levels::{DefaultSource, HeldLevel, LevelPick, LevelState, ModelOutcome, field, option};
 
+mod app_http;
+pub use app_http::AppHttp;
+pub(crate) use app_http::{
+    AppDiscovery, advertises_http, app_http_unavailable, app_http_unchecked, requires_http_advertisement,
+};
+
 #[cfg(feature = "grok")]
 mod plan_poll;
+
+/// An HTTP capability result and the flag that invalidates it when this run disagrees.
+#[derive(Clone)]
+pub struct AppHttpProbe {
+    pub supported: bool,
+    pub version: Option<String>,
+    pub stale: Arc<AtomicBool>,
+}
 
 /// The ACP capabilities Nexus sends when it initializes without client filesystem or terminal services.
 pub(crate) fn initialize_params() -> Value {
@@ -44,7 +60,8 @@ pub struct Profile {
     /// The provider id a Gateway launch locks the agent to (OpenCode's `nexus`). A sign-in error on a model under it is
     /// Gateway's refusal, not the agent's missing login, so the agent's own sign-in help would mislead.
     pub gateway_provider: Option<&'static str>,
-    pub meta: fn(PermissionMode, SessionOpen) -> Value,
+    pub app_http: Option<&'static AppHttp>,
+    pub meta: fn(PermissionMode, SessionOpen, Option<crate::orchestra::Toolsets>) -> Value,
     pub modes: Option<ModeMapping>,
     pub auto: Option<AutoMode>,
     /// Whether mode evidence updates the workbench's launch settings.
@@ -57,6 +74,8 @@ pub struct Profile {
     pub mcp_tool_output: Option<McpToolOutput>,
     /// Delay title-only calls until the agent supplies their kind or arguments.
     pub wait_for_tool_kind: bool,
+    /// A wrapper whose MCP name comes from its result. Its approval displays the wrapper and raw input.
+    pub mcp_result_wrapper: Option<&'static str>,
     /// A quiet period ends a turn the agent started without a prompt request.
     pub own_turn_quiet: Duration,
 }
@@ -139,7 +158,15 @@ pub struct ThinkingLevels {
 /// Resolves an ACP update using the names of the MCP servers Nexus launched for the session.
 type McpToolName = for<'a> fn(&'a Value, &[String]) -> Option<McpTool<'a>>;
 /// Extracts the MCP result text from the agent's protocol payload.
-type McpToolOutput = fn(&Value) -> Option<&str>;
+type McpToolOutput = for<'a> fn(&'a Value, &'a [Value]) -> Option<&'a str>;
+
+pub(crate) fn tool_content_text(entry: &Value) -> Option<&str> {
+    if entry["type"] == "content" {
+        entry.pointer("/content/text")?.as_str()
+    } else {
+        None
+    }
+}
 
 /// A tool's workbench name and the arguments passed to the MCP server.
 pub struct McpTool<'a> {
@@ -215,6 +242,7 @@ struct Call {
     /// Readers use it for logs, rows and folds, approval notices, linked results, context attribution, page cards
     /// and browser routing.
     mcp_name: Option<String>,
+    result_wrapper: Option<&'static str>,
     /// The server's arguments without the agent's wrapper.
     mcp_input: Option<Value>,
     path: Option<String>,
@@ -305,6 +333,9 @@ pub struct Driver {
     context_window: Option<u64>,
     /// The MCP servers the host launched with ([`Protocol::session_mcp`]), sent as the conversation opens.
     mcp: SessionMcp,
+    app_http_capability: Option<AppHttpProbe>,
+    app_http_discovery: Option<Arc<AtomicBool>>,
+    early_app_discovery: Option<(String, AppDiscovery)>,
 }
 
 impl Driver {
@@ -361,6 +392,9 @@ impl Driver {
             started: None,
             context_window: None,
             mcp: SessionMcp::default(),
+            app_http_capability: None,
+            app_http_discovery: None,
+            early_app_discovery: None,
         }
     }
 
@@ -386,14 +420,18 @@ impl Driver {
 
     /// A load takes the servers again: an ACP agent starts a conversation's servers each time it opens it.
     fn open_session(&mut self) -> Out {
+        let open = if self.resume {
+            SessionOpen::Load
+        } else {
+            SessionOpen::New
+        };
+        let meta = (self.profile.meta)(self.started_mode, open, self.mcp.app_servers.session_tools);
         let servers = &self.mcp.servers;
         if self.resume {
             self.loading = true;
-            let meta = (self.profile.meta)(self.started_mode, SessionOpen::Load);
             let params = json!({ "sessionId": self.native_id, "cwd": self.cwd, "mcpServers": servers, "_meta": meta });
             self.request(Asked::Open, "session/load", params)
         } else {
-            let meta = (self.profile.meta)(self.started_mode, SessionOpen::New);
             let params = json!({ "cwd": self.cwd, "mcpServers": servers, "_meta": meta });
             self.request(Asked::Open, "session/new", params)
         }
@@ -412,9 +450,29 @@ impl Driver {
                 self.mcp.remote.join(", ")
             )
         });
+        let invalid_names = (!self.mcp.invalid_names.is_empty()).then(|| {
+            let names: Vec<_> = self
+                .mcp
+                .invalid_names
+                .iter()
+                .map(|name| {
+                    let reason = if name.is_ascii() {
+                        "reserved name"
+                    } else {
+                        "non-ASCII name"
+                    };
+                    format!("{name} ({reason})")
+                })
+                .collect();
+            format!(
+                "Nexus skipped these MCP servers: {}. Rename them in Settings to use them.",
+                names.join(", ")
+            )
+        });
         remote
             .into_iter()
-            .chain(crate::mcp_servers::left_out_notice(&self.mcp.left_out))
+            .chain(invalid_names)
+            .chain(self.mcp.unavailable_notice())
             .map(|text| Out::Event(WbEvent::Notice { text }))
             .collect()
     }
@@ -563,6 +621,7 @@ impl Driver {
             version: self.version.clone(),
         }];
         out.extend(offered);
+        out.extend(self.app_discovery_opened());
         out.extend(self.skipped_notices());
         let mut settings = Vec::new();
         if let Some(model) = self
@@ -763,11 +822,14 @@ impl Driver {
         self.own_turn = false;
         out.extend(self.end_text());
         for id in self.open_calls.drain() {
-            if self.profile.wait_for_tool_kind
-                && let Some(call) = self.calls.get_mut(&id)
+            if let Some(call) = self.calls.get_mut(&id)
                 && !call.shown
-                && call.kind.is_empty()
+                && ((self.profile.wait_for_tool_kind && call.kind.is_empty()) || call.result_wrapper.is_some())
             {
+                if call.result_wrapper.is_some() {
+                    call.mcp_name = None;
+                    call.mcp_input = None;
+                }
                 out.push(Self::show_tool(&self.profile, id, call));
             }
         }
@@ -891,7 +953,7 @@ impl Driver {
                     .pointer("/agentInfo/version")
                     .and_then(Value::as_str)
                     .map(String::from);
-                vec![self.open_session()]
+                self.initialize_app_http(&result)
             }
             (Asked::Initialize, Some(error)) => {
                 #[cfg(feature = "grok")]
@@ -1216,8 +1278,15 @@ impl Driver {
             .mcp_tool_name
             .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
+        let native_shell = self.profile.app_http.is_some_and(|app| {
+            update["title"]
+                .as_str()
+                .is_some_and(|name| name == app.shell || app.shell_aliases.contains(&name))
+        });
         if let Some(kind) = text("kind") {
             call.kind = kind;
+        } else if native_shell {
+            call.kind = "execute".into();
         }
         if let Some(title) = text("title") {
             call.title = title;
@@ -1225,7 +1294,19 @@ impl Driver {
         if let Some(name) = text("name") {
             call.name = name;
         }
-        if let Some(tool) = mcp_tool
+        if call.kind == "execute" {
+            call.result_wrapper = None;
+        } else if let Some(wrapper) = self.profile.mcp_result_wrapper
+            && (call.name == wrapper || call.title == wrapper)
+        {
+            call.result_wrapper = Some(wrapper);
+        }
+        if self.profile.mcp_result_wrapper.is_some() {
+            if update.get("rawOutput").is_some() && !asked {
+                call.mcp_name = mcp_tool.as_ref().map(|tool| tool.name.clone());
+                call.mcp_input = mcp_tool.and_then(|tool| tool.input.map(Cow::into_owned));
+            }
+        } else if let Some(tool) = mcp_tool
             && call.mcp_name.get_or_insert_with(|| tool.name.clone()) == &tool.name
             && let Some(input) = tool.input
         {
@@ -1269,18 +1350,20 @@ impl Driver {
         let waits_for_diff = call.mcp_name.is_none()
             && matches!(call.kind.as_str(), "edit" | "delete" | "move")
             && call.content.is_empty();
-        let waits = waits_for_kind || waits_for_diff;
-        if !call.shown && (!waits || ended || asked) {
+        let waits_for_result = call.result_wrapper.is_some();
+        if !call.shown && (ended || (!waits_for_result && (asked || !(waits_for_kind || waits_for_diff)))) {
             out.push(Self::show_tool(&self.profile, id.clone(), call));
         }
         if ended && !call.ended {
             call.ended = true;
-            let mcp_output = self.profile.mcp_tool_output.and_then(|format| format(&call.raw_output));
+            let mcp_output = self
+                .profile
+                .mcp_tool_output
+                .and_then(|format| format(&call.raw_output, &call.content));
             let mut output: Vec<String> = call
                 .content
                 .iter()
-                .filter(|entry| entry.get("type").and_then(Value::as_str) == Some("content"))
-                .filter_map(|entry| entry.pointer("/content/text").and_then(Value::as_str))
+                .filter_map(tool_content_text)
                 .map(String::from)
                 .collect();
             if mcp_output.is_none() && output.is_empty() {
@@ -1328,7 +1411,10 @@ impl Driver {
         let (tool, input) = tool_use_id
             .as_ref()
             .and_then(|id| self.calls.get(id))
-            .map(|call| Driver::shown_as(call, &self.profile))
+            .map(|call| match call.result_wrapper {
+                Some(wrapper) => (wrapper.into(), call.raw_input.clone()),
+                None => Self::shown_as(call, &self.profile),
+            })
             .unwrap_or_else(|| (self.profile.name.to_string(), Value::Null));
         let suggestions = options
             .iter()
@@ -1511,6 +1597,14 @@ impl Protocol for Driver {
 
     fn session_mcp(&mut self, mcp: SessionMcp) {
         self.mcp = mcp;
+    }
+
+    fn app_http_capability(&mut self, probe: AppHttpProbe) {
+        self.app_http_capability = Some(probe);
+    }
+
+    fn app_http_discovery(&mut self, discovered: Arc<AtomicBool>) {
+        self.app_http_discovery = Some(discovered);
     }
 
     fn open(&mut self) -> Vec<Out> {
@@ -1775,7 +1869,7 @@ impl Protocol for Driver {
                 }
                 self.update(update)
             }
-            (Some(_), None) => Vec::new(),
+            (Some(method), None) => self.app_discovery_update(method, &message["params"]).into_iter().collect(),
             (None, Some(rpc)) => rpc.as_u64().map(|id| self.answered(id, &message)).unwrap_or_default(),
             (None, None) => Vec::new(),
         }

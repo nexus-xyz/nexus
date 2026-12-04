@@ -1,34 +1,40 @@
-//! System notifications over the XDG notifications D-Bus interface, via
-//! `notify-rust`.
+//! Nexus: System notifications share one background D-Bus connection.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
+use ashpd::zbus::connection::Builder;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui::{
-    ForegroundExecutor, SharedString, SystemNotification, SystemNotificationResponse, Task,
-};
+use gpui::{BackgroundExecutor, ForegroundExecutor, SystemNotification, SystemNotificationResponse, Task};
 
-/// The XDG action key invoked when the user activates the notification body
-/// rather than a specific action button.
-const DEFAULT_ACTION: &str = "default";
+mod bus;
+mod live;
+mod pending;
 
 type ResponseCallback = Rc<RefCell<Option<Box<dyn FnMut(SystemNotificationResponse)>>>>;
 
 pub(crate) struct SystemNotificationState {
-    response_sender: mpsc::UnboundedSender<SystemNotificationResponse>,
+    commands: mpsc::UnboundedSender<bus::Command>,
+    _bus_task: Task<()>,
     response_receiver: Option<mpsc::UnboundedReceiver<SystemNotificationResponse>>,
     callback: ResponseCallback,
     _response_task: Option<Task<()>>,
 }
 
 impl SystemNotificationState {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(executor: &BackgroundExecutor) -> Self {
         let (response_sender, response_receiver) = mpsc::unbounded();
-        Self {
+        let (commands, receiver) = mpsc::unbounded();
+        let bus_task = executor.spawn(bus::NotificationBus::run(
+            Builder::session,
+            bus::CALL_TIMEOUT,
+            receiver,
             response_sender,
+        ));
+        Self {
+            commands,
+            _bus_task: bus_task,
             response_receiver: Some(response_receiver),
             callback: Rc::new(RefCell::new(None)),
             _response_task: None,
@@ -36,60 +42,14 @@ impl SystemNotificationState {
     }
 
     pub(crate) fn show(&self, app_name: Option<&str>, notification: SystemNotification) {
-        let mut builder = notify_rust::Notification::new();
-        if let Some(app_name) = app_name {
-            builder.appname(app_name);
-        }
-        builder
-            .summary(&notification.title)
-            .body(&notification.body)
-            .action(DEFAULT_ACTION, DEFAULT_ACTION);
-        let mut action_ids = HashMap::new();
-        for (index, action) in notification.actions.iter().enumerate() {
-            let transport_id = format!("gpui-action-{index}");
-            builder.action(&transport_id, &action.label);
-            action_ids.insert(transport_id, action.id.clone());
-        }
-        let built = builder.finalize();
-
-        let sender = self.response_sender.clone();
-        let tag = notification.tag.clone();
-        // `show` connects to the session bus and `wait_for_action` blocks
-        // until the notification closes, so both run off the UI thread.
-        let spawn_result = std::thread::Builder::new()
-            .name("system-notification".to_string())
-            .spawn(move || match built.show() {
-                Ok(handle) => handle.wait_for_action(|action| {
-                    let action_id = match action {
-                        // Sent by `notify-rust` when the notification closes
-                        // without being activated.
-                        "__closed" => return,
-                        transport_id => {
-                            let Some(action_id) = response_action_id(transport_id, &action_ids)
-                            else {
-                                log::warn!(
-                                    "system notification returned unknown action {transport_id:?}"
-                                );
-                                return;
-                            };
-                            action_id
-                        }
-                    };
-                    sender
-                        .unbounded_send(SystemNotificationResponse { tag, action_id })
-                        .ok();
-                }),
-                Err(error) => log::warn!("failed to show system notification: {error}"),
-            });
-        if let Err(error) = spawn_result {
-            log::warn!("failed to spawn system notification thread: {error}");
-        }
+        let _ = self.commands.unbounded_send(bus::Command::Show {
+            app_name: app_name.map(str::to_owned),
+            notification,
+        });
     }
 
-    pub(crate) fn dismiss(&self, _tag: &str) {
-        // The XDG notifications protocol only allows closing via the
-        // server-assigned id on a live handle, which `wait_for_action`
-        // consumes; stale notifications simply age out of the shade.
+    pub(crate) fn dismiss(&self, tag: &str) {
+        let _ = self.commands.unbounded_send(bus::Command::Dismiss(tag.into()));
     }
 
     pub(crate) fn on_response(
@@ -99,8 +59,7 @@ impl SystemNotificationState {
     ) {
         *self.callback.borrow_mut() = Some(callback);
 
-        // Responses arrive from per-notification threads; this task hands
-        // them to the registered callback on the main thread.
+        // The background bus hands responses to the callback on the main thread.
         if let Some(mut receiver) = self.response_receiver.take() {
             let callback = self.callback.clone();
             self._response_task = Some(executor.spawn(async move {
@@ -118,37 +77,6 @@ impl SystemNotificationState {
     }
 }
 
-fn response_action_id(
-    transport_id: &str,
-    action_ids: &HashMap<String, SharedString>,
-) -> Option<Option<SharedString>> {
-    if transport_id == DEFAULT_ACTION {
-        Some(None)
-    } else {
-        action_ids.get(transport_id).cloned().map(Some)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn caller_action_ids_do_not_collide_with_transport_action_ids() {
-        let action_ids = HashMap::from([
-            ("gpui-action-0".to_string(), SharedString::from("default")),
-            ("gpui-action-1".to_string(), SharedString::from("__closed")),
-        ]);
-
-        assert_eq!(response_action_id(DEFAULT_ACTION, &action_ids), Some(None));
-        assert_eq!(
-            response_action_id("gpui-action-0", &action_ids),
-            Some(Some("default".into()))
-        );
-        assert_eq!(
-            response_action_id("gpui-action-1", &action_ids),
-            Some(Some("__closed".into()))
-        );
-        assert_eq!(response_action_id("unknown", &action_ids), None);
-    }
-}
+#[cfg(all(test, target_os = "linux"))]
+#[path = "system_notifications/bus_tests.rs"] // Nexus: Run notification tests on an isolated bus.
+mod bus_tests;

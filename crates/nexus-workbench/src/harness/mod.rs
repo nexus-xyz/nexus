@@ -15,6 +15,7 @@ use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via}
 use crate::mcp_servers::{McpServer, Values};
 use crate::plans::PlanUsage;
 
+mod acp_http;
 pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
@@ -22,6 +23,11 @@ pub(crate) mod cursor;
 pub(crate) mod grok;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
+mod opencode_launch;
+mod opencode_mcp;
+
+#[cfg(feature = "opencode")]
+pub use opencode_mcp::opencode_read_actions;
 
 #[cfg(test)]
 mod mcp_delivery_tests;
@@ -49,8 +55,7 @@ pub const EVERY_MODE: [PermissionMode; 5] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModeSettings(pub Vec<(&'static str, String)>);
 
-/// What one run's arguments read besides [`Start`]. Only Antigravity reads them. `wb_overview` gives the store
-/// owner's, so an app over the background service reports what the service runs ([`crate::runs_as`]).
+/// The launch settings that `wb_overview` reports from the workbench that starts the agent ([`crate::runs_as`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunFacts {
@@ -59,6 +64,12 @@ pub struct RunFacts {
     /// Whether agy offers its `auto` mode, as its last run said ([`crate::driver::Out::AutoOffered`]); None when no
     /// run has said.
     pub auto_offered: Option<bool>,
+    /// The live OpenCode run's read-only opt-in, when it received the built-in Nexus server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_mcp_reads: Option<bool>,
+    /// The app tools delivered to this run, when reporting a particular live session.
+    #[serde(skip)]
+    pub app_tools: Option<crate::orchestra::Toolsets>,
 }
 
 /// A plan read's executable, subscription environment, and login.
@@ -113,13 +124,14 @@ pub struct LauncherDelivery {
 }
 
 /// How the app's session-scoped server reaches the agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub enum AppTools {
     ClaudeOptions {
         reads_project_mcp: bool,
         disallow_native_shell: bool,
     },
     CodexOverride,
+    AcpHttp(&'static crate::acp::AppHttp),
     NotOffered,
 }
 
@@ -311,8 +323,10 @@ pub trait Harness: Sync {
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings;
     /// The Nexus modes the agent supports.
     fn offered_modes(&self) -> &'static [PermissionMode];
-    /// True when this change requires a restart regardless of the agent's launch mode.
-    fn mode_change_requires_restart(&self, _current: PermissionMode, _next: PermissionMode) -> bool {
+    /// The message to show when this agent does not offer Auto.
+    fn no_auto_reason(&self) -> Option<&'static str>;
+    /// True when the running agent needs a new start to use `next` given its launch mode.
+    fn mode_change_requires_restart(&self, _started: PermissionMode, _next: PermissionMode) -> bool {
         false
     }
     /// The mode a new desktop Code session uses when the person has no saved choice.

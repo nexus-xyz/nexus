@@ -110,7 +110,7 @@ impl Workspace {
         self.chat_turns.asking = None;
         self.chat_queue.queues = Queues::default();
         self.chat_queue.sent = None;
-        if let Some(entry) = self.entries.last_mut().filter(|entry| entry.streaming) {
+        if let Some(entry) = self.open_chat.entries_mut().last_mut().filter(|entry| entry.streaming) {
             entry.streaming = false;
             entry.writing_page = false;
             entry.searching_web = false;
@@ -152,13 +152,13 @@ impl Workspace {
             turn: self.chat_turns.turn,
             id: self.current.clone(),
             title: self.title.clone(),
-            entries: self.entries.iter().map(Message::capture).collect(),
+            entries: self.open_chat.entries().iter().map(Message::capture).collect(),
             model: self.model.clone(),
             session_web_search: choices.web_search,
             web_search_flag: self.choices.web_search,
             panel: self.panel,
             choices,
-            archived: self.chat_archived,
+            archived: self.open_chat.archived(),
             running: true,
             accepted: false,
             queue_key: self.current.clone().unwrap_or_else(|| format!("pending-chat:{key}")),
@@ -381,7 +381,7 @@ impl Workspace {
             self.current.clone(),
             self.chat_turns.asking,
             self.title.clone(),
-            self.entries.len(),
+            self.open_chat.entries().len(),
         );
         let mut streamed = run
             .as_ref()
@@ -393,7 +393,7 @@ impl Workspace {
             }
         }
         self.chat_queue.queues = queues;
-        self.next_entry = self.next_entry.max(next_entry);
+        self.open_chat.taken_up_to(next_entry);
         if let Some(run) = run.filter(|_| matches!(self.view, View::Chat)) {
             let old_id = self.current.clone();
             self.current = run.id.clone();
@@ -404,7 +404,7 @@ impl Workspace {
             self.choices.team = Some(run.choices.team.unwrap_or_default());
             self.choices.web_search = run.web_search_flag;
             self.choices.session_web_search = Some(run.session_web_search);
-            self.chat_archived = run.archived;
+            self.open_chat.set_archived(run.archived);
             self.chat_queue.sent = run.sent;
             self.chat_edits.edit_sent = run.edit;
             self.chat_open.loading = false;
@@ -478,7 +478,7 @@ impl Workspace {
                     self.current.clone(),
                     self.chat_turns.asking,
                     self.title.clone(),
-                    self.entries.len(),
+                    self.open_chat.entries().len(),
                 )
         {
             self.notify_main(cx);
@@ -525,7 +525,7 @@ impl Workspace {
                 entry.touch();
             }
         }
-        for (entry, data) in self.entries.iter_mut().zip(&run.entries) {
+        for (entry, data) in self.open_chat.entries_mut().iter_mut().zip(&run.entries) {
             data.apply(entry, cx);
         }
         let durable = !run.running

@@ -201,6 +201,47 @@ fn opencode_reads_its_modes_in_claudes_words() {
 }
 
 #[test]
+fn mode_hint_marks_only_picks_that_need_a_restart() {
+    use super::mode_restart_hint;
+    use PermissionMode::{AcceptEdits, BypassPermissions, Default, Plan};
+
+    let hint = |started, mode| mode_restart_hint(SessionAgent::Opencode, started, mode);
+    assert_eq!(
+        hint(Some(AcceptEdits), BypassPermissions).as_deref(),
+        Some("Stop the session to use Bypass permissions.")
+    );
+    assert_eq!(
+        hint(Some(AcceptEdits), Default).as_deref(),
+        Some("Stop the session to use Manual.")
+    );
+    assert_eq!(hint(None, BypassPermissions), None);
+    assert_eq!(
+        hint(Some(AcceptEdits), Plan).as_deref(),
+        Some("Stop the session to use Plan.")
+    );
+    assert_eq!(
+        hint(Some(BypassPermissions), Plan).as_deref(),
+        Some("Stop the session to use Plan.")
+    );
+    assert_eq!(hint(Some(Default), Plan), None);
+    assert_eq!(hint(Some(Plan), Default), None);
+    assert_eq!(hint(Some(AcceptEdits), AcceptEdits), None);
+    assert_eq!(
+        mode_restart_hint(SessionAgent::Codex, Some(Default), BypassPermissions),
+        None
+    );
+}
+
+#[test]
+#[cfg(feature = "grok")]
+fn grok_mode_hint_uses_the_pick_label() {
+    assert_eq!(
+        super::mode_restart_hint(SessionAgent::Grok, Some(PermissionMode::Default), PermissionMode::Auto).as_deref(),
+        Some("Stop the session to use Auto.")
+    );
+}
+
+#[test]
 fn modes_read_in_claudes_words_and_order() {
     let names: Vec<_> = MODES.iter().map(|(_, name, _)| *name).collect();
     assert_eq!(names, ["Manual", "Accept edits", "Plan", "Auto", "Bypass permissions"]);
@@ -236,6 +277,29 @@ fn codex_and_cursor_keep_their_own_words() {
     assert_eq!(
         mode_words(SessionAgent::Cursor, PermissionMode::Plan).1,
         "Writes a plan you review before any code."
+    );
+}
+
+#[test]
+fn only_agents_without_auto_have_an_unavailable_mode_hint() {
+    for agent in SessionAgent::ALL.iter().copied() {
+        let behavior = nexus_workbench::harness::harness(agent);
+        for (mode, ..) in MODES {
+            let disabled = mode == PermissionMode::Auto && !behavior.offered_modes().contains(&mode);
+            let hint = super::unavailable_mode_hint(agent, mode);
+            assert_eq!(hint.is_some(), disabled, "{agent:?} {mode:?}");
+            if disabled {
+                assert_eq!(hint, behavior.no_auto_reason());
+            }
+        }
+    }
+    assert_eq!(
+        super::permission_copy(SessionAgent::Cursor, PermissionMode::AcceptEdits).0,
+        "Agent"
+    );
+    assert_eq!(
+        super::permission_copy(SessionAgent::Cursor, PermissionMode::Plan).0,
+        "Plan"
     );
 }
 

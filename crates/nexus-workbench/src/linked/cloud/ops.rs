@@ -163,15 +163,17 @@ impl Workbench {
 
     /// Stops cloud child `child_id` (`stop_session`). True when its session was still open.
     ///
-    /// Refused here: the parent's checks (`org_mismatch`, `off`) and a session that is not its cloud child
-    /// (`not_your_session`).
+    /// Refused outside the current organization, in Plan only, with orchestration off, or for another session's child.
     pub async fn stop_cloud_child(&self, parent_id: &str, child_id: &str) -> Result<bool, OrchError> {
-        self.orchestrating_parent(parent_id)?;
+        let parent = self.orchestrating_parent(parent_id)?;
+        self.check_plan_mutation(&parent, "stop subsessions")?;
         let child = self
             .cloud_child(parent_id, child_id)?
             .ok_or_else(|| not_yours(child_id))?;
         let sessions = self.sessions()?;
         let before = sessions.read(child.id.clone()).await.map_err(refusal_error)?;
+        let parent = self.orchestrating_parent(parent_id)?;
+        self.check_plan_mutation(&parent, "stop subsessions")?;
         sessions.stop(child.id).await.map_err(refusal_error)?;
         Ok(!before.state.ended())
     }

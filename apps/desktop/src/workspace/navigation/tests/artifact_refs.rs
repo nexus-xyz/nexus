@@ -46,7 +46,7 @@ fn a_page_referenced_in_a_sent_message_opens_in_the_workbench_on_click(cx: &mut 
         };
         let entry = Entry::from_message(0, message, cx);
         assert_eq!(entry.text, "Read the plan", "the block shows as a chip, not as text");
-        workspace.entries.push(entry);
+        workspace.open_chat.extend([entry]);
         cx.notify();
     });
     draw(cx);

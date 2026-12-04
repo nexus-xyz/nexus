@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use crate::event::{
     AgentCapabilities, Effort, Image, PLAN_TOOL, PermissionMode, QUESTION_TOOL, SessionAgent, Usage, Via, WbEvent,
 };
-use crate::harness::{RunFacts, ToolNames, harness};
+use crate::harness::{Harness, RunFacts, ToolNames, harness};
 
 /// The most output an agent tool result keeps in its event.
 pub const MAX_TOOL_OUTPUT: usize = 64 * 1024;
@@ -69,21 +69,55 @@ pub fn instructions() -> String {
     )
 }
 
-/// [`instructions`] for an agent that takes its MCP servers in its session (Antigravity, [`crate::acp`]): it gets the
-/// built-in `nexus` server (pages, connectors) and `nexus_browser`, but not the app's session tools (`nexus_app`: the
-/// shared terminal) or a structured question tool. The guidance that names a tool it lacks would only have it explain
-/// that the tool is missing.
+/// Session guidance for the built-in Nexus and browser servers.
 pub fn session_tool_instructions() -> String {
     session_tool_instructions_with(ToolNames::Bare)
 }
 
-/// Render session tool guidance with the names the agent uses to call those tools.
 pub(crate) fn session_tool_instructions_with(names: ToolNames) -> String {
-    let text = render_session_tool_instructions(crate::browser_routing::GUIDANCE, PAGE_INSTRUCTIONS);
-    match names {
-        ToolNames::Bare => text,
-        ToolNames::ServerQualified => qualify_session_tool_names(text),
+    session_tool_instructions_for(names, None)
+}
+
+/// Adds guidance for the app tools granted to this session, using the agent's tool names.
+pub(crate) fn session_tool_instructions_for(names: ToolNames, tools: Option<crate::orchestra::Toolsets>) -> String {
+    let mut text = render_session_tool_instructions(crate::browser_routing::GUIDANCE, PAGE_INSTRUCTIONS);
+    if matches!(names, ToolNames::ServerQualified) {
+        text = qualify_session_tool_names(text);
+        if tools.is_some_and(|tools| tools.crew) {
+            text = qualify_app_tool_names(&text);
+        }
     }
+    if let Some(tools) = tools {
+        use crate::orchestra::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
+
+        for section in [
+            tools.crew.then_some(CREW_INSTRUCTIONS),
+            tools.report.then_some(REPORT_INSTRUCTIONS),
+            tools.terminal.then_some(TERMINAL_INSTRUCTIONS),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            text.push_str("\n\n");
+            if matches!(names, ToolNames::ServerQualified) {
+                text.push_str(&qualify_app_tool_names(&qualify_session_tool_names(section.to_owned())));
+            } else {
+                text.push_str(section);
+            }
+        }
+    }
+    text
+}
+
+fn qualify_app_tool_names(text: &str) -> String {
+    let spans = text.split_inclusive(|ch| !tool_name_char(ch)).map(|span| {
+        let word = span.trim_end_matches(|ch| !tool_name_char(ch));
+        let app_tool = crate::orchestra::tools::NAMES.contains(&word)
+            || word == crate::orchestra::tools::REPORT
+            || crate::terminal::NAMES.contains(&word);
+        (span, app_tool)
+    });
+    qualify_tool_names(spans, crate::orchestra::SERVER)
 }
 
 fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
@@ -286,6 +320,8 @@ pub enum Say {
 /// What one line of the agent's output means for the session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
+    /// The live runtime cannot take the prepared app server. Revoke the grant before opening the session.
+    AppToolsUnavailable,
     /// Runtime observations. The workbench whitelists fields before storing or displaying them.
     Observe(Value),
     /// A navigation title from the session's own agent. Manual titles always win.
@@ -385,6 +421,10 @@ pub trait Protocol: Send {
     /// ([`crate::mcp_servers::session_entries`]). Comes after [`Protocol::open`] and before the agent's first line is
     /// read, so before the conversation opens; other agents ignore it.
     fn session_mcp(&mut self, _mcp: crate::mcp_servers::SessionMcp) {}
+    /// The capability checked for the installed binary before configuring the app's HTTP server.
+    fn app_http_capability(&mut self, _probe: crate::acp::AppHttpProbe) {}
+    /// Evidence that a run's authenticated MCP server was asked for its tools.
+    fn app_http_discovery(&mut self, _discovered: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
     /// The model the host resolved for this run (for example, after Auto routing).
     fn launch_model(&mut self, _model: &str) {}
     /// A saved server's native model reference must be active before the first prompt.
@@ -451,6 +491,8 @@ pub fn args(agent: SessionAgent, start: &Start, sandbox: bool, auto: Option<bool
     let run = RunFacts {
         sandbox,
         auto_offered: auto,
+        opencode_mcp_reads: None,
+        app_tools: None,
     };
     harness(agent).args(start, &run)
 }
@@ -473,14 +515,59 @@ pub(crate) fn semver(version: &str) -> Option<(u64, u64, u64)> {
     parts.next().is_none().then_some(version)
 }
 
-/// Refuse a mode the agent does not offer before it can start or change a session.
-pub(crate) fn check_mode(agent: SessionAgent, mode: PermissionMode) -> Result<(), String> {
-    let harness = harness(agent);
-    if harness.offered_modes().contains(&mode) {
-        Ok(())
-    } else {
-        Err(format!("{} does not offer this permission mode.", harness.label()))
+/// The modes `agent` offers at or below `ceiling`, lowest risk first.
+pub(crate) fn modes_within(agent: SessionAgent, ceiling: PermissionMode) -> Vec<PermissionMode> {
+    let mut modes: Vec<PermissionMode> = harness(agent)
+        .offered_modes()
+        .iter()
+        .copied()
+        .filter(|mode| mode.rank() <= ceiling.rank())
+        .collect();
+    modes.sort_by_key(|mode| mode.rank());
+    modes
+}
+
+pub(crate) fn mode_choices(reason: &str, modes: impl Iterator<Item = PermissionMode>) -> String {
+    let names: Vec<_> = modes.map(PermissionMode::as_str).collect();
+    if names.is_empty() {
+        return reason.to_owned();
     }
+    format!(
+        "{reason} The modes it offers here: permission_mode {}.",
+        names.join(" or ")
+    )
+}
+
+/// Explain unavailable Auto and list the less permissive choices.
+pub(crate) fn auto_mode_refusal(
+    behavior: &dyn Harness,
+    mode: PermissionMode,
+    within: &[PermissionMode],
+) -> Option<String> {
+    if mode != PermissionMode::Auto {
+        return None;
+    }
+    let reason = behavior.no_auto_reason()?;
+    let modes = within
+        .iter()
+        .copied()
+        .filter(|mode| mode.rank() < PermissionMode::Auto.rank());
+    Some(mode_choices(reason, modes))
+}
+
+/// Refuse a mode the agent does not offer before it can start or change a session.
+pub(crate) fn check_mode(
+    agent: SessionAgent,
+    mode: PermissionMode,
+    ceiling: Option<PermissionMode>,
+) -> Result<(), String> {
+    let behavior = harness(agent);
+    if behavior.offered_modes().contains(&mode) {
+        return Ok(());
+    }
+    let within = modes_within(agent, ceiling.unwrap_or(PermissionMode::BypassPermissions));
+    Err(auto_mode_refusal(behavior, mode, &within)
+        .unwrap_or_else(|| format!("{} does not offer this permission mode.", behavior.label())))
 }
 
 /// The agent as people name it.

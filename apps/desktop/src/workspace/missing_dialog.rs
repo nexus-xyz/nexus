@@ -1,19 +1,19 @@
 //! "<repo> isn't on this computer": a repository picked to run where it has no copy. The choice blocks
 //! the screen, so it is a dialog and not a card above the composer: clone it there (the default, Enter), or run the
 //! session in the cloud, where nothing downloads. Clone is the dialog's second step, with the repository fixed and
-//! only the folder to pick. The dialog's own view (`missing_view.rs`) owns the repository and draws the first step.
+//! only the folder to pick. The dialog's own view (`missing_view.rs`) owns the repository and draws both steps; the
+//! window opens the clone form (`clones.rs`) and hands it to the view.
 
 use crate::cloud::CloudRepo;
 use crate::workspace::glass::FloatingGround;
 use crate::workspace::overlay::OverlaySlot;
-use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::cloud_view::CloudUi;
-use super::missing_view::{MissingDialog, MissingEvent};
-use super::{View, Workspace, glyph, menu_item_hover};
+use super::missing_view::{MissingDialog, MissingEvent, MissingForm};
+use super::{View, Workspace};
 use crate::motion;
 use crate::palette::Palette;
 
@@ -62,10 +62,27 @@ impl Workspace {
         let view = cx.new(|_| MissingDialog::new(repo, on, place.into()));
         let events = cx.subscribe_in(&view, window, |this, _, event: &MissingEvent, window, cx| match event {
             MissingEvent::Clone => this.missing_clone(window, cx),
+            MissingEvent::Back => this.missing_back(cx),
             MissingEvent::Cloud => this.pick_cloud(window, cx),
             MissingEvent::Cancel => this.missing_cancel(cx),
         });
         self.cloud_ui.missing = Some(Missing { view, _events: events });
+        self.hand_missing_form(cx);
+    }
+
+    /// Hands the dialog the clone form open in New session's project menu for its place, if any: the second step
+    /// shows it until the window closes it.
+    fn hand_missing_form(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.cloud_ui.missing_view().cloned() else {
+            return;
+        };
+        let form = match self.cloud_ui.missing_on(cx).map(String::from) {
+            Some(server) => self
+                .server_folder_for(&server, true, cx)
+                .map(|folder| MissingForm::Server(folder.downgrade())),
+            None => self.menu_clone(cx).map(|form| MissingForm::Here(form.downgrade())),
+        };
+        view.update(cx, |view, cx| view.set_form(form, cx));
     }
 
     /// The dialog shows while a repository waits for a choice on the new session's screen.
@@ -79,23 +96,11 @@ impl Workspace {
             .map_or_else(|| "this computer".to_string(), |server| server.name.to_string())
     }
 
-    /// The clone form the second step shows, while it is open.
-    fn missing_clone_form(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        match self.cloud_ui.missing_on(cx).map(String::from) {
-            Some(server) => self.render_server_folder(&server, true, palette, cx),
-            None => self.render_menu_clone(palette, cx),
-        }
-    }
-
-    fn missing_cloning(&self, cx: &App) -> bool {
-        match self.cloud_ui.missing_on(cx) {
-            Some(_) => self
-                .clones
-                .server()
-                .map(|folder| folder.read(cx))
-                .is_some_and(|folder| folder.in_menu && folder.clone.is_some()),
-            None => self.clones.form().is_some_and(|form| form.read(cx).in_menu),
-        }
+    /// Whether the dialog shows its second step, the clone form.
+    fn missing_step_two(&self, cx: &App) -> bool {
+        self.cloud_ui
+            .missing_view()
+            .is_some_and(|view| view.read(cx).step_two(cx))
     }
 
     /// Clone to <place>: the dialog's second step.
@@ -105,6 +110,7 @@ impl Workspace {
         };
         let on = self.cloud_ui.missing_on(cx).map(String::from);
         self.clone_here(repo.url, repo.name, on, window, cx);
+        self.hand_missing_form(cx);
         self.overlay.close_launch_menu();
         cx.notify();
     }
@@ -116,6 +122,8 @@ impl Workspace {
         } else {
             self.drop_idle_menu_clone(cx);
         }
+        // A form made in this same update lives on until the update ends: the dialog reads the slot again now.
+        self.hand_missing_form(cx);
         cx.notify();
     }
 
@@ -135,7 +143,7 @@ impl Workspace {
         if !self.missing_open() {
             return false;
         }
-        let step_two = self.missing_cloning(cx);
+        let step_two = self.missing_step_two(cx);
         match key.key.as_str() {
             "escape" if step_two => self.missing_back(cx),
             "escape" => self.missing_cancel(cx),
@@ -153,33 +161,8 @@ impl Workspace {
             return None;
         }
         let missing = self.cloud_ui.missing.as_ref()?;
-        let place = missing.view.read(cx).place().clone();
-        let step_two = self.missing_cloning(cx);
-        let body = if step_two {
-            v_flex()
-                .gap(px(8.))
-                .child(
-                    h_flex()
-                        .id("missing-back")
-                        .gap(px(6.))
-                        .px(px(4.))
-                        .h(px(24.))
-                        .rounded(px(6.))
-                        .text_size(px(12.5))
-                        .text_color(palette.muted)
-                        .cursor_pointer()
-                        .hover(|style| menu_item_hover(style, palette).text_color(palette.foreground))
-                        .on_click(cx.listener(|this, _, _, cx| this.missing_back(cx)))
-                        .child(glyph(Lucide::ArrowLeft, palette.icon).size(px(14.)))
-                        .child(format!("Clone to {place}")),
-                )
-                .children(self.missing_clone_form(palette, cx))
-                .into_any_element()
-        } else {
-            missing.view.clone().into_any_element()
-        };
-        // Opens over 200ms: the screen dims, and the dialog fades in as it rises 6px (`motion::UI_LONG`). A step
-        // change fades the new step in over 160ms (`motion::UI`).
+        // Opens over 200ms: the screen dims, and the dialog fades in as it rises 6px (`motion::UI_LONG`). The view
+        // fades a new step in.
         let dialog = v_flex()
             .id("missing-dialog")
             .occlude()
@@ -193,10 +176,7 @@ impl Workspace {
             .text_color(palette.foreground)
             .text_size(px(13.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(motion::fade_in(
-                div().child(body),
-                if step_two { "missing-step-2" } else { "missing-step-1" },
-            ));
+            .child(missing.view.clone());
         let reduce = cx.reduce_motion();
         Some(
             deferred(

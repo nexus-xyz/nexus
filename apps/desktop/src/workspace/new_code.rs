@@ -962,7 +962,7 @@ impl Workspace {
         }
         self.visit(Place::NewCode);
         self.reset_chat(cx);
-        self.set_view(View::NewCode);
+        self.set_view(View::NewCode, cx);
         // The project's cloud default is set by what opened it (`cloud_default.rs`).
         self.cloud_ui.project = None;
         self.cloud_ui.run_picked = false;
@@ -1139,24 +1139,9 @@ impl Workspace {
                     None
                 }
             });
-        if self.plan_usage_host != host {
-            self.plan_usage = None;
-            self.plan_waiting.clear();
-            self._plan_probe = None;
-            self.plan_usage_host = host.clone();
-            self.live_plan_probe_visible = false;
-            self.remote_plan_book = Default::default();
-        }
-        // This computer's plans show the plan book's news: a session's report, or Settings' newer reading.
-        let changes = crate::plan_book::changes();
-        if self.plan_book_seen != changes {
-            self.plan_book_seen = changes;
-            if let (None, Some((_, Ok(plans)))) = (&host, &mut self.plan_usage) {
-                *plans = crate::plan_book::shown(plans);
-            }
-        }
-        // agy reports no limits during a turn: an Antigravity session's limits are read again once it changed after the
-        // last reading started with its turn over. Both times are its host's, so this computer's clock never meets them.
+        self.plan_probe.follow(&host);
+        self.plan_probe
+            .see_book(crate::plan_book::changes(), crate::plan_book::shown);
         let idle_antigravity = self
             .code_session()
             .filter(|session| {
@@ -1164,30 +1149,16 @@ impl Workspace {
                     && session.status != crate::code::Status::Running
             })
             .map(|session| session.updated_at);
-        let turn_ended = idle_antigravity.is_some_and(|at| self.plan_usage_turn.is_none_or(|read| at > read));
         let allow_live_probe = host.is_none()
             && matches!(self.view, View::Code(_) | View::NewCode)
             && self.composer_plan().is_some_and(|(source, _, _)| {
                 matches!(source, nexus_workbench::allowance::Source::Plan(agent)
                     if nexus_workbench::harness::harness(agent).reads_plan_on_demand())
             });
-        let live_plan_became_visible = allow_live_probe && !self.live_plan_probe_visible;
-        if !allow_live_probe {
-            self.live_plan_probe_visible = false;
-        }
-        let fresh = self
-            .plan_usage
-            .as_ref()
-            .is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_secs(60) && !turn_ended);
-        // Tests never read the real plans: `off_thread` starts an OS thread the test scheduler cannot follow, and its
-        // answer would wake a test task from outside, after the test, and abort the whole run.
-        if (fresh && !live_plan_became_visible) || self._plan_probe.is_some() || cfg!(test) {
+        if !self.plan_probe.due(idle_antigravity, allow_live_probe) {
             return;
         }
-        self.plan_usage_turn = idle_antigravity;
-        self.live_plan_probe_visible = allow_live_probe;
-        let local = host.is_none();
-        self._plan_probe = Some(cx.spawn(async move |this, cx| {
+        let reading = cx.spawn(async move |this, cx| {
             let plans = match host {
                 Some(host) => {
                     let read = crate::machines::get().call(&host, "wb_plans", serde_json::json!({}));
@@ -1213,14 +1184,7 @@ impl Workspace {
                     let mut last = None;
                     while let Some(read) = progress.next().await {
                         let open = this.update(cx, |this, cx| {
-                            let before = match &this.plan_usage {
-                                Some((_, Ok(plans))) => plans.as_slice(),
-                                _ => &[],
-                            };
-                            crate::plan_book::learn(read.fresh());
-                            let plans = crate::plan_book::shown(&read.over(before));
-                            this.plan_waiting = read.waiting();
-                            this.plan_usage = Some((std::time::Instant::now(), Ok(plans)));
+                            this.plan_probe.progress(&read);
                             this.refresh_auto_route(cx);
                             cx.notify();
                         });
@@ -1235,22 +1199,12 @@ impl Workspace {
                 }
             };
             let _ = this.update(cx, |this, cx| {
-                // An older or limitless reading does not replace newer limits (`plan_book`). A server's plans are its own.
-                let plans = plans.map(|plans| {
-                    if local {
-                        crate::plan_book::read(&plans)
-                    } else {
-                        this.remote_plan_book.read(&plans);
-                        this.remote_plan_book.shown(&plans)
-                    }
-                });
-                this.plan_usage = Some((std::time::Instant::now(), plans));
-                this.plan_waiting.clear();
-                this._plan_probe = None;
+                this.plan_probe.finish(plans);
                 this.refresh_auto_route(cx);
                 cx.notify();
             });
-        }));
+        });
+        self.plan_probe.run(reading);
     }
 
     /// The selected session or draft's payer, its plan as read, and whether a usage limit already stopped it.
@@ -1286,18 +1240,18 @@ impl Workspace {
             return Some((source, read, limited));
         }
         // A provider plan is not read for Nexus-routed calls, including their loading and failure states.
-        let read = match &self.plan_usage {
+        let read = match self.plan_probe.reading() {
             _ if source == Source::Nexus => PlanRead::Read(None),
             None => PlanRead::Checking,
-            Some((_, Err(error))) => PlanRead::Failed(error),
-            Some((_, Ok(plans))) => {
+            Some(Err(error)) => PlanRead::Failed(error),
+            Some(Ok(plans)) => {
                 let email = connection
                     .and_then(|c| c.account.as_ref())
                     .and_then(|a| a.email.as_deref())
                     .filter(|_| nexus_workbench::harness::harness(agent).plan_reading_matches_email());
                 match allowance::plan_for(plans, agent, login, email) {
                     // Its agent has not answered yet; the other agents' plans are already read.
-                    None if self.plan_waiting.contains(&agent) => PlanRead::Checking,
+                    None if self.plan_probe.waiting().contains(&agent) => PlanRead::Checking,
                     plan => PlanRead::Read(plan),
                 }
             }
@@ -2234,8 +2188,8 @@ impl Workspace {
             .or(picked_machine)
             .and_then(|machine| self.servers.iter().find(|server| server.id == machine));
         if let Some(server) = server {
-            if let Some(field) = self.render_server_folder(&server.id, true, palette, cx) {
-                return (field, true);
+            if let Some(field) = self.server_folder_for(&server.id, true, cx) {
+                return (field.into_any_element(), true);
             }
             // A repository reaches a server from GitHub's list: picked, then cloned there from the card it shows.
             let folder_id = server.id.clone();
@@ -2255,8 +2209,8 @@ impl Workspace {
             );
             return (menu.into_any_element(), false);
         }
-        if let Some(form) = self.render_menu_clone(palette, cx) {
-            return (form, true);
+        if let Some(form) = self.menu_clone(cx) {
+            return (form.into_any_element(), true);
         }
         let menu = v_flex().child(
             pick_row(
@@ -2525,6 +2479,7 @@ impl Workspace {
                             "launch-mode",
                             agent,
                             mode,
+                            None,
                             palette,
                             |row, mode| {
                                 row.on_click(cx.listener(move |this, _, _, cx| {
@@ -3226,9 +3181,8 @@ impl Workspace {
     fn render_model_detail(&self, row: LaunchRow, in_session: bool, palette: Palette, cx: &mut Context<Self>) -> Div {
         let form = &self.code_form;
         let picked = self.launch_row_picked(&row, self.session_pick().as_ref());
-        let values = in_session
-            .then(|| self.code_session().map(|session| session.picker_values()))
-            .flatten();
+        let session = self.code_session().filter(|_| in_session);
+        let values = session.map(|session| session.picker_values());
         let section = |name: &'static str| div().text_size(px(11.5)).text_color(palette.faint).child(name);
         let segment = |id: SharedString, content: AnyElement, on: bool, enabled: bool| {
             h_flex()
@@ -3480,10 +3434,8 @@ impl Workspace {
         }
 
         // Permissions: one icon per mode, and the picked one's name and meaning under them.
-        let mode_agent = self
-            .code_session()
-            .filter(|_| in_session)
-            .map_or(row.agent, |session| session.agent);
+        let mode_agent = session.map_or(row.agent, |session| session.agent);
+        let started = session.and_then(|session| session.started_mode);
         let behavior = nexus_workbench::harness::harness(mode_agent);
         let mode = values.as_ref().map_or(form.mode, |values| values.mode);
         let mode = mode_for_agent(mode_agent, Some(mode));
@@ -3492,6 +3444,8 @@ impl Workspace {
             .filter(|(each, ..)| behavior.offered_modes().contains(each))
             .map(|&(each, ..)| {
                 let (name, _) = super::code_dock::mode_words(mode_agent, each);
+                let hint = super::code_dock::mode_restart_hint(mode_agent, started, each)
+                    .map_or_else(|| SharedString::from(name), SharedString::from);
                 let on = mode == each;
                 segment(
                     SharedString::from(format!("launch-mode-{}", each.as_str())),
@@ -3502,7 +3456,7 @@ impl Workspace {
                     on,
                     true,
                 )
-                .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
                 .on_click({
                     let row = row.clone();
                     cx.listener(move |this, _, _, cx| this.pick_panel_mode(row.clone(), each, cx))
@@ -4292,6 +4246,7 @@ mod tests {
             id: "team/model".into(),
             name: "Team model".into(),
             efforts: vec![Effort::Low],
+            synthetic_default: false,
             resolved_id: None,
             fast: false,
         }];

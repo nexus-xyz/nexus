@@ -337,6 +337,42 @@ mod tests {
         }
     }
 
+    /// A session row's tail: an icon, then the state slot folding away with the hidden actions folded inside it.
+    struct Tail {
+        folded: bool,
+    }
+
+    impl Render for Tail {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let slot = h_flex()
+                .h_full()
+                .items_center()
+                .pl(px(6.))
+                .child(div().size(px(16.)))
+                .child(collapse_width("actions", true, 0., 32., div().w(px(22.)).h(px(22.))));
+            h_flex()
+                .w(px(240.))
+                .h(px(32.))
+                .child(div().flex_1())
+                .child(div().size(px(14.)).debug_selector(|| "icon".into()))
+                .child(collapse_width("state", self.folded, 0., 32., slot))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_folded_slot_lets_the_icon_reach_the_end_and_an_open_one_keeps_its_gap(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (tail, cx) = cx.add_window_view(|_, _| Tail { folded: true });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("icon").unwrap().right(), px(240.));
+        tail.update(cx, |tail, cx| {
+            tail.folded = false;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(cx.debug_bounds("icon").unwrap().right(), px(240. - 6. - 16.));
+    }
+
     struct Bar {
         shown: bool,
         clicks: usize,

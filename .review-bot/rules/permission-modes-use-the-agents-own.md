@@ -31,8 +31,11 @@ Report once when the agent cannot confirm the mode.
 - Antigravity uses [`tool_permission`, `sandboxed`, `mode_id` and `acp_mode_id`](../../crates/nexus-workbench/src/harness/antigravity.rs).
 - The built-in agent uses [`approval_level`](../../crates/nexus-workbench/src/harness/nexus.rs).
 - Cursor uses [`mode_id`](../../crates/nexus-workbench/src/harness/cursor.rs).
-- Grok uses [`mode_id` and `auto_setting`](../../crates/nexus-workbench/src/harness/grok.rs) to start Auto-review in `ask` mode.
-- OpenCode maps modes with [`mode_settings`](../../crates/nexus-workbench/src/harness/opencode.rs).
+- Grok uses [`mode_id` and `auto_setting`](../../crates/nexus-workbench/src/harness/grok.rs) for its MCP tools.
+  Ask first uses `ask`. Grok's own Auto-review decides `nexus_app` calls in Auto. Plan only uses `plan`.
+- OpenCode sets [permission rules](../../crates/nexus-workbench/src/harness/opencode.rs) for the MCP servers it receives.
+  Its plan agent applies its own tool rules when selected.
+  When the person enables read-only tools in Settings, the built-in read-only exceptions follow the server wildcards.
 
 Read the per-agent settings through `Harness::mode_settings`.
 Check the results against `every_agents_mode_settings` in [the mode tests](../../crates/nexus-workbench/src/harness/mode_tests.rs).

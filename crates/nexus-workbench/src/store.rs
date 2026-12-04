@@ -1470,6 +1470,7 @@ impl Store {
                 account: row.get(20)?,
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: row.get(24)?,
                 source_thread_id: row.get(33)?,
                 side_chat: row.get(39)?,
@@ -1496,6 +1497,7 @@ impl Store {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 limited: row
                     .get::<_, Option<String>>(34)?
                     .and_then(|json| serde_json::from_str(&json).ok()),
@@ -2212,6 +2214,7 @@ mod tests {
                 pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
+                started_mode: None,
                 parent_thread_id: None,
                 source_thread_id: None,
                 side_chat: false,
@@ -2232,6 +2235,7 @@ mod tests {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 handoff_from: None,
                 limited: None,
                 aside: Default::default(),

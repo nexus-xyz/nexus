@@ -2,6 +2,9 @@
 #![cfg(feature = "grok")]
 mod support;
 
+#[path = "grok_session/app_tools.rs"]
+mod app_tools;
+
 use nexus_workbench::event::{Decision, Effort, PermissionMode, SessionAgent, TurnStatus, Via, WbEvent};
 use nexus_workbench::{NewThread, StartChild, ThreadPatch};
 use support::*;
@@ -83,7 +86,10 @@ async fn grok_auto_starts_and_picks_up_mode_changes_after_stop() {
     assert_eq!(meta[0]["autoMode"], true);
     assert_eq!(
         &meta[1..],
-        [serde_json::json!({}), serde_json::json!({"autoMode": true})]
+        [
+            serde_json::json!({"yoloMode": false, "autoMode": false}),
+            serde_json::json!({"yoloMode": false, "autoMode": true})
+        ]
     );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -163,7 +169,7 @@ async fn grok_auto_child_restarts_without_halting_when_its_parent_lowers_the_cei
         .collect();
     assert_grok_open_rules(&meta[0]);
     assert_eq!(meta[0]["autoMode"], true);
-    assert_eq!(&meta[1..], [serde_json::json!({})]);
+    assert_eq!(&meta[1..], [serde_json::json!({"yoloMode": false, "autoMode": false})]);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

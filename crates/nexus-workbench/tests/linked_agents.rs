@@ -230,6 +230,41 @@ async fn lowering_a_lead_takes_a_subsession_to_the_highest_mode_its_agent_offers
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+#[cfg(feature = "opencode")]
+#[tokio::test]
+async fn an_opencode_subsession_refused_in_auto_lists_modes_under_its_lead() {
+    use nexus_workbench::event::PermissionMode;
+    let s = setup("agents-opencode-no-auto", Limits::default());
+    let lead = root(
+        &s,
+        NewThread {
+            permission_mode: PermissionMode::Auto,
+            ..new_root(&s.project, "Plan the release")
+        },
+    )
+    .await;
+    let refused = s
+        .workbench
+        .start_child(
+            &lead.id,
+            nexus_workbench::StartChild {
+                permission_mode: Some(PermissionMode::Auto),
+                ..child(SessionAgent::Opencode, "Review it")
+            },
+        )
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("an OpenCode subsession ran in Auto"));
+    assert_eq!(refused.code, OrchCode::BadInput);
+    assert_eq!(
+        refused.message,
+        "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
+         The modes it offers here: permission_mode plan or default or acceptEdits."
+    );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// A lead lowered to Plan only takes its OpenCode subsession to Plan only, OpenCode's `plan` agent: it never runs above
 /// its lead.
 #[cfg(feature = "opencode")]
@@ -247,6 +282,15 @@ async fn lowering_a_lead_takes_an_opencode_subsession_to_plan_only() {
     .await;
     let done = finished_child(&s, &lead.id, child(SessionAgent::Opencode, "Review it")).await;
     assert_eq!(done.permission_mode, PermissionMode::Default);
+    let refused = s
+        .workbench
+        .update(&done.id, mode(PermissionMode::Auto))
+        .expect_err("OpenCode has no Auto mode");
+    assert_eq!(
+        refused.to_string(),
+        "OpenCode has no Auto mode: it has no reviewer that decides which actions run. \
+         The modes it offers here: permission_mode plan or default."
+    );
     s.workbench
         .update(&lead.id, mode(PermissionMode::Plan))
         .unwrap_or_else(|e| panic!("{e}"));
@@ -255,6 +299,44 @@ async fn lowering_a_lead_takes_an_opencode_subsession_to_plan_only() {
     })
     .await;
     assert!(thread(&s.workbench, &done.id).halt.is_none());
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[cfg(feature = "opencode")]
+#[tokio::test]
+async fn lowering_a_lead_stops_an_opencode_subsession_that_needs_a_restart() {
+    use nexus_workbench::event::PermissionMode;
+    let s = setup("agents-restart-opencode", Limits::default());
+    let lead = root(
+        &s,
+        NewThread {
+            permission_mode: PermissionMode::BypassPermissions,
+            ..new_root(&s.project, "Plan the release")
+        },
+    )
+    .await;
+    let done = finished_child(
+        &s,
+        &lead.id,
+        nexus_workbench::StartChild {
+            permission_mode: Some(PermissionMode::BypassPermissions),
+            ..child(SessionAgent::Opencode, "Review it")
+        },
+    )
+    .await;
+    assert_eq!(done.permission_mode, PermissionMode::BypassPermissions);
+    assert_eq!(done.started_mode, Some(PermissionMode::BypassPermissions));
+    assert!(s.workbench.is_live(&done.id));
+
+    s.workbench
+        .update(&lead.id, mode(PermissionMode::Default))
+        .expect("lower the lead's permissions");
+    until_stopped(&s.workbench, &done.id).await;
+    let lowered = thread(&s.workbench, &done.id);
+    assert_eq!(lowered.permission_mode, PermissionMode::Default);
+    assert_eq!(lowered.started_mode, None);
+
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
