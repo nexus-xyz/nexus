@@ -116,10 +116,10 @@ export function useComputerLinkState(computerId: string | undefined): LinkState 
   const links = useComputerLinks();
   const key = useSyncExternalStore(
     (listener) => (links && computerId ? links.subscribe(computerId, listener) : () => {}),
-    () => (links && computerId ? JSON.stringify(links.state(computerId)) : ""),
-    () => "",
+    () => (links && computerId ? JSON.stringify(links.state(computerId) ?? null) : "null"),
+    () => "null",
   );
-  return useMemo(() => (key ? JSON.parse(key) as LinkState : undefined), [key]);
+  return useMemo(() => (JSON.parse(key) as LinkState | null) ?? undefined, [key]);
 }
 
 /** Re-renders on any link's status change and on a new connected list: for lists of computers. */

@@ -195,10 +195,13 @@ export class ComputerLinks {
     return this.slots.get(computerId)?.status ?? "idle";
   }
 
-  /** The computer's link as the screens name it. */
-  state(computerId: string): LinkState {
+  /**
+   * The computer's link as the screens name it; `undefined` when this phone knows nothing of it beyond Gateway's lists
+   * (no screen opened its link yet), so the screens go by its presence.
+   */
+  state(computerId: string): LinkState | undefined {
     const slot = this.slots.get(computerId);
-    if (!slot) return this.connected.has(computerId) ? { kind: "connecting" } : { kind: "offline" };
+    if (!slot || (slot.status === "idle" && !slot.problem && !slot.asleep)) return undefined;
     if (slot.status === "live") return { kind: slot.via ?? "relay" };
     if (slot.problem) return { kind: "error", reason: slot.problem };
     if (slot.asleep) return { kind: "asleep" };
