@@ -103,17 +103,27 @@ fn every_agents_mode_settings() {
             );
         }
         #[cfg(feature = "grok")]
-        for (mode, expected) in [
-            (M::Default, &[("modeId", "ask")][..]),
-            (M::Plan, &[("modeId", "plan")][..]),
-            (M::Auto, &[("modeId", "ask"), ("autoMode", "true")][..]),
-            (M::AcceptEdits, &[][..]),
-            (M::BypassPermissions, &[][..]),
+        for (mode, id, auto, app, terminal) in [
+            (M::Default, "ask", "false", "ask", "Grok and the Terminal tab ask"),
+            (M::Plan, "plan", "false", "ask", "blocked"),
+            (M::Auto, "ask", "true", "Grok Auto-review", "Grok Auto-review"),
         ] {
-            assert_eq!(
-                harness(SessionAgent::Grok).mode_settings(mode, &run),
-                settings(expected)
-            );
+            let mut expected = vec![("modeId", id), ("yoloMode", "false"), ("autoMode", auto)];
+            let grok = harness(SessionAgent::Grok);
+            assert_eq!(grok.mode_settings(mode, &run), settings(&expected));
+            let facts = RunFacts {
+                app_tools: Some(crate::orchestra::Toolsets {
+                    terminal: true,
+                    ..Default::default()
+                }),
+                ..run
+            };
+            expected.extend([("nexus_app", app), ("Terminal commands", terminal)]);
+            assert_eq!(grok.mode_settings(mode, &facts), settings(&expected));
+        }
+        #[cfg(feature = "grok")]
+        for mode in [M::AcceptEdits, M::BypassPermissions] {
+            assert_eq!(harness(SessionAgent::Grok).mode_settings(mode, &run), settings(&[]));
         }
         #[cfg(feature = "opencode")]
         for (mode, [edit, rest, mcp], agent) in [

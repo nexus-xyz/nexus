@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -18,6 +18,12 @@ use crate::mcp_servers::SessionMcp;
 
 mod levels;
 use levels::{DefaultSource, HeldLevel, LevelPick, LevelState, ModelOutcome, field, option};
+
+mod app_http;
+pub use app_http::AppHttp;
+pub(crate) use app_http::{
+    ShellHook, advertises_http, app_http_unavailable, app_http_unchecked, requires_http_advertisement,
+};
 
 #[cfg(feature = "grok")]
 mod plan_poll;
@@ -54,7 +60,8 @@ pub struct Profile {
     /// The provider id a Gateway launch locks the agent to (OpenCode's `nexus`). A sign-in error on a model under it is
     /// Gateway's refusal, not the agent's missing login, so the agent's own sign-in help would mislead.
     pub gateway_provider: Option<&'static str>,
-    pub meta: fn(PermissionMode, SessionOpen) -> Value,
+    pub app_http: Option<&'static AppHttp>,
+    pub meta: fn(PermissionMode, SessionOpen, Option<crate::orchestra::Toolsets>) -> Value,
     pub modes: Option<ModeMapping>,
     pub auto: Option<AutoMode>,
     /// Whether mode evidence updates the workbench's launch settings.
@@ -328,6 +335,7 @@ pub struct Driver {
     mcp: SessionMcp,
     app_http_capability: Option<AppHttpProbe>,
     app_http_discovery: Option<Arc<AtomicBool>>,
+    app_shell_hook: bool,
 }
 
 impl Driver {
@@ -386,6 +394,7 @@ impl Driver {
             mcp: SessionMcp::default(),
             app_http_capability: None,
             app_http_discovery: None,
+            app_shell_hook: false,
         }
     }
 
@@ -411,14 +420,23 @@ impl Driver {
 
     /// A load takes the servers again: an ACP agent starts a conversation's servers each time it opens it.
     fn open_session(&mut self) -> Out {
+        let open = if self.resume {
+            SessionOpen::Load
+        } else {
+            SessionOpen::New
+        };
+        let mut meta = (self.profile.meta)(self.started_mode, open, self.mcp.app_servers.session_tools);
+        if self.app_shell_hook
+            && let Some(hook) = self.profile.app_http.and_then(|app| app.shell_hook.as_ref())
+        {
+            (hook.register)(&mut meta);
+        }
         let servers = &self.mcp.servers;
         if self.resume {
             self.loading = true;
-            let meta = (self.profile.meta)(self.started_mode, SessionOpen::Load);
             let params = json!({ "sessionId": self.native_id, "cwd": self.cwd, "mcpServers": servers, "_meta": meta });
             self.request(Asked::Open, "session/load", params)
         } else {
-            let meta = (self.profile.meta)(self.started_mode, SessionOpen::New);
             let params = json!({ "cwd": self.cwd, "mcpServers": servers, "_meta": meta });
             self.request(Asked::Open, "session/new", params)
         }
@@ -608,18 +626,12 @@ impl Driver {
             version: self.version.clone(),
         }];
         out.extend(offered);
-        if let Some(tools) = self.mcp.app_servers.session_tools
-            && self
-                .app_http_discovery
-                .as_ref()
-                .is_some_and(|discovered| !discovered.load(Ordering::Acquire))
+        if self
+            .profile
+            .app_http
+            .is_some_and(|app| app.discovery_notification.is_none())
         {
-            let text = if tools.terminal {
-                "OpenCode has not connected to Nexus's app tools. The shared Terminal tab still works for your commands. OpenCode's Bash tool is disabled for this run."
-            } else {
-                "OpenCode has not connected to Nexus's app tools. OpenCode can still run commands in its own shell."
-            };
-            out.push(Out::Event(WbEvent::Notice { text: text.into() }));
+            out.extend(self.app_discovery_notice());
         }
         out.extend(self.skipped_notices());
         let mut settings = Vec::new();
@@ -952,16 +964,7 @@ impl Driver {
                     .pointer("/agentInfo/version")
                     .and_then(Value::as_str)
                     .map(String::from);
-                let http = result.pointer("/agentCapabilities/mcpCapabilities/http") == Some(&Value::Bool(true));
-                if let Some(probe) = &self.app_http_capability
-                    && (probe.supported != http || self.version.is_some() && probe.version != self.version)
-                {
-                    probe.stale.store(true, Ordering::Relaxed);
-                }
-                if self.mcp.app_servers.session_tools.is_some() && !http {
-                    return Driver::fail(crate::harness::opencode_launch::HTTP_UNAVAILABLE.into());
-                }
-                vec![self.open_session()]
+                self.initialize_app_http(&result)
             }
             (Asked::Initialize, Some(error)) => {
                 #[cfg(feature = "grok")]
@@ -1005,7 +1008,11 @@ impl Driver {
                 ))
             }
             (Asked::Prompt, Some(error)) if signed_out => self.end_turn(Some(&result), Some(self.sign_in(&error))),
-            (Asked::Prompt, error) => self.end_turn(Some(&result), error),
+            (Asked::Prompt, error) => {
+                let mut out: Vec<_> = self.app_discovery_notice().into_iter().collect();
+                out.extend(self.end_turn(Some(&result), error));
+                out
+            }
             (
                 Asked::Level {
                     request,
@@ -1286,8 +1293,15 @@ impl Driver {
             .mcp_tool_name
             .and_then(|normalize| normalize(update, &self.mcp.names()));
         let call = self.calls.entry(id.clone()).or_default();
+        let native_shell = self
+            .profile
+            .app_http
+            .and_then(|app| app.shell_hook.as_ref())
+            .is_some_and(|hook| update["title"].as_str().is_some_and(|name| hook.names.contains(&name)));
         if let Some(kind) = text("kind") {
             call.kind = kind;
+        } else if native_shell && !self.app_shell_hook {
+            call.kind = "execute".into();
         }
         if let Some(title) = text("title") {
             call.title = title;
@@ -1351,7 +1365,8 @@ impl Driver {
         let waits_for_diff = call.mcp_name.is_none()
             && matches!(call.kind.as_str(), "edit" | "delete" | "move")
             && call.content.is_empty();
-        let waits_for_result = call.result_wrapper.is_some();
+        let waits_for_result =
+            call.result_wrapper.is_some() || (native_shell && self.app_shell_hook && call.kind.is_empty());
         if !call.shown && (ended || (!waits_for_result && (asked || !(waits_for_kind || waits_for_diff)))) {
             out.push(Self::show_tool(&self.profile, id.clone(), call));
         }
@@ -1846,6 +1861,21 @@ impl Protocol for Driver {
             return vec![self.billing_answer(id, &message)];
         }
         let rpc = message.get("id").cloned();
+        if let Some((method, rpc)) = method.zip(rpc.as_ref())
+            && let Some(reply) = self.shell_hook_reply(method, &message, rpc)
+        {
+            return vec![reply];
+        }
+        if rpc.is_none()
+            && method.is_some()
+            && method == self.profile.app_http.and_then(|app| app.discovery_notification)
+            && self
+                .session
+                .as_deref()
+                .is_some_and(|session| message["params"]["sessionId"] == session)
+        {
+            return self.app_discovery_notice().into_iter().collect();
+        }
         match (method, rpc) {
             // the agent's own request: an approval, or something this client does not offer.
             (Some("session/request_permission"), Some(rpc)) => {

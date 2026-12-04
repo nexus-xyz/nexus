@@ -11,6 +11,34 @@ enum Delivery {
     NotOffered,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum AppDelivery {
+    Claude {
+        reads_project_mcp: bool,
+        disallow_native_shell: bool,
+    },
+    Codex,
+    AcpHttp,
+    NotOffered,
+}
+
+impl From<AppTools> for AppDelivery {
+    fn from(tools: AppTools) -> Self {
+        match tools {
+            AppTools::ClaudeOptions {
+                reads_project_mcp,
+                disallow_native_shell,
+            } => Self::Claude {
+                reads_project_mcp,
+                disallow_native_shell,
+            },
+            AppTools::CodexOverride => Self::Codex,
+            AppTools::AcpHttp(_) => Self::AcpHttp,
+            AppTools::NotOffered => Self::NotOffered,
+        }
+    }
+}
+
 #[test]
 fn lists_each_agents_mcp_delivery() {
     use Delivery::{Args, NotOffered, Session};
@@ -38,28 +66,28 @@ fn lists_each_agents_mcp_delivery() {
             Claude,
             Args,
             true,
-            AppTools::ClaudeOptions {
+            AppDelivery::Claude {
                 reads_project_mcp: true,
                 disallow_native_shell: true,
             },
         ),
-        (Codex, Args, false, AppTools::CodexOverride),
+        (Codex, Args, false, AppDelivery::Codex),
         (
             Nexus,
             NotOffered,
             false,
-            AppTools::ClaudeOptions {
+            AppDelivery::Claude {
                 reads_project_mcp: false,
                 disallow_native_shell: false,
             },
         ),
-        (Antigravity, Session(antigravity_env), false, AppTools::NotOffered),
+        (Antigravity, Session(antigravity_env), false, AppDelivery::NotOffered),
         #[cfg(feature = "cursor")]
-        (Cursor, NotOffered, false, AppTools::NotOffered),
+        (Cursor, NotOffered, false, AppDelivery::NotOffered),
         #[cfg(feature = "opencode")]
-        (Opencode, Session(values[BUILTIN].clone()), false, AppTools::AcpHttp),
+        (Opencode, Session(values[BUILTIN].clone()), false, AppDelivery::AcpHttp),
         #[cfg(feature = "grok")]
-        (Grok, Session(values[BUILTIN].clone()), false, AppTools::NotOffered),
+        (Grok, Session(values[BUILTIN].clone()), false, AppDelivery::AcpHttp),
     ];
 
     let actual = SessionAgent::ALL.map(|agent| {
@@ -79,7 +107,7 @@ fn lists_each_agents_mcp_delivery() {
             agent,
             delivery,
             harness.mcp_launcher("nexus", &servers, &values).is_some(),
-            harness.app_tools(),
+            AppDelivery::from(harness.app_tools()),
         )
     });
     assert_eq!(actual.as_slice(), expected.as_slice());

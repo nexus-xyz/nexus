@@ -69,21 +69,48 @@ pub fn instructions() -> String {
     )
 }
 
-/// [`instructions`] for an agent that takes its MCP servers in its session (Antigravity, [`crate::acp`]): it gets the
-/// built-in `nexus` server (pages, connectors) and `nexus_browser`, but not the app's session tools (`nexus_app`: the
-/// shared terminal) or a structured question tool. The guidance that names a tool it lacks would only have it explain
-/// that the tool is missing.
+/// Session guidance for the built-in Nexus and browser servers.
 pub fn session_tool_instructions() -> String {
     session_tool_instructions_with(ToolNames::Bare)
 }
 
-/// Render session tool guidance with the names the agent uses to call those tools.
 pub(crate) fn session_tool_instructions_with(names: ToolNames) -> String {
-    let text = render_session_tool_instructions(crate::browser_routing::GUIDANCE, PAGE_INSTRUCTIONS);
-    match names {
-        ToolNames::Bare => text,
-        ToolNames::ServerQualified => qualify_session_tool_names(text),
+    session_tool_instructions_for(names, None)
+}
+
+/// Adds guidance for the app tools granted to this session, using the agent's tool names.
+pub(crate) fn session_tool_instructions_for(names: ToolNames, tools: Option<crate::orchestra::Toolsets>) -> String {
+    let mut text = render_session_tool_instructions(crate::browser_routing::GUIDANCE, PAGE_INSTRUCTIONS);
+    if matches!(names, ToolNames::ServerQualified) {
+        text = qualify_session_tool_names(text);
     }
+    if let Some(tools) = tools {
+        use crate::orchestra::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, SERVER, TERMINAL_INSTRUCTIONS};
+
+        for section in [
+            tools.crew.then_some(CREW_INSTRUCTIONS),
+            tools.report.then_some(REPORT_INSTRUCTIONS),
+            tools.terminal.then_some(TERMINAL_INSTRUCTIONS),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            text.push_str("\n\n");
+            if matches!(names, ToolNames::ServerQualified) {
+                let spans = section.split_inclusive(|ch| !tool_name_char(ch)).map(|span| {
+                    let word = span.trim_end_matches(|ch| !tool_name_char(ch));
+                    let app_tool = crate::orchestra::tools::NAMES.contains(&word)
+                        || word == crate::orchestra::tools::REPORT
+                        || crate::terminal::NAMES.contains(&word);
+                    (span, app_tool)
+                });
+                text.push_str(&qualify_tool_names(spans, SERVER));
+            } else {
+                text.push_str(section);
+            }
+        }
+    }
+    text
 }
 
 fn builtin_tool_names() -> impl Iterator<Item = &'static str> {
@@ -140,8 +167,9 @@ fn qualify_tool_names<'a>(spans: impl Iterator<Item = (&'a str, bool)>, server: 
 
 fn render_session_tool_instructions(browser: &str, pages: &str) -> String {
     let commits = nexus_client::commit_trailer::INSTRUCTIONS;
+    let sessions = "List sessions with `nexus sessions list`. Message a session with `nexus sessions send <name> \"<message>\"`. To start an independent session, run `nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`. From a worktree, always pass --project. Before a hand-over, first commit your work on its branch and name the branch in its prompt. For its result, ask for a report to `$NEXUS_SESSION_ID` or run `nexus sessions wait <id>`.";
     format!(
-        "{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{SESSIONS_GUIDANCE}\n\n{browser}\n\n{commits}\n\n{pages}"
+        "{WEB_OUTPUT_GUIDANCE}\n\n{MEDIA_GUIDANCE}\n\n{OUTPUTS_GUIDANCE}\n\n{FILE_LINK_GUIDANCE}\n\n{sessions}\n\n{browser}\n\n{commits}\n\n{pages}"
     )
 }
 
@@ -286,6 +314,8 @@ pub enum Say {
 /// What one line of the agent's output means for the session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
+    /// The live runtime cannot take the prepared app server. Revoke the grant before opening the session.
+    AppToolsUnavailable,
     /// Runtime observations. The workbench whitelists fields before storing or displaying them.
     Observe(Value),
     /// A navigation title from the session's own agent. Manual titles always win.
@@ -797,9 +827,10 @@ mod tests {
         for word in ["archive", "remember"] {
             assert!(!SESSIONS_GUIDANCE.contains(word), "SESSIONS_GUIDANCE names {word}");
         }
-        for text in [instructions(), session_tool_instructions()] {
-            assert!(text.contains(SESSIONS_GUIDANCE));
-        }
+        assert!(instructions().contains(SESSIONS_GUIDANCE));
+        let session = session_tool_instructions();
+        assert!(session.contains("nexus sessions send"));
+        assert!(!session.contains("start_session"));
         // It is in many agents' prompts: keep it short.
         let words = SESSIONS_GUIDANCE.split_whitespace().count();
         assert!(words <= 100, "SESSIONS_GUIDANCE holds {words} words");
