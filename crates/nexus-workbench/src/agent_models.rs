@@ -48,7 +48,7 @@ impl Workbench {
                 return unchanged();
             };
             let complete = nexus_local_agents::agents::local(coding).models_are_complete(entry.info.version.as_deref());
-            // No `if let` guard: the workspace's rust-version is 1.94, and the CLI and host releases build on it.
+            // No `if let` guard: it needs a newer Rust than the workspace's rust-version, 1.94.
             let refreshed = match model_alias::resolve(models, name, complete) {
                 Ok(id) => return Ok(Some(id.to_string())),
                 Err(UnknownModel::NoMatch(_)) if !complete => return unchanged(),
