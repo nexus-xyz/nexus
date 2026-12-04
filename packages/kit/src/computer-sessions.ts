@@ -123,12 +123,37 @@ function operation(value: ComputerOperation): ComputerOperation {
     ...(value.handoff ? { handoff: { agent: value.handoff.agent, sourceThreadId: uuid(value.handoff.sourceThreadId) } } : {}) };
 }
 
-export async function sealComputerRequest({ scope, computer, operation: requested, sender, devices, id = randomUuid(), now = Date.now(), expiresAt }: {
+type RequestInput = {
   scope: ComputerScope; computer: ComputerPresence; operation: ComputerOperation; sender: Sender; devices: E2eDevice[];
   id?: string; now?: number; expiresAt?: number;
-}): Promise<ComputerRequestEnvelope> {
+};
+
+/**
+ * A computer request's plaintext, as {@link sealComputerRequest} seals it: the route fields, `kind`
+ * `computerRequest` and the operation. Device link v1 sends exactly this in its `request` message: the link's Noise
+ * keys and `auth` stand in for the sealing and the signature. The checks are the mailbox's, except the presence's
+ * expiry: on the link the computer is online because it answered (`online`).
+ */
+export async function computerRequestPayload(input: RequestInput & { online?: boolean }): Promise<{ id: string; runnerDeviceId: string; payload: Record<string, unknown> }> {
+  const { route, selected } = await prepareRequest(input);
+  return { id: route.id, runnerDeviceId: route.runnerDeviceId, payload: { ...route, kind: "computerRequest", operation: selected } };
+}
+
+/**
+ * The computer's `reply` on the link: the same object it seals for the mailbox (`kind` `computerReply`, with `result`).
+ * Its routing fields must name this request; its result reads as a mailbox reply's does.
+ */
+export function readLinkComputerReply(request: { id: string; computerId: string; runnerDeviceId: string; senderDeviceId: string }, value: unknown): ComputerResult {
+  const reply = object(value);
+  if (reply.kind !== "computerReply" || reply.requestId !== request.id || reply.computerId !== request.computerId
+    || (reply.runnerDeviceId !== undefined && reply.runnerDeviceId !== request.runnerDeviceId)
+    || (reply.recipientDeviceId !== undefined && reply.recipientDeviceId !== request.senderDeviceId)) throw protocolError();
+  return readComputerResult(reply.result);
+}
+
+async function prepareRequest({ scope, computer, operation: requested, sender, devices, id = randomUuid(), now = Date.now(), expiresAt, online = false }: RequestInput & { online?: boolean }) {
   await verifyComputerPresence({ presence: computer, scope, reader: sender, devices });
-  if (!computer.enabled || computer.expiresAt <= now || computer.issuedAt > now + 5_000) throw protocolError("This computer is offline or phone control is turned off.");
+  if (!computer.enabled || (!online && computer.expiresAt <= now) || (!online && computer.issuedAt > now + 5_000)) throw protocolError("This computer is offline or phone control is turned off.");
   const selected = operation(requested);
   const capability = selected.kind === "startSession" ? "start" : (selected.kind === "describeProjects" || selected.kind === "describeBranches") ? "projects" : selected.kind === "readSessionChanges" ? "changes" : "settings";
   if (!computer.capabilities.includes(capability)) {
@@ -142,9 +167,14 @@ export async function sealComputerRequest({ scope, computer, operation: requeste
     runnerDeviceId: runner.id, generation: computer.generation, issuedAt: integer(now), expiresAt: expiresAt ?? now + admission,
   };
   if (route.expiresAt <= now || route.expiresAt > now + admission) throw protocolError("The request has expired. Try again.");
+  return { route, selected, runner };
+}
+
+export async function sealComputerRequest(input: RequestInput): Promise<ComputerRequestEnvelope> {
+  const { route, selected, runner } = await prepareRequest(input);
   const box = await sealObject(route.id, runner.id, binary(runner.encryptionKey, 32), { ...route, kind: "computerRequest", operation: selected }, MAX_COMPUTER_REQUEST_BYTES);
   const envelope = { ...route, ...box };
-  return { ...envelope, signature: b64u(await sign(sender.holder, computerRequestMessage(envelope))) };
+  return { ...envelope, signature: b64u(await sign(input.sender.holder, computerRequestMessage(envelope))) };
 }
 
 function nullableText(value: unknown, maximum = 256): string | null {

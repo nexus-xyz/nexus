@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLAIM_STALL_MS, codeControlSession, deliveryPending, deliveryText, POLL_MS, SLOW_POLL_MS } from "./code-control";
 import type { CodeWait, CodeWaitStore } from "./code-draft";
 import { commandFeed } from "./command-feed";
+import type { ComputerLinks } from "./computer-links";
+import { LinkError, LinkReplyError } from "@nexus/kit/link/device-link";
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const missing = () => json({ error: { message: "Not found", code: "not_found" } }, 404);
@@ -708,5 +710,126 @@ describe("receipts on the session's stream", () => {
       close();
       session.pause();
     }
+  });
+});
+
+describe("over a live device link", () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /**
+   * `result` decides each command's end; `claim` says whether the computer said `claimed` first; `sent` whether the
+   * frame went out. A command without an id gets a fresh one, as the real link does.
+   */
+  function fakeLinks(result: () => Promise<{ state: "completed" | "rejected" }>, options: { claim?: boolean; sent?: boolean } = {}) {
+    const listeners = new Set<() => void>();
+    let live = true;
+    let fresh = 0;
+    let control: ((value: { threadId: string; enabled: boolean }) => void) | undefined;
+    const commands: { id?: string; threadId: string; action: CodeAction }[] = [];
+    const ids: string[] = [];
+    const links = {
+      live: () => live,
+      online: () => live,
+      subscribe: (_computerId: string, listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+      watch: (_computerId: string, _threadId: string, _after: number, listener: { control?: typeof control }) => { control = listener.control; return () => { control = undefined; }; },
+      control: () => undefined,
+      command: (_computerId: string, input: { id?: string; threadId: string; action: CodeAction }, onState?: (state: string) => void) => {
+        commands.push(input);
+        const id = input.id ?? (++fresh === 1 ? "link-command" : `link-command-${fresh}`);
+        ids.push(id);
+        if (options.claim !== false) onState?.("claimed");
+        return { id, sent: options.sent ?? true, done: result() };
+      },
+    } as unknown as ComputerLinks;
+    return { links, commands, ids, control: (enabled: boolean) => control?.({ threadId: FIXTURE.threadId, enabled }), drop: () => { live = false; for (const listener of listeners) listener(); } };
+  }
+
+  it("takes control state and sends commands on the link, with no control poll and no mailbox post", async () => {
+    const { session, core, posts } = await setup();
+    const controlReads = vi.spyOn(core, "codeControl");
+    const fake = fakeLinks(async () => ({ state: "completed" }));
+    session.attachLink(fake.links, "computer-1");
+    fake.control(true);
+    expect(session.snapshot().control.kind).toBe("ready");
+    const before = controlReads.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(controlReads.mock.calls.length).toBe(before);
+    await session.submit({ kind: "send", text: "Ship it" });
+    expect(fake.commands).toEqual([{ threadId: FIXTURE.threadId, action: { kind: "send", text: "Ship it" } }]);
+    expect(session.snapshot().delivery).toMatchObject({ kind: "completed", id: "link-command" });
+    // Completed: the same text again is a new command.
+    await session.submit({ kind: "send", text: "Ship it" });
+    expect(fake.ids).toEqual(["link-command", "link-command-2"]);
+    expect(posts).toEqual([]);
+    fake.control(false);
+    expect(session.snapshot().control.kind).toBe("disabled");
+    // The link went away: Gateway's control is read again.
+    fake.drop();
+    await vi.waitFor(() => expect(controlReads.mock.calls.length).toBeGreaterThan(before));
+    session.pause();
+    session.attachLink(undefined, undefined);
+  });
+
+  it("leaves a command unconfirmed when the link drops after the computer claimed it", async () => {
+    const { session, posts } = await setup();
+    const fake = fakeLinks(async () => { throw new LinkError("closed"); });
+    session.attachLink(fake.links, "computer-1");
+    fake.control(true);
+    await session.submit({ kind: "stop" });
+    expect(session.snapshot().stop).toMatchObject({ kind: "unconfirmed", id: "link-command" });
+    expect(posts).toEqual([]);
+    session.pause();
+    session.attachLink(undefined, undefined);
+  });
+
+  it("never runs a send twice when the link drops before the computer claims it: unconfirmed, and a resend reuses the id", async () => {
+    const { session, posts } = await setup();
+    let answer: () => Promise<{ state: "completed" | "rejected" }> = async () => { throw new LinkError("timeout"); };
+    const fake = fakeLinks(() => answer(), { claim: false });
+    session.attachLink(fake.links, "computer-1");
+    fake.control(true);
+    const action = { kind: "approve" as const, requestId: "r1", decision: "allow" as const, message: null, answers: null };
+    await session.submit(action);
+    // The frame went out and nothing came back: it may have run.
+    expect(session.snapshot().delivery).toMatchObject({ kind: "unconfirmed", id: "link-command", action });
+    // The same answer again carries the same id, so the computer's reservation runs it at most once.
+    await session.submit(action);
+    expect(fake.commands[1]).toMatchObject({ id: "link-command", action });
+    answer = async () => ({ state: "completed" });
+    await session.submit(action);
+    expect(fake.commands[2]).toMatchObject({ id: "link-command" });
+    expect(session.snapshot().delivery).toMatchObject({ kind: "completed", id: "link-command" });
+    // A different action is a different command.
+    await session.submit({ kind: "send", text: "Something else" });
+    expect(fake.commands[3]?.id).toBeUndefined();
+    expect(posts).toEqual([]);
+    session.pause();
+    session.attachLink(undefined, undefined);
+  });
+
+  it("calls a command failed only when nothing went out, or the computer refused it", async () => {
+    const { session } = await setup();
+    const unsent = fakeLinks(async () => { throw new LinkError("closed"); }, { claim: false, sent: false });
+    session.attachLink(unsent.links, "computer-1");
+    unsent.control(true);
+    await session.submit({ kind: "send", text: "Not sent" });
+    expect(session.snapshot().delivery).toMatchObject({ kind: "failed" });
+    session.pause();
+    session.attachLink(undefined, undefined);
+
+    const second = await setup();
+    const refused = fakeLinks(async () => { throw new LinkReplyError("not_allowed", "This phone may not control this session."); }, { claim: false });
+    second.session.attachLink(refused.links, "computer-1");
+    refused.control(true);
+    await second.session.submit({ kind: "send", text: "Refused" });
+    expect(second.session.snapshot().delivery).toEqual({ kind: "failed", message: "This phone may not control this session." });
+    // Refused means not run: the next send is a new command.
+    await second.session.submit({ kind: "send", text: "Refused" });
+    expect(refused.commands[1]?.id).toBeUndefined();
+    second.session.pause();
+    second.session.attachLink(undefined, undefined);
   });
 });
