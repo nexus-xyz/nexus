@@ -461,7 +461,7 @@ impl UsagePage {
             };
             let used = match (state, limit) {
                 (LimitState::At, _) => "at limit".to_string(),
-                (_, Some(_)) => percent(person.used()),
+                (_, Some(_)) => share_percent(person.used()),
                 (_, None) => "no limit".into(),
             };
             table = table.child(

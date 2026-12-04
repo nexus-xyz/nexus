@@ -323,8 +323,12 @@ fn cleanup_leaves_an_active_stage_alone_and_reclaims_it_after_the_guard_closes()
     let keys = Keys::default();
     let id = uuid::Uuid::new_v4();
     let key = KeyRef::new(format!("provider-key/{id}"));
-    let guard = open_private_lock(&store.key_operation_path(id).expect("lock path")).expect("stage file");
-    guard.lock().expect("active writer");
+    let file = open_private_lock(&store.key_operation_path(id).expect("lock path")).expect("stage file");
+    file.lock().expect("active writer");
+    // A child between fork and exec can keep the same open file description alive.
+    #[cfg(unix)]
+    let _inherited = file.try_clone().expect("inherited stage file");
+    let guard = SettingsLock(file);
     store
         .edit_file(|settings| {
             settings.pending_key_deletes.push(key.clone());
@@ -339,7 +343,6 @@ fn cleanup_leaves_an_active_stage_alone_and_reclaims_it_after_the_guard_closes()
         std::slice::from_ref(&key)
     );
 
-    // Process exit releases the same OS lock as closing the guard here.
     drop(guard);
     store.retry_key_cleanup(&keys).expect("recover unfinished write");
     assert!(keys.read(&key).expect("credential").is_none());

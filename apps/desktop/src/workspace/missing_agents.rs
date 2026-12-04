@@ -110,15 +110,22 @@ impl Workspace {
             .collect()
     }
 
-    /// The rows under the models. The fold opens by itself when no model can be picked.
-    pub(super) fn missing_panel_rows(&self) -> Vec<MissingRow> {
-        let open = self.code_form.missing_open || self.launch_rows().is_empty();
-        missing_rows(&self.missing_agents(), open, &self.model_query)
+    /// The rows under the models. The fold opens by itself when no model can be picked. A session with no project
+    /// installs nothing, and a calm panel shows only the favorites and "All models".
+    pub(super) fn missing_panel_rows(&self, cx: &App) -> Vec<MissingRow> {
+        if self.chat_picker() || self.launch_panel(cx).calm {
+            return Vec::new();
+        }
+        let open = self.code_form.missing_open || self.launch_rows(cx).is_empty();
+        missing_rows(&self.missing_agents(), open, &self.composer.state(cx).picker.query)
     }
 
     /// The row under the models at the cursor, when the cursor is past the model rows.
-    pub(super) fn missing_at_cursor(&self, model_rows: usize, missing: &[MissingRow]) -> Option<MissingRow> {
-        self.model_cursor
+    pub(super) fn missing_at_cursor(&self, model_rows: usize, missing: &[MissingRow], cx: &App) -> Option<MissingRow> {
+        self.composer
+            .state(cx)
+            .picker
+            .cursor
             .checked_sub(model_rows)
             .and_then(|ix| missing.get(ix))
             .copied()
@@ -162,7 +169,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let place = self.missing_server().map(|server| server.name.to_string());
-        let open = self.code_form.missing_open || self.launch_rows().is_empty();
+        let open = self.code_form.missing_open || self.launch_rows(cx).is_empty();
         let mut out = Vec::with_capacity(rows.len() + 1);
         for (offset, row) in rows.iter().copied().enumerate() {
             let ix = first + offset;
@@ -175,10 +182,12 @@ impl Workspace {
                 .rounded(px(7.))
                 .cursor_pointer()
                 .text_size(px(13.))
-                .when(ix == self.model_cursor, |item| item.bg(palette.menu_hover))
+                .when(ix == self.composer.state(cx).picker.cursor, |item| {
+                    item.bg(palette.menu_hover)
+                })
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                    if this.model_cursor != ix {
-                        this.model_cursor = ix;
+                    if this.composer.state(cx).picker.cursor != ix {
+                        this.composer.edit(cx, |composer, _| composer.picker.cursor = ix);
                         cx.notify();
                     }
                 }))
@@ -237,7 +246,7 @@ impl Workspace {
                 };
             out.push(element.into_any_element());
         }
-        if self.model_query.trim().is_empty() {
+        if self.composer.state(cx).picker.query.trim().is_empty() {
             out.push(
                 div()
                     .id("missing-agents-settings")

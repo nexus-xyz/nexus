@@ -222,6 +222,11 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether the reply box is where dictation writes now.
+    fn reply_dictating(&self) -> bool {
+        self.dictation.busy() && self.dictation.target.as_ref() == Some(&self.replies.input)
+    }
+
     /// Close the reply box; what it held goes.
     pub(super) fn close_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.replies.composing.take().is_none() {
@@ -235,7 +240,7 @@ impl Workspace {
     }
 
     /// Put the reply box's passage and reply on the stack, over the composer.
-    fn add_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(composing) = self.replies.composing.take() else {
             return;
         };
@@ -286,7 +291,7 @@ impl Workspace {
         if self.reply_thread() != Some(composing.thread.as_str()) {
             return None;
         }
-        let listening = self.dictation.busy() && self.dictation.target.is_some();
+        let listening = self.reply_dictating();
         let icon = |id: &'static str, icon: Lucide, color: Hsla| {
             div()
                 .id(id)
@@ -364,7 +369,7 @@ impl Workspace {
                             Tooltip::new(if listening { "Stop dictating" } else { "Dictate" }).build(window, cx)
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
-                            if this.dictation.busy() {
+                            if this.reply_dictating() {
                                 this.stop_dictation(cx);
                             } else {
                                 this.start_dictation_into(Some(this.replies.input.clone()), window, cx);

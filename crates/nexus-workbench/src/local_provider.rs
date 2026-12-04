@@ -172,6 +172,10 @@ pub async fn prepare(
         unreachable!()
     };
     strip_gateway_env(&mut env);
+    env.insert(
+        nexus_agent_memory::tools::SHARING_ENV.into(),
+        request.memory_sharing.as_str().into(),
+    );
     env.retain(|name, _| !crate::credential_env::stripped(name) && !same_env_name(name, "OPENAI_API_KEY"));
     if let Credential::Server { base_url, .. } = &credential {
         bypass_proxy_for_loopback(base_url, &mut env);
@@ -193,6 +197,9 @@ pub async fn prepare(
     };
     (source.check_owner)()?;
     mcp_servers::configure_local(&mut launch, request.agent, mcp.program, mcp.servers, mcp.values, grant);
+    if coding == nexus_agents::Agent::Codex {
+        mcp_servers::codex_memory::configure(&mut launch.spawn.args, &launch.spawn.env);
+    }
     Ok(launch)
 }
 
@@ -333,11 +340,8 @@ fn inspect_native(
             }
         }
         Some(nexus_agents::Agent::Opencode) => {
-            #[cfg(target_os = "linux")]
-            inspect_opencode(Path::new("/etc/opencode"), variable, native)?;
             #[cfg(target_os = "macos")]
             {
-                inspect_opencode(Path::new("/Library/Application Support/opencode"), variable, native)?;
                 let managed = Path::new("/Library/Managed Preferences");
                 let file = "ai.opencode.managed.plist";
                 if !matches!(managed.join(file).try_exists(), Ok(false))
@@ -348,31 +352,13 @@ fn inspect_native(
                     native.unresolved();
                 }
             }
-            #[cfg(windows)]
-            if let Some(root) = env
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case("ProgramData"))
-                .map(|(_, value)| value)
-            {
-                inspect_opencode(&Path::new(root).join("opencode"), variable, native)?;
-            } else {
+            let files = crate::opencode_config::files(env, cwd, &crate::opencode_config::Roots::installed(env));
+            if !files.user_dir_known {
                 native.unresolved();
             }
-            let config = env
-                .get("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .or_else(|| home.map(|dir| dir.join(".config")));
-            if let Some(config) = config {
-                inspect_opencode(&config.join("opencode"), variable, native)?;
-            } else {
-                native.unresolved();
-            }
-            for dir in cwd.ancestors() {
-                inspect_opencode(dir, variable, native)?;
-                inspect_opencode(&dir.join(".opencode"), variable, native)?;
-            }
-            if let Some(dir) = env.get("OPENCODE_CONFIG_DIR") {
-                inspect_opencode(Path::new(dir), variable, native)?;
+            for path in files.paths {
+                inspect_config(&path, &["mcp"], variable, native)?;
+                inspect_config(&path, &["mcp", "servers"], variable, native)?;
             }
         }
         _ => {}
@@ -380,16 +366,7 @@ fn inspect_native(
     Ok(())
 }
 
-fn inspect_opencode(dir: &Path, variable: &str, native: &mut NativeMcp) -> Result<(), String> {
-    for file in ["opencode.json", "opencode.jsonc"] {
-        let path = dir.join(file);
-        inspect_config(&path, &["mcp"], variable, native)?;
-        inspect_config(&path, &["mcp", "servers"], variable, native)?;
-    }
-    Ok(())
-}
-
-fn read_native_config(path: &Path) -> std::io::Result<Option<String>> {
+pub(crate) fn read_native_config(path: &Path) -> std::io::Result<Option<String>> {
     use std::io::{ErrorKind, Read};
     const LIMIT: u64 = 2 * 1024 * 1024;
     let meta = match path.metadata() {
@@ -465,7 +442,7 @@ fn inspect_config(path: &Path, fields: &[&str], variable: &str, native: &mut Nat
     Ok(())
 }
 /// JSONC permits comments and trailing commas. Leave all string bytes untouched.
-fn jsonc(input: &str) -> Option<serde_json::Value> {
+pub(crate) fn jsonc(input: &str) -> Option<serde_json::Value> {
     let mut out = Vec::with_capacity(input.len());
     let mut input = input.bytes().peekable();
     let mut in_string = false;

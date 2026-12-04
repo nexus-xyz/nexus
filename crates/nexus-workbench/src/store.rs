@@ -34,11 +34,17 @@ mod hooks;
 #[path = "claude_trust/storage.rs"]
 mod claude_trust;
 
+#[path = "memory_sharing/storage.rs"]
+mod memory_sharing;
+
 #[path = "terminal/storage.rs"]
 mod terminal_history;
 
 #[path = "store/linked_reports.rs"]
 mod linked_reports;
+
+#[path = "linked/cloud/storage.rs"]
+mod cloud_children;
 
 pub use crate::page::EventsPage;
 
@@ -430,6 +436,11 @@ impl Reader {
         self.with(projects)
     }
 
+    /// Where `gateway`'s projects are on this computer (`project_links.rs`).
+    pub fn project_links(&self, gateway: &str) -> Result<Vec<crate::project_links::ProjectLink>> {
+        self.with(|db| crate::project_links::read(db, gateway))
+    }
+
     /// Indexed project locator, without reading Git metadata or scanning other projects.
     pub fn project_path(&self, id: &str) -> Result<Option<String>> {
         self.with(|db| {
@@ -729,7 +740,11 @@ impl Store {
         db.execute_batch(cli_log::SCHEMA).map_err(sql)?;
         db.execute_batch(hooks::SCHEMA).map_err(sql)?;
         db.execute_batch(claude_trust::SCHEMA).map_err(sql)?;
+        db.execute_batch(memory_sharing::SCHEMA).map_err(sql)?;
         db.execute_batch(terminal_history::SCHEMA).map_err(sql)?;
+        db.execute_batch(crate::project_links::SCHEMA).map_err(sql)?;
+        db.execute_batch(cloud_children::SCHEMA).map_err(sql)?;
+        cloud_children::migrate(&db)?;
         // Files from before a column existed: it joins them empty (effort: the model's default; worktree: none;
         // account: Claude Code's own login; fork_from, seed: not a fork; the links: a session the person started, with
         // orchestration off and no halt; pinned: not pinned; source_thread_id: not a fork; limit_stop: no limit stop;
@@ -860,6 +875,16 @@ impl Store {
         projects(&self.db)
     }
 
+    /// Where `gateway`'s projects are on this computer (`project_links.rs`).
+    pub fn project_links(&self, gateway: &str) -> Result<Vec<crate::project_links::ProjectLink>> {
+        crate::project_links::read(&self.db, gateway)
+    }
+
+    /// Replace `gateway`'s automatic links; manual ones stay (`project_links.rs`).
+    pub fn set_project_links(&self, gateway: &str, links: &[crate::project_links::ProjectLink]) -> Result<()> {
+        crate::project_links::replace_automatic(&self.db, gateway, links)
+    }
+
     pub fn project(&self, id: &str) -> Result<Option<Project>> {
         let found = self
             .db
@@ -926,6 +951,7 @@ impl Store {
             .execute("delete from project_defaults where project_id = ?1", [id])
             .map_err(sql)?;
         self.forget_claude_trust(id)?;
+        self.forget_memory_sharing(id)?;
         self.db
             .execute("delete from schedules where project_id = ?1", [id])
             .map_err(sql)?;
@@ -1389,6 +1415,8 @@ impl Store {
             .map_err(sql)?;
         tx.execute("delete from linked_reports where thread_id = ?1", [id])
             .map_err(sql)?;
+        tx.execute("delete from cloud_children where parent_thread_id = ?1", [id])
+            .map_err(sql)?;
         tx.execute("delete from events where thread_id = ?1", [id])
             .map_err(sql)?;
         tx.execute("delete from threads where id = ?1", [id]).map_err(sql)?;
@@ -1468,6 +1496,7 @@ impl Store {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 limited: row
                     .get::<_, Option<String>>(34)?
                     .and_then(|json| serde_json::from_str(&json).ok()),
@@ -2204,6 +2233,7 @@ mod tests {
                 background_total: 0,
                 wake: None,
                 at_depth_limit: false,
+                opencode_mcp_reads: None,
                 handoff_from: None,
                 limited: None,
                 aside: Default::default(),

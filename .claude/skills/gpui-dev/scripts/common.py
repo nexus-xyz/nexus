@@ -83,7 +83,7 @@ def builder_running():
 def config():
     found = read_json(CONFIG)
     if not found:
-        raise Fail("gpui-dev is not installed here. Run `gpui-dev install` from a checkout of nexus-apps.")
+        raise Fail("gpui-dev is not installed here. Run `gpui-dev install` from a checkout of nexus.")
     return found
 
 

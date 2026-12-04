@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Add Nexus to the app launcher, run from this folder where it is unpacked. Move the folder, run it again.
-# It also opens nexus:// links (links.rs reads them from the arguments), and takes over from an older Nexus
+# It also opens nexus:// links (services/links.rs reads them from the arguments), and takes over from an older Nexus
 # install (0.10.x and before, per user): its menu entries go, so the menu shows one Nexus, and its
 # login item (shared by name, nexus-desktop-core's LOGIN_ITEM) starts this binary when it is on.
 set -eu

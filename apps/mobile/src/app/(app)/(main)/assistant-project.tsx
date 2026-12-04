@@ -1,8 +1,8 @@
 import { errandName, memoryChangeProblem, memoryProblem, projectSubtitle, type AgentClient, type AgentMemoryEdit, type AgentMemoryNote, type AgentProjectView } from "@nexus/kit";
-import { router, Stack, useLocalSearchParams } from "expo-router";
+import { Redirect, router, Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { Alert } from "react-native";
-import { errandLine, historyLine } from "@/agent-errands";
+import { ERRANDS_ON, errandLine, historyLine } from "@/agent-errands";
 import { useAuth } from "@/auth";
 import { errandHref } from "@/drawer-places";
 import { ErrandShape } from "@/errand-shape";
@@ -24,10 +24,12 @@ type Read = { kind: "loading" } | { kind: "gone" } | { kind: "problem"; text: st
  * One project (A14), as board A14 draws it for the phone: its errands, its sessions (a link card; a session
  * on the desktop says where to open it), its files (the repositories of a Gateway project, which keeps no file of its
  * own) and "What Nexus knows here", the notes only its errands read, with add, edit and forget. A name-only project
- * with a Gateway project of the same name offers "Link to <name>".
+ * with a Gateway project of the same name offers "Link to <name>". A build without errands opens the Assistant
+ * instead (`ERRANDS_ON`).
  */
 export default function Project() {
   const { agent } = useAuth();
+  if (!ERRANDS_ON) return <Redirect href="/agent" />;
   if (!agent) return <Blank title="Nexus is not available here" body="This build of the app is not connected to the agent service." />;
   return <ProjectPage agent={agent} />;
 }

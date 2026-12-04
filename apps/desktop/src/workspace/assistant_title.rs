@@ -1,8 +1,8 @@
 //! The title bar over the Assistant, as brand v5 A24 draws it on the desktop.
 //!
-//! - Over the thread (A24·c) the title is empty: the thread's own header names Nexus and the scope. ⋯ sits at the right
-//!   end, and holds New conversation and the Assistant's views. The composer has no New conversation link, and no
-//!   strip of tabs sits over the thread.
+//! - Over the thread (A24·c) the title is the open conversation's: a click opens the list of conversations, and `+`
+//!   beside it starts a new one (`assistant_conversations.rs`). ⋯ sits at the right end, and holds New conversation
+//!   and the Assistant's views. The composer has no New conversation link, and no strip of tabs sits over the thread.
 //! - Over an errand opened alone (A24·b) the title is a crumb: the 15 px mark, the Assistant's name, "›" and the
 //!   errand's name. The name goes back to the thread.
 //!
@@ -45,15 +45,12 @@ impl Workspace {
         }
     }
 
-    /// The Assistant's name in the crumb: the person's choice, else Nexus.
+    /// The Assistant's name in the crumb: always Nexus (A17).
     fn assistant_name(&self) -> SharedString {
-        self.assistant
-            .name
-            .clone()
-            .unwrap_or_else(|| nexus_desktop_core::agent_cards::DEFAULT_ASSISTANT_NAME.into())
+        nexus_desktop_core::agent_cards::ASSISTANT_NAME.into()
     }
 
-    /// The thread's title (empty, with ⋯) or an errand's crumb.
+    /// The thread's title, `+` and ⋯, or an errand's crumb.
     pub(super) fn render_assistant_title(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let bar = h_flex()
             .flex_1()
@@ -66,7 +63,9 @@ impl Workspace {
         if matches!(self.view, View::Page(PageId::AgentErrands)) {
             return bar.child(self.render_errand_crumb(palette, cx));
         }
-        bar.child(div().flex_1()).child(self.render_assistant_more(palette, cx))
+        bar.child(self.render_conversation_title(palette, cx))
+            .child(div().flex_1())
+            .child(self.render_assistant_more(palette, cx))
     }
 
     /// "Nexus › Vendor contracts" (A24·b). The name opens the thread; before the errand is read, the name alone.
@@ -172,10 +171,7 @@ impl Workspace {
                         item("assistant-new-conversation".into(), "New conversation").on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.overlay.close_assistant_menu();
-                                if let Some(page) = this.assistant_kept_page() {
-                                    page.update(cx, |page, cx| page.start_over(window, cx));
-                                }
-                                cx.notify();
+                                this.new_assistant_conversation(window, cx);
                             },
                         )),
                     )

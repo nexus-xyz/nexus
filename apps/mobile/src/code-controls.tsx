@@ -1,5 +1,6 @@
 import type { CodeAction, CoreClient, SessionEvent } from "@nexus/kit";
 import { pendingCodeApprovals } from "@nexus/kit/remote-control";
+import { router } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { approvalPreview, type PreviewBody } from "./approval-preview";
@@ -8,7 +9,7 @@ import { deliveryPending, deliveryText, slotOf, type ControlState, type Delivery
 import type { CodeDraftStore } from "./code-draft";
 import { answerReceipt, answerValues, codeAnswers, codeQuestions, type QuestionChoice } from "./code-questions";
 import { canSendLater, showsOwnReceipt } from "./code-send-later";
-import type { ReaderState } from "./code-sessions";
+import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT, type ReaderState } from "./code-sessions";
 import { Composer } from "./conversation-composer";
 import { ComposerSend, composerControls, INPUT_PAD } from "./composer-controls";
 import { linesOf } from "./composer-text";
@@ -34,6 +35,11 @@ interface Props {
   unlocked: boolean;
   /** This phone is still checking for that key: the status says so instead of "needs the key". */
   checkingKey?: boolean;
+  /**
+   * The name of the device that approved this phone, while it is not confirmed here (`useUnconfirmedApprover`). A
+   * locked session then says what the lists say, with their Confirm action.
+   */
+  unconfirmed?: string;
   bottom: number;
   settings?: React.ReactNode;
   /** When the current turn started (ms since 1970), for "Working 1m 20s"; null or absent says "Working". */
@@ -56,7 +62,7 @@ export function CodeControls(props: Props) {
 
 type Control = ReturnType<typeof useCodeControl>;
 
-export function CodeControlForm({ events, running, unlocked, checkingKey = false, settings, startedAt = null, control, draftStore }: Pick<Props, "events" | "running" | "unlocked" | "checkingKey" | "bottom" | "settings" | "startedAt"> & { control: Control; draftStore?: CodeDraftStore }) {
+export function CodeControlForm({ events, running, unlocked, checkingKey = false, unconfirmed, settings, startedAt = null, control, draftStore }: Pick<Props, "events" | "running" | "unlocked" | "checkingKey" | "unconfirmed" | "bottom" | "settings" | "startedAt"> & { control: Control; draftStore?: CodeDraftStore }) {
   const theme = useTheme();
   const delivered = control.delivery.kind === "completed" && control.delivery.action.kind === "send" ? control.delivery.action.text : undefined;
   const [draft, setDraft] = useCodeDraft(draftStore, unsentText(control.delivery), delivered);
@@ -116,7 +122,9 @@ export function CodeControlForm({ events, running, unlocked, checkingKey = false
   const problem = failedDelivery(control.delivery);
   // A message that waits, or one just cancelled, says so even while the computer sleeps.
   const ownReceipt = showsOwnReceipt(control.delivery);
-  const status = !unlocked ? checkingKey ? "Opening the session’s key…" : "This phone needs the session’s current key." : control.control.kind !== "ready" && !ownReceipt ? controlText(control.control) : control.delivery.kind === "completed" ? null : receipt;
+  // Locked by an unconfirmed approver: no key opens until it is confirmed, so say that instead of the key's state.
+  const confirm = !unlocked && unconfirmed !== undefined;
+  const status = confirm ? null : !unlocked ? checkingKey ? "Opening the session’s key…" : "This phone needs the session’s current key." : control.control.kind !== "ready" && !ownReceipt ? controlText(control.control) : control.delivery.kind === "completed" ? null : receipt;
   const stopStatus = ready && control.stop.kind !== "completed" ? deliveryText(control.stop) : null;
   const stopping = running && !draft.trim() && !asleep;
   const sendLater = canSendLater({ ready, asleep, stopping, delivery: control.delivery });
@@ -159,12 +167,19 @@ export function CodeControlForm({ events, running, unlocked, checkingKey = false
           {status}
         </Text>
       </View> : null}
+      {confirm ? (
+        <Pressable style={styles.notice} onPress={() => { haptic("tap"); router.push(CONFIRM_HREF); }} accessibilityRole="button"
+          accessibilityLabel={`${UNCONFIRMED_TEXT} ${confirmLabel(unconfirmed)}`} testID="code-control-confirm">
+          <Text style={[styles.note, { color: theme.muted }]}>{UNCONFIRMED_TEXT}</Text>
+          <Text style={[styles.noticeAction, { color: theme.primary }]}>{confirmLabel(unconfirmed)}</Text>
+        </Pressable>
+      ) : null}
       {(["stop", "delivery"] as const).map((slot) => (
         <SlotActions key={slot} slot={slot} delivery={control[slot]} canStopChecking={control.canStopChecking(slot)} canCancel={control.canCancel(slot)}
           onRetry={() => { haptic("tap"); void control.retry(slot); }} onStopChecking={() => { haptic("tap"); control.stopChecking(slot); }}
           onCancel={() => { haptic("tap"); void control.cancel(slot); }} onRecheck={() => { haptic("tap"); void control.recheck(slot); }} />
       ))}
-      <Composer theme={theme} halo={pending || stopPending || running ? "working" : "waiting"} focused={focused} box={lines > 1}>
+      <Composer theme={theme} focused={focused} box={lines > 1}>
         <TextInput value={draft} onChangeText={setDraft} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           onContentSizeChange={(event) => setLines(linesOf(event.nativeEvent.contentSize.height - INPUT_PAD))}
           editable={unlocked} placeholder="Message" placeholderTextColor={theme.muted} multiline scrollEnabled textAlignVertical="top" maxLength={16_000}
@@ -195,9 +210,11 @@ function controlText(control: ControlState): string {
     case "loading": return "Checking the computer…";
     case "ready": return "";
     case "disabled": return "Turn on Remote control on the computer running this session.";
-    case "offline": return control.waits
-      ? `${control.waits.computer} is away. Your message can wait until it's back.`
-      : "Waiting for the computer. Reconnects automatically when Nexus is available.";
+    case "offline": return control.online
+      ? `${control.online.computer} is online, but this session can't take commands. Open Settings › Devices on ${control.online.computer} to see why.`
+      : control.waits
+        ? `${control.waits.computer} is away. Your message can wait until it's back.`
+        : "Waiting for the computer. Reconnects automatically when Nexus is available.";
     case "reconnecting": return "Reconnecting to Nexus…";
     case "unsupported": return "Update Gateway and Nexus desktop to control Code sessions from this phone.";
     case "locked": return "This phone needs the session's current key before it can send commands.";
@@ -251,6 +268,9 @@ function SlotActions({ slot, delivery, canStopChecking, canCancel, onRetry, onSt
     </>
   );
 }
+
+/** A request's card, with Allow, Deny with an optional note, and a question's choices: cloud sessions use it too. */
+export { ApprovalCard as CodeApprovalCard };
 
 function ApprovalCard({ approval, disabled, onSubmit }: { approval: Approval; disabled: boolean; onSubmit: (action: CodeAction) => void }) {
   const theme = useTheme();
@@ -425,6 +445,8 @@ const styles = StyleSheet.create({
   dim: { opacity: 0.4 },
   later: { minHeight: 36, maxWidth: 240, borderRadius: 18, paddingHorizontal: 14, alignItems: "center", justifyContent: "center" },
   note: { ...text.caption, fontFamily: font.regular, textAlign: "center" },
+  notice: { minHeight: 44, paddingHorizontal: 24, paddingVertical: 6, gap: 4, justifyContent: "center" },
+  noticeAction: { ...text.caption, fontFamily: font.medium, textAlign: "center" },
   left: { textAlign: "left" },
   retry: { minHeight: 44, justifyContent: "center", alignItems: "center" },
   noteToggle: { minHeight: 44, justifyContent: "center" },

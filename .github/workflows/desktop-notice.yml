@@ -1,0 +1,142 @@
+# Nexus's notice for desktop users: `desktop/stable/notice.json` on downloads.nexus.inc. The app reads it apart from
+# its updater and shows it at the foot of each window, with Download (crates/nexus-desktop-updates, `notice`). Use it
+# when installed builds cannot update by themselves. apps/desktop/packaging/notice.py says what the file holds.
+#
+# Who may post or remove it: anyone with write access asks with "Run workflow" on main. The `check` job builds the
+# file with packaging/notice.py, which refuses a file the app would not show, and reads no secret. The `publish` job
+# runs in the environment `desktop-notice`: a reviewer of that environment who is not the person who asked approves
+# it. Only that environment's publisher may write the one object. `dry_run` stops after `check`.
+#
+# Configuration, in the environment `desktop-notice`: the variables DOWNLOADS_BUCKET (the bucket that holds
+# `desktop/stable/`, as the stable release writes it), GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_NOTICE_SERVICE_ACCOUNT.
+# That account may create and delete `desktop/stable/notice.json` only.
+name: desktop-notice
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: post writes the notice; remove deletes it, and the app then shows nothing.
+        type: choice
+        options: [post, remove]
+        default: post
+      message:
+        description: One line, at most 280 characters. Required to post.
+        type: string
+        default: ""
+      url:
+        description: Where Download goes (https, on nexus.inc or github.com/nexus-xyz/nexus). Empty for the download page.
+        type: string
+        default: ""
+      min_version:
+        description: Show it only to builds below this version, and say they must update (such as 0.11.4). Empty for all.
+        type: string
+        default: ""
+      channels:
+        description: Comma-separated, of stable, internal and beta. Empty for every channel.
+        type: string
+        default: ""
+      dry_run:
+        description: Build and show the file only. Publishes nothing.
+        type: boolean
+        default: true
+
+permissions: {}
+
+# One notice at a time: a second request waits, so two posts never race.
+concurrency:
+  group: desktop-notice
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Build the notice
+        env:
+          ACTION: ${{ inputs.action }}
+          MESSAGE: ${{ inputs.message }}
+          URL: ${{ inputs.url }}
+          MIN_VERSION: ${{ inputs.min_version }}
+          CHANNELS: ${{ inputs.channels }}
+          LOGIN: ${{ github.triggering_actor }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::Run it from main, not from $GITHUB_REF_NAME."; exit 1; }
+          mkdir -p "$RUNNER_TEMP/notice"
+          if [[ "$ACTION" == remove ]]; then
+            echo "Asked by $LOGIN: remove desktop/stable/notice.json. The app then shows nothing." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 apps/desktop/packaging/notice.py --message "$MESSAGE" --url "$URL" --min-version "$MIN_VERSION" \
+            --channels "$CHANNELS" --out "$RUNNER_TEMP/notice/notice.json"
+          {
+            echo "Asked by $LOGIN: post desktop/stable/notice.json."
+            echo
+            echo '```json'
+            cat "$RUNNER_TEMP/notice/notice.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.action == 'post'
+        with:
+          name: notice
+          path: ${{ runner.temp }}/notice/notice.json
+          retention-days: 3
+
+  publish:
+    needs: check
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: desktop-notice
+    permissions:
+      contents: read
+      id-token: write # the downloads bucket's workload identity
+    steps:
+      - name: Check the environment
+        env:
+          BUCKET: ${{ vars.DOWNLOADS_BUCKET }}
+          PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          ACCOUNT: ${{ vars.GCP_NOTICE_SERVICE_ACCOUNT }}
+        run: |
+          if [[ -z "$BUCKET" || -z "$PROVIDER" || -z "$ACCOUNT" ]]; then
+            echo "::error::The environment desktop-notice needs DOWNLOADS_BUCKET, GCP_WORKLOAD_IDENTITY_PROVIDER and GCP_NOTICE_SERVICE_ACCOUNT. Nothing was published."
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.action == 'post'
+        with:
+          name: notice
+          path: ${{ runner.temp }}/notice
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_NOTICE_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      # One object, named: the account's grant is limited to it, and gives no list permission. A short cache, so a
+      # removed or corrected notice leaves every cache within a minute.
+      - name: Post or remove the notice
+        env:
+          ACTION: ${{ inputs.action }}
+          OBJECT: gs://${{ vars.DOWNLOADS_BUCKET }}/desktop/stable/notice.json
+        run: |
+          if [[ "$ACTION" == remove ]]; then
+            if out="$(gcloud storage rm "$OBJECT" 2>&1)"; then
+              echo "Removed desktop/stable/notice.json." >> "$GITHUB_STEP_SUMMARY"
+            elif grep -qi 'not found\|No URLs matched\|matched no objects' <<< "$out"; then
+              echo "No notice was posted. Nothing to remove." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::$out"
+              exit 1
+            fi
+            exit 0
+          fi
+          gcloud storage cp --cache-control="public, max-age=60" --content-type=application/json \
+            "$RUNNER_TEMP/notice/notice.json" "$OBJECT"
+          echo "Posted desktop/stable/notice.json. Installed builds read it within the hour, and at their next launch." >> "$GITHUB_STEP_SUMMARY"

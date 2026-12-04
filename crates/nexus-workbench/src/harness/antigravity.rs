@@ -72,8 +72,9 @@ pub fn args(mode: PermissionMode, sandbox: bool, auto: Option<bool>) -> Vec<Stri
     args
 }
 
-/// The page guidance's line for agents whose tool answers reach the app, which then shows a published page as a card.
-const PAGE_CARD_LINE: &str = "The app shows published pages as cards, so there is no viewer link to print.";
+/// The page guidance's line for agents whose tool answers reach the app, which then shows a published page as a card;
+/// they print the link only when asked.
+const PAGE_CARD_LINE: &str = "The app shows a published page as a card, so you need not print its link when you publish it. When the person asks for a page's link, give the link from the tool answer's `View it:` line.";
 /// agy forwards no tool answer to the app (agy 1.5.15: an MCP tool's `tool_call_update` has no content), so the app
 /// finds a page only in the reply; the built-in server adds the link to the answer (nexus-desktop-mcp's
 /// `with_view_link`).
@@ -91,14 +92,19 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("Antigravity"),
     sign_in: Some(Cow::Borrowed(SIGN_IN)),
     subscription_auth: None,
+    #[cfg(feature = "grok")]
+    plan_usage: None,
     sign_in_help: Cow::Borrowed("Run `agy` in a terminal and sign in with Google"),
-    meta: || json!({ "antigravity": { "systemPrompt": { "append": instructions() } } }),
+    gateway_provider: None,
+    meta: |_, _| json!({ "antigravity": { "systemPrompt": { "append": instructions() } } }),
     modes: Some(ModeMapping {
         native: |mode| Some(mode_id(mode)),
         observed: |id| Some(mode_of(id)),
         accepts_unreported_opening: false,
         confirm_opening: false,
         requested: |mode, auto| Some(acp_mode_id(mode, auto)),
+        at_start: |_, _| false,
+        opening_notice: |_| None,
     }),
     auto: Some(AutoMode {
         id: "auto",
@@ -112,8 +118,12 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         value: thought_level,
         unsupported: Cow::Borrowed("Antigravity thinks at low, medium, high or extra high."),
     }),
+    mcp_result_wrapper: None,
     own_turn_quiet: OWN_TURN_QUIET,
     tool_presentation: None,
+    mcp_tool_name: Some(mcp_tool_name),
+    mcp_tool_output: None,
+    wait_for_tool_kind: false,
 };
 
 /// Whether Auto runs as agy's own `auto` mode, whose classifier decides what runs: only once agy said it offers it
@@ -174,6 +184,22 @@ pub(crate) fn acp_mode_id(mode: PermissionMode, auto_offered: Option<bool>) -> &
     } else {
         mode_id(mode)
     }
+}
+
+/// agy 1.5.15 joins the server and tool with single underscores. Prefer the longest matching server name so
+/// `nexus_browser` wins over `nexus`. None for any other tool, including servers the agent configured itself.
+fn mcp_tool_name<'a>(update: &'a Value, servers: &[String]) -> Option<crate::acp::McpTool<'a>> {
+    let name = update.get("name")?.as_str()?;
+    let rest = name.strip_prefix("mcp_")?;
+    servers
+        .iter()
+        .filter_map(|server| Some((server, rest.strip_prefix(server.as_str())?.strip_prefix('_')?)))
+        .filter(|(_, tool)| !tool.is_empty())
+        .max_by_key(|(server, _)| server.len())
+        .map(|(server, tool)| crate::acp::McpTool {
+            name: format!("mcp__{server}__{tool}"),
+            input: None,
+        })
 }
 
 impl Harness for Antigravity {
@@ -292,9 +318,37 @@ impl Harness for Antigravity {
         PermissionMode::Auto
     }
 
+    fn reads_plan_usage(&self) -> bool {
+        true
+    }
+
+    fn reads_plan_on_demand(&self) -> bool {
+        false
+    }
+
+    fn uses_plan_limits_for_launch(&self) -> bool {
+        true
+    }
+
+    fn plan_reading_updates_login(&self) -> bool {
+        true
+    }
+
+    fn plan_reading_matches_email(&self) -> bool {
+        true
+    }
+
+    fn reports_plan_snapshots(&self) -> bool {
+        false
+    }
+
+    fn offers_local_plan(&self) -> bool {
+        false
+    }
+
     fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
         match depth {
-            PlanDepth::Limits => Some(Box::pin(plans::antigravity(probe.program, probe.env))),
+            PlanDepth::Limits | PlanDepth::CachedOnly => Some(Box::pin(plans::antigravity(probe.program, probe.env))),
             PlanDepth::TierOnly => None,
         }
     }
@@ -342,7 +396,7 @@ impl Harness for Antigravity {
     }
 
     fn instructions(&self) -> Instructions {
-        Instructions::SessionTools
+        Instructions::SessionTools(super::ToolNames::Bare)
     }
 
     fn accounts(&self) -> Option<AccountFolders> {

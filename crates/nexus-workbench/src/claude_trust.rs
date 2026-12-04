@@ -670,8 +670,8 @@ fn limited(agent: &Limiter, place: Place, events: &[StoredEvent]) -> Option<Opti
                 once(
                     agent.notice,
                     format!(
-                        "({}). {} uses only your own settings here until you trust the project in Settings › \
-                         Worktrees › Projects.",
+                        "({}). {} uses only your own settings here. To trust this project, right-click it in the Nexus sidebar \
+                         and choose Trust project.",
                         found.summary(),
                         agent.name
                     ),
@@ -1267,6 +1267,10 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("OpenCode uses only your own settings"), "{text}");
+        assert!(
+            text.contains("right-click it in the Nexus sidebar and choose Trust project"),
+            "{text}"
+        );
         let said = [StoredEvent {
             thread_id: "t".into(),
             seq: 1,

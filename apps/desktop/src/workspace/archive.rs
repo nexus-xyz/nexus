@@ -42,7 +42,7 @@ impl Workspace {
             };
             let title = session.title.clone();
             let Some(runs) = self.runs(&id) else {
-                self.refuse_read_only();
+                self.refuse_read_only(cx);
                 continue;
             };
             let answer = runs.call("wb_thread_update", archived(&id, true));
@@ -62,7 +62,7 @@ impl Workspace {
                 );
             }
             if let Some(error) = failed {
-                this.composer_note = Some(error.into());
+                this.composer.edit(cx, |composer, _| composer.note = Some(error.into()));
             }
         });
     }

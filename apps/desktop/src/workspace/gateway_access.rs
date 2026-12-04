@@ -15,6 +15,33 @@ use serde_json::Value;
 
 use super::{Auth, Workspace};
 
+/// The projects model's calls (`models/gateway_projects.rs`) go through the account's guards.
+impl crate::models::gateway_projects::ProjectsGateway for AccountGateway {
+    fn list(&self) -> DetailedRequest {
+        self.projects_probe()
+    }
+
+    fn rename(&self, id: &str, name: &str) -> DetailedRequest {
+        self.request_typed(
+            Verb::Patch,
+            nexus_client::projects::one(id),
+            Some(serde_json::json!({ "name": name })),
+        )
+    }
+
+    fn saved_list(&self) -> Option<(Value, i64)> {
+        self.saved(nexus_client::projects::LIST)
+    }
+
+    fn read(&self, path: &str) -> DetailedRequest {
+        self.request_typed(Verb::Get, path.to_string(), None)
+    }
+
+    fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest {
+        AccountGateway::write_keyed(self, verb, path, body, key)
+    }
+}
+
 /// The active backend. A connected URL exists even before the person signs in.
 pub(crate) struct GatewayAccess {
     backend: Arc<dyn Backend>,
@@ -186,9 +213,28 @@ impl AccountGateway {
             })
     }
 
+    /// A write with the caller's own `Idempotency-Key` (`Backend::write_keyed`).
+    pub(crate) fn write_keyed(&self, verb: Verb, path: String, body: Option<Value>, key: String) -> DetailedRequest {
+        self.dispatch(|gate| gate.write_keyed(verb, path, body, key))
+            .unwrap_or_else(|| {
+                Box::pin(async { Err(nexus_client::error::Transport::Other(ACCOUNT_CHANGED.into()).into()) })
+            })
+    }
+
+    pub(crate) fn projects_probe(&self) -> DetailedRequest {
+        self.dispatch(|gate| gate.projects_probe()).unwrap_or_else(|| {
+            Box::pin(async { Err(nexus_client::error::Transport::Other(ACCOUNT_CHANGED.into()).into()) })
+        })
+    }
+
     pub(crate) fn query(&self, path: String) -> Query {
         self.dispatch(|gate| gate.query(path))
             .unwrap_or_else(|| account_changed().into())
+    }
+
+    /// This account's saved answer to `path`, and when it was saved (`Backend::saved`).
+    pub(crate) fn saved(&self, path: &str) -> Option<(Value, i64)> {
+        self.dispatch(|gate| gate.saved(path)).flatten()
     }
 
     pub(crate) fn skill_query(&self) -> Query {
@@ -360,6 +406,8 @@ account_events! {
     fn chat_text(id: String, title: String, path: String);
     fn load_notification_settings();
     fn set_notification_setting(group: String, channel: String, on: bool);
+    fn load_month_report();
+    fn set_month_report(on: bool);
     fn list_tokens();
     fn create_token(label: String);
     fn revoke_tokens(ids: Vec<String>);

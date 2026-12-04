@@ -564,6 +564,9 @@ pub struct ThreadSummary {
     /// on. Never stored: the limit is the app's setting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub at_depth_limit: bool,
+    /// The live OpenCode process's read-only opt-in for its built-in Nexus server. Never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_mcp_reads: Option<bool>,
     /// The person's plan refused its last turn at a usage limit (`Workbench::continue_at_resets`). Absent: it did not,
     /// or the person has since sent a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -597,6 +600,7 @@ pub struct LiveFields {
     pub background_total: u32,
     pub wake: Option<Wake>,
     pub at_depth_limit: bool,
+    pub opencode_mcp_reads: Option<bool>,
 }
 
 /// A wake-up a session's agent set for itself (Claude Code's `ScheduleWakeup`, [`crate::wake`]).
@@ -627,6 +631,7 @@ impl ThreadSummary {
             background_total: self.background_total,
             wake: self.wake.clone(),
             at_depth_limit: self.at_depth_limit,
+            opencode_mcp_reads: self.opencode_mcp_reads,
         }
     }
 
@@ -644,6 +649,7 @@ impl ThreadSummary {
         self.background_total = live.background_total;
         self.wake = live.wake.clone();
         self.at_depth_limit = live.at_depth_limit;
+        self.opencode_mcp_reads = live.opencode_mcp_reads;
         if !self.start_choices.is_empty() {
             self.status = ThreadStatus::Approval;
         }
@@ -1040,6 +1046,11 @@ pub enum WbEvent {
         output_tokens: u64,
         cache_read_tokens: u64,
         cache_write_tokens: u64,
+        /// `cache_write_tokens` split by how long the entries live, as Claude Code reports the call's
+        /// `usage.cache_creation` ([`CacheWrites`]). Absent: the agent did not say (Codex, the Nexus agent, a log
+        /// written before the split was kept).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_writes: Option<CacheWrites>,
         cost_usd: f64,
         /// The sub-agent that made the call: its Agent call's id. Absent: the session's own agent, or a Codex log
         /// written before the core kept it.
@@ -1217,6 +1228,20 @@ pub struct Usage {
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
+    /// `cache_write_tokens` by lifetime; None when the agent does not say.
+    pub cache_writes: Option<CacheWrites>,
+}
+
+/// The tokens one call wrote to the prompt cache, by the lifetime of the entries: Anthropic's
+/// `usage.cache_creation.ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens`, which add up to
+/// `cache_creation_input_tokens` (https://docs.claude.com/en/docs/build-with-claude/prompt-caching).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheWrites {
+    #[serde(default)]
+    pub five_minute_tokens: u64,
+    #[serde(default)]
+    pub one_hour_tokens: u64,
 }
 
 #[cfg(test)]
@@ -1511,6 +1536,7 @@ mod tests {
             output_tokens: 2,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_writes: None,
             cost_usd: 0.5,
             parent: Some("t1".into()),
         };

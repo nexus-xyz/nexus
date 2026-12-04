@@ -145,13 +145,72 @@ impl Workspace {
                         .child(label)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.composer
+                                .text
                                 .update(cx, |state, cx| state.set_value(prompt, window, cx));
-                            this.composer_empty = false;
+                            this.composer.edit(cx, |composer, _| composer.empty = false);
                             this.focus_composer(window, cx);
                             cx.notify();
                         }))
                 }))
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(all(test, feature = "grok"))]
+mod tests {
+    use core::prelude::v1::test;
+    use std::sync::Arc;
+
+    use nexus_workbench::{api::AgentInfo, event::SessionAgent, plans::PlanUsage};
+
+    use super::*;
+    use crate::code_run::AgentAccess;
+    use crate::workspace::machine_source::MachineSource;
+
+    #[gpui_kit::test]
+    fn an_installed_grok_without_a_plan_login_leaves_the_setup_hint_visible(cx: &mut TestAppContext) {
+        let _agents = crate::code_run::fixture_agents(vec![AgentInfo {
+            agent: crate::agents::grok_for_test(),
+            path: Some("/fixture/grok".into()),
+            version: None,
+            models: None,
+            problem: None,
+        }]);
+        cx.update(gpui_kit::init);
+        let (gateway, _gateway_events) = crate::gateway::Gateway::start();
+        let (_send, events) = futures::channel::mpsc::unbounded();
+        let (_arrive, arrivals) = futures::channel::mpsc::unbounded();
+        let (workspace, cx) = cx.add_window_view(|window, cx| {
+            Workspace::with_machine_source(
+                Arc::new(gateway),
+                events,
+                arrivals,
+                false,
+                MachineSource::isolated(),
+                window,
+                cx,
+            )
+        });
+        workspace.update_in(cx, |workspace, _, cx| {
+            workspace.view = View::NewCode;
+            workspace.cloud_ui.on = false;
+            workspace.code_form.agent = crate::agents::grok_for_test();
+            workspace.code_form.access = Some(AgentAccess {
+                subscriptions: true,
+                answer: None,
+            });
+            workspace.code_form.setup_line = setup_line::State::default();
+            workspace.plan_waiting.clear();
+            let mut grok = PlanUsage::signed_out(crate::agents::grok_for_test(), None);
+            workspace.plan_usage = Some((std::time::Instant::now(), Ok(vec![grok.clone()])));
+            assert!(workspace.offer_setup_line());
+            let palette = Palette::for_choice(crate::palette::ThemeChoice::Dark, WindowAppearance::Dark);
+            assert!(workspace.render_setup_line(palette, cx).is_some());
+
+            grok.signed_in = true;
+            workspace.plan_usage = Some((std::time::Instant::now(), Ok(vec![grok])));
+            assert!(!workspace.offer_setup_line());
+        });
     }
 }

@@ -10,15 +10,14 @@ import { useCore } from "@/auth";
 import { Icon } from "@/icon";
 import { haptic } from "@/haptics";
 import { useScreenFocused } from "@/screen-focus";
-import { load, save } from "@/store";
+import { agreeToVoice, keptAt, VOICE_CONSENT, voiceConsentText } from "@/dictation-consent";
+import { load, removeNow, save } from "@/store";
 import { font, text, type Theme } from "@/theme";
 import {
   bestVoice,
   createVoiceMode,
   DENIED,
   hearing,
-  HEARING_TEXT,
-  hearingKey,
   voiceForTone,
   voiceOn,
   VOICE_WORD,
@@ -112,25 +111,27 @@ function phoneSpeaker(tone: string | null | undefined): Speaker {
   };
 }
 
-/** The first press on this phone says where the voice goes (A11), and goes on only once the person says so. */
+/** The person's Allow for voice mode's recognizer and voice, kept on the device. Privacy withdraws it. */
+export const keptVoiceConsent = keptAt(VOICE_CONSENT, { load, save, removeNow });
+
+/**
+ * The first press says where the voice and the answers go (A11, App Review 5.1.2(i)), and listens only after Allow. It
+ * asks again when the voice would go somewhere new.
+ */
 function allowHearing(onDevice: boolean): Promise<boolean> {
   const where = hearing(onDevice, Platform.OS);
-  if (load<boolean>(hearingKey(where))) return Promise.resolve(true);
-  return new Promise((answer) =>
-    Alert.alert(
-      "Talk to Nexus",
-      HEARING_TEXT[where],
-      [
-        { text: "Not now", style: "cancel", onPress: () => answer(false) },
-        {
-          text: "Continue",
-          onPress: () => {
-            save(hearingKey(where), true);
-            answer(true);
-          },
-        },
-      ],
-      { cancelable: true, onDismiss: () => answer(false) },
+  const { title, message } = voiceConsentText(where);
+  return agreeToVoice(where, keptVoiceConsent, () =>
+    new Promise((answer) =>
+      Alert.alert(
+        title,
+        message,
+        [
+          { text: "Not now", style: "cancel", onPress: () => answer(false) },
+          { text: "Allow", onPress: () => answer(true) },
+        ],
+        { cancelable: true, onDismiss: () => answer(false) },
+      ),
     ),
   );
 }

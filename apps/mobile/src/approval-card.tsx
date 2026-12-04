@@ -231,7 +231,7 @@ function Button({ label, theme, onPress, primary, disabled, busy, link }: { labe
       disabled={disabled}
       accessibilityRole={link ? "link" : "button"}
       accessibilityState={{ disabled: !!disabled, busy: !!busy }}
-      {...(link ? { accessibilityHint: "Opens Nexus, where you approve or decline it" } : {})}
+      {...(link ? { accessibilityHint: "Opens Nexus on the web in Safari, where you approve or decline it" } : {})}
     >
       {busy ? <ActivityIndicator size="small" color={theme.onPrimary} /> : null}
       <Text style={[styles.buttonText, { color: primary ? theme.onPrimary : theme.foreground }]}>{label}</Text>

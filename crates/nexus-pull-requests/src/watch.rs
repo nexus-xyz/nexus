@@ -1032,7 +1032,9 @@ async fn tell(shell: &impl Shell, session: &ThreadSummary, state: &PullWatch, st
     // The agent has it, or the person is looking at the session: nothing waits for them.
     let needs = !woke && !shell.looking_at(&session.id);
     change(shell, &session.id, |state| state.needs_you |= needs);
-    shell.show(None, &session.id, &session.title, &body);
+    // The person's pull request level decides whether a change the agent took still notifies.
+    let moment = nexus_desktop_core::notify::Moment::PullRequest { taken: woke };
+    shell.show_as(moment, None, &session.id, &session.title, &body);
 }
 
 /// Runs the watch until it stops. `first`: wait this long before the first read (it was just read).

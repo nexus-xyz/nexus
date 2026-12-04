@@ -98,6 +98,13 @@ pub struct Allowance<'a> {
     pub left: i64,
 }
 
+impl Allowance<'_> {
+    /// Whole percent used of the limit: what the composer shows.
+    pub fn used(&self) -> i64 {
+        100 - self.left
+    }
+}
+
 /// The plan's shared limit (Session or Weekly) with the least left. Model-specific weeks stay in Settings. None when
 /// the plan failed, a reading is past its reset (it must refresh before it can warn again), or no number was read.
 pub fn limiting(plan: Option<&PlanUsage>, now: i64) -> Option<Allowance<'_>> {
@@ -196,6 +203,8 @@ pub enum Reading<'a> {
     Checking,
     /// The read failed.
     Failed,
+    /// The harness has no reader for plan limits.
+    NotReported,
     /// Read; None when the session's plan has no usable limit.
     Read(Option<Allowance<'a>>),
 }
@@ -210,7 +219,7 @@ pub fn reading<'a>(source: Source, plan: impl FnOnce() -> Reading<'a>) -> Readin
     }
 }
 
-/// The line under the composer: `Claude · 62% left · 5-hour limit`, `Nexus · Budget and spend`.
+/// The line under the composer: `Claude · 38% used · 5-hour limit`, `Nexus · Budget and spend`.
 pub fn line(source: Source, reading: Reading<'_>) -> String {
     let name = source.name();
     if source == Source::Nexus {
@@ -218,12 +227,12 @@ pub fn line(source: Source, reading: Reading<'_>) -> String {
     }
     match reading {
         Reading::Read(Some(allowance)) => format!(
-            "{name} · {}% left · {}",
-            allowance.left,
+            "{name} · {}% used · {}",
+            allowance.used(),
             limit_label(&allowance.limit.label)
         ),
         Reading::Checking => format!("{name} · Checking plan usage…"),
-        Reading::Failed | Reading::Read(None) => format!("{name} · Usage unavailable"),
+        Reading::Failed | Reading::NotReported | Reading::Read(None) => format!("{name} · Usage unavailable"),
     }
 }
 
@@ -233,14 +242,14 @@ pub fn warns(allowance: Option<&Allowance<'_>>, limited: bool) -> bool {
     allowance.is_some_and(|allowance| allowance.left <= LOW_ALLOWANCE) && !limited
 }
 
-/// The warning over the composer: `6% left in your Claude 5-hour limit`, `Your Claude weekly limit is used up`.
+/// The warning over the composer: `94% of your Claude 5-hour limit used`, `Your Claude weekly limit is used up`.
 pub fn warning(source: Source, allowance: &Allowance<'_>) -> String {
     let label = limit_label(&allowance.limit.label).to_lowercase();
     let name = source.name();
     if allowance.left == 0 {
         format!("Your {name} {label} is used up")
     } else {
-        format!("{}% left in your {name} {label}", allowance.left)
+        format!("{}% of your {name} {label} used", allowance.used())
     }
 }
 
@@ -277,6 +286,7 @@ mod tests {
             error: None,
             google_cloud: false,
             unavailable: false,
+            source: crate::plans::PlanSource::Live,
             fetched_at: None,
         }
     }
@@ -523,10 +533,15 @@ mod tests {
         assert_eq!(line(Source::Nexus, Reading::Checking), "Nexus · Budget and spend");
         assert_eq!(
             line(claude, Reading::Read(tightest)),
-            "Claude · 36% left · Weekly limit"
+            "Claude · 64% used · Weekly limit"
         );
         assert_eq!(line(claude, Reading::Checking), "Claude · Checking plan usage…");
         assert_eq!(line(claude, Reading::Failed), "Claude · Usage unavailable");
+        #[cfg(feature = "cursor")]
+        assert_eq!(
+            line(Source::Plan(SessionAgent::Cursor), Reading::NotReported),
+            "Cursor · Usage unavailable"
+        );
         assert_eq!(
             line(Source::Plan(SessionAgent::Codex), Reading::Read(None)),
             "Codex · Usage unavailable"
@@ -575,7 +590,7 @@ mod tests {
         assert!(warns(limiting(Some(&edge), 0).as_ref(), false));
         assert!(!warns(limiting(Some(&fine), 0).as_ref(), false));
         assert!(!warns(None, false));
-        assert_eq!(warning(claude, &low), "6% left in your Claude 5-hour limit");
+        assert_eq!(warning(claude, &low), "94% of your Claude 5-hour limit used");
         let out = limiting(Some(&out), 0).expect("the allowance fixture has the expected reading");
         assert_eq!(
             warning(Source::Plan(SessionAgent::Codex), &out),

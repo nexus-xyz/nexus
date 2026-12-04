@@ -92,6 +92,7 @@ fn project(id: &str, added_at: i64) -> CodeProject {
         remotes: vec![],
         machine: None,
         added_at,
+        empty_workspace: false,
         sessions: vec![],
     }
 }
@@ -147,9 +148,9 @@ fn a_project_dragged_below_another_lands_there_and_keeps_its_place(cx: &mut Test
     let p2 = cx.debug_bounds("project-drop-code:p2").unwrap();
     let to = point(p2.center().x, p2.bottom() - px(4.));
     drag(cx, from, to);
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(
-            workspace.project_drag.over,
+            workspace.sidebar.state(cx).project_drag.over,
             Some(Spot {
                 key: "code:p2".into(),
                 after: true
@@ -159,11 +160,14 @@ fn a_project_dragged_below_another_lands_there_and_keeps_its_place(cx: &mut Test
     });
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     cx.run_until_parked();
-    workspace.update_in(cx, |workspace, _, _| {
+    workspace.update_in(cx, |workspace, _, cx| {
         assert_eq!(workspace.groups.groups.project_order(), ["code:p2", "code:p1"]);
-        assert!(workspace.project_drag.lifted.is_none(), "the drag is over");
         assert!(
-            !workspace.folded_projects.contains("p1"),
+            workspace.sidebar.state(cx).project_drag.lifted.is_none(),
+            "the drag is over"
+        );
+        assert!(
+            !workspace.sidebar.state(cx).folded_projects.contains("p1"),
             "a drag never folds the project it moved"
         );
     });
@@ -182,7 +186,7 @@ fn esc_cancels_a_project_drag_and_nothing_lands(cx: &mut TestAppContext) {
     let to = point(p2.center().x, p2.bottom() - px(4.));
     drag(cx, from, to);
     workspace.update_in(cx, |workspace, window, cx| {
-        assert!(workspace.project_drag.over.is_some());
+        assert!(workspace.sidebar.state(cx).project_drag.over.is_some());
         assert!(workspace.cancel_project_drag(window, cx), "a drag went on");
         assert!(!cx.has_active_drag(), "GPUI let go of it too");
         assert!(!workspace.cancel_project_drag(window, cx), "nothing left to cancel");

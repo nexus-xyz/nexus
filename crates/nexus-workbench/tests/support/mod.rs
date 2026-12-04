@@ -20,7 +20,7 @@ use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
     Config, Emit, Host, Launch, LaunchRequest, Limits, NewThread, OrchCode, OrchError, ProcessEnd, StartChild,
-    ThreadPatch, Workbench,
+    SubsessionAgents, ThreadPatch, Workbench,
 };
 
 /// The model the host has no list price for.
@@ -49,11 +49,31 @@ pub struct TestHost {
     pub process_ends: Mutex<Vec<ProcessEnd>>,
     /// The program Nexus's agent starts as, instead of `fake-nexus`: the real CLI (`tests/nexus_runtime.rs`).
     pub nexus: Mutex<Option<PathBuf>>,
+    #[cfg(feature = "opencode")]
+    pub opencode_program: Mutex<Option<PathBuf>>,
     /// Antigravity's Sandbox switch, as Settings would answer it.
     pub antigravity_sandbox: AtomicBool,
+    pub opencode_allow_mcp_reads: AtomicBool,
+    pub session_mcp: Mutex<nexus_workbench::mcp_servers::SessionMcp>,
+    #[cfg(feature = "grok")]
+    pub grok_billing: AtomicBool,
+    #[cfg(feature = "grok")]
+    pub grok_reports: Mutex<Vec<nexus_workbench::plan_book::PlanReport>>,
 }
 
 impl Host for TestHost {
+    fn opencode_config_roots(&self, _env: &HashMap<String, String>) -> nexus_workbench::opencode_config::Roots {
+        nexus_workbench::opencode_config::Roots {
+            system: Some(self.memory.join("system-opencode")),
+            project_boundary: self.memory.parent().map(PathBuf::from),
+        }
+    }
+
+    #[cfg(feature = "grok")]
+    fn allows_live_plan_usage(&self) -> bool {
+        self.grok_billing.load(Ordering::SeqCst)
+    }
+
     fn session_sync(&self) -> Option<Arc<dyn nexus_workbench::session_sync::Backend>> {
         self.sync.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
@@ -64,6 +84,9 @@ impl Host for TestHost {
             .clone()
             .or_else(|| Some("test-person".into()))
     }
+    fn opencode_allow_mcp_reads(&self) -> bool {
+        self.opencode_allow_mcp_reads.load(Ordering::SeqCst)
+    }
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         let n = {
             let mut launches = self.launches.lock().unwrap_or_else(|p| p.into_inner());
@@ -71,7 +94,13 @@ impl Host for TestHost {
             launches.len()
         };
         let memory = self.memory.to_string_lossy().into_owned();
-        let extra = self.extra.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let mut extra = self.extra.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        #[cfg(feature = "opencode")]
+        if request.agent == SessionAgent::Opencode {
+            extra.entry("HOME".into()).or_insert_with(|| memory.clone());
+            extra.entry("USERPROFILE".into()).or_insert_with(|| memory.clone());
+        }
+        let extra = std::mem::take(&mut extra);
         let (program, env) = match request.agent {
             SessionAgent::Claude => (
                 env!("CARGO_BIN_EXE_fake-claude"),
@@ -103,9 +132,20 @@ impl Host for TestHost {
             (SessionAgent::Nexus, Some(nexus)) => nexus,
             _ => PathBuf::from(program),
         };
+        #[cfg(feature = "opencode")]
+        let program = if request.agent == SessionAgent::Opencode {
+            self.opencode_program
+                .lock()
+                .expect("OpenCode fixture")
+                .clone()
+                .unwrap_or(program)
+        } else {
+            program
+        };
+        let session_mcp = self.session_mcp.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(async move {
             Ok(Launch {
-                session_mcp: Default::default(),
+                session_mcp,
                 attribution: None,
                 spawn: Spawn {
                     program,
@@ -152,6 +192,11 @@ impl Host for TestHost {
 
     fn emit(&self, emit: Emit) {
         match emit {
+            #[cfg(feature = "grok")]
+            Emit::Plan(report) if report.agent == SessionAgent::Grok => {
+                self.grok_reports.lock().unwrap_or_else(|p| p.into_inner()).push(report);
+            }
+
             Emit::Thread(summary) => {
                 self.summaries.lock().unwrap_or_else(|p| p.into_inner()).push(*summary);
             }
@@ -204,7 +249,27 @@ pub fn setup(name: &str, limits: Limits) -> Setup {
     setup_with(name, limits, true, |config| config)
 }
 
+/// [`setup`] with every agent on for subsessions, Antigravity too: it is off by default ([`SubsessionAgents`]).
+pub fn setup_all_agents(name: &str, limits: Limits) -> Setup {
+    setup_with(name, limits, true, |config| Config {
+        subsession_agents: SubsessionAgents::all(),
+        ..config
+    })
+}
+
 pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnOnce(Config) -> Config) -> Setup {
+    setup_with_workbench(name, limits, repository, config, |store, host, config| {
+        Workbench::new(store, host, config).unwrap_or_else(|e| panic!("{e}"))
+    })
+}
+
+pub fn setup_with_workbench(
+    name: &str,
+    limits: Limits,
+    repository: bool,
+    config: impl FnOnce(Config) -> Config,
+    open: impl FnOnce(Store, Arc<TestHost>, Config) -> Workbench,
+) -> Setup {
     let root = std::env::temp_dir().join(format!("nexus-workbench-linked-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (repo, memory) = (root.join("repo"), root.join("memory"));
@@ -226,7 +291,7 @@ pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnO
         shell: nexus_workbench::process::Shell::sh(),
         ..Config::default()
     });
-    let workbench = Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+    let workbench = open(store, host.clone(), config);
     let project = workbench
         .add_project(&repo)
         .map(|p| p.id)

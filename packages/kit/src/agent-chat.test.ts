@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_TEXT_CHARS, AgentEventReader, agentProblem, agentWide, answerConnects, answerSuggestions, answerTexts, approvalsViewOf, connectLine, conversationListOf, createAgentClient, learningOf, memoryNoteOf, memoryViewOf, noteSourceText, readAgentStream, noticeErrand, safeUrl, type AgentEvent, type AgentMessage } from "./agent-chat";
+import { AGENT_TEXT_CHARS, AgentEventReader, agentProblem, agentWide, answerConnects, answerSuggestions, answerTexts, approvalsViewOf, connectLine, conversationListOf, createAgentClient, learningOf, memoryNoteOf, memoryViewOf, noteSourceText, readAgentStream, noticeErrand, rememberedNotes, safeUrl, type AgentEvent, type AgentMessage } from "./agent-chat";
 
 // The apps' side of the agent API (S2): its event stream, read in any pieces, the words for each failure, and the
 // client the phone app calls it with (S2.5), against a fake fetch.
@@ -161,9 +161,6 @@ describe("the agent client, against a fake API", () => {
     expect(events).toEqual(["started", "model", "text", "text", "done"]);
     expect(seen[0]).toMatchObject({ url: "https://gateway.invalid/v1/agent/ask", method: "POST", headers: { authorization: "Bearer nxs_token" } });
     expect(seen[0]!.headers["idempotency-key"]).toMatch(/\S{8,}/);
-    await via(() => json(200, { level: "balanced" })).proactivity();
-    expect(seen[1]).toMatchObject({ url: "https://gateway.invalid/v1/agent/proactivity", method: "GET" });
-    expect(seen[1]!.headers["idempotency-key"]).toBeUndefined();
     const unreachable = { error: { message: "The agent service did not answer.", type: "api_error", code: "agents_api_unreachable" } };
     expect(await via(() => json(502, unreachable)).ask("x")).toEqual({
       kind: "failed",
@@ -192,18 +189,6 @@ describe("the agent client, against a fake API", () => {
       failure: { status: 504, error: "timeout", detail: "Too long." },
     });
     expect(await fake([], () => sse('event: started\ndata: {"conversation":"c1"}\n\nevent: text\ndata: {"delta":"Hel"}\n\n')).ask("x")).toEqual({ kind: "cut" });
-  });
-
-  it("reads the proactivity and sets it, and says when the API has none (A10)", async () => {
-    const seen: Seen[] = [];
-    const view = { level: "balanced", ownLevel: false, agentProactivity: "ask_first", muted: [], quietHours: null, batchMinutes: 15 };
-    expect(await fake(seen, () => json(200, view)).proactivity()).toEqual({ kind: "view", view });
-    expect(seen[0]).toMatchObject({ url: "https://agents.invalid/agent/proactivity", method: "GET", headers: { authorization: "Bearer nxs_token" } });
-    const hours = { start: "22:00", end: "07:00", timezone: "Europe/Madrid" };
-    expect(await fake(seen, () => json(200, { ...view, level: "quiet", quietHours: hours })).setProactivity({ level: "quiet", quietHours: hours })).toMatchObject({ kind: "view", view: { level: "quiet", quietHours: hours } });
-    expect(seen[1]).toMatchObject({ url: "https://agents.invalid/agent/proactivity", method: "PUT", body: JSON.stringify({ level: "quiet", quietHours: hours }) });
-    expect(await fake([], () => json(503, { error: "proactivity_off" })).proactivity()).toEqual({ kind: "off" });
-    expect(await fake([], () => json(200, { level: "loud" })).proactivity()).toEqual({ kind: "failed", status: 502 });
   });
 
   it("takes a reply in one piece, as JSON", async () => {
@@ -571,5 +556,23 @@ describe("the errand an opened notice carries (A1)", () => {
     expect(noticeErrand(notice({ state: "list", errand: errand as never }))).toBeUndefined();
     expect(noticeErrand(notice({ errand: { ...errand, id: "x1" } as never }))).toBeUndefined();
     expect(noticeErrand(notice({}))).toBeUndefined();
+  });
+});
+
+describe("the notes a message says Nexus kept (P-156)", () => {
+  const answer = (remembered: unknown): AgentMessage => ({ kind: "answer", text: "Done.", model: "m", costUsd: 0, remembered } as AgentMessage);
+
+  it("reads a Remember that… notice's note and an answer's learned notes", () => {
+    const note = { id: "0b6f6c1e-3c1a-4d8e-9a43-1f1f4e0d2b11", text: "Prefers mornings" };
+    expect(rememberedNotes({ kind: "notice", topic: "memory", state: "remembered", text: "Remembered.", note })).toEqual([note]);
+    expect(rememberedNotes(answer([note]))).toEqual([note]);
+  });
+
+  it("reads strictly: a bad id, an empty text, a repeat or a fourth note is dropped, and other messages hold none", () => {
+    const good = (n: number) => ({ id: `n${n}`, text: `Note ${n}` });
+    expect(rememberedNotes(answer([{ id: "../x", text: "a" }, { id: "n0", text: " " }, good(1), good(1), good(2), good(3), good(4)]))).toEqual([good(1), good(2), good(3)]);
+    expect(rememberedNotes(answer("x"))).toEqual([]);
+    expect(rememberedNotes({ kind: "notice", topic: "tools", state: "remembered", text: "x", note: good(1) })).toEqual([]);
+    expect(rememberedNotes({ kind: "insight", text: "x", url: "https://ui.test" })).toEqual([]);
   });
 });

@@ -114,7 +114,7 @@ impl Workspace {
         };
         // Share shows on a saved chat with messages; while an answer streams it stays in place, dimmed, so nothing
         // jumps when the answer ends.
-        let streaming = self.asking.is_some();
+        let streaming = self.chat_turns.asking.is_some();
         h_flex()
             .flex_1()
             .min_w(px(0.))
@@ -458,7 +458,7 @@ impl Workspace {
             this.refresh_chat_lists(cx);
         });
         if self.current.as_deref() == Some(id.as_str()) {
-            self.new_chat(window, cx);
+            self.start_new_session(window, cx);
         }
         cx.notify();
     }
@@ -469,7 +469,7 @@ impl Workspace {
             return;
         };
         account_gateway.list_sessions();
-        if self.archived_open {
+        if self.sidebar.state(cx).archived_open {
             self.load_archived(cx);
         }
     }
@@ -503,7 +503,7 @@ pub(super) fn key_text(keystroke: &str, palette: Palette) -> impl IntoElement + 
 }
 
 pub(super) fn chat_path(id: &str) -> String {
-    format!("/v1/chat/sessions/{}", urlencoding(id))
+    nexus_client::chat::session_form(id)
 }
 
 fn urlencoding(id: &str) -> String {

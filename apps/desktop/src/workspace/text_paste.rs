@@ -63,7 +63,9 @@ impl Workspace {
         };
         // This only checks and wraps bytes already in memory. No disk I/O or image preparation runs here.
         let prepared = attachments::prepare(vec![file]);
-        self.composer_note = attachments::merge(&mut self.draft, prepared).map(Into::into);
+        self.composer.edit(cx, |composer, _| {
+            composer.note = attachments::merge(&mut self.draft, prepared).map(Into::into)
+        });
         cx.notify();
         true
     }
@@ -75,13 +77,16 @@ impl Workspace {
             || self.overlay.image_viewer().is_some()
             || self.open_secret_request().is_some()
             || matches!(&self.view, View::Code(view) if crate::code::pending_approval(&view.blocks).is_some())
-            || !self.composer.focus_handle(cx).is_focused(window)
+            || !self.composer.text.focus_handle(cx).is_focused(window)
         {
             return false;
         }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.composer.update(cx, |state, cx| state.replace(text, window, cx));
-            self.composer_empty = self.composer.read(cx).value().trim().is_empty();
+            self.composer
+                .text
+                .update(cx, |state, cx| state.replace(text, window, cx));
+            let empty = self.composer.text.read(cx).value().trim().is_empty();
+            self.composer.edit(cx, |composer, _| composer.empty = empty);
             cx.notify();
         }
         true

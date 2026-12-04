@@ -374,9 +374,15 @@ impl Workbench {
     pub fn save_schedule(
         &self,
         id: Option<&str>,
-        input: ScheduleInput,
+        mut input: ScheduleInput,
         created_by: Option<String>,
     ) -> Result<ScheduleView> {
+        input.model = input
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(str::to_string);
         let scope = self.config().scope;
         let now = self.config().schedule_clock.now();
         let store = self.store();

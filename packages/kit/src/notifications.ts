@@ -19,7 +19,7 @@ export interface NotificationSubject {
  * App installation that lost repositories, a closed month's usage report (`YYYY-MM`), a spend limit change's audit
  * action, a referral by a hash of the referred person's id, a state of the organization's money, or a member's question
  * to the owners about a billing block, or a Policy approval record that waits on the person,
- * or a cloud session whose state moved at its event `seq`. */
+ * or a cloud session whose state moved at its event `seq`, or a member's request to allow a connector. */
 export type NotificationSource =
   | { type: "app_hosting"; appId: string; notice: "half" | "near" | "reached" | "payment_due" }
   | { type: "spend"; spendId: string }
@@ -39,7 +39,8 @@ export type NotificationSource =
   | { type: "billing_state"; state: BillingState }
   | { type: "owner_ask"; userId: string; block: BillingBlock }
   | { type: "approval"; approvalId: string }
-  | { type: "session"; machineId: string; threadId: string; seq: number };
+  | { type: "session"; machineId: string; threadId: string; seq: number }
+  | { type: "connector_request"; requestId: string };
 
 /** A state of the organization's money that its owners hear of (`billing_state` sources). */
 export const BILLING_STATES = ["usage_limit_reached", "credits_low", "credits_out", "free_start_near", "free_start_used", "free_start_expiring", "free_start_expired", "auto_topup_off", "usage_limit_near", "pricing_change", "contract_invoice_due", "card_expiring", "plan_ai_near", "plan_ai_used", "plan_cloud_near", "plan_cloud_used"] as const;
@@ -149,6 +150,7 @@ function source(value: unknown): NotificationSource | undefined {
     return { type: "owner_ask", userId: value.userId, block: value.block as BillingBlock };
   }
   if (value.type === "approval" && isString(value.approvalId)) return { type: "approval", approvalId: value.approvalId };
+  if (value.type === "connector_request" && isString(value.requestId)) return { type: "connector_request", requestId: value.requestId };
   if (value.type === "session" && isString(value.machineId) && isString(value.threadId) && Number.isSafeInteger(value.seq)) {
     return { type: "session", machineId: value.machineId, threadId: value.threadId, seq: value.seq as number };
   }
@@ -238,6 +240,22 @@ export function parseNotificationSettings(value: unknown): NotificationSetting[]
     const available = row.available !== false;
     return { group: row.group, channel: row.channel, setting: row.setting, default: row.default, locked: row.locked, required: row.required, available };
   });
+}
+
+/** The monthly usage report's email and push, for the caller in the current organization. The inbox keeps the report either way. */
+export interface MonthReportSetting {
+  /** On by default. Off stops the report's email and push. */
+  on: boolean;
+  /** The caller manages budgets (an owner or admin), so the report reaches them. When false, show no switch. */
+  applies: boolean;
+}
+
+/** `GET` and `PUT /v1/notifications/settings/month-report`; throws `MalformedNotification` on any other shape. */
+export function parseMonthReportSetting(value: unknown): MonthReportSetting {
+  if (!isObject(value) || typeof value.on !== "boolean" || typeof value.applies !== "boolean") {
+    throw new MalformedNotification("the month report setting lacks its on or applies flag");
+  }
+  return { on: value.on, applies: value.applies };
 }
 
 /** `GET /v1/notifications/push-key`: the VAPID public key a browser passes to `pushManager.subscribe`. */

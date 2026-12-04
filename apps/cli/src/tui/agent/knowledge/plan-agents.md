@@ -38,6 +38,7 @@ nexus cursor-agent -p "hello"    # arguments go to cursor-agent unchanged
 
 Install the official Grok CLI and run `grok login` in your terminal.
 Start `nexus grok`, or select Grok on this computer in Nexus Desktop.
+Gateway records sessions when your organization allows subscriptions.
 Use `nexus sessions start "Review this project" --agent grok` for a Desktop session from the terminal.
 
 - Continue a CLI conversation with `nexus grok -- --resume <id>`.
@@ -57,9 +58,23 @@ Pick OpenCode, or an open-weight model, for a Cloud session in Nexus Desktop or 
 Nexus configures OpenCode's provider. You configure nothing.
 OpenCode never runs on a personal plan.
 On Linux, Nexus Desktop can also start OpenCode locally with the provider configured in OpenCode.
-
-## Grok
-
-Gateway records sessions on the person's Grok plan when the organization allows subscriptions.
-The person signs in with `grok login` on their computer.
-Nexus CLI and Desktop do not launch Grok yet.
+Signed-in sessions on this computer or a remote server linked to Desktop can use Nexus tools and the Browser tab.
+Nexus tools include shared memory locally.
+In Desktop, turn on **Let agents start subsessions** in Settings under Subsessions.
+The `nexus_app` server requires an OpenCode version with ACP HTTP support.
+Saved-provider sessions start without `nexus_app`.
+When shared terminal tools are available, OpenCode stages commands or opens shells through the Terminal tab.
+Ask first and Accept edits ask in the Terminal tab before running commands or opening shells.
+Ask first and Accept edits ask before Settings tools, unless your OpenCode config allows them.
+They ask before Nexus, browser, and subsession tools, including reads, by default.
+Plan only blocks those tools by default. Full access allows them.
+On Linux, use Settings > Agents > OpenCode to allow read-only Nexus and `nexus_app` tools without asking.
+The option also allows subsession waits, subscriptions, and reports.
+Browser tools follow the mode.
+Send a message between turns to apply the change to a running OpenCode session.
+Nexus's OpenCode rules ask before edits in Plan only. With shared terminal tools on, Plan only runs no commands.
+In Full access, commands run directly in the Terminal tab.
+Your own or a trusted project's config can allow `nexus_app` tools with a later wildcard or more specific rule.
+OpenCode can switch live between Ask first and Plan only.
+Restart the session to switch from Accept edits or Full access to Plan only.
+OpenCode sessions on cloud machines have no Nexus tools.

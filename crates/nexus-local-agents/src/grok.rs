@@ -1,9 +1,32 @@
-//! Subscription preflight shared by the native Grok launcher and the ACP workbench.
+//! Subscription preflight shared by the native Grok launcher and the ACP workbench, and the reasoning
+//! levels a Grok session can set.
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
+
+/// The `reasoning_effort` value Grok sets.
+/// Low, medium, high and xhigh map to themselves. It sets no `none`, `minimal`, `max`, or `ultra`.
+pub fn reasoning_effort(effort: crate::models::Effort) -> Option<&'static str> {
+    use crate::models::Effort;
+    match effort {
+        Effort::Low | Effort::Medium | Effort::High | Effort::Xhigh => Some(effort.as_str()),
+        Effort::Disabled | Effort::Minimal | Effort::Max | Effort::Ultra => None,
+    }
+}
+
+/// Resolve Grok's profile using an absolute GROK_HOME, then HOME or USERPROFILE.
+pub fn profile_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    crate::profile_dir(nexus_agents::Agent::Grok, &|key| {
+        let value = env(key).filter(|value| !value.is_empty());
+        if key == "HOME" {
+            value.or_else(|| env("USERPROFILE"))
+        } else {
+            value.filter(|dir| Path::new(dir).is_absolute())
+        }
+    })
+}
 
 /// Grok still accepts third-party endpoints when API key sign-in is disabled.
 /// See <https://docs.x.ai/build/enterprise> and <https://docs.x.ai/build/settings>.
@@ -128,6 +151,16 @@ const UNVERIFIED: &str = "Could not verify Grok's subscription settings. Check `
 /// Inspect the same executable, effective config, environment and directory that the session will use.
 /// Only config files named by Grok are inspected. Parser errors can include secret text, so discard them.
 pub fn check_subscription(program: &Path, cwd: &Path, env: &HashMap<String, String>) -> Result<(), String> {
+    check_subscription_within(program, cwd, env, Duration::from_secs(10))
+}
+
+/// Check subscription settings and kill inspect if it exceeds its time budget.
+pub fn check_subscription_within(
+    program: &Path,
+    cwd: &Path,
+    env: &HashMap<String, String>,
+    limit: Duration,
+) -> Result<(), String> {
     for (name, value) in env {
         let name = name.to_ascii_uppercase();
         if !value.is_empty()
@@ -160,7 +193,7 @@ pub fn check_subscription(program: &Path, cwd: &Path, env: &HashMap<String, Stri
     }
     let mut cmd = crate::command(program);
     cmd.args(["inspect", "--json"]).current_dir(cwd).env_clear().envs(env);
-    let (status, stdout) = crate::output::stdout_within(cmd, Duration::from_secs(10)).ok_or(UNVERIFIED)?;
+    let (status, stdout) = crate::output::stdout_within(cmd, limit).ok_or(UNVERIFIED)?;
     let inspect: Inspection = serde_json::from_str(&stdout).map_err(|_| UNVERIFIED)?;
     if !status.success() || !inspect.login_policy.api_key_auth_disabled {
         return Err(UNVERIFIED.into());

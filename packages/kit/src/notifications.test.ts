@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createArtifactsClient } from "./artifacts";
-import { MalformedNotification, parseAskOwners, parseNotificationDevice, parseNotificationItem, parseNotificationDevices, parseNotificationKinds, parseNotificationPage, parseNotificationPushKey, parseNotificationSettings } from "./notifications";
+import { MalformedNotification, parseAskOwners, parseMonthReportSetting, parseNotificationDevice,parseNotificationItem, parseNotificationDevices, parseNotificationKinds, parseNotificationPage, parseNotificationPushKey, parseNotificationSettings } from "./notifications";
 
 const ITEM = {
   id: "ntf_1",
@@ -151,6 +151,10 @@ describe("the notification inbox's answers", () => {
     const sources = [{ type: "approval", approvalId: "apr_1" }, { type: "approval" }, { type: "approval", approvalId: 7 }];
     expect(parseNotificationPage({ items: [{ ...ITEM, sources }] }).items[0]?.sources).toEqual([{ type: "approval", approvalId: "apr_1" }]);
   });
+  it("keeps a connector request, and drops one without its id", () => {
+    const sources = [{ type: "connector_request", requestId: "cnr_1" }, { type: "connector_request" }];
+    expect(parseNotificationPage({ items: [{ ...ITEM, sources }] }).items[0]?.sources).toEqual([{ type: "connector_request", requestId: "cnr_1" }]);
+  });
   it("keeps a cloud session's transition, and drops one without its ids or number", () => {
     const session = { type: "session", machineId: "cm_1", threadId: "t_1", seq: 7 };
     const sources = [session, { type: "session", machineId: "cm_1", threadId: "t_1" }, { type: "session", machineId: "cm_1", seq: 7 }, { ...session, seq: "7" }];
@@ -211,6 +215,47 @@ describe("the notification inbox's answers", () => {
     expect(() => parseNotificationSettings({ settings: [{ ...row, locked: undefined }] })).toThrow(MalformedNotification);
     expect(() => parseNotificationSettings({ settings: [{ ...row, channel: "sms" }] })).toThrow(MalformedNotification);
     expect(() => parseNotificationSettings({})).toThrow(MalformedNotification);
+  });
+
+  it("parses the month report setting and refuses an answer without both flags", () => {
+    expect(parseMonthReportSetting({ on: true, applies: true })).toEqual({ on: true, applies: true });
+    expect(parseMonthReportSetting({ on: false, applies: false, extra: 1 })).toEqual({ on: false, applies: false });
+    expect(() => parseMonthReportSetting({ on: true })).toThrow(MalformedNotification);
+    expect(() => parseMonthReportSetting({ applies: true })).toThrow(MalformedNotification);
+    expect(() => parseMonthReportSetting({ on: "on", applies: true })).toThrow(MalformedNotification);
+    expect(() => parseMonthReportSetting({ on: true, applies: 1 })).toThrow(MalformedNotification);
+    expect(() => parseMonthReportSetting([true, true])).toThrow(MalformedNotification);
+    expect(() => parseMonthReportSetting(null)).toThrow(MalformedNotification);
+  });
+
+  it("reads the month report setting and puts the change as { on }", async () => {
+    const calls: { url: string; method: string; body?: unknown }[] = [];
+    let answer: unknown = { on: true, applies: true };
+    const client = createArtifactsClient({
+      baseUrl: "https://gw.test/",
+      apiKey: "nx_test",
+      fetch: async (url, init) => {
+        calls.push({ url, method: init?.method ?? "GET", ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
+        return new Response(JSON.stringify(answer), { status: 200 });
+      },
+    });
+    expect(await client.monthReportSetting()).toEqual({ on: true, applies: true });
+    answer = { on: false, applies: true };
+    expect(await client.setMonthReportSetting(false)).toEqual({ on: false, applies: true });
+    expect(calls).toEqual([
+      { url: "https://gw.test/v1/notifications/settings/month-report", method: "GET" },
+      { url: "https://gw.test/v1/notifications/settings/month-report", method: "PUT", body: { on: false } },
+    ]);
+    answer = { on: false };
+    await expect(client.monthReportSetting()).rejects.toThrow(MalformedNotification);
+  });
+
+  it("rejects the month report read when the Gateway has no such setting", async () => {
+    const client = createArtifactsClient({
+      baseUrl: "https://gw.test/",
+      fetch: async () => new Response(JSON.stringify({ error: { code: "not_found", message: "Not found" } }), { status: 404 }),
+    });
+    await expect(client.monthReportSetting()).rejects.toMatchObject({ status: 404 });
   });
 
   it("reads the push key and refuses an answer without one", () => {

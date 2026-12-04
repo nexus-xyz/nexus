@@ -1046,6 +1046,30 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn local_service_reloads_the_watch_notice_limit() {
+        let server = local_service(false);
+        crate::local::set_subsessions_source(|| {
+            serde_json::from_value::<nexus_desktop_core::settings::Settings>(json!({"watchNoticeLimit": 27}))
+                .expect("saved Desktop settings")
+                .subsessions()
+        });
+        let workbench = server.api.workbench();
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(10));
+        let reply = server
+            .answer(
+                Request {
+                    id: 1,
+                    call: nexus_workbench::orchestra::RELOAD_LIMITS_CALL.into(),
+                    args: json!({}),
+                },
+                Peer::Local,
+            )
+            .await;
+        assert_eq!(reply.answer, Answer::Ok(Value::Null));
+        assert_eq!(workbench.watch_notice_limit().cap(), Some(27));
+    }
+
     async fn local_hello(server: &Server, peer: Peer, pending: bool) -> Result<(), String> {
         let mcp_field = if pending { "localAccountPendingMcp" } else { "localMcp" };
         let packet = json!({"hello":{
@@ -1055,6 +1079,54 @@ mod tests {
         }});
         let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
         hello(&mut input, server, peer).await
+    }
+
+    #[tokio::test]
+    async fn desktop_and_ssh_handoffs_supply_opencode_read_permissions() {
+        use nexus_workbench::Host as _;
+
+        let mut server = local_service(true);
+        let host = server.local.as_ref().expect("the desktop service").clone();
+        let relay = crate::app_relay::AppRelay::bind(server.hub.clone(), Arc::new(|| (String::new(), String::new())))
+            .expect("tools socket");
+        host.set_app_tools(crate::app_relay::AppTools::new("fixture".into(), relay));
+
+        let mcp = json!({"servers": [], "values": {}, "opencodeAllowMcpReads": true});
+        let packet = json!({"hello":{
+            "token": server.token,
+            "protocol": PROTOCOL,
+            "signIn": {"localMcp": mcp, "accounts": []}
+        }});
+        let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
+        hello(&mut input, &server, Peer::Local).await.expect("signed-out hello");
+        assert!(host.opencode_allow_mcp_reads());
+        local_hello(&server, Peer::Local, false)
+            .await
+            .expect("older signed-out hello");
+        assert!(!host.opencode_allow_mcp_reads());
+
+        let sign_in = serde_json::from_value(json!({
+            "gateway": "https://gateway.invalid", "token": "fixture", "scope": "gw|org", "mcp": mcp
+        }))
+        .expect("signed-in hello");
+        server.sign_in(&sign_in).expect("service sign-in");
+        assert!(host.opencode_allow_mcp_reads());
+
+        server.local = None;
+        for allow in [false, true] {
+            let reply = server
+                .answer(
+                    Request {
+                        id: 1,
+                        call: nexus_workbench::mcp_servers::SERVICE_CALL.into(),
+                        args: json!({"opencodeAllowMcpReads": allow}),
+                    },
+                    Peer::Local,
+                )
+                .await;
+            assert_eq!(reply.answer, Answer::Ok(Value::Null));
+            assert_eq!(host.opencode_allow_mcp_reads(), allow);
+        }
     }
 
     #[tokio::test]

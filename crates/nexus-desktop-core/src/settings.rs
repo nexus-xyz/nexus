@@ -10,8 +10,9 @@ use nexus_client::config::{ManagedConfig, load_managed_config, managed_config_pa
 
 use crate::chat_width::ChatWidth;
 use crate::policy::{self, Policy};
+use nexus_workbench::event::SessionAgent;
 use nexus_workbench::session_choice::Preference;
-use nexus_workbench::{Limits, Subsessions};
+use nexus_workbench::{Limits, SubsessionAgents, Subsessions, WatchNoticeLimit};
 use serde::{Deserialize, Serialize};
 
 /// Where a fresh install points before anyone changes it: production Nexus Gateway.
@@ -77,12 +78,19 @@ pub struct Settings {
     /// sandbox, in every mode. Read as agy starts. Default false ([`Settings::antigravity_sandboxed`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antigravity_sandbox: Option<bool>,
+    /// Whether OpenCode may run the built-in Nexus server's read-only tools without asking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_allow_mcp_reads: Option<bool>,
     /// Whether Code sessions show a system notification when they finish or need the person. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_notifications: Option<bool>,
-    /// Whether this computer shows the organization's notifications ([`crate::path_notices`]). Default true.
+    /// Whether this computer shows the organization's notifications ([`crate::path_notices`]). Default true. Off, it
+    /// turns every group off ([`crate::notify_rules::organization_on`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_notifications: Option<bool>,
+    /// Which notifications this computer shows, by what they are about ([`crate::notify_rules`]).
+    #[serde(default, skip_serializing_if = "crate::notify_rules::NotifyRules::is_default")]
+    pub notification_rules: crate::notify_rules::NotifyRules,
     /// Whether a Code session's Browser opens on its own when the agent starts a local dev server
     /// (`auto-preview`). Default true ([`Settings::opens_browser_on_server`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,6 +121,10 @@ pub struct Settings {
     /// The MCP servers every Code session gets (src/mcp.rs); their secrets' values are in the keychain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<McpServer>,
+    /// The person's approval of each installed plugin, by id ([`crate::plugins::approval`]); plugins are off unless
+    /// `NEXUS_DESKTOP_PLUGINS=1`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub plugins: std::collections::BTreeMap<String, crate::plugins::Approval>,
     /// The person's hooks (Settings › Hooks, [`crate::hooks`]): a command run on a Code session event. Only this file
     /// sets them; an entry that does not read is dropped, not the whole file ([`crate::hooks::lenient`]).
     #[serde(
@@ -167,6 +179,16 @@ pub struct Settings {
         deserialize_with = "lenient_limits"
     )]
     pub orchestration: Option<OrchestrationLimits>,
+    /// How many watched commands can wake one session. A null value means Unlimited.
+    #[serde(
+        default,
+        skip_serializing_if = "default_watch_notice_limit",
+        deserialize_with = "read_watch_notice_limit"
+    )]
+    pub watch_notice_limit: WatchNoticeLimit,
+    /// The person accepted the warning for Unlimited watched command wake-ups on this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch_notice_unlimited_confirmed: bool,
     /// Whether new sessions, schedules' runs and starts from another device get subsessions: their agent may start
     /// other sessions through `nexus_app`. A session's own switch changes one session. Default true
     /// ([`Settings::subsessions_on`]).
@@ -184,6 +206,10 @@ pub struct Settings {
     /// ([`Settings::cross_project_subsessions_on`]); written only once the person changed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cross_project_subsessions: Option<bool>,
+    /// The person's per-agent switches in Settings › Subsessions, by agent id (`antigravity`): whether an agent may
+    /// start sessions of it. An agent not here keeps its default ([`SubsessionAgents::default`]: all but Antigravity).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub subsession_agents: BTreeMap<String, bool>,
     /// The Gateways signed in to before, other than the current one (`gateway_url`, whose organization and kind are
     /// `org` and `kind`). Settings lists them to switch back without signing in again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -324,6 +350,10 @@ impl Settings {
     /// Antigravity's Sandbox switch: off unless the person turned it on.
     pub fn antigravity_sandboxed(&self) -> bool {
         self.antigravity_sandbox.unwrap_or(false)
+    }
+
+    pub fn opencode_allows_mcp_reads(&self) -> bool {
+        self.opencode_allow_mcp_reads.unwrap_or(false)
     }
 
     /// Make `to` the current Gateway. `from`, the current one, is kept in `gateways` when it is signed in, and `to`'s
@@ -702,6 +732,15 @@ impl From<RawOrchestrationLimits> for OrchestrationLimits {
     }
 }
 
+fn default_watch_notice_limit(limit: &WatchNoticeLimit) -> bool {
+    *limit == WatchNoticeLimit::default()
+}
+
+fn read_watch_notice_limit<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<WatchNoticeLimit, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 impl Settings {
     /// The limits Nexus enforces: none unless the person turned limits on ([`OrchestrationLimits::limits`]).
     pub fn linked_limits(&self) -> Limits {
@@ -736,14 +775,28 @@ impl Settings {
         self.cross_project_subsessions = Some(on);
     }
 
-    /// The switch and the limits, as the engine applies them (`Workbench::set_subsessions`).
+    /// The person's choice for `agent` in Settings › Subsessions, as the page saves it.
+    pub fn set_subsession_agent(&mut self, agent: SessionAgent, on: bool) {
+        self.subsession_agents.insert(agent.as_str().to_string(), on);
+    }
+
+    /// The workbench settings for subsessions and watched command wake-ups.
     pub fn subsessions(&self) -> Subsessions {
+        let agents = self
+            .subsession_agents
+            .iter()
+            .filter_map(|(id, on)| Some((SessionAgent::parse(id)?, *on)))
+            .fold(SubsessionAgents::default(), |agents, (agent, on)| {
+                agents.with(agent, on)
+            });
         Subsessions {
             on: self.subsessions_on(),
             first_start: self.subsessions_first_start.unwrap_or_default(),
             limits: self.linked_limits(),
+            watch_notice_limit: self.watch_notice_limit,
             cross_agent_off: !self.cross_agent_subsessions_on(),
             cross_project_on: self.cross_project_subsessions_on(),
+            agents,
         }
     }
 }
@@ -1172,6 +1225,7 @@ mod tests {
                     url: None,
                     secrets: Vec::new(),
                     tool_timeout_sec: None,
+                    plugin: None,
                 })
                 .collect(),
             ..Settings::default()
@@ -1230,6 +1284,82 @@ mod tests {
         }
     }
 
+    /// A file written before the per-agent switches keeps Antigravity off for subsessions. Only a switch the person
+    /// changed is written, it reaches the engine, and an agent id this build does not know is kept but ignored.
+    #[test]
+    fn subsession_agents_keep_antigravity_off_until_turned_on() {
+        let older: Settings =
+            serde_json::from_str(r#"{"subsessions":true}"#).expect("a file without the switches reads");
+        assert_eq!(older.subsessions().agents, SubsessionAgents::default());
+        assert!(!older.subsessions().agents.allows(SessionAgent::Antigravity));
+        let mut set = Settings::default();
+        set.set_subsession_agent(SessionAgent::Antigravity, true);
+        set.set_subsession_agent(SessionAgent::Codex, false);
+        let saved = serde_json::to_value(&set).expect("the settings serialize");
+        assert_eq!(
+            saved,
+            serde_json::json!({ "subsessionAgents": { "antigravity": true, "codex": false } })
+        );
+        let mut again: Settings = serde_json::from_value(saved).expect("the setting reads");
+        assert_eq!(again, set, "it round-trips");
+        let agents = again.subsessions().agents;
+        assert!(agents.allows(SessionAgent::Antigravity) && agents.allows(SessionAgent::Claude));
+        assert!(!agents.allows(SessionAgent::Codex));
+        again.subsession_agents.insert("gemini".into(), false);
+        assert_eq!(again.subsessions().agents, agents, "an unknown agent changes nothing");
+    }
+
+    #[test]
+    fn watch_notice_limit_defaults_and_round_trips() {
+        use serde_json::json;
+
+        for (input, cap, saved) in [
+            (json!({}), Some(10), json!({})),
+            (
+                json!({"watchNoticeLimit": 25}),
+                Some(25),
+                json!({"watchNoticeLimit": 25}),
+            ),
+            (
+                json!({"watchNoticeLimit": null}),
+                None,
+                json!({"watchNoticeLimit": null}),
+            ),
+        ] {
+            let settings: Settings = serde_json::from_value(input).expect("read settings");
+            assert_eq!(settings.subsessions().watch_notice_limit.cap(), cap);
+            assert_eq!(serde_json::to_value(settings).expect("save settings"), saved);
+        }
+
+        for invalid in [json!(0), json!(-1), json!(1001), json!(1.5), json!("invalid")] {
+            let settings: Settings = serde_json::from_value(json!({"org": "acme", "watchNoticeLimit": invalid}))
+                .expect("read other settings");
+            assert_eq!(settings.org.as_deref(), Some("acme"));
+            assert_eq!(settings.watch_notice_limit.cap(), Some(10));
+        }
+    }
+
+    #[test]
+    fn watch_notice_confirmation_persists_across_settings_reloads() {
+        let dir = std::env::temp_dir().join(format!("watch-notice-settings-{}", uuid::Uuid::new_v4()));
+        let file = path(&dir);
+        let mut settings = Settings {
+            watch_notice_limit: WatchNoticeLimit::UNLIMITED,
+            watch_notice_unlimited_confirmed: true,
+            ..Settings::default()
+        };
+        save(&file, &settings).expect("save confirmation");
+        assert!(load(&file).watch_notice_unlimited_confirmed);
+        assert_eq!(load(&file).watch_notice_limit, WatchNoticeLimit::UNLIMITED);
+
+        settings.watch_notice_limit = WatchNoticeLimit::default();
+        save(&file, &settings).expect("save finite limit");
+        let restored = load(&file);
+        assert!(restored.watch_notice_unlimited_confirmed);
+        assert_eq!(restored.watch_notice_limit.cap(), Some(10));
+        std::fs::remove_dir_all(dir).expect("remove fixture");
+    }
+
     /// Subsessions are on in a file written before the switch, and only a choice the person made is written.
     #[test]
     fn subsessions_are_on_unless_turned_off() {
@@ -1242,8 +1372,10 @@ mod tests {
                 on: true,
                 first_start: Preference::Ask,
                 limits: older.linked_limits(),
+                watch_notice_limit: WatchNoticeLimit::default(),
                 cross_agent_off: false,
                 cross_project_on: true,
+                agents: SubsessionAgents::default(),
             }
         );
         assert_eq!(

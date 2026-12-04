@@ -1,0 +1,49 @@
+---
+title: Use the coding agent's own permission settings
+severity: major
+paths: ["crates/**/*.rs", "apps/desktop/src/**/*.rs", "apps/cli/**/*.rs"]
+---
+
+Use this rule to review changes that select a permission mode or answer a coding agent's request.
+Nexus has no safety classifier of its own.
+If Nexus implements Auto by approving permission requests, it grants Full access.
+
+## What to flag
+
+- A new automatic answer to a coding agent's permission request. Use the agent's own Auto mechanism.
+- An answer that grants more than the person chose, such as a session grant after a one-time approval.
+- A setting looser than the selected mode. Use a stricter fallback if the agent rejects the requested setting.
+- A setting that depends on a sandbox the run lacks.
+- A child or scheduled session that exceeds its inherited mode.
+- A fallback that leaves the person unaware of the mode in use.
+
+## Where to put the mapping
+
+Use the coding agent's native mode, run settings or classifier.
+Keep each mapping in its own file under `crates/nexus-workbench/src/harness/`.
+Wait for Cursor to confirm its opening mode before sending the first prompt.
+Show the effective mode if the agent uses a different setting.
+Account policy can override the requested mode.
+Report once when the agent cannot confirm the mode.
+
+- Claude Code uses [`permission_mode`](../../crates/nexus-workbench/src/harness/claude.rs).
+- Codex uses [`policy`, `reviewer`, `sandbox_policy` and `collaboration_mode`](../../crates/nexus-workbench/src/harness/codex.rs).
+- Antigravity uses [`tool_permission`, `sandboxed`, `mode_id` and `acp_mode_id`](../../crates/nexus-workbench/src/harness/antigravity.rs).
+- The built-in agent uses [`approval_level`](../../crates/nexus-workbench/src/harness/nexus.rs).
+- Cursor uses [`mode_id`](../../crates/nexus-workbench/src/harness/cursor.rs).
+- Grok uses [`mode_id` and `auto_setting`](../../crates/nexus-workbench/src/harness/grok.rs) to start Auto-review in `ask` mode.
+- OpenCode sets [permission rules](../../crates/nexus-workbench/src/harness/opencode.rs) for the MCP servers it receives.
+  Its plan agent applies its own tool rules when selected.
+  When the person enables read-only tools in Settings, the built-in read-only exceptions follow the server wildcards.
+
+Read the per-agent settings through `Harness::mode_settings`.
+Check the results against `every_agents_mode_settings` in [the mode tests](../../crates/nexus-workbench/src/harness/mode_tests.rs).
+
+## Exceptions
+
+- Tests and direct forwarding of the selected setting or the person's explicit answer.
+- Answers to `QUESTION_TOOL` and `PLAN_TOOL`.
+- Edits to existing answer paths that add no path or permission.
+  See `answers_ask` in `driver.rs`, `Harness::answers_asks` and `allow_pending` in the workbench crate.
+- Claude Code's `--allow-dangerously-skip-permissions` flag in `crates/nexus-workbench/src/claude.rs` by itself.
+- Nexus tools that already obey the session mode, such as its terminal.

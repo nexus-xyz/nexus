@@ -45,7 +45,7 @@ pub(super) fn connect_words(gap: Gap) -> (&'static str, &'static str, &'static s
 
 impl Workspace {
     fn issues_org_words(&self) -> String {
-        match self.account.as_ref().map(|account| account.org_name.trim()) {
+        match self.org_scope.account.as_ref().map(|account| account.org_name.trim()) {
             Some(name) if !name.is_empty() => name.to_string(),
             _ => "your organization".into(),
         }
@@ -218,7 +218,7 @@ impl Workspace {
                 // A sign-out while waiting ends the wait: the account Linear would join is gone.
                 let Ok(Some(read)) = this.update(cx, |this, _| {
                     this.account_gateway()
-                        .map(|gateway| gateway.request(Verb::Get, "/v1/connections".into(), None))
+                        .map(|gateway| gateway.request(Verb::Get, nexus_client::connectors::CONNECTIONS.into(), None))
                 }) else {
                     return;
                 };

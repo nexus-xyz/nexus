@@ -44,7 +44,6 @@ import {
   type AgentProjectView,
 } from "./agent-projects";
 import { INTRO_PATH, INTRO_SEEN_PATH, introOf, type AgentIntroRead } from "./agent-intro";
-import { PROACTIVITY_PATH, proactivityRead, type AgentProactivityRead, type ProactivityChange } from "./agent-proactivity";
 import { CONTEXT_PATH, contextViewOf, MODEL_PATH, modelBody, modelViewOf, type AgentContextRef, type AgentContextView, type AgentModelView } from "./agent-composer";
 import { connectorName, connectorPurpose } from "./connector-names";
 import { PAUSE_PATH, pauseViewOf, PRIVACY_PATH, privacyViewOf, REVOKE_PATH, revokeResultOf, type AgentPauseView, type AgentPrivacyView, type AgentRevokeResult } from "./agent-privacy";
@@ -113,12 +112,13 @@ export interface AgentConnect {
 /**
  * One of the person's coding sessions, as the A1 link card shows it: a bigger job handed to a session, or a
  * session the answer read. `where`: `synced` (it syncs end-to-end encrypted; its title and repository stay sealed, so
- * `title` names its agent) or `desktop` (set up for the desktop app, not started). `state` is drawn by shape: running,
+ * `title` names its agent), `desktop` (set up for the desktop app, not started) or `cloud` (a cloud session Nexus
+ * started, whose page in Nexus UI follows it). `state` is drawn by shape: running,
  * done ✓, failed ✕, stopped, or ready. `url` is Open: Nexus UI's page, or the desktop's `nexus://new?…` link, which
  * fills a draft and never sends it.
  */
 export interface AgentSession {
-  where: "synced" | "desktop";
+  where: "synced" | "desktop" | "cloud";
   state: AgentSessionState;
   title: string;
   repo?: string;
@@ -162,6 +162,8 @@ export type AgentMessage =
       texts?: AgentText[];
       /** Up to three quick replies, for an answer that ends with a question (A1·D). Read it with `answerSuggestions`. */
       suggestions?: string[];
+      /** The notes Nexus learned from this conversation since its last answer (P-156). Read it with `rememberedNotes`. */
+      remembered?: AgentRemembered[];
     }
   /**
    * `consent`: a write Gateway refused with 403 `write_consent_required`, as the agent API keeps it on the
@@ -187,7 +189,17 @@ export type AgentMessage =
       edited?: true;
     }
   /** `errand`: the errand the agent opened (`topic: "errands"`, `state: "opened"`), for its link card. Read it with `noticeErrand`. */
-  | { kind: "notice"; topic: string; state: string; text: string; errand?: AgentErrand; /** `topic: "watches"`, `state: "proposed"`: the proposal (A3·b). Read it with `noticeWatchProposal`. */ watch?: unknown }
+  | {
+      kind: "notice";
+      topic: string;
+      state: string;
+      text: string;
+      errand?: AgentErrand;
+      /** `topic: "watches"`, `state: "proposed"`: the proposal (A3·b). Read it with `noticeWatchProposal`. */
+      watch?: unknown;
+      /** `topic: "memory"`, `state: "remembered"`: the note "Remember that…" kept (P-156). Read it with `rememberedNotes`. */
+      note?: AgentRemembered;
+    }
   /** `savedModel`: the person's saved model (`fast`, `best`, a model id, or `auto`), as a DM's answer names it (A16). */
   | { kind: "memories"; enabled: boolean; notes: { text: string; createdAt: string }[]; savedModel?: string }
   | { kind: "forgotten"; enabled: boolean; scope: "last" | "all"; count: number }
@@ -668,7 +680,7 @@ export function answerSessions(message: object): AgentSession[] {
   for (const item of sessions) {
     const entry = item as Partial<Record<keyof AgentSession, unknown>> | null;
     if (!entry || typeof entry !== "object") continue;
-    const where = entry.where === "synced" || entry.where === "desktop" ? entry.where : undefined;
+    const where = entry.where === "synced" || entry.where === "desktop" || entry.where === "cloud" ? entry.where : undefined;
     const state = AGENT_SESSION_STATES.find((known) => known === entry.state);
     const title = cardText(entry.title);
     const url = where && sessionUrl(entry.url, where);
@@ -731,6 +743,38 @@ export function answerSuggestions(message: object): string[] {
     if (!reply || reply.length > AGENT_SUGGESTION_CHARS || found.some((seen) => seen.toLowerCase() === reply.toLowerCase())) continue;
     found.push(reply);
     if (found.length === AGENT_MAX_SUGGESTIONS) break;
+  }
+  return found;
+}
+
+/** A note Nexus just kept (P-156): Undo forgets it by its id (`DELETE /agent/memory/notes/{id}`). */
+export interface AgentRemembered {
+  id: string;
+  text: string;
+}
+
+const REMEMBERED_ID = /^[A-Za-z0-9._:-]{1,128}$/;
+const REMEMBERED_MAX = 3;
+
+/**
+ * The notes a message says Nexus kept (P-156), read strictly: the note of a "Remember that…" notice, or the notes an
+ * answer learned. The app shows each as "Remembered" with Undo. Empty for any other message.
+ */
+export function rememberedNotes(message: AgentMessage): AgentRemembered[] {
+  const raw: unknown[] =
+    message.kind === "answer" && Array.isArray(message.remembered)
+      ? message.remembered
+      : message.kind === "notice" && message.topic === "memory" && message.state === "remembered" && message.note
+        ? [message.note]
+        : [];
+  const found: AgentRemembered[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const { id, text } = item as { id?: unknown; text?: unknown };
+    if (typeof id !== "string" || !REMEMBERED_ID.test(id) || typeof text !== "string" || !text.trim()) continue;
+    if (found.some((seen) => seen.id === id)) continue;
+    found.push({ id, text: text.trim() });
+    if (found.length === REMEMBERED_MAX) break;
   }
   return found;
 }
@@ -1216,23 +1260,6 @@ export function createAgentClient(options: AgentClientOptions) {
       if (!response.ok) return { kind: "failed", failure: failureFrom(response.status, body) };
       const view = approvalsViewOf(body);
       return view ? { kind: "view", view } : { kind: "failed", failure: { status: 502 } };
-    },
-
-    /** `GET /agent/proactivity` (A10, `agent-proactivity.ts`): the dial, quiet hours and the kinds turned off; `off` on a 404. */
-    async proactivity(signal?: AbortSignal): Promise<AgentProactivityRead> {
-      const response = await doFetch(`${base}${PROACTIVITY_PATH}`, { method: "GET", headers: headers({ accept: "application/json" }), signal });
-      return proactivityRead(response.status, await response.json().catch(() => undefined));
-    },
-
-    /** `PUT /agent/proactivity`: sets each field the change holds (`null` resets it). The answer is the setting as it is now. */
-    async setProactivity(change: ProactivityChange, signal?: AbortSignal): Promise<AgentProactivityRead> {
-      const response = await doFetch(`${base}${PROACTIVITY_PATH}`, {
-        method: "PUT",
-        headers: headers({ "content-type": "application/json", accept: "application/json" }),
-        body: JSON.stringify(change),
-        signal,
-      });
-      return proactivityRead(response.status, await response.json().catch(() => undefined));
     },
 
     /**

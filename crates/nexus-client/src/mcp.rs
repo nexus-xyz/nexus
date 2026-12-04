@@ -28,9 +28,8 @@ use serde_json::{Map, Value, json};
 use crate::url::enc;
 use crate::{Error, Result};
 
-// Embedded copies of the Gateway OpenAPI contract and MCP tool list (`contract/`), so the crate builds on its own.
+// The embedded Gateway OpenAPI contract lets the crate build on its own.
 const CONTRACT: &str = include_str!("../contract/openapi.json");
-const TOOL_NAMES: &str = include_str!("../contract/mcp-tools.json");
 /// Newest first; an agent asking for another gets the newest (the protocol's negotiation).
 const PROTOCOL_VERSIONS: [&str; 5] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
 const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
@@ -90,10 +89,10 @@ fn inline(contract: &Value, schema: &Value, seen: &[&str]) -> Value {
 /// The tools, from the contract; a name that is not an operation of it panics, and a test runs this.
 pub fn tools() -> Vec<Tool> {
     let contract: Value = serde_json::from_str(CONTRACT).expect("openapi.json");
-    let names: Vec<String> = serde_json::from_str(TOOL_NAMES).expect("mcp-tools.json");
     let paths = contract["paths"].as_object().expect("paths");
-    names
-        .into_iter()
+    crate::mcp_catalog::tool_names()
+        .iter()
+        .cloned()
         .map(|name| {
             let (method, path, op) = paths
                 .iter()
@@ -187,9 +186,16 @@ pub fn tools() -> Vec<Tool> {
         .collect()
 }
 
+impl Tool {
+    /// Whether this tool only reads: a `GET` or a read-only `POST` (`x-nexus-read-only`).
+    pub fn is_read_only(&self) -> bool {
+        self.method == Method::GET || self.read_only
+    }
+}
+
 /// What the agent is told: a `GET` or a read-only POST reads, and a `PUT` or `DELETE` may be repeated.
 fn annotations(tool: &Tool) -> Value {
-    if tool.method == Method::GET || tool.read_only {
+    if tool.is_read_only() {
         json!({ "readOnlyHint": true })
     } else {
         json!({ "readOnlyHint": false, "idempotentHint": tool.method == Method::PUT || tool.method == Method::DELETE })

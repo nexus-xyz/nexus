@@ -148,7 +148,8 @@ impl Workspace {
             if event.modifiers().secondary(cx)
                 && let Some((path, line)) = target.clone()
             {
-                this.open_tool_file(call_id.clone(), path, line, cx);
+                let call = call_id.clone();
+                this.emit_code_view(super::code_view::CodeViewEvent::OpenFile { call, path, line }, cx);
                 return;
             }
             if let View::Code(view) = &mut this.view {
@@ -203,7 +204,7 @@ impl Workspace {
                 column.child(
                     div()
                         .pt(px(4.))
-                        .pl(px(30.))
+                        .pl(px(28.))
                         .text_size(px(12.))
                         .text_color(palette.destructive)
                         .child(error),
@@ -259,7 +260,7 @@ impl Workspace {
 
     /// Open `path` in the saved editor at `line`, in the session's folder (the Nexus app's `useOpenFile`). A session on
     /// another machine has no folder here; the reason shows under call `id`'s row.
-    fn open_tool_file(&mut self, id: String, path: String, line: Option<u32>, cx: &mut Context<Self>) {
+    pub(super) fn open_tool_file(&mut self, id: String, path: String, line: Option<u32>, cx: &mut Context<Self>) {
         let View::Code(view) = &mut self.view else {
             return;
         };
@@ -324,7 +325,7 @@ impl Workspace {
                     .gap(px(4.))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(11.))
                             .text_color(palette.faint)
                             .child(if output.error { "Error" } else { "Output" }),
                     )
@@ -356,7 +357,7 @@ impl Workspace {
         };
         v_flex()
             .w_full()
-            .pl(px(30.))
+            .pl(px(28.))
             .gap(px(6.))
             .child(tool_input(name, call, palette))
             .child(output)
@@ -434,10 +435,10 @@ pub(super) fn pre(text: String, palette: Palette) -> Div {
         .w_full()
         .px(px(12.))
         .py(px(8.))
-        .rounded(px(8.))
+        .rounded(px(crate::tokens::radius::CONTROL))
         .bg(palette.raised)
         .font_family("Geist Mono")
-        .text_size(px(11.5))
+        .text_size(px(12.))
         .line_height(px(18.))
         .text_color(palette.muted)
         .child(text)
@@ -462,10 +463,10 @@ fn diff(before: &str, after: &str, palette: Palette) -> Option<AnyElement> {
             .w_full()
             .px(px(12.))
             .py(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::tokens::radius::CONTROL))
             .bg(palette.raised)
             .font_family("Geist Mono")
-            .text_size(px(11.5))
+            .text_size(px(12.))
             .line_height(px(18.))
             .children(rows.into_iter().map(|(sign, line)| {
                 let (mark, color) = match sign {

@@ -1,6 +1,7 @@
 //! Every way out of an organization forgets what the window read for it (`org_scope.rs`).
 use super::gateway_chat::tests::{Probe, account, ask, fixture, named};
 use super::org_menu::Org;
+use super::overlay::OverlaySlot;
 use crate::code_run::{AgentAccess, CodeEvent};
 use crate::gateway::Event;
 use crate::model::SessionSummary;
@@ -8,7 +9,7 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 
 /// Org A's reads, as a window holds them after a while in it.
 fn read_org_a(workspace: &Entity<super::Workspace>, cx: &mut VisualTestContext) {
-    workspace.update(cx, |workspace, _| {
+    workspace.update_in(cx, |workspace, window, cx| {
         workspace.sessions = vec![SessionSummary {
             id: "a-chat".into(),
             title: "A's chat".into(),
@@ -19,8 +20,16 @@ fn read_org_a(workspace: &Entity<super::Workspace>, cx: &mut VisualTestContext) 
         workspace.archived_chats = Some(Ok(vec![]));
         workspace.free_start_max = Some(5.0);
         workspace.inbox = 3;
-        workspace.palette_searching = true;
-        workspace.had_account = true;
+        // A palette over a signed-in account, with a search out.
+        let source = super::palette_view::PaletteSource {
+            searchable: true,
+            ..Default::default()
+        };
+        workspace.open_overlay(super::overlay::Overlay::Palette(super::search::PaletteOpen::new(
+            source, window, cx,
+        )));
+        workspace.palette_typed("dinner".into(), cx);
+        workspace.org_scope.had_account = true;
     });
 }
 
@@ -47,13 +56,14 @@ fn hold_test_runner(
 }
 
 fn forgot_org_a(workspace: &Entity<super::Workspace>, cx: &mut VisualTestContext) {
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert!(workspace.sessions.is_empty(), "org A's chats");
         assert!(!workspace.sessions_loaded);
         assert!(workspace.archived_chats.is_none(), "org A's archived chats");
         assert_eq!(workspace.free_start_max, None, "org A's spend cap");
         assert_eq!(workspace.inbox, 0, "org A's inbox count");
-        assert!(!workspace.palette_searching, "a search for org A");
+        let palette = workspace.overlay.palette().expect("the palette stays open");
+        assert!(!palette.entity.read(cx).searching(), "a search for org A");
     });
 }
 
@@ -69,7 +79,7 @@ fn a_sign_in_over_an_account_forgets_the_old_organization(cx: &mut TestAppContex
     read_org_a(&workspace, cx);
     deliver(&workspace, cx, &probe, a.side, Event::SignedIn);
     forgot_org_a(&workspace, cx);
-    assert!(workspace.read_with(cx, |workspace, _| workspace.account.is_none()));
+    assert!(workspace.read_with(cx, |workspace, _| workspace.org_scope.account.is_none()));
     assert!(probe.stops().contains(&(a.side, a.turn)), "org A's answer stops");
 }
 
@@ -130,7 +140,7 @@ fn an_account_of_another_organization_closes_the_old_chat(cx: &mut TestAppContex
         assert_eq!(workspace.free_start_max, None);
         assert!(workspace.archived_chats.is_none());
         assert_eq!(
-            workspace.account.as_ref().map(|account| account.org.as_str()),
+            workspace.org_scope.account.as_ref().map(|account| account.org.as_str()),
             Some("org-b")
         );
     });

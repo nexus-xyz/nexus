@@ -1,4 +1,5 @@
 import type { NotificationGroup, NotificationItem, NotificationSetting } from "@nexus/kit";
+import { CLOUD_ON } from "./cloud-on";
 
 /**
  * The inbox as the phone shows it (brand v5's P35): each item's group, the line under its words, and the screen a tap
@@ -6,13 +7,12 @@ import type { NotificationGroup, NotificationItem, NotificationSetting } from "@
  */
 
 /**
- * Each group's name and what lands in it, from the sources the Gateway sends (`NotificationSource`). Your chats has
- * no source yet, so no line says what lands there.
+ * Each group's name and what lands in it, from the sources the Gateway sends (`NotificationSource`).
  */
 export const GROUPS: Record<NotificationGroup, { label: string; detail?: string }> = {
-  my_sessions: { label: "Your chats" },
+  my_sessions: { label: "Your sessions", detail: "A cloud session that needs you, finished or failed" },
   usage_and_billing: { label: "Usage and billing", detail: "Refused calls, credits, the free start, payments, and members who ask about billing" },
-  requests_and_approvals: { label: "Requests and approvals", detail: "Access to what you shared, its reports, and skill reviews" },
+  requests_and_approvals: { label: "Requests and approvals", detail: "Access to what you shared, its reports, skill reviews and connector requests" },
   automations_and_integrations: { label: "Automations and integrations", detail: "Rejected provider keys and the GitHub App" },
   account_and_security: { label: "Account and security", detail: "Who joined, and security changes" },
 };
@@ -38,6 +38,9 @@ const KINDS: Record<string, KindLook> = {
   "requests.member_joined": { icon: "members", where: "Members" },
   "requests.skill_promotion_requested": { icon: "skill", where: "Skills" },
   "requests.skill_promotion_decided": { icon: "skill", where: "Skills" },
+  // A member asks to use a connector that is off: an admin decides, and the member hears the answer.
+  "requests.connector_requested": { icon: "connector", where: "Integrations", attention: true },
+  "requests.connector_request_decided": { icon: "connector", where: "Integrations" },
   // Nexus waits for you to confirm or deny a write: Nexus UI's approval page decides it.
   "requests.approval_waiting": { icon: "shield", where: "Approvals", attention: true },
   "security.changed": { icon: "shield", where: "Security" },
@@ -64,9 +67,13 @@ const KINDS: Record<string, KindLook> = {
   // A contract's invoice due in 7 days or less, and the card that pays expiring: an owner acts before the date.
   "billing.contract_invoice_due": { icon: "billing", where: "Billing", attention: true },
   "billing.card_expiring": { icon: "wallet", where: "Billing", attention: true },
+  // A cloud session's state moved: only what waits on the person carries the mark.
+  "sessions.needs_you": { icon: "chats", where: "Sessions", attention: true },
+  "sessions.failed": { icon: "chats", where: "Sessions", attention: true },
+  "sessions.finished": { icon: "chats", where: "Sessions" },
 };
 const GROUP_LOOK: Record<NotificationGroup, KindLook> = {
-  my_sessions: { icon: "chats", where: "Your chats" },
+  my_sessions: { icon: "chats", where: "Your sessions" },
   usage_and_billing: { icon: "wallet", where: "Usage and billing" },
   requests_and_approvals: { icon: "mail", where: "Requests and approvals" },
   automations_and_integrations: { icon: "connector", where: "Integrations" },
@@ -94,11 +101,49 @@ export type Target =
   | "/audit"
   | "/keys"
   | "/repositories"
+  | "/integrations"
+  | { pathname: "/cloud-sessions/[id]"; params: Record<string, string> }
   | { web: string };
 
-export function itemTarget(item: Pick<NotificationItem, "sources">): Target | undefined {
+/**
+ * Whether the phone shows an item. A build without cloud sessions (`cloud-on.ts`) shows none of theirs: it has no
+ * screen for them, and an item that opens nothing would point at a feature the app does not have (App Review 5.6).
+ */
+export function shownItem(item: Pick<NotificationItem, "sources">, cloud: boolean = CLOUD_ON): boolean {
+  return cloud || item.sources[0]?.type !== "session";
+}
+
+/**
+ * Where Push goes. Gateway sends push to browsers only (Web Push); it has no sender for phones yet, so the phone says so
+ * and asks for no notification permission when Push is turned on (App Review 5.6: no permission without a use).
+ */
+export const PUSH_WHERE = "Push goes to the browsers you allowed it in. This phone doesn't get push yet: everything still reaches the Inbox.";
+
+/**
+ * An item's words as the phone shows them: Gateway's `subjectText`, except for a kind whose words name what the phone
+ * leaves out. iOS shows no referral reward (`referrals.tsx`), so a reward reads as the referral it came from.
+ * `ios`: `Platform.OS === "ios"`, passed in so vitest runs this file without React Native.
+ */
+export function itemSubject(item: Pick<NotificationItem, "kind" | "subjectText">, ios: boolean): string {
+  if (ios && item.kind === "usage.referral_rewarded") return "Someone you referred joined Nexus";
+  return item.subjectText;
+}
+
+/** The notification groups the phone lists: "Your sessions" only in a build with cloud sessions. */
+export function shownGroup(group: NotificationGroup, cloud: boolean = CLOUD_ON): boolean {
+  return cloud || group !== "my_sessions";
+}
+
+/**
+ * A tap on an item, or on its push, lands on the exact thing waiting: a cloud session opens on its machine and
+ * thread, with its requests open when it needs you (`ask`). Without cloud sessions, theirs opens nothing.
+ */
+export function itemTarget(item: Pick<NotificationItem, "sources"> & Partial<Pick<NotificationItem, "kind">>, cloud: boolean = CLOUD_ON): Target | undefined {
   const source = item.sources[0];
   switch (source?.type) {
+    case "session":
+      if (!cloud) return undefined;
+      return { pathname: "/cloud-sessions/[id]", params: { id: source.machineId, thread: source.threadId, ...(item.kind === "sessions.needs_you" ? { ask: "1" } : {}) } };
     case "artifact_access":
     case "artifact_access_answer":
     case "artifact_report":
@@ -121,6 +166,8 @@ export function itemTarget(item: Pick<NotificationItem, "sources">): Target | un
       return "/repositories";
     case "approval":
       return { web: `/app/approvals/${encodeURIComponent(source.approvalId)}` };
+    case "connector_request":
+      return "/integrations";
     default:
       return undefined;
   }
