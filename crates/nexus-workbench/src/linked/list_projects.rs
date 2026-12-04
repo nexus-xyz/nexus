@@ -21,6 +21,8 @@ impl Workbench {
             let own = caller.summary.project_id.as_str();
             let root = ancestors.last().map_or(own, |root| root.summary.project_id.as_str());
             let cross_project = workbench.config().cross_project_on;
+            // A caller under a limited launch can start nowhere, as a start would answer first.
+            let limited = workbench.caller_trusted(&caller).err();
             let all = workbench.store().projects()?;
             let mut matches = matching_projects(&all, own, cross_project, query.as_deref());
             let total = matches.len();
@@ -28,7 +30,9 @@ impl Workbench {
             let mut projects = Vec::with_capacity(matches.len());
             for project in matches {
                 let trusted = workbench.store().claude_trust(&project.id)? == Some(true);
-                let refusal = project_verdict(own, project, root, cross_project, trusted).err();
+                let refusal = limited
+                    .clone()
+                    .or_else(|| project_verdict(own, project, root, cross_project, trusted).err());
                 let github = project.remotes.iter().find_map(|remote| github_repo(remote));
                 projects.push(json!({
                     "id": project.id,

@@ -265,9 +265,7 @@ pub fn setup_all_agents(name: &str, limits: Limits) -> Setup {
 }
 
 pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnOnce(Config) -> Config) -> Setup {
-    setup_with_workbench(name, limits, repository, config, |store, host, config| {
-        Workbench::new(store, host, config).unwrap_or_else(|e| panic!("{e}"))
-    })
+    setup_with_workbench(name, limits, repository, config, open)
 }
 
 pub fn setup_with_workbench(
@@ -276,6 +274,17 @@ pub fn setup_with_workbench(
     repository: bool,
     config: impl FnOnce(Config) -> Config,
     open: impl FnOnce(Store, Arc<TestHost>, Config) -> Workbench,
+) -> Setup {
+    build(name, limits, repository, config, open, true)
+}
+
+fn build(
+    name: &str,
+    limits: Limits,
+    repository: bool,
+    config: impl FnOnce(Config) -> Config,
+    open: impl FnOnce(Store, Arc<TestHost>, Config) -> Workbench,
+    trusted: bool,
 ) -> Setup {
     let root = std::env::temp_dir().join(format!("nexus-workbench-linked-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -303,12 +312,27 @@ pub fn setup_with_workbench(
         .add_project(&repo)
         .map(|p| p.id)
         .unwrap_or_else(|e| panic!("{e}"));
+    // The person trusts the project, so its sessions may start and schedule others; [`setup_unanswered`] does not.
+    if trusted {
+        workbench
+            .set_claude_trust(&project, true)
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
     Setup {
         host,
         workbench,
         project,
         root,
     }
+}
+
+/// [`setup`] over a project the person was never asked about.
+pub fn setup_unanswered(name: &str, limits: Limits) -> Setup {
+    build(name, limits, true, |config| config, open, false)
+}
+
+fn open(store: Store, host: Arc<TestHost>, config: Config) -> Workbench {
+    Workbench::new(store, host, config).unwrap_or_else(|e| panic!("{e}"))
 }
 
 pub fn new_root(project: &str, text: &str) -> NewThread {

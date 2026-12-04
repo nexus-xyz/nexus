@@ -726,6 +726,18 @@ pub fn opencode_launch(place: Place, events: &[StoredEvent]) -> Launch {
     }
 }
 
+/// Whether a session of `agent` at `place` runs under a limited launch ([`limited`]): a project never answered or
+/// not trusted, a review worktree, or a worktree that turns on more than its project's folder. An agent with no
+/// limit of its own is held to Claude's, as the folder is the same.
+pub(crate) fn launch_limited(agent: SessionAgent, place: Place) -> bool {
+    let limiter = match agent {
+        #[cfg(feature = "opencode")]
+        SessionAgent::Opencode => &OPENCODE,
+        _ => &CLAUDE,
+    };
+    limited(limiter, place, &[]).is_some()
+}
+
 impl Workbench {
     /// The project's answer and what its folder's settings would turn on.
     pub fn claude_trust(&self, project_id: &str) -> Result<ClaudeTrust> {

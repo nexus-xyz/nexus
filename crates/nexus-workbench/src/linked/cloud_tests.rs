@@ -170,6 +170,7 @@ fn setup(name: &str, cloud: bool, sessions: &[&str], mode: &str) -> Setup {
     };
     let workbench = Workbench::new(Store::in_memory().expect("store"), Arc::new(host), config).expect("workbench");
     let project = workbench.add_project(&dir).expect("project");
+    workbench.set_claude_trust(&project.id, true).expect("trusted");
     let summary: ThreadSummary = serde_json::from_value(json!({
         "id": "t_parent", "projectId": project.id, "title": "Lead", "agent": "claude", "model": null,
         "permissionMode": mode, "via": "nexus", "status": "idle", "costUsd": 0.0,

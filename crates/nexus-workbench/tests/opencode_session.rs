@@ -540,7 +540,7 @@ fn project_config_off(s: &Setup) -> Vec<String> {
 
 #[tokio::test]
 async fn opencode_loads_the_projects_own_config_only_after_the_person_trusts_the_project() {
-    let s = setup("opencode-trust", Default::default());
+    let s = setup_unanswered("opencode-trust", Default::default());
     let repo = s.root.join("repo");
     std::fs::write(
         repo.join("opencode.json"),
