@@ -12,7 +12,7 @@ When a rule does not fit your change, follow its reason and say why in the PR bo
 - `src/workspace/`: the window. `Workspace` (`workspace/mod.rs`) is the root view.
   Feature state lives in structs next to the code that uses it, such as `ChatTurns` (`workspace/live_chat.rs`),
   `ChatEdits` (`workspace/chat_rewind.rs`), `ChatOpening` (`workspace/warm_chat.rs`),
-  `SidebarFrame` (`workspace/sidebar.rs`, field `sidebar`) `OrgScope` (`workspace/org_scope.rs`, field `org_scope`) and `Clones` (`workspace/clones.rs`, field `clones`:
+  `SidebarFrame` (`workspace/sidebar.rs`, field `sidebar`), `OrgScope` (`workspace/org_scope.rs`, field `org_scope`) and `Clones` (`workspace/clones.rs`, field `clones`:
   the clone form and the server folder form; ask `clones.busy(cx)` and close both with `clones.clear()`).
   The clone form is its own entity (`CloneForm`, `clones.form()`): it owns its fields and its progress poll, and asks
   the window to clone with `CloneEvent::Submit`.
