@@ -48,6 +48,8 @@ pub(in crate::workspace) fn fixture_model(
     workspace.auth = Auth::SignedIn;
     workspace.side.open = false;
     workspace.code_scope = Some(format!("{}|org-a", probe.url));
+    // The scope is set by hand, with no store to read: its first read has landed, so the sidebar shows its rows.
+    workspace.code_overview_loaded = true;
     workspace.navigation_place_sink = Some(Rc::new(RefCell::new(vec![])));
     let account = account("org-a", "person-a");
     workspace.accept_navigation_identity(&account, cx);

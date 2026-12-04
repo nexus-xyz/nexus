@@ -286,6 +286,29 @@ fn a_first_start_with_nothing_saved_shows_skeleton_rows(cx: &mut TestAppContext)
     assert!(drawn(cx, "project-gw:pay"));
 }
 
+#[gpui_kit::test]
+fn the_rows_wait_for_this_computers_first_read_and_then_arrive_together(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    crate::projects_mode::save(&scope("cold", "p1"), Mode::Gateway).unwrap();
+    read(&workspace, account("cold", "p1"), cx);
+    answer(&backend, Ok(seeded()), cx);
+    // The Gateway list is in, but this computer's projects and sessions are still being read: one skeleton, no rows
+    // that show empty and then fill.
+    workspace.update(cx, |workspace, cx| {
+        workspace.code_scope = Some("scope".into());
+        workspace.code_overview_loaded = false;
+        cx.notify();
+    });
+    assert!(drawn(cx, "projects-loading"));
+    assert!(!drawn(cx, "project-gw:pay"));
+    workspace.update(cx, |workspace, cx| {
+        workspace.code_overview_loaded = true;
+        cx.notify();
+    });
+    assert!(!drawn(cx, "projects-loading"));
+    assert!(drawn(cx, "project-gw:pay"));
+}
+
 fn machine(id: &str, repo: &str, status: nexus_remote::machine::Status) -> crate::machines::CloudView {
     crate::machines::CloudView {
         id: id.into(),

@@ -860,10 +860,32 @@ impl Workspace {
         };
         let nothing_found =
             listed.is_empty() && chats.is_empty() && filed.iter().all(|filed| filed.sessions.is_empty());
+        // Until the first read lands, the sections wait with the projects under one skeleton (`sidebar_loading`), so
+        // nothing shows empty and then fills, or pushes the rows below it down.
+        if !filtering && self.sidebar_loading(cx) {
+            return v_flex().child(self.render_project_groups(
+                sb,
+                Vec::new(),
+                false,
+                false,
+                now_ms,
+                palette,
+                window,
+                cx,
+            ));
+        }
         let sections = self.render_sections(sb, filed, chats, filtering, now_ms, palette, window, cx);
         let group = self.render_project_groups(sb, listed, filtering, nothing_found, now_ms, palette, window, cx);
         // The sections sit over the projects (board S1).
         v_flex().children(sections).child(group)
+    }
+
+    /// The sidebar's lists wait for their first read: this computer's projects and sessions (`refresh_code_overview`),
+    /// and in Gateway mode the project list (saved or read). Until both are in, the sections and projects show one
+    /// skeleton, and then arrive together, as the folders did. An error ends the wait: the overview read answers it. With
+    /// no store open yet (no organization known, offline) nothing is read, so nothing is waited for.
+    pub(super) fn sidebar_loading(&self, cx: &App) -> bool {
+        (self.code_scope.is_some() && !self.code_overview_loaded) || self.org_scope.projects_mode.read(cx).loading()
     }
 
     /// The projects' group under the sections: its head, then each project with the sessions `listed` left it.
@@ -899,7 +921,7 @@ impl Workspace {
             self.org_scope.projects_mode.read(cx),
             palette,
         ));
-        if self.org_scope.projects_mode.read(cx).loading() && !self.filtering(sb) {
+        if self.sidebar_loading(cx) && !self.filtering(sb) {
             return group.child(super::gateway_rows::loading(palette));
         }
         if let Some(error) = self.code_error.clone() {

@@ -1506,15 +1506,16 @@ impl Workspace {
         if !self.side.open || !self.side.has_folder() {
             return;
         }
-        let place = self.scope_place(&scope);
         let thread = match &scope {
             Scope::Session(id) => Some(id.clone()),
             _ => None,
         };
         // A server's session commits there; this computer's need this build to run the sessions.
         let can_commit = thread.as_deref().is_some_and(|thread| self.runs(thread).is_some());
+        // The place reads the store and the folder's git files: only for a tool made now, never on every frame. Where it
+        // is (here or a server) was settled with the scope (`self.side.server`).
         if self.side.changes.is_none() {
-            let place = place.clone();
+            let place = self.scope_place(&scope);
             let thread = thread.clone();
             let changes = cx.new(|cx| Changes::new(thread, place, can_commit, window, cx));
             self.side._changes = Some(cx.subscribe_in(&changes, window, Self::on_changes_event));
@@ -1522,8 +1523,9 @@ impl Workspace {
         }
         if self.side.files.is_none()
             && !self.side.files_blocked
-            && !matches!(&scope, Scope::Session(_) if matches!(&place, crate::side::Place::Here(_)))
+            && !(matches!(&scope, Scope::Session(_)) && self.side.server.is_none())
         {
+            let place = self.scope_place(&scope);
             self.side.files = Some(cx.new(|cx| Files::new(place, window, cx)));
             self.side.files_key = None;
         }

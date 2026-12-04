@@ -2252,6 +2252,9 @@ impl Workspace {
     ) {
         if self.code_scope.as_deref() != Some(scope.as_str()) {
             self.side.clear_side_chats(cx);
+            // Another scope's lists wait for their first read (`sidebar_loading`); the same scope opened again keeps
+            // its rows on screen while they are read again.
+            self.code_overview_loaded = false;
         }
         if let View::Code(view) = &mut self.view {
             view.reading = None;
@@ -2260,7 +2263,6 @@ impl Workspace {
         self.code_refresh = None;
         self.code_refresh_again = false;
         self.code_scope = Some(scope.as_str().to_owned());
-        self.code_overview_loaded = false;
         inbox_marks::ensure(self.session_notice_scope().as_deref(), cx);
         self.load_diff_comments();
         match &self.runner {
