@@ -245,7 +245,7 @@ fn favorites_removal_reconciles_the_actual_picker_cursor(cx: &mut TestAppContext
         workspace.code_form.toggle_favorite(&first);
         workspace.code_form.toggle_favorite(&last);
         workspace.prepare_model_search(window, cx);
-        // Calm: only the favorites, then "All models".
+        // Calm: only the favorites, then "More models".
         assert!(workspace.launch_panel(cx).calm);
         assert_eq!(workspace.launch_rows(cx), [first.clone(), last.clone()]);
         workspace.sync_model_rows(cx);
@@ -511,6 +511,116 @@ fn a_favorite_shortcut_picks_the_row_its_badge_is_on(cx: &mut TestAppContext) {
         workspace.on_keystroke(&Keystroke::parse(key).unwrap(), window, cx);
         assert_eq!(workspace.code_form.agent, SessionAgent::Codex);
         assert_eq!(workspace.code_form.model.as_deref(), Some("gpt-5"));
+        assert_eq!(workspace.overlay.launch_menu(), None);
+    });
+}
+
+#[gpui_kit::test]
+fn a_bare_digit_picks_a_pinned_model_only_while_the_search_is_empty(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.view = View::NewCode;
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+        let pinned = LaunchRow {
+            agent: SessionAgent::Codex,
+            model: Some("gpt-5".into()),
+        };
+        workspace.code_form.toggle_favorite(&pinned);
+        workspace.prepare_model_search(window, cx);
+        // Once something is typed, a digit is search text ("5.5"), so nothing is picked.
+        workspace
+            .composer
+            .edit(cx, |composer, _| composer.picker.query = "gpt".into());
+        workspace.on_keystroke(&Keystroke::parse("1").unwrap(), window, cx);
+        assert_eq!(workspace.overlay.launch_menu(), Some(LaunchMenu::Model));
+        assert_ne!(workspace.code_form.model.as_deref(), Some("gpt-5"));
+        // With an empty search, a digit with no pinned model there picks nothing, and 1 picks the first.
+        workspace.composer.edit(cx, |composer, _| composer.picker.query.clear());
+        workspace.on_keystroke(&Keystroke::parse("2").unwrap(), window, cx);
+        assert_eq!(workspace.overlay.launch_menu(), Some(LaunchMenu::Model));
+        workspace.on_keystroke(&Keystroke::parse("1").unwrap(), window, cx);
+        assert_eq!(workspace.code_form.agent, SessionAgent::Codex);
+        assert_eq!(workspace.code_form.model.as_deref(), Some("gpt-5"));
+        assert_eq!(workspace.overlay.launch_menu(), None);
+    });
+}
+
+#[gpui_kit::test]
+fn mod_enter_pins_the_highlighted_model_and_again_unpins_it(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.view = View::NewCode;
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+        workspace.prepare_model_search(window, cx);
+        workspace.sync_model_rows(cx);
+        workspace.composer.edit(cx, |composer, _| composer.picker.cursor = 1);
+        let row = workspace.launch_rows(cx)[1].clone();
+        let picked = workspace.code_form.model.clone();
+        let key = Keystroke::parse(if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        })
+        .unwrap();
+        workspace.on_keystroke(&key, window, cx);
+        // Pinned, not picked: the panel stays open and the cursor follows the model to the top.
+        assert_eq!(workspace.code_form.favorites(), [row.clone()]);
+        assert_eq!(workspace.code_form.model, picked);
+        assert_eq!(workspace.overlay.launch_menu(), Some(LaunchMenu::Model));
+        assert_eq!(
+            workspace.launch_rows(cx)[workspace.composer.state(cx).picker.cursor],
+            row
+        );
+        workspace.on_keystroke(&key, window, cx);
+        assert!(workspace.code_form.favorites().is_empty());
+    });
+}
+
+#[test]
+fn pinned_holds_nine_models_and_refuses_a_tenth() {
+    let mut form = CodeForm::default();
+    form.org = None;
+    let row = |n: usize| LaunchRow {
+        agent: SessionAgent::Claude,
+        model: Some(format!("model-{n}")),
+    };
+    for n in 0..9 {
+        assert!(form.toggle_favorite(&row(n)));
+    }
+    assert!(form.pins_full());
+    assert!(!form.toggle_favorite(&row(9)));
+    assert_eq!(form.favorites().len(), 9);
+    // A full Pinned still unpins, and that frees a place.
+    assert!(form.toggle_favorite(&row(0)));
+    assert!(form.toggle_favorite(&row(9)));
+    assert_eq!(form.favorites().last(), Some(&row(9)));
+}
+
+#[gpui_kit::test]
+fn digits_on_the_chats_panel_set_the_chats_model(cx: &mut TestAppContext) {
+    let _agents = crate::code_run::fixture_agents(Vec::new());
+    let (workspace, cx) = fixture(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        let pinned = LaunchRow {
+            agent: SessionAgent::Nexus,
+            model: Some("anthropic/claude-5".into()),
+        };
+        workspace.code_form.toggle_favorite(&pinned);
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+        workspace.prepare_model_search(window, cx);
+        workspace.on_keystroke(&Keystroke::parse("1").unwrap(), window, cx);
+        assert_eq!(
+            workspace.model.as_ref().map(|model| model.id.as_str()),
+            Some("anthropic/claude-5")
+        );
+        assert_eq!(workspace.overlay.launch_menu(), None);
+        // 0 is Auto: the chat's model clears.
+        workspace.open_overlay(Overlay::LaunchMenu(LaunchMenu::Model));
+        workspace.prepare_model_search(window, cx);
+        workspace.on_keystroke(&Keystroke::parse("0").unwrap(), window, cx);
+        assert!(workspace.model.is_none());
         assert_eq!(workspace.overlay.launch_menu(), None);
     });
 }

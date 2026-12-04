@@ -10,7 +10,7 @@ use super::overlay::OverlaySlot;
 use crate::model::maker_name;
 use crate::palette::Palette;
 
-/// The model panel's search, whether it browses every model (All models), the row under the cursor and the list's
+/// The model panel's search, whether it browses every model (More models), the row under the cursor and the list's
 /// scroll. The composer holds it (`ComposerState::picker`).
 pub(super) struct ModelPicker {
     pub(super) search: Entity<gpui_kit::component::input::InputState>,

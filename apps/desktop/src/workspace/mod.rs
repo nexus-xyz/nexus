@@ -3797,7 +3797,7 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        // Ctrl+1 to Ctrl+9 (Cmd on macOS) in the new session's model menu: the favorite model at that place, as the
+        // Ctrl+1 to Ctrl+9 (Cmd on macOS) in the new session's model menu: the pinned model at that place, as the
         // menu's hints show. Elsewhere the keys jump to a session, as the Nexus app's (`session_keys.rs`).
         let only_shortcut = if cfg!(target_os = "macos") {
             keystroke.modifiers.platform && !keystroke.modifiers.control
@@ -3805,12 +3805,37 @@ impl Workspace {
             keystroke.modifiers.control && !keystroke.modifiers.platform
         } && !keystroke.modifiers.alt
             && !keystroke.modifiers.shift;
+        let new_session_panel = matches!(self.view, View::NewCode | View::Chat)
+            && self.overlay.launch_menu() == Some(new_code::LaunchMenu::Model);
+        let digit = key.parse::<usize>().ok().filter(|_| key.len() == 1);
         if only_shortcut
-            && matches!(self.view, View::NewCode | View::Chat)
-            && self.overlay.launch_menu() == Some(new_code::LaunchMenu::Model)
-            && let Some(place) = key.parse::<usize>().ok().filter(|digit| (1..=9).contains(digit))
+            && new_session_panel
+            && let Some(place) = digit.filter(|digit| (1..=9).contains(digit))
             && self.pick_favorite(place - 1, window, cx)
         {
+            cx.stop_propagation();
+            return;
+        }
+        // Mod+Enter pins or unpins the highlighted model. An open session's panel has no pin.
+        if only_shortcut && new_session_panel && key == "enter" && self.session_pick().is_none() {
+            if let Some(row) = self.launch_rows(cx).get(self.composer.state(cx).picker.cursor).cloned() {
+                self.toggle_pin(&row, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        // While the panel's search is empty, 0 picks Auto and 1 to 9 the pinned models. Once something is typed, a
+        // digit is search text ("5.5").
+        if plain
+            && new_session_panel
+            && self.composer.state(cx).picker.query.trim().is_empty()
+            && let Some(digit) = digit
+        {
+            if digit == 0 {
+                self.pick_auto_key(window, cx);
+            } else {
+                self.pick_favorite(digit - 1, window, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -3859,7 +3884,7 @@ impl Workspace {
             let panel = self.launch_panel(cx);
             let rows = panel.rows;
             // The agents that can't run here follow the models: the fold, then each agent while it is open. A calm
-            // panel ends with "All models" instead.
+            // panel ends with "More models" instead.
             let missing = self.missing_panel_rows(cx);
             let count = rows.len() + missing.len() + usize::from(panel.calm);
             match key {
