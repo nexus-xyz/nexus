@@ -8,7 +8,7 @@ mod support;
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::{DeviceTrust, DevicesPage, Key, Load, Verb};
@@ -26,10 +26,16 @@ struct Page<'a> {
     /// How often the page told session sync that the device key changed.
     handed: Rc<Cell<u32>>,
     key: (String, String),
+    /// Held for the whole test: the page and the tests open the app's one key store file, which does not take two
+    /// openers at once.
+    _store: MutexGuard<'static, ()>,
 }
+
+static STORE: Mutex<()> = Mutex::new(());
 
 /// The Devices page with this computer's key read and the directory not read yet.
 fn open(cx: &mut TestAppContext) -> Page<'_> {
+    let store = STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     support::init(cx);
     // The key store work runs on its own thread (`off_thread`), outside the test scheduler.
     cx.executor().allow_parking();
@@ -90,6 +96,7 @@ fn open(cx: &mut TestAppContext) -> Page<'_> {
         gateway,
         handed,
         key: keys,
+        _store: store,
     }
 }
 
@@ -173,6 +180,7 @@ fn gateway_mode_registers_this_computer_with_no_click_once(cx: &mut TestAppConte
         gateway,
         handed,
         key,
+        _store,
     } = open(cx);
     let person = person();
     opted_in(&page, &person, cx);
@@ -217,7 +225,13 @@ fn gateway_mode_registers_this_computer_with_no_click_once(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn a_refused_registration_is_not_sent_again_by_itself(cx: &mut TestAppContext) {
-    let Page { page, cx, gateway, .. } = open(cx);
+    let Page {
+        page,
+        cx,
+        gateway,
+        _store,
+        ..
+    } = open(cx);
     let person = person();
     opted_in(&page, &person, cx);
     support::answer(
@@ -253,6 +267,7 @@ fn waits_for_the_person(directory: Value, cx: &mut TestAppContext) {
         cx,
         gateway,
         handed,
+        _store,
         ..
     } = open(cx);
     support::answer(take(&gateway, false).expect("the directory"), directory, cx);
@@ -275,6 +290,7 @@ fn a_new_computer_offers_the_opt_in_and_follows_gateway_trust_only_after_it(cx: 
         gateway,
         handed,
         key,
+        _store,
     } = open(cx);
     // A new computer: no pin and no approvals remembered. Gateway's answer alone does not move it.
     support::answer(
@@ -329,6 +345,7 @@ fn a_computer_that_relied_on_approvals_follows_gateway_trust_only_after_the_pers
         gateway,
         handed,
         key,
+        _store,
     } = open(cx);
     let person = person();
     let owner = super::approver::owner(
