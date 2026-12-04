@@ -275,15 +275,20 @@ async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Option
     }
 }
 
-/// Tells the link host in `dir` that the OS is about to sleep. Fails when no host serves there.
+/// Tells the link host in `dir` that the OS is about to sleep, and waits until it took the notice. Fails when no host
+/// serves there.
 #[cfg(unix)]
 pub async fn will_sleep(dir: &Path) -> io::Result<()> {
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut stream = tokio::net::UnixStream::connect(dir.join(SOCKET_FILE)).await?;
     let mut bytes = serde_json::to_vec(&Line::Sleep).map_err(io::Error::other)?;
     bytes.push(b'\n');
     stream.write_all(&bytes).await?;
-    stream.shutdown().await
+    stream.shutdown().await?;
+    // The host checks who connected when it accepts, so the socket stays open until it has read the line and closed.
+    let mut rest = [0u8; 64];
+    while stream.read(&mut rest).await? > 0 {}
+    Ok(())
 }
 
 /// A run's side: what the host hands it, and a way to answer.
@@ -381,6 +386,13 @@ mod tests {
         let mut bytes = [0u8; 8];
         let _ = getrandom::fill(&mut bytes);
         bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn a_sleep_line_reads_back() {
+        let json = serde_json::to_string(&Line::Sleep).expect("json");
+        assert_eq!(json, r#"{"type":"sleep"}"#);
+        assert!(matches!(serde_json::from_str::<Line>(&json), Ok(Line::Sleep)));
     }
 
     #[test]
