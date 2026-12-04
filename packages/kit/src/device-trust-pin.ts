@@ -24,7 +24,9 @@ export interface SettledDeviceTrust {
 
 /** The owner of a pin: one person on one Gateway. */
 export function deviceTrustOwner(gateway: string, personId: string): string {
-  return JSON.stringify([gateway.replace(/\/+$/, ""), personId]);
+  let end = gateway.length;
+  while (end > 0 && gateway[end - 1] === "/") end--;
+  return JSON.stringify([gateway.slice(0, end), personId]);
 }
 
 /** The mode Gateway offers in a devices list (`DeviceList`). An absent `trust`, or any other value, is `approvals`. */
