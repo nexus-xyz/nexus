@@ -292,13 +292,13 @@ impl Workspace {
             return;
         };
         self.assistant.conversations.archive_failed = false;
-        let scope = self.assistant_scope();
+        let scope = self.assistant_scope(cx);
         let id = id.to_string();
         cx.spawn_in(window, async move |this, cx| {
             let status = reply_of(stream).await.map(|reply| reply.status);
             this.update_in(cx, |workspace, window, cx| {
                 // Another account since: its list never held this row.
-                if workspace.assistant_scope() == scope {
+                if workspace.assistant_scope(cx) == scope {
                     workspace.conversation_archived(&id, status, window, cx);
                 }
             })
