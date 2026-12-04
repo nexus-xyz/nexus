@@ -282,6 +282,18 @@ for every burst of frames, once the window has rested for 300 ms, so a hover or 
 GPUI draws every view above a changed one, so `Workspace` draws on every frame. The sidebar is a view of its own and
 the transcript is a cached pane (`workspace/pane.rs`): their counts say whether a frame reused them.
 
+### What it uses of the computer
+
+On Linux the app writes a resource sample every 5 s to `resources.jsonl` in its data folder
+(`crates/nexus-resources`, `src/services/resources.rs`). `NEXUS_RESOURCE_LOG=0` turns it off.
+Each sample sorts every process by role: the app, its web processes, the background service, Nexus's MCP helpers,
+each agent harness and the tools that a session runs. It ties a process to its session by `NEXUS_SESSION_ID`.
+It records CPU, resident memory, disk I/O, page faults and the system's memory and stall (PSI) figures.
+
+- `nexus-desktop-gpui resources` shows the use now. `--watch` repeats it; `--json` prints the sample.
+- `nexus-desktop-gpui resources --log --since=30` reads the log back: stalls, peaks and the worst moments.
+  A sample that came much later than 5 s marks a stall of the whole computer.
+
 ## Package it
 
 Package a build with CEF, from this folder:

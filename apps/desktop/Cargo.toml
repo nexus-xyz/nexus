@@ -45,6 +45,8 @@ nexus-browser = { path = "../../crates/nexus-browser" }
 nexus-desktop-record = { path = "../../crates/nexus-desktop-record" }
 # The pull request watch (`src/pr_watch.rs`).
 nexus-pull-requests = { path = "../../crates/nexus-pull-requests" }
+# The resource log and report (`src/services/resources.rs`).
+nexus-resources = { path = "../../crates/nexus-resources" }
 # Updates (`src/updates.rs`): the coordinator, feed format, signature check and employee check, on the app's own
 # feed. `net` adds the HTTP side.
 nexus-desktop-updates = { path = "../../crates/nexus-desktop-updates", features = ["net"] }

@@ -5740,6 +5740,7 @@ dependencies = [
  "nexus-providers",
  "nexus-pull-requests",
  "nexus-remote",
+ "nexus-resources",
  "nexus-workbench",
  "notify",
  "objc2 0.6.5",
@@ -5903,6 +5904,14 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
+]
+
+[[package]]
+name = "nexus-resources"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
